@@ -11,7 +11,7 @@ import { compactProviderLabel } from "../lib/providers";
 import { ApprovalCard } from "./ApprovalCard";
 import { DiscussionView, discussionRounds } from "./DiscussionView";
 import { OrchestrationCard, orchestrationActivity, orchestrationTaskActivity } from "./OrchestrationCard";
-import { locale, t, tLabel } from "../lib/i18n";
+import { locale, serverLabel, serverList, t, tLabel } from "../lib/i18n";
 
 interface SubagentManagerProps {
   project: Json;
@@ -177,7 +177,7 @@ export function remoteDelegationActivity(item: Json): { label: string; className
 export function routeSummary(routeJson: string): string {
   try {
     const route = JSON.parse(routeJson) as RoutingChoice;
-    return t("자동 선택: {model} · {account} 계정 — {reasons}", { model: route.modelLabel, account: route.accountLabel, reasons: route.reasons.join(", ") });
+    return t("자동 선택: {model} · {account} 계정 — {reasons}", { model: tLabel(route.modelLabel), account: tLabel(route.accountLabel), reasons: serverList(route.reasons, route.reasonTexts) });
   } catch { return ""; }
 }
 
@@ -460,7 +460,7 @@ export function SubagentManager({
         </div>
         <span className={`activity-chip ${activity.className}`}>{activity.label}</span>
       </div>
-      {item.description && <p className="subagent-item-task">{item.description}</p>}
+      {item.description && <p className="subagent-item-task">{serverLabel(item.description)}</p>}
       <div className="subagent-item-meta">
         {item.role && <span className="subagent-tag">{item.role}</span>}
         {item.model && <span className="subagent-tag mono">{item.model}</span>}
@@ -498,7 +498,7 @@ export function SubagentManager({
         <span>{t("최근 업데이트")}</span><time dateTime={item.updated_at}>{formatDelegationTime(item.updated_at)}</time>
       </div>
       {item.route_json && <p className="subagent-item-route">{routeSummary(item.route_json)}</p>}
-      {item.error && <div className="subagent-item-error">{item.error}</div>}
+      {item.error && <div className="subagent-item-error">{serverLabel(item.error)}</div>}
       {(nestedNative.length > 0 || nestedSwarm) && <div className="subagent-nested">
         <div className="subagent-nested-head">
           <span>{nestedSwarm ? t("내부 자동 서브에이전트 · 스웜({title})", { title: nestedSwarm.title }) : t("내부 자동 서브에이전트")}</span>
@@ -559,7 +559,7 @@ export function SubagentManager({
         <span>{t("최근 업데이트")}</span><time dateTime={item.updated_at}>{formatDelegationTime(item.updated_at)}</time>
       </div>
       {item.route_json && <p className="subagent-item-route">{routeSummary(item.route_json)}</p>}
-      {item.error && <div className="subagent-item-error">{item.error}</div>}
+      {item.error && <div className="subagent-item-error">{serverLabel(item.error)}</div>}
       {canOpen && <div className="subagent-item-actions"><a href={`/?node=${encodeURIComponent(item.node_id)}&chat=${item.remote_chat_id}`}><ExternalLink size={14} aria-hidden="true" />{t("채팅 열기")}</a></div>}
     </article>;
   }

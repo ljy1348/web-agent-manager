@@ -18,6 +18,8 @@ import { splitText, type IncomingAction, type IncomingMessage, type MessengerCon
 import type { NotificationPresentation, Notifier } from "./notifier";
 import { assertProviderEnabled } from "./provider-preferences";
 import type { SessionManager } from "./session-manager";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 const log = createLogger("messenger");
 // 이보다 오래된 글은 뒤늦게 실행하면 사용자가 예상하지 못한 작업이 되므로 실행하지 않는다.
@@ -187,28 +189,28 @@ export class MessengerService implements Notifier {
     const current = this.row(service);
     const ids = (value: unknown, pattern: RegExp, label: string): string[] => {
       const values = [...new Set((Array.isArray(value) ? value : []).map((item) => String(item).trim()).filter(Boolean))];
-      if (values.length > 50) throw new Error(`${label}는 50개까지 등록할 수 있습니다.`);
+      if (values.length > 50) throw new TextError("{label}는 50개까지 등록할 수 있습니다.", { label: { text: label } });
       const wrong = values.find((item) => !pattern.test(item));
-      if (wrong) throw new Error(`${label} 형식이 올바르지 않습니다: ${wrong.slice(0, 40)}`);
+      if (wrong) throw new TextError("{label} 형식이 올바르지 않습니다: {value}", { label: { text: label }, value: wrong.slice(0, 40) });
       return values;
     };
-    const allowedUsers = ids(input.allowedUsers, ID_PATTERN[service].user, "사용자 ID");
-    const approvers = ids(input.approvers, ID_PATTERN[service].user, "승인할 사용자 ID");
-    const allowedChannels = ids(input.allowedChannels, ID_PATTERN[service].channel, "채널 ID");
+    const allowedUsers = ids(input.allowedUsers, ID_PATTERN[service].user, phrase("사용자 ID"));
+    const approvers = ids(input.approvers, ID_PATTERN[service].user, phrase("승인할 사용자 ID"));
+    const allowedChannels = ids(input.allowedChannels, ID_PATTERN[service].channel, phrase("채널 ID"));
     const outsider = approvers.find((id) => !allowedUsers.includes(id));
-    if (outsider) throw new Error(`승인할 사용자는 허용한 사용자여야 합니다: ${outsider}`);
+    if (outsider) throw new TextError("승인할 사용자는 허용한 사용자여야 합니다: {value}", { value: outsider });
     const provider = input.provider as Provider;
-    if (!this.adapterById.has(provider)) throw new Error("공급자가 올바르지 않습니다.");
+    if (!this.adapterById.has(provider)) throw new TextError("공급자가 올바르지 않습니다.");
     const projectId = Number(input.projectId);
-    if (!this.dependencies.database.prepare("SELECT 1 FROM projects WHERE id = ? AND active = 1").get(projectId)) throw new Error("새 채팅을 시작할 프로젝트를 골라주세요.");
+    if (!this.dependencies.database.prepare("SELECT 1 FROM projects WHERE id = ? AND active = 1").get(projectId)) throw new TextError("새 채팅을 시작할 프로젝트를 골라주세요.");
     const botToken = typeof input.botToken === "string" ? input.botToken.trim() : "";
     const appToken = typeof input.appToken === "string" ? input.appToken.trim() : "";
-    if (service === "slack" && botToken && !botToken.startsWith("xoxb-")) throw new Error("Slack 봇 토큰은 xoxb-로 시작합니다.");
-    if (service === "slack" && appToken && !appToken.startsWith("xapp-")) throw new Error("Slack 앱 토큰은 xapp-로 시작합니다.");
+    if (service === "slack" && botToken && !botToken.startsWith("xoxb-")) throw new TextError("Slack 봇 토큰은 xoxb-로 시작합니다.");
+    if (service === "slack" && appToken && !appToken.startsWith("xapp-")) throw new TextError("Slack 앱 토큰은 xapp-로 시작합니다.");
     const enabled = input.enabled === true;
     const { database, vault } = this.dependencies;
-    if (enabled && (!(botToken || vault.has(current?.bot_token_vault_id)) || (service === "slack" && !(appToken || vault.has(current?.app_token_vault_id))))) throw new Error("토큰을 먼저 입력해주세요.");
-    if (enabled && !allowedUsers.length) throw new Error("일을 시킬 수 있는 사용자를 한 명 이상 등록해주세요.");
+    if (enabled && (!(botToken || vault.has(current?.bot_token_vault_id)) || (service === "slack" && !(appToken || vault.has(current?.app_token_vault_id))))) throw new TextError("토큰을 먼저 입력해주세요.");
+    if (enabled && !allowedUsers.length) throw new TextError("일을 시킬 수 있는 사용자를 한 명 이상 등록해주세요.");
     database.transaction(() => {
       const bot = botToken ? vault.put("system", "messenger", service, "bot_token", botToken) : current?.bot_token_vault_id ?? null;
       const app = appToken ? vault.put("system", "messenger", service, "app_token", appToken) : current?.app_token_vault_id ?? null;

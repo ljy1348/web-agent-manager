@@ -2,6 +2,7 @@ import type { IPty } from "node-pty";
 import { spawnPty } from "../core/pty";
 import { configuredExecutable, killProcessTree, resolvePtyCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
+import { TextError } from "../core/text-error";
 
 // tmux가 없는 Windows 노드에서 CLI를 node-pty(ConPTY)로 직접 띄우는 터미널 백엔드(#144).
 // tmux 세션 이름을 그대로 키로 써서 세션 관리자·입력 함수가 이름만 알면 같은 경로로 다룰 수 있다.
@@ -34,13 +35,13 @@ export function getDirectTerminal(name: string): IPty | undefined {
 export function resolveTerminalExecutable(command: string, platform: NodeJS.Platform = process.platform, find: (name: string) => string | null = findExecutable): string {
   if (platform !== "win32" || /[\\/]/.test(command)) return configuredExecutable(command) ?? command;
   const found = find(command);
-  if (!found) throw new Error(`${command} 실행 파일을 PATH에서 찾지 못했습니다. 이 PC에 설치되어 있는지 확인하세요.`);
+  if (!found) throw new TextError("{command} 실행 파일을 PATH에서 찾지 못했습니다. 이 PC에 설치되어 있는지 확인하세요.", { command });
   return found;
 }
 
 // CLI를 PTY로 직접 실행하고 등록한다. 프로세스가 끝나면 등록에서 빠진다.
 export function spawnDirectTerminal(name: string, command: string, args: string[], options: { cwd: string; env: Record<string, string>; cols: number; rows: number; newlineKey?: string }): IPty {
-  if (sessions.has(name)) throw new Error("이미 실행 중인 터미널입니다.");
+  if (sessions.has(name)) throw new TextError("이미 실행 중인 터미널입니다.");
   const resolved = resolvePtyCommand(resolveTerminalExecutable(command), args);
   const child = spawnPty(resolved.file, resolved.args, {
     name: "xterm-256color",

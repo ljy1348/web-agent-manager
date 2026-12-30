@@ -14,6 +14,8 @@ import { PROVIDER_LABELS } from "../core/provider-labels";
 import { isWithin, realTarget } from "../core/outside-paths";
 import { projectProfileLaunch } from "./project-profile-launch";
 import { sessionPermissions } from "../../shared/approval-detail";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 interface ClaudeHookRequest {
   session_id?: string;
@@ -67,7 +69,7 @@ function cardPlan(payload: string): string | null {
 export interface TerminalPrompt { requestType: string; summary: string; payload?: Record<string, unknown> }
 
 // 카드를 만든 뒤 화면의 요청이 바뀌어 결정을 전달하지 않았다.
-export class PromptChangedError extends Error {}
+export class PromptChangedError extends TextError {}
 
 const CURSOR = /^[\s│┃]*(?:[❯›●○◉◯>]\s*)*/;
 // 번호 선택지 한 줄. Grok은 `1. Yes`가 아니라 `1 (●) Yes`로 그린다.
@@ -127,14 +129,14 @@ function sameEnding(card: { request_type: string; request_payload: string }, pro
 
 // 권한 요청은 관리자만 허용하거나 거부하거나 닫는다.
 function assertAdmin(user: AuthUser): void {
-  if (user.role !== "admin") throw Object.assign(new Error("권한 요청은 관리자만 답할 수 있습니다."), { statusCode: 403 });
+  if (user.role !== "admin") throw new TextError("권한 요청은 관리자만 답할 수 있습니다.", {}, 403);
 }
 
 // 도구 실행 전 훅이 보낸, 작업 폴더 밖을 건드리는 호출(#268).
 export interface OutsideRequest { tool_name?: string; tool_input?: unknown; cwd?: string; outside?: unknown }
 
 // 에이전트가 요청한 채팅 이동(#267)을 묻는 카드의 이름. 턴이 끝난 뒤에 뜨므로 턴 종료로 닫지 않는다.
-export const MOVE_CHAT_TOOL = "채팅 작업 폴더 옮기기";
+export const MOVE_CHAT_TOOL = phrase("채팅 작업 폴더 옮기기");
 // 자리를 옮기는 요청. 허용하면 그 폴더가 새 작업 폴더가 된다.
 const MOVE_TOOLS = new Set([MOVE_CHAT_TOOL, "EnterWorktree", "ExitWorktree"]);
 
@@ -220,7 +222,7 @@ export class ApprovalService {
     const folders = moving ? [null] : [...new Set(outside.map((target) => rememberedFolder(target)))];
     const worktree = moving ? null : await this.worktreeFinder?.(chatId, outside[0]).catch(() => null) ?? null;
     const payload = {
-      tool_name: input.tool_name || "이름 없는 도구",
+      tool_name: input.tool_name || phrase("이름 없는 도구"),
       tool_input: input.tool_input,
       outside,
       ...(moving ? { moving: true } : {}),
@@ -324,7 +326,7 @@ export class ApprovalService {
     const chat = this.database.prepare(`
       SELECT id FROM chats WHERE id = ? AND provider = 'codex' AND provider_session_id = ?
     `).get(request.chatId, request.threadId) as { id: number } | undefined;
-    if (!chat) throw new Error("Codex 구조화 승인 요청의 채팅을 찾을 수 없습니다.");
+    if (!chat) throw new TextError("Codex 구조화 승인 요청의 채팅을 찾을 수 없습니다.");
     const requestType = `app_server_${request.requestType}`;
     const payload = JSON.stringify({
       requestId: String(request.requestId),
@@ -369,7 +371,7 @@ export class ApprovalService {
     const chat = this.database.prepare(`
       SELECT id FROM chats WHERE id = ? AND provider = 'codex' AND provider_session_id = ?
     `).get(request.chatId, request.threadId) as { id: number } | undefined;
-    if (!chat) throw new Error("Codex 구조화 질문 요청의 채팅을 찾을 수 없습니다.");
+    if (!chat) throw new TextError("Codex 구조화 질문 요청의 채팅을 찾을 수 없습니다.");
     const requestType = "app_server_user_input";
     const summary = request.questions.map((q) => q.header ? `[${q.header}] ${q.question}` : q.question).join("\n");
     const payloadObj = {
@@ -471,7 +473,7 @@ export class ApprovalService {
     if (decision === "accept" || decision === "acceptForSession") this.assertComplete(id);
     this.assertPlanUnchanged(id);
     this.assertPromptUnchanged(id);
-    if (!this.finalizeApproval(id, decision, user.id, answer, true)) throw new Error("처리 가능한 승인 요청이 아닙니다.");
+    if (!this.finalizeApproval(id, decision, user.id, answer, true)) throw new TextError("처리 가능한 승인 요청이 아닙니다.");
     if (decision === "acceptForSession") this.rememberFolders(id, user.id);
   }
 
@@ -479,7 +481,7 @@ export class ApprovalService {
   async acceptAndMove(id: string, user: AuthUser): Promise<unknown> {
     const row = this.database.prepare("SELECT chat_id, request_payload FROM approvals WHERE id = ? AND status = 'pending'").get(id) as { chat_id: number; request_payload: string } | undefined;
     const worktree = row && (JSON.parse(row.request_payload) as { worktree?: string }).worktree;
-    if (!row || !worktree || !this.moveHandler) throw new Error("이 요청에서는 채팅을 옮길 수 없습니다.");
+    if (!row || !worktree || !this.moveHandler) throw new TextError("이 요청에서는 채팅을 옮길 수 없습니다.");
     this.decide(id, "acceptForSession", user);
     return this.moveHandler(row.chat_id, worktree, user);
   }
@@ -487,7 +489,7 @@ export class ApprovalService {
   // 카드의 접근을 허용하고, 이 채팅은 앞으로 어느 폴더든 묻지 않게 한다(#293).
   acceptAllFolders(id: string, user: AuthUser): void {
     const row = this.database.prepare("SELECT chat_id, request_payload FROM approvals WHERE id = ? AND status = 'pending'").get(id) as { chat_id: number; request_payload: string } | undefined;
-    if (!row || !isFolderAccess(row.request_payload)) throw new Error("작업 폴더 밖 접근 요청이 아닙니다.");
+    if (!row || !isFolderAccess(row.request_payload)) throw new TextError("작업 폴더 밖 접근 요청이 아닙니다.");
     this.decide(id, "accept", user);
     this.setAllowOutside(row.chat_id, true, user);
   }
@@ -495,7 +497,7 @@ export class ApprovalService {
   // 이 채팅의 작업 폴더 밖 접근을 모두 허용하거나 다시 묻게 한다(#293). 켜면 기다리던 카드도 함께 허용한다.
   setAllowOutside(chatId: number, enabled: boolean, user: AuthUser): { enabled: boolean } {
     assertAdmin(user);
-    if (!this.database.prepare("UPDATE chats SET allow_outside = ? WHERE id = ? AND delete_requested_at IS NULL").run(enabled ? 1 : 0, chatId).changes) throw new Error("채팅을 찾을 수 없습니다.");
+    if (!this.database.prepare("UPDATE chats SET allow_outside = ? WHERE id = ? AND delete_requested_at IS NULL").run(enabled ? 1 : 0, chatId).changes) throw new TextError("채팅을 찾을 수 없습니다.");
     writeAudit(this.database, user.id, "chat.allow_outside", "chat", chatId, { enabled });
     const waiting = enabled ? this.database.prepare("SELECT id, request_payload FROM approvals WHERE chat_id = ? AND status = 'pending'").all(chatId) as Array<{ id: string; request_payload: string }> : [];
     for (const card of waiting) if (isFolderAccess(card.request_payload)) this.finalizeApproval(card.id, "accept", user.id, undefined, true);
@@ -505,7 +507,7 @@ export class ApprovalService {
   // 일부만 보여준 요청은 내용을 모르고 허용하는 셈이라 받지 않는다.
   private assertComplete(id: string): void {
     const row = this.database.prepare("SELECT request_payload FROM approvals WHERE id = ? AND status = 'pending'").get(id) as { request_payload: string } | undefined;
-    if (row && (JSON.parse(row.request_payload) as { incomplete?: boolean }).incomplete) throw new Error("요청 전체를 읽지 못해 여기서 허용할 수 없습니다. 터미널에서 내용을 확인하고 답해 주세요.");
+    if (row && (JSON.parse(row.request_payload) as { incomplete?: boolean }).incomplete) throw new TextError("요청 전체를 읽지 못해 여기서 허용할 수 없습니다. 터미널에서 내용을 확인하고 답해 주세요.");
   }
 
   // 카드를 만든 뒤 계획이 바뀌었으면 결정을 전달하지 않고, 새 계획 카드로 바꿔 다시 확인하게 한다(#116).
@@ -515,7 +517,7 @@ export class ApprovalService {
     const current = approval && this.planReviewReader?.(approval.chat_id);
     if (!approval || !current || current.plan === cardPlan(approval.request_payload)) return;
     this.createTerminalApproval(approval.chat_id, approval.provider, current.summary, "plan_sidebar_review", true, { plan: current.plan, title: current.title });
-    throw new Error("계획이 바뀌어 이 카드로는 답할 수 없습니다. 새로 뜬 카드에서 바뀐 계획을 확인해 주세요.");
+    throw new TextError("계획이 바뀌어 이 카드로는 답할 수 없습니다. 새로 뜬 카드에서 바뀐 계획을 확인해 주세요.");
   }
 
   // 카드를 만든 뒤 화면에 다른 요청이 떴으면 그 요청에 답이 가지 않게 막고, 새 카드로 다시 확인하게 한다.
@@ -560,7 +562,7 @@ export class ApprovalService {
       busy: number;
       chat_progressed: number;
     } | undefined;
-    if (!approval || approval.status !== "pending") throw new Error("처리 가능한 승인 요청이 아닙니다.");
+    if (!approval || approval.status !== "pending") throw new TextError("처리 가능한 승인 요청이 아닙니다.");
     // PermissionRequest 훅(Claude·Codex)은 공급자 고유 훅 경로라 어댑터 TUI 추상화 대상이 아니다.
     // 요청 이후 기록이 갱신되고 busy까지 내려간 경우만 연결 유실 잔여 상태로 본다. 훅 생성 직후 기록
     // 동기화 전의 짧은 busy=0 구간에서는 새 요청을 실수로 닫지 않는다.

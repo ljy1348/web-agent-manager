@@ -6,7 +6,7 @@ import type { Json } from "../../types";
 import { PROVIDER_LABELS } from "../../../shared/providers";
 import { useDetailNotice } from "./detail-tabs";
 import { CodeOptions, ScanFiles, SecurityScanDialog, useScanFiles } from "./SecurityScanDialog";
-import { t, tLabel } from "../../lib/i18n";
+import { serverLabel, t, tLabel } from "../../lib/i18n";
 
 const REFRESH_MS = 10_000;
 const SEVERITY: Record<string, string> = { critical: t("치명적"), high: t("높음||심각도"), medium: t("보통||심각도"), low: t("낮음||심각도") };
@@ -78,14 +78,14 @@ export function SecurityScanPanel({ chatId, running, providers, onOpenChat }: { 
     return <li key={item.id}>
       {selectable ? <input type="checkbox" aria-label={t("{title} 고르기", { title: item.title })} checked={chosen.includes(item.id)} onChange={(event) => { const on = event.target.checked; setChosen((ids) => on ? [...ids, item.id] : ids.filter((id) => id !== item.id)); }} /> : <span className="security-spacer" />}
       <details><summary><b className={item.severity === "critical" || item.severity === "high" ? "hot" : ""}>{SEVERITY[item.severity]}</b>{item.title}<small>{findingState(item, scan?.phase)} · {place(item).split("/").at(-1)}</small></summary>
-        <p className="goal-panel-text">{[t("위치: {place}", { place: place(item) }), item.by?.length && t("찾은 모델: {models}", { models: item.by.map((id: string) => PROVIDER_LABELS[id]).join(", ") }), item.summary, item.scenario && t("생길 수 있는 일: {text}", { text: item.scenario }), item.evidence && t("확인한 내용: {text}", { text: item.evidence }), item.fix && t("고칠 방향: {text}", { text: item.fix }), item.reply && t("고친 쪽의 답: {text}", { text: item.reply }), item.retestNote && t("다시 확인한 내용: {text}", { text: item.retestNote })].filter(Boolean).join("\n\n")}</p>
+        <p className="goal-panel-text">{[t("위치: {place}", { place: place(item) }), item.by?.length && t("찾은 모델: {models}", { models: item.by.map((id: string) => PROVIDER_LABELS[id]).join(", ") }), item.summary, item.scenario && t("생길 수 있는 일: {text}", { text: item.scenario }), item.evidence && t("확인한 내용: {text}", { text: serverLabel(item.evidence) }), item.fix && t("고칠 방향: {text}", { text: item.fix }), item.reply && t("고친 쪽의 답: {text}", { text: item.reply }), item.retestNote && t("다시 확인한 내용: {text}", { text: serverLabel(item.retestNote) })].filter(Boolean).join("\n\n")}</p>
         {selectable && <button type="button" className="chat-detail-more" disabled={saving} onClick={() => void send("/dismiss", { method: "POST", body: JSON.stringify({ id: item.id }) })}>{t("문제 아님으로 정하기")}</button>}
       </details>
     </li>;
   };
   return <section ref={section} className="goal-panel assignment-panel security-panel"><h3>{t("취약점 검사")}</h3>
     {!scan && <p>{t("이 프로젝트의 사본에서 취약점을 찾고, 다른 에이전트가 진짜인지 확인합니다.")}</p>}
-    {scan && <p role="status">{active ? `${PHASE[scan.phase]}${scan.repeat && scan.round > 1 ? ` ${t("({number}번째)", { number: scan.round })}` : ""}` : scan.detail}</p>}
+    {scan && <p role="status">{active ? `${PHASE[scan.phase]}${scan.repeat && scan.round > 1 ? ` ${t("({number}번째)", { number: scan.round })}` : ""}` : serverLabel(scan.detail, scan.detailText)}</p>}
     {active && scan.settings?.code && <p>{t("보는 코드: {code}", { code: scan.settings.code })}</p>}
     {active && <button type="button" className="work-stop" disabled={saving} onClick={() => void send("", { method: "DELETE" })}>{t("검사 멈추기")}</button>}
     {active && scan.tasks.length > 0 && <ul className="assignment-checks">{scan.tasks.map((task: Json, index: number) => {
@@ -104,7 +104,7 @@ export function SecurityScanPanel({ chatId, running, providers, onOpenChat }: { 
       <button type="button" className="primary" disabled={saving || !files} onClick={() => void send("/retest", { method: "POST", body: JSON.stringify({ code: recheck.code, files: files?.chosen ?? [], ...(chosen.length ? { ids: chosen } : {}) }) })}>{t("{count}개 다시 확인", { count: chosen.length || unresolved.length })}</button>
     </div>}
     {rejected.length > 0 && <details><summary>{t("문제가 아니라고 본 것 {count}개", { count: rejected.length })}</summary><ul className="security-findings">{rejected.map(row)}</ul></details>}
-    {scan && scan.notes.length > 0 && <details><summary>{t("검사한 범위")}</summary><p className="goal-panel-text">{[scan.overview, ...scan.notes].filter(Boolean).join("\n\n")}</p></details>}
+    {scan && scan.notes.length > 0 && <details><summary>{t("검사한 범위")}</summary><p className="goal-panel-text">{[scan.overview, ...(scan.noteTexts ?? scan.notes).map((note: Json | string) => typeof note === "string" ? serverLabel(note) : serverLabel(null, note))].filter(Boolean).join("\n\n")}</p></details>}
     {!active && <button type="button" className="chat-detail-more" onClick={() => { setError(""); setOpen(true); }}>{scan ? t("다시 검사하기") : t("검사 시작하기")}</button>}
     {error && <p className="chat-detail-error" role="alert">{error}</p>}
     {open && <SecurityScanDialog chatId={chatId} code={scan?.settings?.code ?? ""} providers={providers} onClose={() => setOpen(false)} onStarted={(next) => { setChosen([]); setScan(next); }} />}

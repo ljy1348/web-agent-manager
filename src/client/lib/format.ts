@@ -1,5 +1,5 @@
 import type { Json } from "../types";
-import { t } from "./i18n";
+import { serverLabel, t } from "./i18n";
 import { plainResetText } from "../../shared/usage-reset";
 
 const KST_OFFSET_MS = 9 * 60 * 60_000;
@@ -245,5 +245,5 @@ export function isUsageFallbackNotice(code: string | null | undefined): boolean 
 // 같은 공급자의 사용량이 여럿일 때만 구분할 계정 이름을 돌려준다(#119).
 export function usageAccountLabel(usage: Json[], item: Json): string | null {
   const shared = usage.filter((other) => other.provider === item.provider).length > 1;
-  return shared ? item.account_label || t("계정 {id}", { id: item.account_id }) : null;
+  return shared ? serverLabel(item.account_label) || t("계정 {id}", { id: item.account_id }) : null;
 }

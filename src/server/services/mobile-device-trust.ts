@@ -1,6 +1,7 @@
 import crypto, { type KeyObject } from "node:crypto";
 import type { AppDatabase } from "../core/database";
 import { createToken, hashToken, timingSafeEqualString } from "../core/security";
+import { TextError } from "../core/text-error";
 
 const CHALLENGE_TTL_SECONDS = 120;
 
@@ -85,8 +86,8 @@ export class MobileDeviceTrustService {
 
   // 로그인 쿠키가 없는 새 origin에 등록 기기용 2분짜리 1회성 challenge를 발급한다.
   createLoginChallenge(deviceId: string, publicKey: string, origin: string): string {
-    if (!deviceId || deviceId.length > 80) throw new Error("등록된 앱 기기를 찾을 수 없습니다.");
-    if (!origin || origin.length > 512) throw new Error("앱 기기 로그인 origin이 올바르지 않습니다.");
+    if (!deviceId || deviceId.length > 80) throw new TextError("등록된 앱 기기를 찾을 수 없습니다.");
+    if (!origin || origin.length > 512) throw new TextError("앱 기기 로그인 origin이 올바르지 않습니다.");
     const key = parseDevicePublicKey(publicKey);
     const canonicalKey = key.export({ format: "der", type: "spki" }).toString("base64");
     const row = this.database.prepare(`
@@ -94,7 +95,7 @@ export class MobileDeviceTrustService {
       JOIN users u ON u.id = d.user_id AND u.role = 'admin'
       WHERE d.id = ? AND d.key_fingerprint = ? AND d.active = 1
     `).get(deviceId, publicKeyFingerprint(canonicalKey));
-    if (!row) throw new Error("등록된 앱 기기를 찾을 수 없습니다.");
+    if (!row) throw new TextError("등록된 앱 기기를 찾을 수 없습니다.");
     const challenge = createToken(32);
     this.database.prepare(`
       INSERT INTO mobile_trust_login_challenges(device_id, challenge_hash, origin, expires_at)
@@ -137,7 +138,7 @@ export class MobileDeviceTrustService {
 
   // 등록 기기와 현재 웹 세션을 묶은 짧은 1회성 서명 challenge를 발급한다.
   createChallenge(userId: number, sessionId: number, deviceId: string): string {
-    if (!this.findDevice(userId, deviceId)) throw new Error("등록된 앱 기기를 찾을 수 없습니다.");
+    if (!this.findDevice(userId, deviceId)) throw new TextError("등록된 앱 기기를 찾을 수 없습니다.");
     const challenge = createToken(32);
     this.database.prepare(`
       INSERT INTO mobile_trust_challenges(web_session_id, device_id, challenge_hash, expires_at)
@@ -227,8 +228,8 @@ export class MobileDeviceTrustService {
   // 세션에 묶인 기기용 지문 등록·본인 확인 1회성 challenge를 발급한다.
   createBiometricChallenge(userId: number, sessionId: number, purpose: MobileBiometricPurpose): string {
     const device = this.sessionDevice(userId, sessionId);
-    if (!device) throw new Error("앱 기기 인증으로 연결된 세션에서만 지문을 사용할 수 있습니다.");
-    if (purpose === "reauth" && !device.biometric_public_key) throw new Error("이 기기에 지문 본인 확인이 등록되어 있지 않습니다.");
+    if (!device) throw new TextError("앱 기기 인증으로 연결된 세션에서만 지문을 사용할 수 있습니다.");
+    if (purpose === "reauth" && !device.biometric_public_key) throw new TextError("이 기기에 지문 본인 확인이 등록되어 있지 않습니다.");
     const challenge = createToken(32);
     this.database.prepare(`
       INSERT INTO mobile_biometric_challenges(web_session_id, device_id, purpose, challenge_hash, expires_at)
@@ -340,10 +341,10 @@ function biometricReauthPayloads(challenge: string, origin: string | null): stri
 
 // DER SPKI 입력이 Android Keystore와 맞는 P-256 EC 공개키인지 제한한다.
 function parseDevicePublicKey(encoded: string): KeyObject {
-  if (!encoded || encoded.length > 2048 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw new Error("앱 공개키 형식이 올바르지 않습니다.");
+  if (!encoded || encoded.length > 2048 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw new TextError("앱 공개키 형식이 올바르지 않습니다.");
   const key = crypto.createPublicKey({ key: Buffer.from(encoded, "base64"), format: "der", type: "spki" });
   if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") {
-    throw new Error("앱 공개키는 P-256 형식이어야 합니다.");
+    throw new TextError("앱 공개키는 P-256 형식이어야 합니다.");
   }
   return key;
 }

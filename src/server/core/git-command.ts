@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { TextError } from "./text-error";
 
 const execute = promisify(execFile);
 
@@ -54,7 +55,7 @@ export async function blockedFilters(cwd: string): Promise<Set<string>> {
 // latin1로 읽은 설정 이름을 환경 변수로 넘길 글자로 바꾼다. UTF-8이 아니면 덮어쓸 수 없으므로 멈춘다.
 function settingName(key: string): string {
   const name = Buffer.from(key, "latin1").toString("utf8");
-  if (Buffer.from(name, "utf8").toString("latin1") !== key) throw new Error("저장소의 .git/config에 글자가 깨진 이름으로 실행할 명령이 적혀 있어 Git을 실행하지 않았습니다. 받은 폴더라면 믿을 수 있는지 확인하고 그 설정을 지워 주세요.");
+  if (Buffer.from(name, "utf8").toString("latin1") !== key) throw new TextError("저장소의 .git/config에 글자가 깨진 이름으로 실행할 명령이 적혀 있어 Git을 실행하지 않았습니다. 받은 폴더라면 믿을 수 있는지 확인하고 그 설정을 지워 주세요.");
   return name;
 }
 

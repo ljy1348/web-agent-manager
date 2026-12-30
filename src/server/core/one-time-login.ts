@@ -4,6 +4,8 @@ import { deleteExpiredTemporaryUsers, type AppDatabase } from "./database";
 import { createWebSession } from "./auth";
 import { verifyPassword } from "./security";
 import { SECRET_BYTES, serverSecret } from "./server-secret";
+import { TextError } from "./text-error";
+import { phrase } from "../../shared/i18n";
 
 export const ONE_TIME_CODE_TTL_MINUTES = 10;
 export const TEMPORARY_SESSION_TTL_MINUTES = 60;
@@ -46,7 +48,7 @@ export class OneTimeCodeLimitError extends Error {
   readonly earliestExpiresAt: string | null;
   constructor(earliestExpiresAt: string | null = null) {
     // 실제 대기 시간은 가장 이른 코드의 만료까지라 본문에 10분을 박으면 Retry-After와 어긋난다.
-    super("유효한 일회용 코드가 너무 많습니다. 기존 코드가 만료된 뒤 다시 시도해주세요.");
+    super(phrase("유효한 일회용 코드가 너무 많습니다. 기존 코드가 만료된 뒤 다시 시도해주세요."));
     this.name = "OneTimeCodeLimitError";
     this.earliestExpiresAt = earliestExpiresAt;
   }
@@ -97,7 +99,7 @@ export async function issueOneTimeLoginCode(database: AppDatabase, config: AppCo
     }
     return { id, code, expiresAt: row.expires_at };
   }
-  throw new Error("일회용 로그인 코드를 생성하지 못했습니다. 다시 시도해주세요.");
+  throw new TextError("일회용 로그인 코드를 생성하지 못했습니다. 다시 시도해주세요.");
 }
 
 // 같은 코드 해시가 이미 저장돼 있어 INSERT가 거부된 경우인지 확인한다.
@@ -150,7 +152,7 @@ export async function consumeOneTimeLoginCode(database: AppDatabase, config: App
       networkAccessAllowed: false,
       reauthenticated: false,
     });
-    if (!session) throw new Error("임시 로그인 세션을 만들지 못했습니다.");
+    if (!session) throw new TextError("임시 로그인 세션을 만들지 못했습니다.");
     return { ...session, codeId: row.id, issuedBy: row.issued_by };
   })();
 }

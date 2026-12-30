@@ -30,7 +30,8 @@ export const AUTHENTICATION_REQUIRED_EVENT = "web-agent-manager:authentication-r
 export const UPDATE_REQUIRED_EVENT = "web-agent-manager:update-required";
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  // original은 서버가 보낸 한국어 문장이다. 번역한 message 대신 어떤 오류인지 견줄 때 쓴다.
+  constructor(message: string, readonly status: number, readonly original = message) {
     super(message);
     this.name = "ApiError";
   }
@@ -176,7 +177,7 @@ async function requestApi(path: string, options: ApiOptions, retried: boolean, n
         if (await requestReauthentication(message)) return requestApi(path, options, true, nodeId);
       } else if (data.networkRestricted === true) void securityBlockHandler?.(data.mfaUnlocks === true ? "mfa" : "network", message);
     }
-    throw new ApiError(message, response.status);
+    throw new ApiError(message, response.status, typeof data.error === "string" ? data.error : message);
   }
   return data;
 }

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import zlib from "node:zlib";
+import { TextError } from "../core/text-error";
 
 const COMPRESSED_SUFFIX = ".zst";
 const MAX_ROLLOUT_BYTES = 512 * 1024 * 1024;
@@ -32,7 +33,7 @@ export function readRollout(file: string): Buffer {
   const { mtimeMs, size } = fs.statSync(file);
   if (lastDecoded?.file === file && lastDecoded.mtimeMs === mtimeMs && lastDecoded.size === size) return lastDecoded.content;
   // Node 22.15보다 낮으면 이 함수가 없다. 그때는 호출부가 읽을 수 없는 기록으로 처리한다.
-  if (typeof zlib.zstdDecompressSync !== "function") throw new Error("압축된 Codex 기록을 읽으려면 Node.js 22.15 이상이 필요합니다.");
+  if (typeof zlib.zstdDecompressSync !== "function") throw new TextError("압축된 Codex 기록을 읽으려면 Node.js 22.15 이상이 필요합니다.");
   const content = zlib.zstdDecompressSync(fs.readFileSync(file), { maxOutputLength: MAX_ROLLOUT_BYTES });
   lastDecoded = content.length <= MAX_CACHED_BYTES ? { file, mtimeMs, size, content } : null;
   return content;

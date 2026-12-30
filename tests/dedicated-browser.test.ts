@@ -52,6 +52,8 @@ describe("전용 브라우저 (#355)", () => {
     expect(app.choose()).toEqual({ file: path.join(root, "browser-app", "159.0.1.2", "chrome-linux64", "chrome"), own: "159.0.1.2", fallback: "/설치된/chrome" });
     expect(fs.readdirSync(path.join(root, "browser-app"))).toEqual(["159.0.1.2"]);
     app.setUseInstalled(true); expect(app.choose()).toEqual({ file: "/설치된/chrome", own: null, fallback: null });
+    // 설치된 브라우저를 지웠으면 그것으로 열기를 골랐어도 전용으로 연다.
+    const alone = create({ fetcher, probe, installed: () => null }); expect(alone.choose()).toMatchObject({ own: "159.0.1.2", fallback: null }); expect((await alone.status()).useInstalled).toBe(false);
     app.setUseInstalled(false); expect(app.choose().own).toBe("159.0.1.2");
   });
 

@@ -15,6 +15,7 @@ import { stripAnsi } from "../core/security";
 import { readStartupBlocker, type StartupBlocker } from "./startup-screen";
 import { ANTIGRAVITY_PRIMARY_WINDOW, collectAntigravityModelOptions, collectAntigravityUsage } from "./antigravity-usage-collector";
 import { isAntigravityUsageKeepalivePrompt } from "../../shared/usage-keepalive";
+import { TextError } from "../core/text-error";
 
 // agy는 대화마다 `<앱 데이터>/brain/<대화ID>/.system_generated/logs/transcript.jsonl`에 단계 기록을 남긴다(공식 훅 문서의
 // transcriptPath와 같은 파일). 원본 `conversations/<ID>.db`는 스키마가 공개되지 않은 protobuf라 이 JSONL만 읽는다.
@@ -599,7 +600,7 @@ export class AntigravityAdapter implements ProviderAdapter {
   createLaunch(_cwd: string, resumeSessionId?: string, _newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch {
     const args = ["--mode", profile?.sandbox === "read-only" ? "plan" : "auto"];
     if (profile) {
-      if (profile.allowedTools.length || profile.disallowedTools.length) throw new Error("Antigravity TUI는 도구 허용·차단 project profile을 지원하지 않습니다.");
+      if (profile.allowedTools.length || profile.disallowedTools.length) throw new TextError("Antigravity TUI는 도구 허용·차단 project profile을 지원하지 않습니다.");
       // approvalMode가 never여도 승인을 끄지 않는다. agy의 읽기 전용(Plan)은 지시일 뿐이고 `--sandbox`는 지원하지 않는 컴퓨터에서 그냥 풀려,
       // 승인을 끄면 어떤 제한도 남지 않는다(1.6.4 실행 파일 확인).
       if (profile.model) args.push("--model", profile.model);
@@ -613,7 +614,7 @@ export class AntigravityAdapter implements ProviderAdapter {
   // 기록 파일의 위치는 그대로이고 대화 파일에 적힌 폴더만 바꾼다(#267).
   relocateSession(session: { sessionId: string; historyFile: string }, from: string, to: string): string | null {
     const location = transcriptLocation(session.historyFile);
-    if (!location) throw new Error("agy 대화 기록의 위치를 확인할 수 없습니다.");
+    if (!location) throw new TextError("agy 대화 기록의 위치를 확인할 수 없습니다.");
     relocateAgyWorkspace(location.appDataDir, location.conversationId, from, to);
     return null;
   }

@@ -1,6 +1,7 @@
 import { Router, type NextFunction, type Response } from "express";
 import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import type { ChatBrowserService } from "../services/chat-browser";
+import { phrase } from "../../shared/i18n";
 
 // 채팅 옆 브라우저를 열고 닫고 승인하는 API(#288, #289). 화면과 조작은 실시간 연결로 주고받는다.
 export function createBrowserRouter(browser: ChatBrowserService): Router {
@@ -8,7 +9,7 @@ export function createBrowserRouter(browser: ChatBrowserService): Router {
   // 로그인된 화면을 다루므로 모든 요청을 관리자만 쓴다.
   const handle = (run: (chatId: number, request: AuthenticatedRequest) => unknown, name = "browser") => async (request: AuthenticatedRequest, response: Response, next: NextFunction): Promise<void> => {
     const chatId = Number(request.params.id);
-    if (!Number.isInteger(chatId) || chatId < 1) { response.status(400).json({ error: "채팅 번호가 올바르지 않습니다." }); return; }
+    if (!Number.isInteger(chatId) || chatId < 1) { response.status(400).json({ error: phrase("채팅 번호가 올바르지 않습니다.") }); return; }
     try { response.json({ [name]: await run(chatId, request) ?? null }); } catch (error) { next(error); }
   };
   const guards = [requireAdmin, requireNonTemporarySession];

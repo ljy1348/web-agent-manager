@@ -4,6 +4,7 @@ import type { AppDatabase } from "../core/database";
 import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import { writeAudit } from "../core/audit";
 import type { BrowserLinkService } from "../services/browser-links";
+import { phrase } from "../../shared/i18n";
 
 // 확장 프로그램이 로그인 없이 부르는 주소. 연결 코드를 가진 쪽만 통과한다(#290).
 export function createBrowserLinkSyncRouter(links: BrowserLinkService): Router {
@@ -12,7 +13,7 @@ export function createBrowserLinkSyncRouter(links: BrowserLinkService): Router {
     try {
       const token = /^Bearer ([\w-]{32,256})$/.exec(request.headers.authorization ?? "")?.[1];
       const result = token ? await links.receive(token, request.body) : null;
-      if (!result) { response.status(401).json({ error: "WAM에서 연결이 끊겼습니다. 새 코드로 다시 연결해 주세요." }); return; }
+      if (!result) { response.status(401).json({ error: phrase("WAM에서 연결이 끊겼습니다. 새 코드로 다시 연결해 주세요.") }); return; }
       response.json(result);
     } catch (error) { next(error); }
   });

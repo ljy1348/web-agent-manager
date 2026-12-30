@@ -10,11 +10,11 @@ import { DiffFileCard, DiffModeToggle, DiffView, type DiffLineCommentTarget, typ
 import { parseDiffFiles, statusLabel } from "../../lib/diff-parse";
 import { createClientUuid } from "../../lib/client-uuid";
 import { enabledProviders } from "../../lib/providers";
-import { isNotRepository } from "../../lib/git-repository";
+import { isNotRepository, isUncommittedWorkspace } from "../../lib/git-repository";
 import { NoRepositoryNotice } from "./NoRepositoryNotice";
 import type { Json } from "../../types";
 import { lastView, rememberView } from "../../lib/last-view";
-import { formatDate, t } from "../../lib/i18n";
+import { formatDate, serverLabel, t } from "../../lib/i18n";
 
 type GitTab = "repositories" | "diff" | "github";
 type GitHubPanel = "issues" | "pulls" | "actions";
@@ -399,7 +399,7 @@ function GitHubTab({ projectId, chatId, github, runsData, loadRuns, loading, loa
 
   return <div className="github-tab">
     <div className="github-repo"><a href={github.repository.url} target="_blank" rel="noreferrer">{github.repository.nameWithOwner}</a><span>{loading && <LoaderCircle className="spin" size={13} aria-label={t("GitHub 새로고침 중")} />}{t("이슈 {issues} · PR {pulls}", { issues: issues.length, pulls: pullRequests.length })}{runsData && runsMessage.kind !== "error" ? ` · ${t("워크플로 {count}", { count: runs.length })}` : ""}</span></div>
-    {github.errors && Object.values(github.errors).some(Boolean) && <div className="github-errors">{Object.entries(github.errors).filter(([, message]) => message).map(([key, message]) => <p key={key}>{key}: {String(message)}</p>)}</div>}
+    {github.errors && Object.values(github.errors).some(Boolean) && <div className="github-errors">{Object.entries(github.errors).filter(([, message]) => message).map(([key, message]) => <p key={key}>{key}: {serverLabel(String(message))}</p>)}</div>}
     {actionStatus && <span className="session-action-status">{actionStatus}</span>}
     <div className="git-subtabs"><button className={panel === "issues" ? "active" : ""} onClick={() => setPanel("issues")}>{t("이슈")}</button><button className={panel === "pulls" ? "active" : ""} onClick={() => setPanel("pulls")}>PR</button><button className={panel === "actions" ? "active" : ""} onClick={() => setPanel("actions")}>Actions</button></div>
     {panel === "issues" && <div className="github-split">
@@ -817,8 +817,8 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
     } catch (error: any) {
       if (moved()) return;
       const message = error?.message || t("정리하지 못했습니다.");
-      // 미커밋 변경이 남아 있으면 커밋할 기회를 준 뒤, 그래도 지울지 다시 확인한다. 서버의 한국어 문장으로 판단하므로 그 문장은 번역 문구에 넣지 않는다.
-      if (!/미커밋|커밋되지|정리한 뒤/.test(message) || !window.confirm(`${message}\n\n${t("커밋하지 않은 변경을 버리고 그대로 삭제할까요?")}`)) {
+      // 미커밋 변경이 남아 있으면 커밋할 기회를 준 뒤, 그래도 지울지 다시 확인한다.
+      if (!isUncommittedWorkspace(error) || !window.confirm(`${message}\n\n${t("커밋하지 않은 변경을 버리고 그대로 삭제할까요?")}`)) {
         setWorktreeStatus(message);
         return;
       }

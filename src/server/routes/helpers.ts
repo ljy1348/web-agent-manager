@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import type { AppDatabase } from "../core/database";
 import { isSecretFileName } from "../core/secret-files";
 import { foldFileName } from "../core/security";
+import { TextError } from "../core/text-error";
 
 const SENSITIVE_SEGMENTS = new Set([".git", ".codex", ".claude", ".web-agent-manager-uploads", ".myagent-uploads", "agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md"]);
 // 외부망에서 MFA로 확인했어도 열지 않는 숨김 경로. 로그인 정보·키·명령 기록이 들어 있는 이름들이다(#131).
@@ -51,18 +52,18 @@ export function chatWorkspacePath(
 // 프로젝트 ID로 등록된 실제 프로젝트 경로를 조회한다.
 export function getProjectPath(database: AppDatabase, projectId: number): string {
   const row = database.prepare("SELECT path FROM projects WHERE id = ? AND active = 1").get(projectId) as { path: string } | undefined;
-  if (!row) throw new Error("프로젝트를 찾을 수 없습니다.");
+  if (!row) throw new TextError("프로젝트를 찾을 수 없습니다.");
   return fs.realpathSync(row.path);
 }
 
 // 두 실제 경로가 프로젝트 루트 안의 동일한 경계에 있는지 확인한다.
 function assertInsideProject(projectRoot: string, target: string): void {
-  if (target !== projectRoot && !target.startsWith(`${projectRoot}${path.sep}`)) throw new Error("프로젝트 경로를 벗어났습니다.");
+  if (target !== projectRoot && !target.startsWith(`${projectRoot}${path.sep}`)) throw new TextError("프로젝트 경로를 벗어났습니다.");
 }
 
 // 프로젝트 상대 경로를 symlink 우회 없이 실제 또는 안전한 생성 예정 경로로 변환한다.
 export function resolveProjectPath(projectRoot: string, relativePath: string, mustExist = true): string {
-  if (path.isAbsolute(relativePath) || relativePath.includes("\0")) throw new Error("유효하지 않은 상대 경로입니다.");
+  if (path.isAbsolute(relativePath) || relativePath.includes("\0")) throw new TextError("유효하지 않은 상대 경로입니다.");
   const actualRoot = fs.realpathSync(projectRoot);
   const candidate = path.resolve(actualRoot, relativePath || ".");
   assertInsideProject(actualRoot, candidate);
@@ -74,7 +75,7 @@ export function resolveProjectPath(projectRoot: string, relativePath: string, mu
   let ancestor = path.dirname(candidate);
   while (!fs.existsSync(ancestor)) {
     const parent = path.dirname(ancestor);
-    if (parent === ancestor) throw new Error("생성 경로의 상위 디렉터리를 찾을 수 없습니다.");
+    if (parent === ancestor) throw new TextError("생성 경로의 상위 디렉터리를 찾을 수 없습니다.");
     ancestor = parent;
   }
   assertInsideProject(actualRoot, fs.realpathSync(ancestor));
@@ -86,11 +87,11 @@ export function assertNoSymlinkPath(projectRoot: string, relativePath: string): 
   const actualRoot = fs.realpathSync(projectRoot);
   const target = path.resolve(actualRoot, relativePath);
   assertInsideProject(actualRoot, target);
-  if (target === actualRoot) throw new Error("프로젝트 폴더 자체는 이 기능의 대상이 아닙니다.");
+  if (target === actualRoot) throw new TextError("프로젝트 폴더 자체는 이 기능의 대상이 아닙니다.");
   let current = actualRoot;
   for (const segment of path.relative(actualRoot, target).split(path.sep)) {
     current = path.join(current, segment);
-    if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("symlink를 거친 경로는 사용할 수 없습니다.");
+    if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw new TextError("symlink를 거친 경로는 사용할 수 없습니다.");
   }
 }
 
@@ -103,12 +104,12 @@ export function assertNonSensitiveRelativePath(relativePath: string, access: Fil
     const normalized = foldFileName(segment.trim());
     return SENSITIVE_SEGMENTS.has(normalized) || normalized.startsWith(".env") || isSecretFileName(normalized);
   })) {
-    throw new Error("일반 파일 기능으로 접근할 수 없는 경로입니다.");
+    throw new TextError("일반 파일 기능으로 접근할 수 없는 경로입니다.");
   }
   const hidden = segments.filter((segment) => segment.startsWith("."));
   if (access.allowSafeHidden && !hidden.some((segment) => SECRET_HIDDEN_SEGMENT.test(foldFileName(segment)))) return;
   if (hidden.length) {
-    throw new Error("외부 네트워크에서는 숨김 경로에 접근할 수 없습니다.");
+    throw new TextError("외부 네트워크에서는 숨김 경로에 접근할 수 없습니다.");
   }
 }
 
@@ -116,7 +117,7 @@ export function assertNonSensitiveRelativePath(relativePath: string, access: Fil
 export function assertNonSensitiveResolvedPath(projectRoot: string, target: string, access: FilePathAccess = {}): void {
   const actualRoot = fs.realpathSync(projectRoot);
   const relative = path.relative(actualRoot, target);
-  if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("프로젝트 경로를 벗어났습니다.");
+  if (relative.startsWith("..") || path.isAbsolute(relative)) throw new TextError("프로젝트 경로를 벗어났습니다.");
   if (!relative || access.allowHidden) return;
   assertNonSensitiveRelativePath(relative, access);
   // 적은 이름이 달라도 같은 파일로 열릴 수 있어 디스크에 적힌 이름으로도 본다.

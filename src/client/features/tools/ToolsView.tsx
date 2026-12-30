@@ -4,7 +4,7 @@ import { api } from "../../api";
 import { LoadingState } from "../../components/LoadingState";
 import type { Json } from "../../types";
 import { PROVIDER_OPTIONS, type Provider } from "../../../shared/providers";
-import { t } from "../../lib/i18n";
+import { serverLabel, t } from "../../lib/i18n";
 
 type ToolKind = "commands" | "skills" | "marketplace" | "mcp";
 
@@ -179,7 +179,7 @@ export function ToolsView({ project }: { project: Json | null }): React.ReactEle
     try {
       const params = project?.id ? `?projectId=${project.id}` : "";
       const data = await api(`/tools/catalog${params}`);
-      setItems(data.items || []);
+      setItems((data.items || []).map((item: Json) => ({ ...item, description: serverLabel(item.description) })));
       setLoaded(true);
     } catch (caught: any) {
       setError(caught?.message || t("도구 목록을 불러오지 못했습니다."));

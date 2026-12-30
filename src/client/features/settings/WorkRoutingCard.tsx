@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useComputerApi } from "../../computer-scope";
 import { DIFFICULTIES, ruleKey, WORK_KINDS, type MachineCapacity, type RoutingRule, type RoutingSettings } from "../../../shared/work-routing";
 import type { Provider } from "../../../shared/types";
-import { formatDate, t } from "../../lib/i18n";
+import { formatDate, t, tLabel } from "../../lib/i18n";
 import { withNodes } from "../../lib/text-nodes";
 
 interface Preview {
@@ -113,8 +113,8 @@ export function WorkRoutingCard(): React.ReactElement {
     </form>
     <h4>{t("맡길 수 있는 컴퓨터")}</h4>
     <ul className="work-routing-computers">
-      {preview.computers.map((item) => <li key={item.id ?? "local"}><strong>{item.name}</strong><span>{machineSummary(item.machine)}</span></li>)}
-      {preview.unavailable.map((item) => <li key={item.id}><strong>{item.name}</strong><span>{item.reason}</span></li>)}
+      {preview.computers.map((item) => <li key={item.id ?? "local"}><strong>{tLabel(item.name)}</strong><span>{machineSummary(item.machine)}</span></li>)}
+      {preview.unavailable.map((item) => <li key={item.id}><strong>{item.name}</strong><span>{tLabel(item.reason)}</span></li>)}
     </ul>
     <p className="muted work-routing-source">{withNodes(t("모델 점수: {source}"), { source: <a href={benchmarks.source.url} target="_blank" rel="noreferrer">{benchmarks.source.name}</a> })} ({benchmarks.source.license}){benchmarks.fetchedAt ? ` · ${t("{date}에 받음", { date: formatDate(new Date(benchmarks.fetchedAt), { dateStyle: "medium" }) })}` : ""}{benchmarks.error ? ` · ${benchmarks.fetchedAt ? t("새 점수를 받지 못했습니다. 마지막 점수를 씁니다") : t("새 점수를 받지 못했습니다. 지금은 각 공급자의 기본 모델을 씁니다")}` : ""}</p>
   </article>;

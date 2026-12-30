@@ -201,7 +201,7 @@ describe("project transfer to a connected computer", () => {
     put(source, "package.json", JSON.stringify({ name: "fixture", version: "1.0.0", scripts: { postinstall: "node -e \"require('fs').writeFileSync('ran','1')\"" } }));
     put(source, "node_modules/a/index.js", "x");
     const asked = await receive(source, {});
-    expect(asked.job.steps).toEqual([{ label: "Node 의존성 설치 (루트)", command: "npm install", status: "skipped", output: expect.stringContaining("직접 실행") }]);
+    expect(asked.job.steps).toEqual([{ label: "Node 의존성 설치 (루트)", labelText: { text: "Node 의존성 설치 ({folder})", values: { folder: { text: "루트" } } }, command: "npm install", status: "skipped", output: expect.stringContaining("직접 실행") }]);
     expect(asked.job.status).toBe("succeeded");
     expect(fs.existsSync(path.join(asked.job.projectPath, "ran"))).toBe(false);
     const agreed = await receive(source, { install: true });

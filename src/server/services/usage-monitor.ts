@@ -27,6 +27,7 @@ import { killProcessTree, resolveExecutableCommand, resolvePtyCommand } from "..
 import { findExecutable } from "./agent-integration";
 import { resolveTerminalExecutable } from "./direct-terminal";
 import { CODEX_USAGE_KEEPALIVE_MAX_ATTEMPTS, USAGE_KEEPALIVE_COOLDOWN_MS, usageKeepaliveHasRemainingAttempts, usageKeepaliveMinimumResponseChars, usageKeepalivePrompt } from "../../shared/usage-keepalive";
+import { TextError } from "../core/text-error";
 
 const usageLog = createLogger("usage-check");
 
@@ -931,7 +932,7 @@ export class UsageMonitor {
 
   // 키체인 읽기를 켜거나 끄고, 켰으면 1시간 간격을 기다리지 않고 초기화권까지 바로 확인한다.
   setClaudeKeychainEnabled(enabled: boolean): void {
-    if (!this.claudeKeychain) throw new Error("키체인 읽기를 사용할 수 없습니다.");
+    if (!this.claudeKeychain) throw new TextError("키체인 읽기를 사용할 수 없습니다.");
     this.claudeKeychain.setEnabled(enabled);
     if (!enabled) return;
     for (const monitor of this.monitors.values()) if (monitor.adapter.id === "claude") monitor.resetCreditsCheckedAt = undefined;
@@ -956,7 +957,7 @@ export class UsageMonitor {
     const targets = accountId != null
       ? [this.findMonitor(provider, accountId)].filter((monitor): monitor is MonitorState => !!monitor)
       : [...this.monitors.values()].filter((monitor) => monitor.adapter.id === provider);
-    if (!targets.length) throw new Error("지원하지 않는 공급자입니다.");
+    if (!targets.length) throw new TextError("지원하지 않는 공급자입니다.");
     for (const monitor of targets) this.requestUsage(monitor, true);
   }
 
@@ -978,12 +979,12 @@ export class UsageMonitor {
 
   // 저장값과 공급자 공식 API를 모두 확인한 뒤 Codex·Claude 초기화권 하나(기본 맨 위, 옵션에 따라 만료 임박 항목)를 사용한다.
   async redeemResetCredit(provider: Provider, accountId?: number, options?: CodexResetCreditConsumeOptions): Promise<CodexResetCreditConsumeResult> {
-    if (provider !== "codex" && provider !== "claude") throw new Error("Codex와 Claude만 초기화권 사용을 지원합니다.");
+    if (provider !== "codex" && provider !== "claude") throw new TextError("Codex와 Claude만 초기화권 사용을 지원합니다.");
     const label = provider === "claude" ? "Claude" : "Codex";
     const monitor = this.findMonitor(provider, accountId);
-    if (!monitor) throw new Error(`${label} 사용량 조회 계정을 찾을 수 없습니다.`);
+    if (!monitor) throw new TextError("{label} 사용량 조회 계정을 찾을 수 없습니다.", { label });
     const key = monitorKey(provider, monitor.account.id);
-    if (this.resetCreditRedemptions.has(key)) throw new Error(`${label} 초기화권을 이미 사용 중입니다.`);
+    if (this.resetCreditRedemptions.has(key)) throw new TextError("{label} 초기화권을 이미 사용 중입니다.", { label });
     const row = this.database.prepare("SELECT details_json FROM usage_status WHERE provider = ? AND account_id = ?")
       .get(provider, monitor.account.id) as { details_json: string | null } | undefined;
     let stored: CodexResetCredits | null = null;
@@ -992,16 +993,16 @@ export class UsageMonitor {
     } catch {
       stored = null;
     }
-    if (!stored || stored.availableCount < 1) throw new Error(`대시보드에 사용 가능한 ${label} 초기화권이 없습니다.`);
+    if (!stored || stored.availableCount < 1) throw new TextError("대시보드에 사용 가능한 {label} 초기화권이 없습니다.", { label });
     this.resetCreditRedemptions.add(key);
     try {
       const environment = this.accounts.environment(monitor.account);
       const result = provider === "claude"
         ? await this.consumeClaudeResetCredit(environment, undefined, options, this.readClaudeCredentials)
         : await this.consumeResetCredit(environment, undefined, options);
-      if (result.outcome === "nothingToReset") throw new Error("현재 사용량은 초기화가 필요하지 않습니다.");
-      if (result.outcome === "noCredit") throw new Error(`사용 가능한 ${label} 초기화권이 없습니다.`);
-      if (result.outcome !== "reset" && result.outcome !== "alreadyRedeemed") throw new Error(`${label} 초기화권을 사용하지 못했습니다.`);
+      if (result.outcome === "nothingToReset") throw new TextError("현재 사용량은 초기화가 필요하지 않습니다.");
+      if (result.outcome === "noCredit") throw new TextError("사용 가능한 {label} 초기화권이 없습니다.", { label });
+      if (result.outcome !== "reset" && result.outcome !== "alreadyRedeemed") throw new TextError("{label} 초기화권을 사용하지 못했습니다.", { label });
       const current = result.after && result.after.availableCount < result.before.availableCount
         ? result.after
         : { availableCount: Math.max(0, result.before.availableCount - 1), expiresAt: null };
@@ -1109,11 +1110,11 @@ export class UsageMonitor {
   // 공급자 direct catalog를 우선 읽고 실패할 때만 상태 조회 PTY의 /model 메뉴를 파싱한다.
   async modelOptions(provider: Provider): Promise<ModelOptions> {
     const monitor = this.findMonitor(provider);
-    if (!monitor) throw new Error("상태 조회 대상을 찾을 수 없습니다.");
-    if (!monitor.adapter.parseModelOptions) throw new Error("이 공급자는 모델 목록 조회를 지원하지 않습니다.");
+    if (!monitor) throw new TextError("상태 조회 대상을 찾을 수 없습니다.");
+    if (!monitor.adapter.parseModelOptions) throw new TextError("이 공급자는 모델 목록 조회를 지원하지 않습니다.");
     if (monitor.busy) {
       if (monitor.modelOptions) return monitor.modelOptions;
-      throw new Error("상태 조회 터미널이 사용 중입니다. 잠시 후 다시 시도해주세요.");
+      throw new TextError("상태 조회 터미널이 사용 중입니다. 잠시 후 다시 시도해주세요.");
     }
     monitor.busy = true;
     if (monitor.parseTimer) clearTimeout(monitor.parseTimer);
@@ -1136,7 +1137,7 @@ export class UsageMonitor {
         }
       }
       await this.ensureProviderTerminal(monitor);
-      if (!monitor.terminal) throw new Error("상태 조회 터미널이 준비되지 않았습니다.");
+      if (!monitor.terminal) throw new TextError("상태 조회 터미널이 준비되지 않았습니다.");
       // 메뉴를 열 필요가 없는 공급자는 준비 화면만으로 목록을 만든다. 굳이 `/model`을 보내면 그
       // 공급자에 따라 인자 입력 대기 상태가 남는다(grok에서 실측).
       if (monitor.adapter.promptQuirks?.modelOptionsWithoutMenu) {
@@ -1230,7 +1231,7 @@ export class UsageMonitor {
     while (monitor.terminal && !monitor.adapter.isReady(monitor.screen.text()) && Date.now() < deadline) await wait(100);
     if (!monitor.terminal || !monitor.adapter.isReady(monitor.screen.text())) {
       this.closeProviderTerminal(monitor);
-      throw new Error("상태 조회 터미널이 준비되지 않았습니다.");
+      throw new TextError("상태 조회 터미널이 준비되지 않았습니다.");
     }
   }
 

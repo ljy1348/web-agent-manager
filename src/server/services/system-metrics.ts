@@ -7,6 +7,7 @@ import type { AppDatabase } from "../core/database";
 import type { Provider } from "../../shared/types";
 import type { SummaryDisk } from "../../shared/computer-status";
 import { meaningfulDisks, type RawDisk } from "./system-summary";
+import { phrase } from "../../shared/i18n";
 
 export interface ProcessChatLink {
   chatId: number;
@@ -193,9 +194,9 @@ export function classifySystemProcesses(
 // 프로세스 하나가 화면에서 어느 묶음에 들어갈지 정한다.
 export function processGroup(chat: ProcessChatLink | null, isSystem: boolean): ProcessGroup {
   if (chat) return { kind: "chat", key: `chat:${chat.chatId}`, label: `${chat.projectName} · ${chat.title}` };
-  if (isSystem) return { kind: "system", key: "system", label: "web-agent-manager 시스템" };
+  if (isSystem) return { kind: "system", key: "system", label: phrase("web-agent-manager 시스템") };
   // 터미널에서 직접 띄운 CLI 세션 등 앱이 관리하지 않는 프로세스다. 함부로 종료하면 안 되므로 라벨로 알린다.
-  return { kind: "other", key: "other", label: "기타 프로세스 (앱이 띄우지 않음)" };
+  return { kind: "other", key: "other", label: phrase("기타 프로세스 (앱이 띄우지 않음)") };
 }
 
 // tmux pane의 최상위 pid에서 시작해 자식 프로세스까지 채팅 정보를 전파한다.

@@ -14,6 +14,8 @@ import type { ChatMoveService } from "../services/chat-move";
 import { GitDataCache } from "../services/git-cache";
 import { GitHunkReviewService, type HunkDecision } from "../services/git-hunk-review";
 import { GithubAutoMergeService } from "../services/github-auto-merge";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 const runFile = promisify(execFile);
 
@@ -179,7 +181,7 @@ function parseLog(output: string): GitCommit[] {
 // 커밋 해시·짧은 해시·참조명처럼 git show에 넘길 수 있는 안전한 rev 문자열인지 확인한다.
 function assertRevision(revision: string): void {
   if (!/^[A-Za-z0-9._/#@+-]{1,200}$/.test(revision) || revision.startsWith("-") || revision.includes("..") || revision.includes("@{")) {
-    throw new Error("유효하지 않은 커밋 식별자입니다.");
+    throw new TextError("유효하지 않은 커밋 식별자입니다.");
   }
 }
 
@@ -197,7 +199,7 @@ export function issueBranchName(number: number, title: string): string {
 // GitHub 이슈·PR 번호가 양의 정수인지 확인한다.
 function issueNumber(value: unknown): number {
   const number = Number(value);
-  if (!Number.isInteger(number) || number < 1) throw new Error("유효하지 않은 번호입니다.");
+  if (!Number.isInteger(number) || number < 1) throw new TextError("유효하지 않은 번호입니다.");
   return number;
 }
 
@@ -211,7 +213,7 @@ async function ghJson<T>(cwd: string, args: string[], fallback: T): Promise<{ va
   try {
     return { value: parseGhJson<T>(await run("gh", args, cwd)) };
   } catch (error) {
-    return { value: fallback, error: error instanceof Error ? error.message : "GitHub 조회 실패" };
+    return { value: fallback, error: error instanceof Error ? error.message : phrase("GitHub 조회 실패") };
   }
 }
 
@@ -363,7 +365,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const projectId = Number(request.params.id);
       const cwd = await requestWorkspacePath(database, workspaces, request, projectId);
       const files = queryFiles(request.query.file);
-      if (!files.length || files.length > 50) throw new Error("검토할 파일은 1~50개를 선택해주세요.");
+      if (!files.length || files.length > 50) throw new TextError("검토할 파일은 1~50개를 선택해주세요.");
       for (const file of files) resolveNonSensitiveProjectPath(cwd, file, false, gitFileAccess(request));
       response.json(await hunkReviews.snapshot(cwd, files, request.authUser?.role === "admin"));
     } catch (error) { next(error); }
@@ -374,7 +376,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const cwd = await requestWorkspacePath(database, workspaces, request, projectId);
       const relativePath = String(request.body?.path ?? "");
       const decision = request.body?.decision as HunkDecision;
-      if (!relativePath || !["accept", "reject"].includes(decision)) throw new Error("파일과 accept/reject 결정이 필요합니다.");
+      if (!relativePath || !["accept", "reject"].includes(decision)) throw new TextError("파일과 accept/reject 결정이 필요합니다.");
       resolveNonSensitiveProjectPath(cwd, relativePath, false, gitFileAccess(request));
       const result = await hunkReviews.decide(cwd, { path: relativePath, fileHash: String(request.body?.fileHash ?? ""), hunkId: String(request.body?.hunkId ?? ""), decision });
       writeAudit(database, request.authUser!.id, `git.hunk_${decision}`, "project", projectId, { path: relativePath, fileHash: request.body.fileHash, hunkId: request.body.hunkId });
@@ -413,7 +415,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
     try {
       const cwd = await requestWorkspacePath(database, workspaces, request, Number(request.params.id));
       const relativePath = String(request.query.path ?? "");
-      if (!relativePath) throw new Error("파일 경로가 필요합니다.");
+      if (!relativePath) throw new TextError("파일 경로가 필요합니다.");
       const access = gitFileAccess(request);
       const revision = typeof request.query.rev === "string" && request.query.rev ? request.query.rev : null;
       let content: string;
@@ -426,7 +428,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
         // 작업 트리 파일은 경로 검증을 거쳐 프로젝트 밖과 민감 경로를 읽지 못하게 한다.
         content = fs.readFileSync(resolveNonSensitiveProjectPath(cwd, relativePath, true, access), "utf8");
       }
-      if (content.length > 2 * 1024 * 1024) throw new Error("파일이 너무 커서 펼칠 수 없습니다.");
+      if (content.length > 2 * 1024 * 1024) throw new TextError("파일이 너무 커서 펼칠 수 없습니다.");
       response.json({ path: relativePath, lines: content.replace(/\n$/, "").split("\n") });
     } catch (error) {
       next(error);
@@ -434,7 +436,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
   });
   router.get("/projects/:id/git/workspace", async (request, response, next) => {
     try {
-      if (!workspaces) throw new Error("Git 작업공간 관리가 준비되지 않았습니다.");
+      if (!workspaces) throw new TextError("Git 작업공간 관리가 준비되지 않았습니다.");
       const projectId = Number(request.params.id);
       const requested = Number(request.query.chatId);
       const chatId = Number.isInteger(requested) && requested > 0 ? requested : null;
@@ -448,7 +450,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
   // Diff 화면의 작업공간 선택 목록. 공유 checkout과 다른 폴더로 빼둔 worktree를 모두 포함한다.
   router.get("/projects/:id/git/workspaces", async (request, response, next) => {
     try {
-      if (!workspaces) throw new Error("Git 작업공간 관리가 준비되지 않았습니다.");
+      if (!workspaces) throw new TextError("Git 작업공간 관리가 준비되지 않았습니다.");
       // 맡긴 작업의 작업 폴더도 들어 있어 손님에게는 목록을 주지 않는다.
       const projectId = Number(request.params.id);
       if (isLimitedViewer(request)) return void response.json({ workspaces: [] });
@@ -488,7 +490,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
   // 실행 중인 채팅도 대화를 이어 가며 다른 worktree로 옮긴다. 일하는 중이면 끝난 뒤에 옮긴다(#267).
   router.post("/projects/:id/git/move", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!workspaces || !moves) throw new Error("채팅 이동이 준비되지 않았습니다.");
+      if (!workspaces || !moves) throw new TextError("채팅 이동이 준비되지 않았습니다.");
       const projectId = Number(request.params.id);
       const chatId = Number(request.body?.chatId);
       // 다른 프로젝트의 채팅이면 여기서 오류가 난다.
@@ -502,7 +504,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
   });
   router.post("/projects/:id/git/worktree", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!workspaces) throw new Error("Git 작업공간 관리가 준비되지 않았습니다.");
+      if (!workspaces) throw new TextError("Git 작업공간 관리가 준비되지 않았습니다.");
       const projectId = Number(request.params.id);
       const chatId = Number(request.body?.chatId);
       const worktreePath = String(request.body?.path ?? "");
@@ -516,10 +518,10 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
   // 작업이 끝난 worktree 정리. 미커밋 변경이 있으면 기본 거부하고 force에서만 지운다.
   router.delete("/projects/:id/git/worktree", requireAdmin, requireTrustedNetworkOrMfa, async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!workspaces) throw new Error("Git 작업공간 관리가 준비되지 않았습니다.");
+      if (!workspaces) throw new TextError("Git 작업공간 관리가 준비되지 않았습니다.");
       const projectId = Number(request.params.id);
       const worktreePath = String(request.query.path ?? request.body?.path ?? "");
-      if (!worktreePath) throw new Error("정리할 작업공간 경로가 필요합니다.");
+      if (!worktreePath) throw new TextError("정리할 작업공간 경로가 필요합니다.");
       const force = request.query.force === "1" || request.body?.force === true;
       const result = await workspaces.removeWorktree(projectId, worktreePath, { force });
       writeAudit(database, request.authUser!.id, "git.worktree.remove", "project", projectId, { path: worktreePath, force, detachedChatIds: result.detachedChatIds });
@@ -534,7 +536,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const cwd = await requestWorkspacePath(database, workspaces, request, projectId);
       const files = Array.isArray(request.body?.files) ? request.body.files.filter((item: unknown) => typeof item === "string") as string[] : [];
       const message = String(request.body?.message ?? "").trim();
-      if (!files.length || !message || message.length > 500) throw new Error("커밋 파일과 메시지가 필요합니다.");
+      if (!files.length || !message || message.length > 500) throw new TextError("커밋 파일과 메시지가 필요합니다.");
       for (const file of files) resolveProjectPath(cwd, file, false);
       await run("git", [LITERAL_PATHS, "add", "--", ...files], cwd);
       const output = await run("git", ["commit", "-m", message], cwd);
@@ -552,7 +554,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const projectId = Number(request.params.id);
       const cwd = await requestWorkspacePath(database, workspaces, request, projectId);
       const files = Array.isArray(request.body?.files) ? request.body.files.filter((item: unknown) => typeof item === "string") as string[] : [];
-      if (!files.length) throw new Error("되돌릴 파일을 선택해주세요.");
+      if (!files.length) throw new TextError("되돌릴 파일을 선택해주세요.");
       for (const file of files) resolveProjectPath(cwd, file, false);
       const statusOutput = await run("git", [LITERAL_PATHS, "status", "--porcelain=v1", "-z", "--", ...files], cwd);
       const untrackedFiles = parseStatus(statusOutput)
@@ -569,12 +571,12 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
   });
   router.post("/projects/:id/git/push", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (request.body?.confirm !== true) throw new Error("push 확인이 필요합니다.");
+      if (request.body?.confirm !== true) throw new TextError("push 확인이 필요합니다.");
       const projectId = Number(request.params.id);
       const cwd = await requestWorkspacePath(database, workspaces, request, projectId);
       const branch = await run("git", ["branch", "--show-current"], cwd);
       assertGitBranch(branch);
-      if (["main", "master", "dev", "develop"].includes(branch)) throw new Error("보호 브랜치에는 직접 push할 수 없습니다.");
+      if (["main", "master", "dev", "develop"].includes(branch)) throw new TextError("보호 브랜치에는 직접 push할 수 없습니다.");
       const output = await run("git", ["push", "-u", "origin", branch], cwd);
       writeAudit(database, request.authUser!.id, "git.push", "project", projectId, { branch });
       response.json({ output });
@@ -600,7 +602,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
           // 느려지는데(체감상 원인이었던 조회 지연, 2026-07-23 확인), 화면 어디에도 쓰지 않으므로 뺀다.
           ghJson<GhObject[]>(cwd, ["pr", "list", "--state", "all", "--limit", String(pullLimit + 1), "--json", "number,title,state,url,headRefName,baseRefName,updatedAt,author,isDraft"], []),
         ]);
-        if (!repository.value) throw new Error(repository.error || "GitHub 저장소 정보를 조회할 수 없습니다.");
+        if (!repository.value) throw repository.error ? new Error(repository.error) : new TextError("GitHub 저장소 정보를 조회할 수 없습니다.");
         const issuePage = withHasMore(issues.value, issueLimit);
         const pullPage = withHasMore(pullRequests.value, pullLimit);
         return {
@@ -680,7 +682,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const cwd = await requestWorkspacePath(database, workspaces, request, projectId);
       const title = String(request.body?.title ?? "").trim();
       const body = String(request.body?.body ?? "");
-      if (!title) throw new Error("이슈 제목이 필요합니다.");
+      if (!title) throw new TextError("이슈 제목이 필요합니다.");
       const url = await run("gh", ["issue", "create", "--title", title, "--body", body], cwd);
       writeAudit(database, request.authUser!.id, "github.issue.create", "project", projectId, { title });
       response.status(201).json({ url });
@@ -693,7 +695,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const projectId = Number(request.params.id);
       const number = issueNumber(request.params.number);
       const body = String(request.body?.body ?? "").trim();
-      if (!body) throw new Error("댓글 본문이 필요합니다.");
+      if (!body) throw new TextError("댓글 본문이 필요합니다.");
       const output = await run("gh", ["issue", "comment", String(number), "--body", body], await requestWorkspacePath(database, workspaces, request, projectId));
       writeAudit(database, request.authUser!.id, "github.issue.comment", "project", projectId, { number });
       response.json({ output });
@@ -707,7 +709,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const number = issueNumber(request.params.number);
       const comment = String(request.body?.comment ?? "").trim();
       const reason = String(request.body?.reason ?? "completed");
-      if (!["completed", "not planned"].includes(reason)) throw new Error("유효하지 않은 닫기 사유입니다.");
+      if (!["completed", "not planned"].includes(reason)) throw new TextError("유효하지 않은 닫기 사유입니다.");
       const args = ["issue", "close", String(number), "--reason", reason, ...(comment ? ["--comment", comment] : [])];
       const output = await run("gh", args, await requestWorkspacePath(database, workspaces, request, projectId));
       writeAudit(database, request.authUser!.id, "github.issue.close", "project", projectId, { number, reason });
@@ -736,7 +738,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const body = String(request.body?.body ?? "");
       const base = String(request.body?.base ?? "main");
       assertGitBranch(base);
-      if (!title) throw new Error("Pull Request 제목이 필요합니다.");
+      if (!title) throw new TextError("Pull Request 제목이 필요합니다.");
       const url = await run("gh", ["pr", "create", "--title", title, "--body", body, "--base", base], cwd);
       writeAudit(database, request.authUser!.id, "github.pr.create", "project", projectId, { title, base });
       response.status(201).json({ url });
@@ -774,7 +776,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const projectId = Number(request.params.id);
       const number = issueNumber(request.params.number);
       const body = String(request.body?.body ?? "").trim();
-      if (!body) throw new Error("댓글 본문이 필요합니다.");
+      if (!body) throw new TextError("댓글 본문이 필요합니다.");
       const output = await run("gh", ["pr", "comment", String(number), "--body", body], await requestWorkspacePath(database, workspaces, request, projectId));
       writeAudit(database, request.authUser!.id, "github.pr.comment", "project", projectId, { number });
       response.json({ output });
@@ -790,8 +792,8 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const body = String(request.body?.body ?? "");
       const flags: Record<string, string> = { approve: "--approve", comment: "--comment", requestChanges: "--request-changes" };
       const flag = flags[action];
-      if (!flag) throw new Error("유효하지 않은 리뷰 동작입니다.");
-      if (action !== "approve" && !body.trim()) throw new Error("리뷰 본문이 필요합니다.");
+      if (!flag) throw new TextError("유효하지 않은 리뷰 동작입니다.");
+      if (action !== "approve" && !body.trim()) throw new TextError("리뷰 본문이 필요합니다.");
       const args = ["pr", "review", String(number), flag, ...(body ? ["--body", body] : [])];
       const output = await run("gh", args, await requestWorkspacePath(database, workspaces, request, projectId));
       writeAudit(database, request.authUser!.id, "github.pr.review", "project", projectId, { number, action });
@@ -826,13 +828,13 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
   });
   router.post("/projects/:id/github/pr/:number/merge", requireAdmin, requireTrustedNetworkOrMfa, async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (request.body?.confirm !== true) throw new Error("PR 병합 확인이 필요합니다.");
+      if (request.body?.confirm !== true) throw new TextError("PR 병합 확인이 필요합니다.");
       const projectId = Number(request.params.id);
       const number = issueNumber(request.params.number);
       const method = String(request.body?.method ?? "squash");
       const flags: Record<string, string> = { merge: "--merge", squash: "--squash", rebase: "--rebase" };
       const flag = flags[method];
-      if (!flag) throw new Error("유효하지 않은 병합 방식입니다.");
+      if (!flag) throw new TextError("유효하지 않은 병합 방식입니다.");
       const output = await run("gh", ["pr", "merge", String(number), flag, ...(request.body?.deleteBranch ? ["--delete-branch"] : [])], await requestWorkspacePath(database, workspaces, request, projectId));
       writeAudit(database, request.authUser!.id, "github.pr.merge", "project", projectId, { number, method, deleteBranch: Boolean(request.body?.deleteBranch) });
       response.json({ output });
@@ -842,11 +844,11 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
   });
   router.post("/projects/:id/github/pr/:number/auto-merge", requireAdmin, requireTrustedNetworkOrMfa, async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (request.body?.confirm !== true) throw new Error("조건부 자동 merge 확인이 필요합니다.");
+      if (request.body?.confirm !== true) throw new TextError("조건부 자동 merge 확인이 필요합니다.");
       const projectId = Number(request.params.id);
       const number = issueNumber(request.params.number);
       const enabled = request.body?.enabled;
-      if (typeof enabled !== "boolean") throw new Error("enabled는 boolean이어야 합니다.");
+      if (typeof enabled !== "boolean") throw new TextError("enabled는 boolean이어야 합니다.");
       const cwd = await requestWorkspacePath(database, workspaces, request, projectId);
       const pullRequest = await autoMerges.set(cwd, number, {
         enabled,
@@ -872,10 +874,10 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
   });
   router.post("/projects/:id/github/run/:runId/rerun", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (request.body?.confirm !== true) throw new Error("CI 재실행 확인이 필요합니다.");
+      if (request.body?.confirm !== true) throw new TextError("CI 재실행 확인이 필요합니다.");
       const projectId = Number(request.params.id);
       const runId = Number(request.params.runId);
-      if (!Number.isInteger(runId) || runId < 1) throw new Error("유효하지 않은 workflow run ID입니다.");
+      if (!Number.isInteger(runId) || runId < 1) throw new TextError("유효하지 않은 workflow run ID입니다.");
       const output = await run("gh", ["run", "rerun", String(runId)], await requestWorkspacePath(database, workspaces, request, projectId));
       writeAudit(database, request.authUser!.id, "github.run.rerun", "project", projectId, { runId });
       response.json({ output });

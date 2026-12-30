@@ -1,5 +1,6 @@
 import type { ApprovalHint, QuestionStep } from "./provider";
 import { questionHint, type ScreenQuestion } from "./screen-question";
+import { phrase } from "../../shared/i18n";
 
 // 질문 카드가 열려 있을 때의 맨 아랫줄. Esc로 초점을 대화로 옮기면 Tab 안내만 남는다(1.0.116 실측).
 const QUESTION_FOOTER = /Tab:next answer|Enter:submit\s*│\s*Esc:back/;
@@ -55,7 +56,7 @@ export function readGrokQuestion(lines: string[]): GrokQuestion | null {
     labelColumn = line.indexOf(match[4]);
     const [label, ...description] = match[4].trim().split(/\s{2,}/);
     options.push(match[1] === "z"
-      ? { index: "z", label: "Other (직접 입력)" }
+      ? { index: "z", label: phrase("Other (직접 입력)") }
       : { index: match[1], label, ...(description.length ? { description: description.join(" ") } : {}), ...(match[3] !== undefined ? { checked: match[3] !== " " } : {}) });
   }
   if (!question.length || !options.length) return null;
@@ -73,7 +74,7 @@ function readElicitation(card: string[]): GrokQuestion | null {
   const first = card.findIndex((line) => /(?:Accept|Open URL)\s*$/.test(line));
   return {
     question: card.slice(0, first).map((line) => line.trim()).filter(Boolean).join("\n"),
-    options: [{ index: "y", label: accept[2] === "Accept" ? "보내기 (Accept)" : "주소 열기 (Open URL)" }, { index: "d", label: "거절 (Decline)" }],
+    options: [{ index: "y", label: accept[2] === "Accept" ? phrase("보내기 (Accept)") : phrase("주소 열기 (Open URL)") }, { index: "d", label: phrase("거절 (Decline)") }],
     cursor: -1, parked: false, usageLimit: false, elicitation: { focused: accept[1] !== "○" || decline[1] !== "○" },
   };
 }

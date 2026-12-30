@@ -5,7 +5,7 @@ import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
 import { AssignmentDialog } from "./AssignmentDialog";
 import { useDetailNotice } from "./detail-tabs";
-import { t } from "../../lib/i18n";
+import { serverLabel, t, tLabel } from "../../lib/i18n";
 
 const REFRESH_MS = 10_000;
 const PHASES = [["plan", t("계획")], ["build", t("구현")], ["verify", t("확인||단계")], ["package", t("제출 준비")]] as const;
@@ -21,7 +21,7 @@ export function timeLeft(deadline: string, now: number): string {
 
 // 과제가 지금 무엇을 하고 있는지 한 줄로 알려준다.
 export function assignmentStatus(assignment: Json): string {
-  if (assignment.status !== "running") return assignment.detail;
+  if (assignment.status !== "running") return serverLabel(assignment.detail, assignment.detailText);
   if (assignment.step === "waiting") return t("계획을 확인해 주세요. 바꿀 것이 있으면 채팅에 답하세요.");
   if (assignment.phase === "plan") return assignment.step === "sending" ? t("하던 일이 끝나면 시작합니다.") : t("요구사항을 정리하고 계획을 세우는 중");
   if (assignment.phase === "build") return assignment.round > 1 ? t("확인에서 나온 문제를 고치는 중 ({number}번째)", { number: assignment.round - 1 }) : t("계획대로 만드는 중");
@@ -83,7 +83,7 @@ export function AssignmentPanel({ chatId, projectId, running, providers, onOpenC
       {assignment.checks.length > 0 && <ul className="assignment-checks">{assignment.checks.map((check: Json) => {
         // 다른 컴퓨터의 채팅은 이 컴퓨터 화면에서만 주소로 열 수 있다.
         const link = check.place && check.chatId && !getActiveFederationNode() ? `/?node=${encodeURIComponent(check.place)}&chat=${check.chatId}` : null;
-        const content = <><span>{check.name}</span><b className={check.verdict === "unmet" ? "hot" : ""}>{checkLabel(check)}</b></>;
+        const content = <><span>{tLabel(check.name)}</span><b className={check.verdict === "unmet" ? "hot" : ""}>{checkLabel(check)}</b></>;
         return <li key={check.place || "local"}>{link ? <a href={link}>{content}</a> : check.chatId && !check.place ? <button type="button" onClick={() => onOpenChat(check.chatId)}>{content}</button> : <div>{content}</div>}</li>;
       })}</ul>}
       {assignment.summary && <details open={done}><summary>{t("제출 전 확인할 것")}</summary><p className="goal-panel-text">{assignment.summary}</p></details>}

@@ -4,7 +4,7 @@ import type { BrowserInput, BrowserPick, BrowserState } from "../../../shared/br
 import { api } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { sendScreen, useScreenLink } from "../../lib/direct-socket";
-import { language, t } from "../../lib/i18n";
+import { language, serverLabel, t } from "../../lib/i18n";
 import { BrowserAppCard, BrowserAppStatus, needsBrowserApp, useBrowserApp } from "./BrowserAppCard";
 import { BrowserImportDialog } from "./BrowserImportDialog";
 import { BrowserPickForm, BrowserProblemList, BrowserTools, type AskInChat } from "./BrowserTools";
@@ -58,7 +58,7 @@ export function BrowserRequests({ chatId, state, onState }: { chatId: number; st
       {dialog.type === "prompt" && <input aria-label={t("답")} value={answer} onChange={(event) => setAnswer(event.target.value)} />}
       <div>{dialog.type !== "alert" && <button type="button" disabled={busy} onClick={() => void post("dialog", { accept: false })}>{t("취소")}</button>}<button type="button" className="primary" disabled={busy} onClick={() => void post("dialog", { accept: true, text: answer })}>{t("확인")}</button></div>
     </div>}
-    {approval && <div className="browser-request"><p><b>{approval.kind === "site" ? t("AI가 이 사이트를 쓰려고 합니다") : t("AI가 결제하려고 합니다")}</b>{approval.chatId !== chatId && <em>{t("다른 채팅의 요청: {chat}", { chat: `#${approval.chatId} ${approval.chatTitle ?? ""}`.trim() })}</em>}<span>{approval.summary}</span><small>{approval.kind === "site" ? t("허용하면 브라우저를 끌 때까지 {site}을(를) 읽고 조작합니다.", { site: approval.site }) : approval.lasting ? t("허용하면 브라우저를 끌 때까지 {site}에 카드 정보를 넣습니다.", { site: approval.site }) : t("{site}에서 이번 한 번만 허용합니다.", { site: approval.site })}</small></p>
+    {approval && <div className="browser-request"><p><b>{approval.kind === "site" ? t("AI가 이 사이트를 쓰려고 합니다") : t("AI가 결제하려고 합니다")}</b>{approval.chatId !== chatId && <em>{t("다른 채팅의 요청: {chat}", { chat: `#${approval.chatId} ${approval.chatTitle ?? ""}`.trim() })}</em>}<span>{serverLabel(approval.summary, approval.summaryText)}</span><small>{approval.kind === "site" ? t("허용하면 브라우저를 끌 때까지 {site}을(를) 읽고 조작합니다.", { site: approval.site }) : approval.lasting ? t("허용하면 브라우저를 끌 때까지 {site}에 카드 정보를 넣습니다.", { site: approval.site }) : t("{site}에서 이번 한 번만 허용합니다.", { site: approval.site })}</small></p>
       <div><button type="button" disabled={busy} onClick={() => void post("approval", { id: approval.id, allow: false }, approval.chatId)}>{t("거절")}</button><button type="button" className="primary" disabled={busy} onClick={() => void post("approval", { id: approval.id, allow: true }, approval.chatId)}>{t("허용")}</button></div>
     </div>}
     {error && <p className="browser-error">{error}</p>}
@@ -291,12 +291,12 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
     </div>
     {importing && <BrowserImportDialog projectId={projectId} projectName={projectName} onClose={() => setImporting(false)} />}
     {running && <div className="browser-tabs">{state!.tabs.map((tab) => <span key={tab.index} className={tab.active ? "active" : undefined}>
-      <button type="button" aria-pressed={tab.active} onClick={() => void command("selectTab", tab.index)}>{tab.label}</button>
-      {state!.tabs.length > 1 && <button type="button" aria-label={t("{name} 탭 닫기", { name: tab.label })} onClick={() => void command("closeTab", tab.index)}><X size={13} aria-hidden="true" /></button>}
+      <button type="button" aria-pressed={tab.active} onClick={() => void command("selectTab", tab.index)}>{serverLabel(tab.label)}</button>
+      {state!.tabs.length > 1 && <button type="button" aria-label={t("{name} 탭 닫기", { name: serverLabel(tab.label) })} onClick={() => void command("closeTab", tab.index)}><X size={13} aria-hidden="true" /></button>}
     </span>)}<button type="button" className="browser-new-tab" aria-label={t("새 탭")} title={t("새 탭")} disabled={busy} onClick={() => void command("newTab").then(() => addressInput.current?.focus())}><Plus size={15} aria-hidden="true" /></button></div>}
     {running && state!.device && <BrowserTools device={state!.device} problems={state!.problems ?? 0} picking={picking} showProblems={showProblems}
       onDevice={(device) => void run("command", { command: "device", device })} onPick={() => { setPicked(null); setPicking(!picking); }} onProblems={() => setShowProblems(!showProblems)} />}
-    {(error || state?.notice) && <p className="browser-error" role="status">{error || t("이 브라우저에서는 아직 파일을 내려받을 수 없습니다.")}</p>}
+    {(error || state?.notice) && <p className="browser-error" role="status">{error || serverLabel(state?.notice)}</p>}
     {app && <BrowserAppStatus app={app} running={running} choosing={choosing} switched={switched} onDownload={() => void changeApp({ download: true })} />}
     {running && (state!.paused || state!.agentChatId !== null) && <p className="browser-status" role="status">{state!.paused ? t("직접 조작 중입니다. AI는 이 브라우저를 쓰지 않습니다.") : t("AI가 브라우저를 쓰고 있습니다.")}</p>}
     {running && !error && marked !== "" && marked === state!.site && <p className="browser-status" role="status">{state!.signedIn ? t("이제 AI가 {site}을(를) 읽기 전에 묻습니다.", { site: marked }) : t("{site}의 로그인 표시를 지웠습니다.", { site: marked })}</p>}

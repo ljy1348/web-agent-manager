@@ -3,7 +3,7 @@ import { api } from "../../api";
 import { computerAddressLabel, type ConnectedComputer } from "../federation/FederationSettingsCard";
 import { PROVIDER_IDS, PROVIDER_LABELS, PROVIDER_OPTIONS, type Provider } from "../../../shared/providers";
 import "./provider-settings-card.css";
-import { formatDate, t } from "../../lib/i18n";
+import { formatDate, serverLabels, t } from "../../lib/i18n";
 
 interface ProviderSummary { provider: Provider; instructions: string[]; skills: string[]; hooks: string[] }
 interface BackupMeta { id: string; createdAt: string; reason: "manual" | "before-restore" | "before-sync"; providers: Provider[]; fileCount: number; bytes: number }
@@ -91,7 +91,7 @@ export function ProviderSettingsCard({ nodes, refresh }: { nodes: ConnectedCompu
       const data = await api(`/federation/nodes/${encodeURIComponent(node.id)}/provider-settings/sync`, { method: "POST", body: JSON.stringify({ providers: known }) });
       if (target === node.id) await load();
       // Windows 노드는 Linux 전용 훅·셸 스크립트를 적용은 하되 동작하지 않을 수 있어 경고를 함께 보여준다(#140).
-      const warnings: string[] = Array.isArray(data.warnings) ? data.warnings : [];
+      const warnings = serverLabels(Array.isArray(data.warnings) ? data.warnings : [], data.warningTexts);
       return [
         t("{computer}에 파일 {count}개를 보냈습니다.", { computer: node.name, count: data.sentFiles }),
         ...(left.length ? [t("{providers} 설정은 {computer}을 업데이트해야 보낼 수 있습니다.", { providers: left.join("·"), computer: node.name })] : []),

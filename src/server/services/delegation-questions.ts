@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 import type { SessionManager } from "./session-manager";
+import { TextError } from "../core/text-error";
 
 const MAX_QUESTION_LENGTH = 10_000;
 // 부모와 자식이 끝없이 되묻지 않도록 위임 하나에서 물을 수 있는 횟수를 제한한다.
@@ -121,18 +122,18 @@ export class DelegationQuestionService {
   answer(params: Record<string, unknown>): unknown {
     const { database } = this.dependencies;
     const questionId = typeof params.questionId === "string" ? params.questionId.trim() : "";
-    if (!questionId) throw new Error("질문 ID가 필요합니다.");
+    if (!questionId) throw new TextError("질문 ID가 필요합니다.");
     const answer = typeof params.answer === "string" ? params.answer.trim() : "";
-    if (!answer || answer.length > 100_000) throw new Error("답변은 1자 이상 100,000자 이하여야 합니다.");
+    if (!answer || answer.length > 100_000) throw new TextError("답변은 1자 이상 100,000자 이하여야 합니다.");
     const row = database.prepare(`
       SELECT q.status, d.id AS delegation_id, d.source_chat_id, d.target_chat_id
       FROM delegation_questions q JOIN delegations d ON d.id = q.delegation_id WHERE q.id = ?
     `).get(questionId) as { status: string; delegation_id: string; source_chat_id: number | null; target_chat_id: number } | undefined;
-    if (!row) throw new Error("질문을 찾을 수 없습니다.");
+    if (!row) throw new TextError("질문을 찾을 수 없습니다.");
     if (params.sourceChatId !== undefined && Number(params.sourceChatId) !== row.source_chat_id) {
-      throw new Error("이 작업을 맡긴 부모 채팅에서만 답할 수 있습니다.");
+      throw new TextError("이 작업을 맡긴 부모 채팅에서만 답할 수 있습니다.");
     }
-    if (row.status !== "open") throw new Error("이미 답한 질문입니다.");
+    if (row.status !== "open") throw new TextError("이미 답한 질문입니다.");
     database.prepare("UPDATE delegation_questions SET answer = ?, status = 'answered', answered_at = ? WHERE id = ?")
       .run(answer, new Date(this.now()).toISOString(), questionId);
     writeAudit(database, null, "agent.answer_child", "chat", row.target_chat_id, { delegationId: row.delegation_id, questionId });

@@ -6,6 +6,7 @@ import type { GitWorkspaceService } from "./git-workspaces";
 import type { RealtimeHub } from "./realtime";
 import type { SessionBackupService } from "./session-backups";
 import type { SessionManager } from "./session-manager";
+import { TextError } from "../core/text-error";
 
 const log = createLogger("chat-deletion");
 const MAX_CHATS_PER_REQUEST = 1_000;
@@ -30,7 +31,7 @@ export class ChatDeletionService {
   // 삭제할 채팅을 표시하고 바로 돌려준다. 이미 삭제 중이거나 없는 번호는 건너뛴다.
   request(chatIds: unknown, backup: boolean, user: AuthUser, requestId?: unknown): number[] {
     if (!Array.isArray(chatIds) || !chatIds.length || chatIds.length > MAX_CHATS_PER_REQUEST || !chatIds.every((id) => Number.isInteger(id) && id > 0)) {
-      throw new Error("삭제할 채팅 번호가 올바르지 않습니다.");
+      throw new TextError("삭제할 채팅 번호가 올바르지 않습니다.");
     }
     const key = typeof requestId === "string" && requestId && requestId.length <= 100 ? `${user.id}:${requestId}` : null;
     // 늦게 도착한 같은 요청이 되돌아온 채팅을 다시 지우지 않게, 받은 요청의 결과를 서버를 다시 켜도 남겨 둔다(#308).

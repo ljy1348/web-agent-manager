@@ -6,6 +6,7 @@ import type { AppDatabase } from "../core/database";
 import type { ProviderAdapter } from "../providers/provider";
 import type { GitWorkspaceService } from "./git-workspaces";
 import type { RealtimeHub } from "./realtime";
+import { TextError } from "../core/text-error";
 
 export interface ChatMoveResult { chatId: number; path: string; branch: string | null; state: "moved" | "scheduled" }
 
@@ -50,9 +51,9 @@ export class ChatMoveService {
   async request(chatId: number, folder: string, user: AuthUser | null): Promise<ChatMoveResult> {
     const { database, workspaces } = this.dependencies;
     const target = await workspaces.findWorktree(this.chat(chatId).project_id, folder);
-    if (!target) throw new Error("이 프로젝트의 Git worktree가 아닙니다. 같은 저장소에서 `git worktree add`로 만든 폴더만 옮길 수 있습니다.");
+    if (!target) throw new TextError("이 프로젝트의 Git worktree가 아닙니다. 같은 저장소에서 `git worktree add`로 만든 폴더만 옮길 수 있습니다.");
     // 옮기는 중에 요청을 바꿔 적으면, 옮기던 것이 끝나면서 새 요청까지 끝난 것으로 표시된다.
-    if (this.moving.has(chatId)) throw new Error("이 채팅은 지금 작업 폴더를 옮기는 중입니다. 끝난 뒤 다시 시도하세요.");
+    if (this.moving.has(chatId)) throw new TextError("이 채팅은 지금 작업 폴더를 옮기는 중입니다. 끝난 뒤 다시 시도하세요.");
     // 확인하는 사이에 다른 이동이 끝났을 수 있어 지금 자리를 다시 읽는다.
     const chat = this.chat(chatId);
     const from = chat.worktree_path ?? workspaces.workspacePath(chat.project_id, null);
@@ -84,7 +85,7 @@ export class ChatMoveService {
 
   private chat(chatId: number): ChatRecord {
     const chat = this.dependencies.database.prepare("SELECT * FROM chats WHERE id = ?").get(chatId) as ChatRecord | undefined;
-    if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
+    if (!chat) throw new TextError("채팅을 찾을 수 없습니다.");
     return chat;
   }
 
@@ -111,7 +112,7 @@ export class ChatMoveService {
     this.moving.add(chatId);
     const running = chat.status === "running";
     try {
-      if (!fs.existsSync(move.to_path)) throw new Error("옮길 작업 폴더가 없어졌습니다.");
+      if (!fs.existsSync(move.to_path)) throw new TextError("옮길 작업 폴더가 없어졌습니다.");
       if (running) await sessions.stop(chatId, null, true);
       const adapter = adapters.find((item) => item.id === chat.provider as Provider);
       const historyFile = chat.provider_session_id && chat.history_file

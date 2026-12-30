@@ -12,6 +12,8 @@ import type { SessionManager } from "./session-manager";
 import { exportHead, headCommit, hideManagedFiles, repositoryPrefix, uncommittedFiles } from "./task-workspaces";
 import type { DockerState } from "../../shared/work-routing";
 import { placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type TurnOutcome, type VerificationRequest } from "./verification-tasks";
+import { TextError, errorValue, savedText, storedDetail } from "../core/text-error";
+import { joinTexts, phrase, plainText, type LocalizedText, type Message } from "../../shared/i18n";
 
 const log = createLogger("assignment");
 const MAX_TASK = 60_000;
@@ -19,7 +21,7 @@ const MAX_TASK = 60_000;
 const STALL_MS = 3 * 60_000;
 const MAX_ROUNDS = 10;
 const MAX_COMMIT_ASKS = 2;
-const LOCAL_NAME = "이 컴퓨터";
+const LOCAL_NAME = phrase("이 컴퓨터");
 
 type Phase = "plan" | "build" | "verify" | "package";
 type Step = "sending" | "working" | "waiting";
@@ -28,11 +30,11 @@ export type AssignmentStatus = "running" | "done" | "expired" | "stopped" | "fai
 interface Check { key: string; place: string; name: string; state: "pending" | "running" | "done" | "skipped"; delegationId: string | null; chatId: number | null; verdict: Verdict | null; report: string; idleSince: number | null }
 interface AssignmentRow {
   id: string; chat_id: number; task: string; settings_json: string; started_at: string; deadline_at: string; wrap_up_at: string; phase: Phase; step: Step; status: AssignmentStatus;
-  round: number; prompt: string; prompt_at: string | null; idle_since: string | null; reminded: number; commit_asks: number; plan: string; checks_json: string; report: string; summary: string; detail: string; created_by: number | null; ended_at: string | null;
+  round: number; prompt: string; prompt_at: string | null; idle_since: string | null; reminded: number; commit_asks: number; plan: string; checks_json: string; report: string; summary: string; detail: string; detail_text: string | null; created_by: number | null; ended_at: string | null;
 }
 export interface AssignmentView {
   id: string; task: string; settings: AssignmentSettings; startedAt: string; deadlineAt: string; wrapUpAt: string; phase: Phase; step: Step; status: AssignmentStatus; round: number;
-  plan: string; checks: Array<Pick<Check, "place" | "name" | "state" | "chatId" | "verdict" | "report">>; report: string; summary: string; detail: string; endedAt: string | null;
+  plan: string; checks: Array<Pick<Check, "place" | "name" | "state" | "chatId" | "verdict" | "report">>; report: string; summary: string; detail: string; detailText?: LocalizedText; endedAt: string | null;
 }
 
 interface Dependencies {
@@ -84,10 +86,10 @@ export class AssignmentService {
   async start(chatId: number, input: Record<string, unknown>, user: AuthUser): Promise<AssignmentView> {
     const { database } = this.dependencies;
     const chat = database.prepare("SELECT provider, status FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(chatId) as { provider: Provider; status: string } | undefined;
-    if (!chat) throw Object.assign(new Error("채팅을 찾을 수 없습니다."), { statusCode: 404 });
-    if (chat.status !== "running") throw new Error("터미널을 시작한 뒤 다시 눌러주세요.");
+    if (!chat) throw new TextError("채팅을 찾을 수 없습니다.", {}, 404);
+    if (chat.status !== "running") throw new TextError("터미널을 시작한 뒤 다시 눌러주세요.");
     const task = typeof input.task === "string" ? input.task.trim() : "";
-    if (!task || task.length > MAX_TASK) throw new Error(`과제 내용을 1자 이상 ${MAX_TASK.toLocaleString()}자 이하로 적어주세요.`);
+    if (!task || task.length > MAX_TASK) throw new TextError("과제 내용을 1자 이상 {max}자 이하로 적어주세요.", { max: MAX_TASK.toLocaleString() });
     const aiPolicy = parsePolicy(input.aiPolicy);
     const { type, checks, deliverables } = parseChecklist(input);
     const times = parseTimes(input, this.now());
@@ -95,8 +97,8 @@ export class AssignmentService {
     this.dependencies.validateProvider(judge);
     const places = [...new Set(Array.isArray(input.places) ? input.places.map(String) : [""])];
     const known = places.some(Boolean) ? (await this.dependencies.computers()).map((item) => item.id) : [];
-    if (!places.length || places.some((place) => place && !known.includes(place))) throw new Error("확인할 컴퓨터를 골라주세요.");
-    if (this.running(chatId) || database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running'").get(chatId)) throw Object.assign(new Error("이 채팅에서 이미 과제나 목표 반복을 진행하고 있습니다."), { statusCode: 409 });
+    if (!places.length || places.some((place) => place && !known.includes(place))) throw new TextError("확인할 컴퓨터를 골라주세요.");
+    if (this.running(chatId) || database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running'").get(chatId)) throw new TextError("이 채팅에서 이미 과제나 목표 반복을 진행하고 있습니다.", {}, 409);
     const settings: AssignmentSettings = { type: type.id, typeLabel: type.label, checks, deliverables, aiPolicy, judgeProvider: judge, places, reviewPlan: input.reviewPlan === true, docker: input.docker === undefined ? type.docker : input.docker === true };
     if (input.saveDefaults === true) {
       database.prepare("INSERT INTO assignment_presets(type, settings_json) VALUES (?, ?) ON CONFLICT(type) DO UPDATE SET settings_json = excluded.settings_json, updated_at = CURRENT_TIMESTAMP").run(type.id, JSON.stringify({ checks, deliverables, docker: settings.docker }));
@@ -113,16 +115,16 @@ export class AssignmentService {
   resume(chatId: number, input: Record<string, unknown>, user: AuthUser): AssignmentView {
     const { database } = this.dependencies;
     const latest = database.prepare("SELECT * FROM assignment_runs WHERE chat_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(chatId) as AssignmentRow | undefined;
-    if (!latest || latest.status === "done") throw Object.assign(new Error("이어서 할 과제가 없습니다."), { statusCode: 404 });
+    if (!latest || latest.status === "done") throw new TextError("이어서 할 과제가 없습니다.", {}, 404);
     if (latest.status === "running") {
-      if (latest.step !== "waiting") throw Object.assign(new Error("이미 진행하고 있습니다."), { statusCode: 409 });
+      if (latest.step !== "waiting") throw new TextError("이미 진행하고 있습니다.", {}, 409);
       this.update(latest.id, { phase: "build", step: "sending", commit_asks: 0, idle_since: null });
     } else {
       const chat = database.prepare("SELECT status FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(chatId) as { status: string } | undefined;
-      if (chat?.status !== "running") throw new Error("터미널을 시작한 뒤 다시 눌러주세요.");
-      if (database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running'").get(chatId)) throw Object.assign(new Error("이 채팅에서 목표 반복을 진행하고 있습니다."), { statusCode: 409 });
+      if (chat?.status !== "running") throw new TextError("터미널을 시작한 뒤 다시 눌러주세요.");
+      if (database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running'").get(chatId)) throw new TextError("이 채팅에서 목표 반복을 진행하고 있습니다.", {}, 409);
       const times = input.addMinutes ? parseTimes({ minutes: input.addMinutes }, this.now()) : null;
-      if (!times && Date.parse(latest.deadline_at) <= this.now()) throw new Error("마감 시각이 지났습니다. 시간을 늘려 이어서 해주세요.");
+      if (!times && Date.parse(latest.deadline_at) <= this.now()) throw new TextError("마감 시각이 지났습니다. 시간을 늘려 이어서 해주세요.");
       const verifying = latest.phase === "verify";
       database.prepare(`UPDATE assignment_runs SET status = 'running', step = ?, checks_json = '[]', idle_since = NULL, prompt_at = NULL, commit_asks = 0, detail = '', ended_at = NULL${times ? ", deadline_at = ?, wrap_up_at = ?, reminded = 0" : ""} WHERE id = ? AND status <> 'running'`)
         .run(verifying ? "working" : "sending", ...(times ? [this.timestamp(times.deadlineAt), this.timestamp(times.wrapUpAt)] : []), latest.id);
@@ -133,10 +135,10 @@ export class AssignmentService {
   }
 
   // 다음 단계를 멈춘다. 작업 채팅이 하던 일은 끊지 않고, 확인만 하던 채팅은 닫는다.
-  async stop(chatId: number, user: AuthUser | null, detail = "사용자가 멈췄습니다."): Promise<AssignmentView | null> {
+  async stop(chatId: number, user: AuthUser | null, detail: Message = phrase("사용자가 멈췄습니다.")): Promise<AssignmentView | null> {
     const row = this.running(chatId);
     if (row) {
-      this.update(row.id, { status: "stopped", detail, ended_at: this.timestamp() });
+      this.update(row.id, { status: "stopped", ...storedDetail(detail), ended_at: this.timestamp() });
       writeAudit(this.dependencies.database, user?.id ?? null, "chat.assignment.stop", "chat", chatId, { assignmentId: row.id, phase: row.phase });
       await this.stopChecks(this.checks(row));
     }
@@ -146,7 +148,7 @@ export class AssignmentService {
   transcript(chatId: number): string {
     const latest = this.latest(chatId);
     const text = latest && this.dependencies.transcript(chatId, latest.startedAt);
-    if (!text) throw Object.assign(new Error("내려받을 대화가 없습니다."), { statusCode: 404 });
+    if (!text) throw new TextError("내려받을 대화가 없습니다.", {}, 404);
     return text;
   }
 
@@ -155,17 +157,17 @@ export class AssignmentService {
     await Promise.all(rows.map(async ({ id }) => {
       if (this.advancing.has(id)) return;
       this.advancing.add(id);
-      try { await this.advance(this.find(id)!); } catch (error) { this.finish(id, "failed", messageOf(error)); } finally { this.advancing.delete(id); }
+      try { await this.advance(this.find(id)!); } catch (error) { this.finish(id, "failed", errorValue(error)); } finally { this.advancing.delete(id); }
     }));
   }
 
   private async advance(row: AssignmentRow): Promise<void> {
     const { database } = this.dependencies;
     const chat = database.prepare("SELECT c.status, c.busy, c.delete_requested_at, COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(row.chat_id) as { status: string; busy: number; delete_requested_at: string | null; workspace: string } | undefined;
-    if (!chat || chat.delete_requested_at) return this.finish(row.id, "stopped", "채팅을 지워 멈췄습니다.");
-    if (["stopped", "stopping", "error"].includes(chat.status)) return this.finish(row.id, "stopped", "채팅이 종료되어 멈췄습니다. 터미널을 시작한 뒤 이어서 할 수 있습니다.");
+    if (!chat || chat.delete_requested_at) return this.finish(row.id, "stopped", phrase("채팅을 지워 멈췄습니다."));
+    if (["stopped", "stopping", "error"].includes(chat.status)) return this.finish(row.id, "stopped", phrase("채팅이 종료되어 멈췄습니다. 터미널을 시작한 뒤 이어서 할 수 있습니다."));
     if (row.phase === "verify") return this.verify(row, chat.workspace);
-    if (this.now() >= Date.parse(row.deadline_at)) return this.finish(row.id, "expired", "마감 시각이 지났습니다. 채팅이 하던 일은 끊지 않았습니다.");
+    if (this.now() >= Date.parse(row.deadline_at)) return this.finish(row.id, "expired", phrase("마감 시각이 지났습니다. 채팅이 하던 일은 끊지 않았습니다."));
     // 한도에 걸리면 풀릴 때까지 기다린다. 한도 알림은 따로 가고, 풀리면 채팅이 이어서 한다.
     if (!isChatIdle(database, row.chat_id) || this.hasQueued(row.chat_id) || this.dependencies.hasOpenWork(row.chat_id, row.step === "working" ? row.prompt_at : null)) {
       if (row.idle_since) this.update(row.id, { idle_since: null });
@@ -183,8 +185,8 @@ export class AssignmentService {
     if (answer === null) {
       if (!row.idle_since) this.update(row.id, { idle_since: this.timestamp() });
       // 한도 대기나 이어 하기가 막 적히는 중일 수 있어 한 번 더 보고 멈춘다.
-      else if (turn?.error) this.finish(row.id, "stopped", `채팅이 오류로 멈췄습니다. 이어서 할 수 있습니다. ${turn.error.slice(0, 500)}`);
-      else if (this.now() - Date.parse(row.idle_since) > STALL_MS) this.finish(row.id, "stopped", "채팅이 답을 끝내지 않고 멈췄습니다. 채팅을 확인한 뒤 이어서 할 수 있습니다.");
+      else if (turn?.error) this.finish(row.id, "stopped", phrase("채팅이 오류로 멈췄습니다. 이어서 할 수 있습니다. {error}", { error: turn.error.slice(0, 500) }));
+      else if (this.now() - Date.parse(row.idle_since) > STALL_MS) this.finish(row.id, "stopped", phrase("채팅이 답을 끝내지 않고 멈췄습니다. 채팅을 확인한 뒤 이어서 할 수 있습니다."));
       return;
     }
     if (row.phase === "plan") {
@@ -197,7 +199,7 @@ export class AssignmentService {
     const files = await headCommit(chat.workspace) ? await uncommittedFiles(chat.workspace) : null;
     if ((!files || files.length || managed.length) && row.commit_asks < MAX_COMMIT_ASKS) return this.send(row, commitPrompt(files, managed), { commit_asks: row.commit_asks + 1 });
     if (row.phase === "package") return this.complete(row, files ?? []);
-    if (!files) return this.finish(row.id, "failed", "커밋이 없어 확인하지 못했습니다. 커밋한 뒤 이어서 할 수 있습니다.");
+    if (!files) return this.finish(row.id, "failed", phrase("커밋이 없어 확인하지 못했습니다. 커밋한 뒤 이어서 할 수 있습니다."));
     // 구현 마감이 지나도 한 번은 확인한다. 그 뒤로는 제출 준비 시간을 지킨다.
     if (this.now() >= closeTime(this.times(row)) || (row.round > 1 && this.now() >= Date.parse(row.wrap_up_at))) {
       const note = row.round > 1 ? `${row.report}\n\n(이 결과를 받고 고쳤지만, 시간이 없어 다시 확인하지 못했습니다.)` : "시간이 없어 다른 에이전트가 확인하지 못했습니다.";
@@ -210,7 +212,7 @@ export class AssignmentService {
   private async createChecks(row: AssignmentRow): Promise<Check[]> {
     const { places } = this.settings(row);
     const names = new Map(places.some(Boolean) ? (await this.dependencies.computers().catch(() => [])).map((item) => [item.id, item.name]) : []);
-    return places.map((place) => newCheck(place, place ? names.get(place) ?? "연결된 컴퓨터" : LOCAL_NAME));
+    return places.map((place) => newCheck(place, place ? names.get(place) ?? phrase("연결된 컴퓨터") : LOCAL_NAME));
   }
 
   // 단계에 맞는 글을 보낸다. 제출 준비에서는 요청하면 가린 대화 기록을 함께 넘긴다.
@@ -280,7 +282,7 @@ export class AssignmentService {
   private async readCheck(check: Check): Promise<void> {
     const { response, error } = await readVerification(this.dependencies.database, check, (id) => this.dependencies.verificationStatus(id), this.now());
     if (response !== undefined) Object.assign(check, { state: "done", verdict: parseVerdict(response) ?? "question", report: response });
-    else if (error) Object.assign(check, { state: "skipped", report: error });
+    else if (error) Object.assign(check, { state: "skipped", report: plainText(error) });
   }
 
   private async stopChecks(checks: Check[]): Promise<void> {
@@ -291,19 +293,19 @@ export class AssignmentService {
     const checks = this.checks(row);
     const passed = checks.filter((check) => check.verdict === "met").map((check) => check.name);
     const lines = [
-      checks.some((check) => check.verdict === "unmet") ? "확인에서 나온 문제가 남았을 수 있습니다." : passed.length ? `${passed.join(", ")}에서 확인을 통과했습니다.` : "다른 에이전트가 확인하지 못했습니다.",
-      ...(dirty.length ? [`커밋하지 않은 파일이 ${dirty.length}개 있습니다.`] : []), "제출은 직접 해주세요.",
+      checks.some((check) => check.verdict === "unmet") ? phrase("확인에서 나온 문제가 남았을 수 있습니다.") : passed.length ? phrase("{names}에서 확인을 통과했습니다.", { names: joinTexts(passed, ", ") }) : phrase("다른 에이전트가 확인하지 못했습니다."),
+      ...(dirty.length ? [phrase("커밋하지 않은 파일이 {count}개 있습니다.", { count: dirty.length })] : []), phrase("제출은 직접 해주세요."),
     ];
-    this.finish(row.id, "done", lines.join(" "));
+    this.finish(row.id, "done", joinTexts(lines));
   }
 
   // 끝난 이유를 적고 한 번 알린다. 사용자가 이미 멈췄으면 덮어쓰지 않는다.
-  private finish(id: string, status: Exclude<AssignmentStatus, "running">, detail: string): void {
-    if (!this.update(id, { status, detail: detail.slice(0, 500), ended_at: this.timestamp() })) return;
+  private finish(id: string, status: Exclude<AssignmentStatus, "running">, reason: Message): void {
+    if (!this.update(id, { status, ...storedDetail(reason), ended_at: this.timestamp() })) return;
     const row = this.find(id)!;
     log.info("ended", { assignmentId: id, chatId: row.chat_id, status, phase: row.phase, round: row.round });
     void this.stopChecks(this.checks(row).filter((check) => check.state === "running"));
-    this.notify(row, status === "done" ? "assignment_done" : "assignment_stopped", status === "done" ? "과제 제출 준비 완료" : "과제 진행 멈춤", detail, `assignment:${id}:${status}:${row.ended_at}`);
+    this.notify(row, status === "done" ? "assignment_done" : "assignment_stopped", status === "done" ? "과제 제출 준비 완료" : "과제 진행 멈춤", plainText(reason), `assignment:${id}:${status}:${row.ended_at}`);
   }
 
   private askUser(row: AssignmentRow): void {
@@ -335,7 +337,7 @@ export class AssignmentService {
   private view(row: AssignmentRow): AssignmentView {
     return {
       id: row.id, task: row.task, settings: this.settings(row), startedAt: row.started_at, deadlineAt: row.deadline_at, wrapUpAt: row.wrap_up_at, phase: row.phase, step: row.step, status: row.status, round: row.round,
-      plan: row.plan, checks: this.checks(row).map(({ place, name, state, chatId, verdict, report }) => ({ place, name, state, chatId, verdict, report })), report: row.report, summary: row.summary, detail: row.detail, endedAt: row.ended_at,
+      plan: row.plan, checks: this.checks(row).map(({ place, name, state, chatId, verdict, report }) => ({ place, name, state, chatId, verdict, report })), report: row.report, summary: row.summary, detail: row.detail, detailText: savedText(row.detail_text), endedAt: row.ended_at,
     };
   }
 }

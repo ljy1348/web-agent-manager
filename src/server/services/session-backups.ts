@@ -16,6 +16,7 @@ import type { AgentAccountService } from "./agent-accounts";
 import { createLogger } from "../core/logger";
 import { restMs } from "../core/startup-progress";
 import { historyReaderFingerprint } from "./history-file-states";
+import { TextError } from "../core/text-error";
 
 const log = createLogger("session-backups");
 
@@ -73,14 +74,14 @@ interface ChatWithProject {
 
 // 파일명이 경로 구분자로 해석되지 않도록 백업 ID 형식을 제한한다.
 function assertBackupId(id: string): string {
-  if (!/^[a-z0-9_-]+$/i.test(id)) throw new Error("백업 ID 형식이 올바르지 않습니다.");
+  if (!/^[a-z0-9_-]+$/i.test(id)) throw new TextError("백업 ID 형식이 올바르지 않습니다.");
   return id;
 }
 
 // 대상 경로가 루트 내부에 있는지 확인한다.
 function assertInside(root: string, target: string): void {
   const relative = path.relative(root, target);
-  if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("세션 기록 경로가 허용 범위를 벗어났습니다.");
+  if (relative.startsWith("..") || path.isAbsolute(relative)) throw new TextError("세션 기록 경로가 허용 범위를 벗어났습니다.");
 }
 
 // Claude Code 설정의 기록 보관 일수를 읽는다. 설정이 없으면 CLI 기본값인 30일이다.
@@ -101,7 +102,7 @@ function availableRestorePath(target: string, backupId: string): string {
     const candidate = path.join(parsed.dir, `${parsed.name}.restored-${backupId}-${index}${parsed.ext || ".jsonl"}`);
     if (!fs.existsSync(candidate)) return candidate;
   }
-  throw new Error("복원 파일명을 만들 수 없습니다.");
+  throw new TextError("복원 파일명을 만들 수 없습니다.");
 }
 
 // 세션 JSONL과 채팅 메타데이터를 앱 데이터 디렉터리에 백업·복원한다.
@@ -124,7 +125,7 @@ export class SessionBackupService {
   // 선택 채팅의 공급자 JSONL과 메타데이터를 백업한다. auto면 자동 백업으로 표시한다.
   backupChat(chatId: number, userId: number | null, auto = false): SessionBackupSummary {
     const chat = this.getChat(chatId);
-    if (!chat.provider_session_id || !chat.history_file) throw new Error("백업할 세션 기록이 아직 없습니다.");
+    if (!chat.provider_session_id || !chat.history_file) throw new TextError("백업할 세션 기록이 아직 없습니다.");
     const adapter = this.getAdapter(chat.provider);
     const root = this.historyRootFor(chat.provider, chat.account_id, adapter);
     const historyFile = fs.realpathSync(chat.history_file);
@@ -177,7 +178,7 @@ export class SessionBackupService {
     const chat = this.getChat(chatId);
     if (!chat.provider_session_id || !chat.history_file) return null;
     // 기록 폴더 자체가 안 보이면(연결 끊긴 디스크 등) 기록이 지워진 것으로 단정하지 않는다.
-    try { this.historyRootFor(chat.provider, chat.account_id, this.getAdapter(chat.provider)); } catch { throw new Error("대화 기록 폴더를 찾을 수 없어 백업하지 못했습니다."); }
+    try { this.historyRootFor(chat.provider, chat.account_id, this.getAdapter(chat.provider)); } catch { throw new TextError("대화 기록 폴더를 찾을 수 없어 백업하지 못했습니다."); }
     if (!fs.existsSync(chat.history_file)) return null;
     return this.currentBackup(chat, this.backupsBySession()) ?? this.backupChat(chatId, userId);
   }
@@ -239,7 +240,7 @@ export class SessionBackupService {
   // 프로젝트 경로에 속한 세션 백업 목록을 최신순으로 반환한다.
   listProjectBackups(projectId: number): SessionBackupSummary[] {
     const project = this.database.prepare("SELECT path FROM projects WHERE id = ?").get(projectId) as { path: string } | undefined;
-    if (!project) throw new Error("프로젝트를 찾을 수 없습니다.");
+    if (!project) throw new TextError("프로젝트를 찾을 수 없습니다.");
     if (!fs.existsSync(this.root)) return [];
     return fs.readdirSync(this.root, { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
@@ -255,9 +256,9 @@ export class SessionBackupService {
     const metadata = this.requireMetadata(id);
     const adapter = this.getAdapter(metadata.provider);
     const backupFile = path.join(this.backupDir(id), "session.jsonl");
-    if (!fs.existsSync(backupFile)) throw new Error("백업 세션 파일을 찾을 수 없습니다.");
+    if (!fs.existsSync(backupFile)) throw new TextError("백업 세션 파일을 찾을 수 없습니다.");
     const projectPath = assertAllowedPath(metadata.projectPath, this.config.allowedRoots);
-    if (!fs.existsSync(projectPath) || !fs.statSync(projectPath).isDirectory()) throw new Error("복원할 프로젝트 경로가 없습니다.");
+    if (!fs.existsSync(projectPath) || !fs.statSync(projectPath).isDirectory()) throw new TextError("복원할 프로젝트 경로가 없습니다.");
     const root = this.historyRootFor(metadata.provider, metadata.accountId ?? null, adapter, true);
     const relative = metadata.historyRelativePath || `${metadata.provider}/restored-${id}.jsonl`;
     const wanted = path.resolve(root, relative);
@@ -276,7 +277,7 @@ export class SessionBackupService {
       for (const file of [...(reuse ? [] : [target]), ...restored]) fs.rmSync(file, { force: true });
       // Grok과 agy는 대화 파일을 함께 담기 전의 백업을 다른 컴퓨터에서 되살릴 수 없다(#247).
       const incomplete = (metadata.provider === "grok" || metadata.provider === "antigravity") && !fs.existsSync(companions);
-      throw new Error(incomplete ? "예전 방식의 백업이라 이 컴퓨터에서 대화를 되살릴 파일이 없습니다. 백업한 컴퓨터에서 복원해 다시 백업하세요." : "백업 세션 기록을 해석할 수 없습니다.");
+      throw incomplete ? new TextError("예전 방식의 백업이라 이 컴퓨터에서 대화를 되살릴 파일이 없습니다. 백업한 컴퓨터에서 복원해 다시 백업하세요.") : new TextError("백업 세션 기록을 해석할 수 없습니다.");
     }
     const chat = this.upsertRestoredChat(session, metadata, target, projectPath);
     this.database.prepare(
@@ -422,7 +423,7 @@ export class SessionBackupService {
       LEFT JOIN agent_accounts a ON a.id = c.account_id
       WHERE c.id = ?
     `).get(chatId) as ChatWithProject | undefined;
-    if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
+    if (!chat) throw new TextError("채팅을 찾을 수 없습니다.");
     // Codex가 방금 압축한 기록을 없는 것으로 보고 백업 없이 지우지 않게 현재 파일을 가리킨다(#146).
     if (chat.history_file) chat.history_file = currentRolloutFile(chat.history_file);
     return chat;
@@ -430,7 +431,7 @@ export class SessionBackupService {
 
   private getAdapter(provider: Provider): ProviderAdapter {
     const adapter = this.adapters.get(provider);
-    if (!adapter) throw new Error("지원하지 않는 공급자입니다.");
+    if (!adapter) throw new TextError("지원하지 않는 공급자입니다.");
     return adapter;
   }
 
@@ -458,7 +459,7 @@ export class SessionBackupService {
 
   private requireMetadata(id: string): ChatBackupMetadata {
     const metadata = this.readMetadata(id);
-    if (!metadata) throw new Error("세션 백업을 찾을 수 없습니다.");
+    if (!metadata) throw new TextError("세션 백업을 찾을 수 없습니다.");
     return metadata;
   }
 

@@ -1,6 +1,7 @@
 import type { AppDatabase } from "../core/database";
 import type { HistorySession } from "../providers/provider";
 import { costSql, PRICES_CHECKED_ON } from "./token-prices";
+import { phrase } from "../../shared/i18n";
 
 export type TokenUsageGroup = "day" | "project" | "chat" | "provider" | "account" | "model";
 
@@ -46,6 +47,8 @@ interface GroupDimension {
   parameter?: string;
 }
 
+// 이름을 모를 때 보일 글. 화면이 고른 언어로 바꾼다.
+const UNKNOWN_PROJECT = phrase("알 수 없는 프로젝트"); const UNKNOWN_ACCOUNT = phrase("계정 미상"); const UNKNOWN_MODEL = phrase("모델 미상");
 const PROVIDER_LABEL = "CASE provider WHEN 'codex' THEN 'Codex' WHEN 'grok' THEN 'Grok' WHEN 'antigravity' THEN 'Antigravity' ELSE 'Claude' END";
 // Codex·Grok은 모델 이름 뒤에 추론 강도를 붙여 저장하기도 한다("gpt-6.1-sol high"). 같은 모델이 강도마다 나뉘지 않게 뗀다.
 const BASE_MODEL = "CASE WHEN provider IN ('codex', 'grok') AND instr(model, ' ') > 0 THEN substr(model, 1, instr(model, ' ') - 1) ELSE model END";
@@ -89,7 +92,7 @@ function groupDimension(groupBy: TokenUsageGroup, timezoneOffsetMinutes: number)
   }
   if (groupBy === "project") return {
     key: PROJECT_KEY,
-    label: "COALESCE(project_name, project_path, '알 수 없는 프로젝트')",
+    label: `COALESCE(project_name, project_path, '${UNKNOWN_PROJECT}')`,
     detail: "COALESCE(project_path, '')",
   };
   if (groupBy === "chat") return {
@@ -104,12 +107,12 @@ function groupDimension(groupBy: TokenUsageGroup, timezoneOffsetMinutes: number)
   };
   if (groupBy === "account") return {
     key: "COALESCE('id:' || account_id, provider || ':' || account_label, provider || ':unknown')",
-    label: `${PROVIDER_LABEL} || ' · ' || COALESCE(account_label, '계정 미상')`,
+    label: `${PROVIDER_LABEL} || ' · ' || COALESCE(account_label, '${UNKNOWN_ACCOUNT}')`,
     detail: "''",
   };
   return {
     key: `provider || ':' || COALESCE(${BASE_MODEL}, 'unknown')`,
-    label: `COALESCE(${BASE_MODEL}, '모델 미상')`,
+    label: `COALESCE(${BASE_MODEL}, '${UNKNOWN_MODEL}')`,
     detail: PROVIDER_LABEL,
   };
 }
@@ -237,7 +240,7 @@ export class TokenUsageLedger {
     }
     // 프로젝트를 고른 뒤에도 다른 프로젝트로 바꿀 수 있게, 목록은 기간만 적용한다.
     const projects = this.database.prepare(`
-      SELECT ${PROJECT_KEY} AS key, COALESCE(project_name, project_path, '알 수 없는 프로젝트') AS label, SUM(${FRESH_TOKENS}) AS freshTokens, SUM(${COST}) AS cost
+      SELECT ${PROJECT_KEY} AS key, COALESCE(project_name, project_path, '${UNKNOWN_PROJECT}') AS label, SUM(${FRESH_TOKENS}) AS freshTokens, SUM(${COST}) AS cost
       FROM token_usage_events ${period}
       GROUP BY key ORDER BY freshTokens DESC, label ASC
     `).all(...(since ? [since] : []));

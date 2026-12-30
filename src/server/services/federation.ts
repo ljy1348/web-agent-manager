@@ -36,10 +36,10 @@ export type FederationNodeSummary = Pick<FederationNode, "id" | "name" | "base_u
 
 export function normalizeFederationUrl(input: string): string {
   const url = new URL(input);
-  if (url.username || url.password || url.search || url.hash || url.pathname !== "/") throw new Error("WAM 주소는 경로·쿼리·계정 정보 없이 입력하세요.");
+  if (url.username || url.password || url.search || url.hash || url.pathname !== "/") throw new TextError("WAM 주소는 경로·쿼리·계정 정보 없이 입력하세요.");
   const address = url.hostname.startsWith("[") && url.hostname.endsWith("]") ? url.hostname.slice(1, -1) : url.hostname;
   if (url.protocol !== "https:" && !(url.protocol === "http:" && (address === "localhost" || isTrustedNetworkAddress(address, DEFAULT_TRUSTED_NETWORKS)))) {
-    throw new Error("HTTP 연결은 로컬·사설망·Tailnet IP 주소에만 허용됩니다. 공개 주소나 DNS 이름에는 HTTPS를 사용하세요.");
+    throw new TextError("HTTP 연결은 로컬·사설망·Tailnet IP 주소에만 허용됩니다. 공개 주소나 DNS 이름에는 HTTPS를 사용하세요.");
   }
   return url.origin;
 }
@@ -80,12 +80,12 @@ const FEDERATION_REMOTE_ROUTE_PATTERN = new RegExp(`^\\/${FEDERATION_ALLOWED_PRE
 export function assertRemoteRoute(path: string): void {
   // 물음표 뒤의 값은 어떤 API로 갈지 바꾸지 못한다. 첨부 사진처럼 파일 경로가 담겨 오므로 검사하지 않는다(#208).
   const route = path.split("?", 1)[0];
-  if (!route.startsWith("/") || route.startsWith("//") || /\\|%2f|%5c|%25|\.\./i.test(route)) throw new Error("잘못된 원격 API 경로입니다.");
+  if (!route.startsWith("/") || route.startsWith("//") || /\\|%2f|%5c|%25|\.\./i.test(route)) throw new TextError("잘못된 원격 API 경로입니다.");
   let decodedRoute: string;
-  try { decodedRoute = decodeURIComponent(route); } catch { throw new Error("잘못된 원격 API 경로입니다."); }
-  if (decodedRoute.split("/").some((segment) => segment === "." || segment === "..") || decodedRoute.includes("\\")) throw new Error("잘못된 원격 API 경로입니다.");
+  try { decodedRoute = decodeURIComponent(route); } catch { throw new TextError("잘못된 원격 API 경로입니다."); }
+  if (decodedRoute.split("/").some((segment) => segment === "." || segment === "..") || decodedRoute.includes("\\")) throw new TextError("잘못된 원격 API 경로입니다.");
   if (!FEDERATION_REMOTE_ROUTE_PATTERN.test(route)) {
-    throw Object.assign(new Error("이 API는 원격 관리 경로에서 사용할 수 없습니다."), { statusCode: 403 });
+    throw new TextError("이 API는 원격 관리 경로에서 사용할 수 없습니다.", {}, 403);
   }
 }
 
@@ -141,14 +141,14 @@ export class FederationService {
 
   async add(name: string, inputUrl: string, token: string, userId: number): Promise<FederationNode> {
     const trimmedName = name.trim();
-    if (!trimmedName || trimmedName.length > 80) throw new Error("컴퓨터 이름은 1~80자로 입력하세요.");
-    if (token.length < 32 || token.length > 256) throw new Error("연결 토큰 형식이 올바르지 않습니다.");
+    if (!trimmedName || trimmedName.length > 80) throw new TextError("컴퓨터 이름은 1~80자로 입력하세요.");
+    if (token.length < 32 || token.length > 256) throw new TextError("연결 토큰 형식이 올바르지 않습니다.");
     const baseUrl = normalizeFederationUrl(inputUrl);
-    if (baseUrl === new URL(this.publicUrl).origin) throw new Error("현재 WAM을 자기 자신에게 연결할 수 없습니다.");
+    if (baseUrl === new URL(this.publicUrl).origin) throw new TextError("현재 WAM을 자기 자신에게 연결할 수 없습니다.");
     const reply = await fetch(`${baseUrl}/api/federation/ping`, {
       headers: { Authorization: `Bearer ${token}` }, redirect: "manual", signal: AbortSignal.timeout(10_000),
     });
-    if (!reply.ok || (await reply.json().catch(() => null))?.protocol !== 1) throw new Error("원격 WAM 연결 또는 토큰 검증에 실패했습니다.");
+    if (!reply.ok || (await reply.json().catch(() => null))?.protocol !== 1) throw new TextError("원격 WAM 연결 또는 토큰 검증에 실패했습니다.");
     const id = crypto.randomUUID();
     const credentialId = this.vault.put("system", id, "federation", "agent-token", token);
     try {
@@ -164,7 +164,7 @@ export class FederationService {
   // 링크로 짝을 맺은 컴퓨터를 등록한다. 같은 이름이 있으면 번호를 붙인다(#167).
   addTunnel(name: string, agentToken: string, tunnel: { psk: Buffer; token: string }, userId: number, access: ConnectionAccess = "full"): FederationNode {
     const base = name.trim().slice(0, 76) || "새 컴퓨터";
-    if (agentToken.length < 32 || agentToken.length > 256) throw new Error("연결 토큰 형식이 올바르지 않습니다.");
+    if (agentToken.length < 32 || agentToken.length > 256) throw new TextError("연결 토큰 형식이 올바르지 않습니다.");
     const taken = new Set(this.list().map((node) => node.name));
     let unique = base;
     for (let index = 2; taken.has(unique); index += 1) unique = `${base} ${index}`;
@@ -211,7 +211,7 @@ export class FederationService {
   // 원격 API 경로가 허용 목록 안이고 경로 조작이 없는지 확인한 뒤 노드를 돌려준다. 그쪽이 거절할 요청은 보내지 않는다.
   private resolveRemote(nodeId: string, path: string, method: string): FederationNode {
     const node = this.get(nodeId);
-    if (!node) throw Object.assign(new Error("연결된 컴퓨터를 찾을 수 없습니다."), { statusCode: 404 });
+    if (!node) throw new TextError("연결된 컴퓨터를 찾을 수 없습니다.", {}, 404);
     assertRemoteRoute(path);
     if (node.access === "view" && !allowedForView(method, path)) throw viewOnlyError();
     return node;
@@ -300,16 +300,16 @@ export class FederationService {
   // 서버가 직접 쓸 실시간 연결을 연다(#338). 화면을 이어 주는 relaySocket과 같은 주소와 권한을 쓴다.
   async openSocket(nodeId: string): Promise<WebSocket> {
     const node = this.get(nodeId);
-    if (!node) throw new Error("연결된 컴퓨터를 찾을 수 없습니다.");
+    if (!node) throw new TextError("연결된 컴퓨터를 찾을 수 없습니다.");
     if (node.access === "view") throw viewOnlyError();
     const tunnel = node.tunnel_key_credential_id ? await this.tunnels.take(nodeId) : undefined;
-    if (tunnel === null) throw new Error("컴퓨터가 연결돼 있지 않습니다.");
+    if (tunnel === null) throw new TextError("컴퓨터가 연결돼 있지 않습니다.");
     let socket!: WebSocket;
     await this.vault.withSecret(node.token_credential_id, `federation-ws:${nodeId}`, async (token) => { socket = this.upstream(node, token, tunnel); });
     this.sockets.add(socket); socket.once("close", () => this.sockets.delete(socket));
     // 그 컴퓨터는 55초 동안 답이 없는 연결을 끊는다. 화면은 스스로 답하지만 여기에는 화면이 없으므로, 오래 조용한 명령이 끊기지 않게 대신 답한다(#338).
     socket.on("message", (raw) => { if (String(raw).startsWith('{"type":"ping"')) socket.send('{"type":"pong"}'); });
-    await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); socket.once("close", () => reject(new Error("컴퓨터와 연결이 끊겼습니다."))); });
+    await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); socket.once("close", () => reject(new TextError("컴퓨터와 연결이 끊겼습니다."))); });
     return socket;
   }
 

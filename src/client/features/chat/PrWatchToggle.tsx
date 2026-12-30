@@ -4,7 +4,7 @@ import { quickApi } from "../../lib/detail-views";
 import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
 import { useDetailNotice } from "./detail-tabs";
-import { t } from "../../lib/i18n";
+import { serverLabel, t } from "../../lib/i18n";
 
 const REFRESH_MS = 30_000;
 const ROUND_CHOICES = [3, 5, 10, 20];
@@ -14,11 +14,11 @@ export function prWatchStatus(watch: Json): string {
   const pr = watch.prNumber ? `PR #${watch.prNumber}` : "PR";
   // 서버가 저장한 한국어 값으로 나누므로 이 말은 번역하지 않는다.
   if (watch.state === "closed") return /^머지됨$/.test(watch.detail) ? t("{pr}이 머지되어 껐습니다.", { pr }) : t("{pr}이 닫혀서 껐습니다.", { pr });
-  if (watch.state === "error") return t("GitHub를 확인하지 못했습니다. {detail}", { detail: watch.detail });
+  if (watch.state === "error") return t("GitHub를 확인하지 못했습니다. {detail}", { detail: serverLabel(watch.detail, watch.detailText) });
   if (!watch.enabled) return t("켜면 이 채팅의 PR에 달린 새 리뷰와 실패한 검사를 자동으로 넘겨 고치게 합니다.");
   if (watch.state === "limit") return t("{count}번 고쳐서 멈췄습니다. 의견이 더 남아 있습니다.", { count: watch.maxRounds });
   if (watch.state === "waiting") return t("이 브랜치에 열린 PR이 없습니다. PR을 올리면 확인하기 시작합니다.");
-  return `${t("{pr} 확인 중 · {count}번 중 {rounds}번 넘김", { pr, count: watch.maxRounds, rounds: watch.rounds })}${watch.detail ? ` · ${watch.detail}` : ""}`;
+  return `${t("{pr} 확인 중 · {count}번 중 {rounds}번 넘김", { pr, count: watch.maxRounds, rounds: watch.rounds })}${watch.detail ? ` · ${serverLabel(watch.detail, watch.detailText)}` : ""}`;
 }
 
 // 채팅의 PR에 온 리뷰와 검사 실패를 이 채팅으로 받을지 정한다(#163).

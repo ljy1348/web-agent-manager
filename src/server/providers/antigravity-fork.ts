@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
+import { TextError } from "../core/text-error";
 
 // agy 대화를 분기한 위치. 원래 대화의 lastStep 단계까지가 새 대화에 이어진다.
 export interface AgyForkOrigin {
@@ -152,7 +153,7 @@ export function replaceWorkspaceUri(data: Buffer, from: string, to: string, nest
 
 // agy는 대화 파일에 적힌 폴더에서 일한다(1.6.4 실측). 꺼진 대화의 폴더를 바꿔, 이어 켜면 새 폴더에서 일하게 한다(#267).
 export function relocateAgyWorkspace(appDataDir: string, conversationId: string, from: string, to: string): void {
-  if (!CONVERSATION_ID.test(conversationId)) throw new Error("agy 대화 ID가 올바르지 않습니다.");
+  if (!CONVERSATION_ID.test(conversationId)) throw new TextError("agy 대화 ID가 올바르지 않습니다.");
   const file = conversationDatabase(appDataDir, conversationId);
   // 한글이나 빈칸을 바꿔 적었는지는 저장된 모양을 따른다.
   const forms = [[pathToFileURL(from).href, pathToFileURL(to).href], [`file://${from}`, `file://${to}`]];
@@ -167,7 +168,7 @@ export function relocateAgyWorkspace(appDataDir: string, conversationId: string,
         database.prepare("UPDATE trajectory_metadata_blob SET data = ? WHERE id = ?").run(next, row.id);
         changed = true;
       }
-      if (!changed) throw new Error("agy 대화에서 작업 폴더를 찾지 못했습니다.");
+      if (!changed) throw new TextError("agy 대화에서 작업 폴더를 찾지 못했습니다.");
     })();
   } finally {
     database.close();

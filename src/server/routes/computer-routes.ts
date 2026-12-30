@@ -3,13 +3,14 @@ import { DISK_LIMITS, LOCAL_COMPUTER_ID, MUTE_HOURS, type HeartbeatStatus, type 
 import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import { writeAudit } from "../core/audit";
 import type { AppDatabase } from "../core/database";
-import { errorBody, TextError } from "../core/text-error";
+import { errorBody, TextError, replyError } from "../core/text-error";
 import { isComputerAlertLink } from "../../shared/remote-chat-link";
 import { parseAssistRequest, type ComputerAssistService } from "../services/computer-assist";
 import type { ComputerAlertService } from "../services/computer-alerts";
 import type { ComputerStatusService } from "../services/computer-status";
 import type { FederationService } from "../services/federation";
 import type { MainHeartbeat } from "../services/main-heartbeat";
+import { phrase } from "../../shared/i18n";
 
 const ASSIST_TIMEOUT_MS = 20_000;
 
@@ -19,7 +20,7 @@ export function createComputerRouter(database: AppDatabase, computers: ComputerS
   const view = (): { computers: WatchedComputer[]; channelReady: boolean; heartbeat: HeartbeatStatus } => ({ computers: alerts.describe(computers.list()), channelReady: channelReady(), heartbeat: heartbeat.status() });
   router.get("/system/summary", (_request, response) => {
     const summary = readLocal();
-    if (!summary) return response.status(503).json({ error: "아직 상태를 재고 있습니다." });
+    if (!summary) return response.status(503).json({ error: phrase("아직 상태를 재고 있습니다.") });
     return response.json(summary);
   });
   router.get("/federation/computers", requireAdmin, (_request, response) => response.json(view()));
@@ -61,7 +62,7 @@ export function createComputerRouter(database: AppDatabase, computers: ComputerS
     let data: any = null;
     try { data = JSON.parse(Buffer.from(reply.body).toString("utf8")); } catch { /* 옛 버전은 화면 파일로 답할 수 있다 */ }
     if (reply.status === 404 && !data?.errorText || (reply.status < 400 && !data?.providers && !data?.chatId)) throw new TextError("이 컴퓨터의 WAM을 업데이트하면 맡길 수 있습니다.", {}, 409);
-    if (reply.status >= 400) throw Object.assign(new Error(String(data?.error ?? "채팅을 만들지 못했습니다.").slice(0, 500)), { statusCode: reply.status === 401 ? 502 : reply.status });
+    if (reply.status >= 400) throw replyError(data, { text: phrase("채팅을 만들지 못했습니다.") }, reply.status === 401 ? 502 : reply.status);
     return data;
   };
   router.get("/federation/computers/:id/assist", requireAdmin, async (request, response, next) => {

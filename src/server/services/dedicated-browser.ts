@@ -116,7 +116,8 @@ export class DedicatedBrowser {
 
   private fixed(): boolean { return Boolean((this.options.env ?? process.env).WEB_AGENT_MANAGER_BROWSER_PATH); }
   private installed(): string | null { return (this.options.installed ?? findBrowserExecutable)(); }
-  private useInstalled(): boolean { return fs.existsSync(path.join(this.root, "use-installed")); }
+  // 고른 뒤 그 브라우저를 지웠으면 따르지 않는다. 화면에서 되돌릴 수 없게 된다.
+  private useInstalled(): boolean { return fs.existsSync(path.join(this.root, "use-installed")) && Boolean(this.installed()); }
   private entries(): string[] { try { return fs.readdirSync(this.root); } catch { return []; } }
   private fileOf(version: string): string { return path.join(this.root, version, `chrome-${this.platform!.name}`, ...this.platform!.file.split("/")); }
   private versions(): string[] { return this.platform ? this.entries().filter((name) => VERSION.test(name) && fs.existsSync(this.fileOf(name))).sort(newer) : []; }

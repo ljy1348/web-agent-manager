@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import tls from "node:tls";
 import type { Duplex } from "node:stream";
 import { createWebSocketStream, type WebSocket } from "ws";
+import { TextError } from "../core/text-error";
 
 // 메인과 PC가 짝을 맺을 때 양쪽에서 같은 값으로 만들어 내는 비밀. 네트워크로는 보내지 않는다.
 export interface TunnelSecrets { psk: Buffer; token: string; box: Buffer }
@@ -22,7 +23,7 @@ export function createKeyPair(): { privateKey: crypto.KeyObject; publicKey: stri
 
 // 두 공개키와 링크의 일회용 코드로 통로 열쇠, 접속 토큰, 짝 맺기 봉투 열쇠를 만든다.
 export function deriveTunnelSecrets(privateKey: crypto.KeyObject, peerPublicKey: string, code: string, context: string[]): TunnelSecrets {
-  if (!BASE64URL.test(peerPublicKey) || Buffer.from(peerPublicKey, "base64url").length !== 32) throw new Error("연결 열쇠 형식이 올바르지 않습니다.");
+  if (!BASE64URL.test(peerPublicKey) || Buffer.from(peerPublicKey, "base64url").length !== 32) throw new TextError("연결 열쇠 형식이 올바르지 않습니다.");
   const publicKey = crypto.createPublicKey({ key: { kty: "OKP", crv: "X25519", x: peerPublicKey }, format: "jwk" });
   const shared = crypto.diffieHellman({ privateKey, publicKey });
   const material = Buffer.from(crypto.hkdfSync("sha256", shared, Buffer.from(code, "base64url"), ["wam-tunnel-v1", ...context].join("|"), 96));
@@ -58,7 +59,7 @@ export function parsePairingLink(input: string): PairingLink {
     if (url.pathname !== LINK_PATH || value.v !== 1 || ![value.i, value.k, value.c].every((item) => typeof item === "string" && item.length <= 100)) throw new Error();
     return { origin: url.origin, id: value.i as string, publicKey: value.k as string, code: value.c as string };
   } catch {
-    throw new Error("연결 링크 형식이 올바르지 않습니다. 메인 WAM에서 만든 링크 전체를 붙여넣어 주세요.");
+    throw new TextError("연결 링크 형식이 올바르지 않습니다. 메인 WAM에서 만든 링크 전체를 붙여넣어 주세요.");
   }
 }
 

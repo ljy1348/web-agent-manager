@@ -5,6 +5,7 @@ import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetwork } from "../core/network";
 import { writeAudit } from "../core/audit";
 import type { WebhookNotifier } from "../services/webhook";
+import { TextError } from "../core/text-error";
 
 export function createWebhookRouter(database: AppDatabase, webhook: WebhookNotifier): Router {
   const router = Router();
@@ -12,7 +13,7 @@ export function createWebhookRouter(database: AppDatabase, webhook: WebhookNotif
   router.put("/admin/webhook-settings", requireAdmin, requireTrustedNetwork, (request: AuthenticatedRequest, response, next) => {
     try {
       if (typeof request.body?.endpointUrl !== "string" || typeof request.body?.signingSecret !== "string" || typeof request.body?.enabled !== "boolean") {
-        throw new Error("Webhook 설정 형식이 올바르지 않습니다.");
+        throw new TextError("Webhook 설정 형식이 올바르지 않습니다.");
       }
       const endpointChanged = request.body.endpointUrl.trim().length > 0;
       const signingSecretChanged = request.body.signingSecret.trim().length > 0;

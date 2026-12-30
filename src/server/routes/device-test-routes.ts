@@ -5,6 +5,7 @@ import type { AppDatabase } from "../core/database";
 import { requireMainOrTrustedNetwork } from "../core/network";
 import type { DeviceTestRunner } from "../services/device-test-runner";
 import type { DeviceTestService } from "../services/device-tests";
+import { phrase } from "../../shared/i18n";
 
 // 연결된 컴퓨터에서 시험을 돌리는 메인 쪽 API와, 코드를 받아 실행하는 쪽 API(#306).
 export function createDeviceTestRouter(database: AppDatabase, tests: DeviceTestService, runner: DeviceTestRunner): Router {
@@ -33,10 +34,10 @@ export function createDeviceTestRouter(database: AppDatabase, tests: DeviceTestS
   });
   router.get("/device-tests/runs/:id", ...guards, (request, response) => {
     const run = runner.report(request.params.id);
-    if (run) response.json({ run }); else response.status(404).json({ error: "시험을 찾을 수 없습니다.", missing: true });
+    if (run) response.json({ run }); else response.status(404).json({ error: phrase("시험을 찾을 수 없습니다."), missing: true });
   });
   router.delete("/device-tests/runs/:id", ...guards, (request, response, next) => {
-    void runner.stop(String(request.params.id)).then((run) => { if (run) response.json({ run }); else response.status(404).json({ error: "시험을 찾을 수 없습니다.", missing: true }); }).catch(next);
+    void runner.stop(String(request.params.id)).then((run) => { if (run) response.json({ run }); else response.status(404).json({ error: phrase("시험을 찾을 수 없습니다."), missing: true }); }).catch(next);
   });
   return router;
 }

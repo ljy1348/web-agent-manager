@@ -3,15 +3,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { isDeviceTestActive, parseDeviceTestCommands, type DeviceTestCommands, type DeviceTestReport, type DeviceTestRun, type DeviceTestState, type DeviceTestStatus } from "../../shared/device-tests";
+import { isDeviceTestActive, type DeviceTestCommands, type DeviceTestReport, type DeviceTestRun, type DeviceTestState, type DeviceTestStatus } from "../../shared/device-tests";
 import { writeAudit } from "../core/audit";
 import type { AppDatabase } from "../core/database";
 import { createLogger } from "../core/logger";
-import { pendingSteps, type DeviceTestRunner } from "./device-test-runner";
+import { parseDeviceTestCommands, pendingSteps, type DeviceTestRunner } from "./device-test-runner";
 import type { FederationService } from "./federation";
 import { CHUNK_BYTES } from "./project-transfer";
 import { repositoryPrefix, sourceCommit, writeSnapshotFile } from "./task-workspaces";
 import { isUnreachable, OUTDATED_COMPUTER, type Computer } from "./verification-tasks";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 const log = createLogger("device-tests");
 const POLL_MS = 5_000;
@@ -21,7 +23,7 @@ const OFFLINE_LIMIT_MS = 2 * 60 * 60_000;
 // 결과를 포기한 시험을 멈추라고 다시 알리는 기한. 그 컴퓨터의 시험은 명령마다 정한 시간이 지나면 스스로 끝난다.
 const CLEANUP_LIMIT_MS = 24 * 60 * 60_000;
 const MAX_LISTED_RUNS = 6;
-const HERE = "이 컴퓨터";
+const HERE = phrase("이 컴퓨터");
 const MAX_NAMES = 10;
 // 결과를 보낸 뒤 채팅이 이어서 답하기 시작할 때까지 기다리는 시간
 const FOLLOW_UP_MS = 2 * 60_000;
@@ -99,7 +101,7 @@ export class DeviceTestService {
   // 서버를 다시 켜면 보내던 것은 멈추게 하고, 돌고 있던 것은 이어서 지켜본다.
   start(): void {
     for (const row of this.rows("status = 'sending'")) {
-      this.abandon(row, "코드를 보내는 중에 WAM이 다시 시작돼 멈췄습니다.");
+      this.abandon(row, phrase("코드를 보내는 중에 WAM이 다시 시작돼 멈췄습니다."));
     }
     this.timer = setInterval(() => void this.poll(), POLL_MS); this.timer.unref();
   }
@@ -130,7 +132,7 @@ export class DeviceTestService {
     const known = [{ id: "", name: HERE, online: true }, ...await this.dependencies.computers()];
     const chosen = [...new Set(Array.isArray(places) ? places : [])].map((place) => {
       const computer = known.find((item) => item.id === place);
-      if (!computer) throw new Error("연결된 컴퓨터를 골라 주세요.");
+      if (!computer) throw new TextError("연결된 컴퓨터를 골라 주세요.");
       return computer;
     });
     return this.launch(chatId, chosen, { userId, commands: parseDeviceTestCommands(commands) });
@@ -148,7 +150,7 @@ export class DeviceTestService {
       return found[0];
     }))] : computers.filter((item) => item.online);
     // 도구가 기다리다 끊었으면 실패로 알고 있으므로 뒤늦게 시작하지 않는다.
-    if (signal?.aborted) throw new Error("요청이 끊겨 시작하지 않았습니다.");
+    if (signal?.aborted) throw new TextError("요청이 끊겨 시작하지 않았습니다.");
     const runs = this.launch(chatId, chosen, { userId: null });
     return { runs, guidance: "커밋이 있는 프로젝트는 마지막 커밋을 보내므로 커밋하지 않은 변경은 들어가지 않습니다. 모두 끝나면 이 채팅에 결과가 새 메시지로 옵니다. 반복해서 조회하지 말고 턴을 마치세요." };
   }
@@ -163,14 +165,14 @@ export class DeviceTestService {
       const settings = this.settings(projectId);
       if (agent && !settings?.agentAllowed) throw new Error("이 프로젝트에서는 에이전트가 시험을 시작할 수 없습니다. 사용자에게 채팅 상세 정보의 '연결된 컴퓨터에서 시험'에서 허용해 달라고 알려 주세요.");
       // 고친 코드가 그 컴퓨터에서 제한 없이 실행되므로, 다른 컴퓨터에 작업을 맡길 때와 같은 기준으로 막는다.
-      if (agent && limited) throw new Error("권한 설정이 적용된 채팅은 시험을 시작할 수 없습니다. 시험하는 컴퓨터에서는 같은 권한을 보장할 수 없기 때문입니다.");
-      if (!settings) throw new Error("먼저 시험 명령을 저장해 주세요.");
-      if (actor.commands && JSON.stringify(actor.commands) !== JSON.stringify(settings.commands)) throw new Error("그 사이 시험 명령이 바뀌었습니다. 확인한 뒤 다시 시작해 주세요.");
-      if (!chosen.length) throw new Error(agent ? "지금 연결된 컴퓨터가 없습니다." : "시험할 컴퓨터를 골라 주세요.");
+      if (agent && limited) throw new TextError("권한 설정이 적용된 채팅은 시험을 시작할 수 없습니다. 시험하는 컴퓨터에서는 같은 권한을 보장할 수 없기 때문입니다.");
+      if (!settings) throw new TextError("먼저 시험 명령을 저장해 주세요.");
+      if (actor.commands && JSON.stringify(actor.commands) !== JSON.stringify(settings.commands)) throw new TextError("그 사이 시험 명령이 바뀌었습니다. 확인한 뒤 다시 시작해 주세요.");
+      if (!chosen.length) throw agent ? new TextError("지금 연결된 컴퓨터가 없습니다.") : new TextError("시험할 컴퓨터를 골라 주세요.");
       const batch = crypto.randomUUID(); const at = new Date(this.now()).toISOString();
       const ids = chosen.map((computer) => {
-        if (!computer.online) throw new Error(`${computer.name}이(가) 연결되어 있지 않습니다.`);
-        if (this.rows(`place = ? AND ${ACTIVE}`, computer.id).length) throw new Error(`${computer.name}에서 이미 시험을 돌리고 있습니다.`);
+        if (!computer.online) throw new TextError("{name}이(가) 연결되어 있지 않습니다.", { name: computer.name });
+        if (this.rows(`place = ? AND ${ACTIVE}`, computer.id).length) throw new TextError("{name}에서 이미 시험을 돌리고 있습니다.", { name: computer.name });
         const id = crypto.randomUUID();
         database.prepare("INSERT INTO device_test_runs(id, batch_id, project_id, notify_chat_id, place, place_name, status, report_json, created_at) VALUES (?, ?, ?, ?, ?, ?, 'sending', ?, ?)")
           .run(id, batch, projectId, agent ? chatId : null, computer.id, computer.name, JSON.stringify(emptyReport(id, settings.commands)), at);
@@ -187,11 +189,11 @@ export class DeviceTestService {
   async stop(chatId: number, runId: unknown, userId: number): Promise<void> {
     const { projectId } = this.placeOf(chatId);
     const row = typeof runId === "string" ? this.row(runId) : undefined;
-    if (!row || row.project_id !== projectId) throw new Error("시험을 찾을 수 없습니다.");
+    if (!row || row.project_id !== projectId) throw new TextError("시험을 찾을 수 없습니다.");
     if (!isDeviceTestActive(row.status)) return;
     writeAudit(this.dependencies.database, userId, "device_tests.stop", "project", String(projectId), { computer: row.place_name });
     this.requestStop(row.id);
-    try { await this.check(this.row(row.id)!); } catch { throw new Error(`${row.place_name}에 닿지 못했습니다. 다시 연결되면 바로 멈춥니다.`); }
+    try { await this.check(this.row(row.id)!); } catch { throw new TextError("{name}에 닿지 못했습니다. 다시 연결되면 바로 멈춥니다.", { name: row.place_name }); }
   }
 
   // 그 컴퓨터에 멈추라고 할 일을 적는다. 결과를 이미 정했어도 확인받을 때까지 남아 poll이 다시 알린다.
@@ -225,7 +227,7 @@ export class DeviceTestService {
     }
     if (!isUnreachable(error) && !row.offline_since) log.warn("시험 상태를 확인하지 못했습니다", { runId: row.id, error });
     const since = row.offline_since ?? new Date(this.now()).toISOString();
-    if (this.now() - Date.parse(since) > OFFLINE_LIMIT_MS) { this.finish(row, { ...JSON.parse(row.report_json), status: "failed", error: "그 컴퓨터와 연결이 끊겨 결과를 받지 못했습니다. 다시 연결되면 시험을 멈춥니다." }); this.requestStop(row.id); }
+    if (this.now() - Date.parse(since) > OFFLINE_LIMIT_MS) { this.finish(row, { ...JSON.parse(row.report_json), status: "failed", error: phrase("그 컴퓨터와 연결이 끊겨 결과를 받지 못했습니다. 다시 연결되면 시험을 멈춥니다.") }); this.requestStop(row.id); }
     else database.prepare(`UPDATE device_test_runs SET offline_since = ? WHERE id = ? AND ${ACTIVE}`).run(since, row.id);
   }
 
@@ -233,9 +235,9 @@ export class DeviceTestService {
   private async check(row: RunRow): Promise<void> {
     const last = JSON.parse(row.report_json) as DeviceTestReport; const stopping = row.stop_requested === 1;
     const removed = row.place !== "" && !this.dependencies.federation.get(row.place);
-    const report = removed ? { ...last, status: "failed" as const, error: "연결된 컴퓨터에서 지워 결과를 받지 못했습니다." } : await this.ask(row, stopping ? "DELETE" : "GET");
+    const report = removed ? { ...last, status: "failed" as const, error: phrase("연결된 컴퓨터에서 지워 결과를 받지 못했습니다.") } : await this.ask(row, stopping ? "DELETE" : "GET");
     if (!report && !stopping) {
-      this.abandon(row, "그 컴퓨터에서 시험이 시작되지 않았습니다.");
+      this.abandon(row, phrase("그 컴퓨터에서 시험이 시작되지 않았습니다."));
       return this.check(this.row(row.id)!);
     }
     const next = report ?? { ...last, status: last.error ? "failed" as const : "stopped" as const };
@@ -282,14 +284,14 @@ export class DeviceTestService {
       }
       asked = true;
       const run = row.place ? this.answer(await federation.request(row.place, "/device-tests/runs", "POST", request, SEND_TIMEOUT_MS)).run : runner.start(request);
-      if (!run) throw new Error("그 컴퓨터가 시험 상태를 알려 주지 않았습니다.");
+      if (!run) throw new TextError("그 컴퓨터가 시험 상태를 알려 주지 않았습니다.");
       this.apply(row, run);
     } catch (error) {
       if (stopping()) return;
       const last = JSON.parse(row.report_json) as DeviceTestReport; const refused = !row.place || error instanceof Refusal;
       // 시작하라는 요청의 답을 잃었으면 돌고 있을 수 있다. 짐작하지 않고 그 컴퓨터에 물어본다.
       if (asked && !refused) { this.apply(row, last); return; }
-      this.finish(row, { ...last, status: "failed", error: isUnreachable(error) ? "그 컴퓨터와 연결이 끊겨 코드를 보내지 못했습니다." : error instanceof Error ? error.message : String(error) });
+      this.finish(row, { ...last, status: "failed", error: isUnreachable(error) ? phrase("그 컴퓨터와 연결이 끊겨 코드를 보내지 못했습니다.") : error instanceof Error ? error.message : String(error) });
       // 받다 만 코드를 버리게 한다.
       if (!refused) this.requestStop(row.id);
     }
@@ -301,7 +303,7 @@ export class DeviceTestService {
     if (body && (reply.status < 300 || body.missing)) return body;
     // 507은 이 기능이 디스크가 부족할 때 쓴다. 나머지 5xx는 프록시도 같은 모양으로 답할 수 있다.
     if (body?.error && (reply.status < 500 || reply.status === 507)) throw new Refusal(body.error);
-    throw new Error(`그 컴퓨터가 HTTP ${reply.status}(으)로 답했습니다.`);
+    throw new TextError("그 컴퓨터가 HTTP {status}(으)로 답했습니다.", { status: reply.status });
   }
 
   // 시험하는 컴퓨터에 상태를 묻거나 멈추게 한다. 그 컴퓨터가 이 시험을 모른다고 했을 때만 null이다.
@@ -309,7 +311,7 @@ export class DeviceTestService {
     if (!row.place) return method === "GET" ? this.dependencies.runner.report(row.id) : this.dependencies.runner.stop(row.id);
     const { run, missing } = this.answer(await this.dependencies.federation.request(row.place, `/device-tests/runs/${row.id}`, method, undefined, STATUS_TIMEOUT_MS));
     if (missing) return null;
-    if (!run) throw new Error("그 컴퓨터가 시험 상태를 알려 주지 않았습니다.");
+    if (!run) throw new TextError("그 컴퓨터가 시험 상태를 알려 주지 않았습니다.");
     return run;
   }
 
@@ -343,8 +345,8 @@ export class DeviceTestService {
   // 채팅의 프로젝트와 폴더. starting이면 목록에서 뺐거나 지우는 중이거나 프로젝트가 없는 채팅을 거절한다.
   private placeOf(chatId: number, starting = false): { projectId: number; folder: string; limited: number } {
     const row = this.dependencies.database.prepare("SELECT c.project_id AS projectId, COALESCE(c.worktree_path, p.path) AS folder, c.preset_config_json IS NOT NULL AS limited, p.active = 1 AND p.projectless = 0 AND c.delete_requested_at IS NULL AS usable FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { projectId: number; folder: string; limited: number; usable: number } | undefined;
-    if (!row) throw new Error("채팅을 찾을 수 없습니다.");
-    if (starting && !row.usable) throw new Error("등록된 프로젝트의 채팅에서만 시험할 수 있습니다.");
+    if (!row) throw new TextError("채팅을 찾을 수 없습니다.");
+    if (starting && !row.usable) throw new TextError("등록된 프로젝트의 채팅에서만 시험할 수 있습니다.");
     return row;
   }
 

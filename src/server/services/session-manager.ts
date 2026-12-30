@@ -35,6 +35,8 @@ import { CodexStructuredPreDeliveryError, type CodexStructuredTransportService }
 import { projectProfileLaunch } from "./project-profile-launch";
 import { directTerminalExists, getDirectTerminal, killDirectTerminal, spawnDirectTerminal, usesDirectTerminals } from "./direct-terminal";
 import { launchModelLabel, modelLaunchArgs, resolveLaunchModel, type LaunchModel } from "./launch-model";
+import { TextError, errorValue } from "../core/text-error";
+import { phrase, plainText, type LocalizedText, type Message } from "../../shared/i18n";
 
 // 가로 열 수를 바꾸면 이미 찍힌 tmux 스크롤백이 새 폭으로 다시 감기지 않아 한글·긴 줄이 깨질 수 있다.
 // 따라서 256열은 고정하고, 줄바꿈에 영향을 주지 않는 세로 행 수만 웹 패널 높이에 맞춰 동기화한다.
@@ -108,7 +110,7 @@ export interface PromptDispatchOptions {
   allowed?: () => boolean;
 }
 // 기다리는 사이 취소돼 넣지 않은 글
-class PromptCancelledError extends Error { constructor() { super("그사이 멈춘 작업이라 보내지 않았습니다."); } }
+class PromptCancelledError extends Error { constructor() { super(phrase("그사이 멈춘 작업이라 보내지 않았습니다.")); } }
 
 export interface PromptDeliveryContext {
   adapter: "tui" | "codex_app_server";
@@ -161,8 +163,8 @@ export function exitReason(screen: string): string {
 }
 
 // 스스로 꺼진 CLI를 사용자에게 알리는 문구.
-function exitMessage(label: string, reason: string): string {
-  return `${label}가 꺼졌습니다. ${reason ? `마지막 화면: ${reason}` : "화면에 남긴 글이 없습니다."}`;
+function exitMessage(label: string, reason: string): LocalizedText {
+  return reason ? phrase("{name}가 꺼졌습니다. 마지막 화면: {reason}", { name: label, reason }) : phrase("{name}가 꺼졌습니다. 화면에 남긴 글이 없습니다.", { name: label });
 }
 
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
@@ -345,13 +347,13 @@ export class SessionManager {
     let chat = this.getChat(chatId);
     // Claude 앱은 세션을 지우면 폴더도 지운다. 없는 폴더로 띄우면 엉뚱한 위치에서 새 대화가 시작되므로 먼저 알린다(#104).
     if (chat.workspace_path !== chat.project_path && !fs.existsSync(chat.workspace_path) && !this.terminals.has(chatId) && !tmuxExists(chat.tmux_name)) {
-      throw new Error(`이 채팅의 작업 폴더가 없어 이어서 실행할 수 없습니다: ${chat.workspace_path}`);
+      throw new TextError("이 채팅의 작업 폴더가 없어 이어서 실행할 수 없습니다: {path}", { path: chat.workspace_path });
     }
     if (this.structuredTransport?.claimOrOwn(chatId)) {
       if (userConfirmed) this.structuredTransport.acknowledge(chatId);
       const structuredState = this.structuredTransport.state(chatId).state;
       if (["delivery_unknown", "error"].includes(structuredState)) {
-        throw new Error("Codex 구조화 전달 상태를 먼저 확인해야 세션을 시작할 수 있습니다.");
+        throw new TextError("Codex 구조화 전달 상태를 먼저 확인해야 세션을 시작할 수 있습니다.");
       }
       void this.structuredTransport.start(chatId).catch((error) => {
         // thread 연결 전 실패는 prompt가 전달될 수 없는 구간이라 TUI로 한 번 안전하게 되돌린다.
@@ -365,7 +367,7 @@ export class SessionManager {
       return;
     }
     const adapter = this.adapters.get(chat.provider);
-    if (!adapter) throw new Error("지원하지 않는 공급자입니다.");
+    if (!adapter) throw new TextError("지원하지 않는 공급자입니다.");
     let shouldResume = resume;
     if (shouldResume && !this.hasResumableHistory(chat, adapter)) {
       // history_file이 없거나 사라졌거나 내부 session ID가 다르면 이 ID로 resume할 근거가 없다.
@@ -374,7 +376,7 @@ export class SessionManager {
       chat = this.getChat(chatId);
       shouldResume = false;
     }
-    if (shouldResume && !chat.provider_session_id) throw new Error("재개할 공급자 세션 ID가 없습니다.");
+    if (shouldResume && !chat.provider_session_id) throw new TextError("재개할 공급자 세션 ID가 없습니다.");
     const newSessionId = this.reserveNewSessionId(chat, adapter, shouldResume);
     let launch: ProviderLaunch;
     try {
@@ -385,7 +387,7 @@ export class SessionManager {
       launch = launchModel ? { ...createdLaunch, args: [...createdLaunch.args, ...modelLaunchArgs(chat.provider, launchModel)] } : createdLaunch;
     } catch (error) {
       if (newSessionId) this.releaseUnusedSessionId(chatId, newSessionId);
-      const message = error instanceof Error ? error.message : "CLI 실행 정보를 만들지 못했습니다.";
+      const message = error instanceof Error ? errorValue(error) : phrase("CLI 실행 정보를 만들지 못했습니다.");
       this.setStatus(chatId, "error", message);
       throw error;
     }
@@ -420,14 +422,14 @@ export class SessionManager {
       return;
     }
     const adapter = this.adapters.get(chat.provider);
-    if (!adapter?.createForkLaunch) throw new Error("이 공급자는 CLI 대화 분기 실행을 지원하지 않습니다.");
+    if (!adapter?.createForkLaunch) throw new TextError("이 공급자는 CLI 대화 분기 실행을 지원하지 않습니다.");
     let launch: ProviderLaunch;
     try {
       const profile = projectProfileLaunch(chat.preset_config_json, chat.workspace_path);
       launch = adapter.createForkLaunch(chat.workspace_path, sourceSessionId, newSessionId, profile);
     } catch (error) {
       if (newSessionId) this.releaseUnusedSessionId(chatId, newSessionId);
-      const message = error instanceof Error ? error.message : "분기 CLI 실행 정보를 만들지 못했습니다.";
+      const message = error instanceof Error ? errorValue(error) : phrase("분기 CLI 실행 정보를 만들지 못했습니다.");
       this.setStatus(chatId, "error", message);
       throw error;
     }
@@ -455,7 +457,7 @@ export class SessionManager {
         await new Promise((resolve) => setTimeout(resolve, 200));
         created = fork.find(sourceSessionId, since);
       }
-      if (!created) throw new Error(`${adapter.displayLabel} CLI가 대화를 분기하지 않았습니다. 잠시 뒤 다시 시도해주세요.`);
+      if (!created) throw new TextError("{provider} CLI가 대화를 분기하지 않았습니다. 잠시 뒤 다시 시도해주세요.", { provider: adapter.displayLabel });
       this.database.prepare("UPDATE chats SET provider_session_id = ?, history_file = ? WHERE id = ?").run(created.sessionId, created.historyFile, chat.id);
       this.realtime.broadcast("history_updated", { chatId: chat.id });
     } catch (error) {
@@ -468,8 +470,8 @@ export class SessionManager {
   async triggerRewindTui(chatId: number): Promise<"slash_rewind" | "double_escape"> {
     const chat = this.getChat(chatId);
     const adapter = this.getAdapter(chat.provider);
-    if (!adapter.rewindTuiTrigger) throw new Error(`${adapter.displayLabel}는 TUI 되감기 피커를 지원하지 않습니다.`);
-    if (chat.busy) throw new Error("작업 중인 채팅은 완료되거나 중지한 뒤 되감을 수 있습니다.");
+    if (!adapter.rewindTuiTrigger) throw new TextError("{provider}는 TUI 되감기 피커를 지원하지 않습니다.", { provider: adapter.displayLabel });
+    if (chat.busy) throw new TextError("작업 중인 채팅은 완료되거나 중지한 뒤 되감을 수 있습니다.");
     if (!this.terminals.has(chatId)) {
       this.start(chatId, Boolean(chat.provider_session_id));
     }
@@ -656,7 +658,7 @@ export class SessionManager {
 
   // 삭제를 요청한 채팅은 뒤에서 정리하는 동안 다시 켜지거나 새 입력을 받지 않게 한다(#112).
   private assertNotDeleting(chatId: number): void {
-    if (this.database.prepare("SELECT 1 FROM chats WHERE id = ? AND delete_requested_at IS NOT NULL").get(chatId)) throw new Error("삭제 중인 채팅입니다.");
+    if (this.database.prepare("SELECT 1 FROM chats WHERE id = ? AND delete_requested_at IS NOT NULL").get(chatId)) throw new TextError("삭제 중인 채팅입니다.");
   }
 
   deliveryContext(chatId: number): PromptDeliveryContext {
@@ -693,7 +695,7 @@ export class SessionManager {
   captureTerminalDiagnostic(chatId: number): TerminalDiagnosticSnapshot {
     const chat = this.getChat(chatId);
     const terminal = this.terminals.get(chatId);
-    if (!terminal) throw new Error("실행 중인 터미널이 없어 스냅샷을 찍을 수 없습니다.");
+    if (!terminal) throw new TextError("실행 중인 터미널이 없어 스냅샷을 찍을 수 없습니다.");
     const adapter = this.getAdapter(chat.provider);
     const screen = this.captureSnapshot(chatId);
     return {
@@ -733,7 +735,7 @@ export class SessionManager {
   // 오류로 실패했다 — 실제로 정확히 이 채팅이 한창 응답을 생성 중일 때 모델 변경을 시도해 재현됨(대화가
   // 길게 이어지는 채팅일수록 반복적으로 겪게 됨). 처음부터 명확한 이유로 즉시 실패시킨다.
   private assertChatNotBusy(chat: ChatWithProject, action: string): void {
-    if (chat.busy) throw new Error(`지금 응답을 생성 중이라 ${action}을 할 수 없습니다. 완료된 뒤 다시 시도해주세요.`);
+    if (chat.busy) throw new TextError("지금 응답을 생성 중이라 {action}을 할 수 없습니다. 완료된 뒤 다시 시도해주세요.", { action: { text: action } });
   }
 
   // 선택한 모델 ID·번호와, 공급자가 지원하면 별도 추론 강도 명령까지 해당 채팅 TUI에 적용한다.
@@ -741,16 +743,16 @@ export class SessionManager {
   async changeModel(chatId: number, modelIndex: number, modelId: string | null, effortId: string | null, user: AuthUser, modelLabel: string | null = null): Promise<void> {
     // 공급자 카탈로그가 늘어나도 배포 없이 선택할 수 있어야 하므로 임의의 개수 상한을 두지 않는다.
     // 실제 선택 유효성은 adapter가 방금 연 최신 메뉴/카탈로그의 안정 modelId로 다시 확인한다.
-    if (!Number.isSafeInteger(modelIndex) || modelIndex < 1) throw new Error("유효하지 않은 모델 선택입니다.");
+    if (!Number.isSafeInteger(modelIndex) || modelIndex < 1) throw new TextError("유효하지 않은 모델 선택입니다.");
     const chat = this.getChat(chatId);
-    this.assertChatNotBusy(chat, "모델 변경");
+    this.assertChatNotBusy(chat, phrase("모델 변경"));
     if (this.structuredTransport?.ownsForSend(chatId)) {
       const profile = projectProfileLaunch(chat.preset_config_json, chat.workspace_path);
       if (profile?.model) {
-        throw new Error(`고정 project profile 모델(${profile.model})이 설정된 Codex app-server 채팅은 모델을 변경할 수 없습니다.`);
+        throw new TextError("고정 project profile 모델({model})이 설정된 Codex app-server 채팅은 모델을 변경할 수 없습니다.", { model: profile.model });
       }
       const validated = resolveLaunchModel(chat.provider, modelId, effortId, null);
-      if (!validated) throw new Error("Codex app-server 채팅의 모델 ID가 필요합니다.");
+      if (!validated) throw new TextError("Codex app-server 채팅의 모델 ID가 필요합니다.");
       const nextModel = launchModelLabel(validated);
       this.database.prepare("UPDATE chats SET model = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(nextModel, chatId);
       this.realtime.broadcast("chat_model", { chatId, model: nextModel });
@@ -759,7 +761,7 @@ export class SessionManager {
     }
     const terminal = await this.waitUntilReady(chatId, chat.provider);
     const adapter = this.getAdapter(chat.provider);
-    if (!adapter.applyModelSelection) throw new Error("이 공급자는 모델 변경을 지원하지 않습니다.");
+    if (!adapter.applyModelSelection) throw new TextError("이 공급자는 모델 변경을 지원하지 않습니다.");
     pastePromptToTmux(terminal.tmuxName, "/model");
     sendTmuxEnter(terminal.tmuxName);
     try {
@@ -777,7 +779,7 @@ export class SessionManager {
       throw error;
     }
     const effortCommand = effortId ? adapter.effortCommand?.(effortId) : null;
-    if (effortId && adapter.effortCommand && !effortCommand) throw new Error("유효하지 않은 추론 강도 선택입니다.");
+    if (effortId && adapter.effortCommand && !effortCommand) throw new TextError("유효하지 않은 추론 강도 선택입니다.");
     if (effortCommand) {
       const effortTerminal = await this.waitUntilReady(chatId, chat.provider);
       pastePromptToTmux(effortTerminal.tmuxName, effortCommand);
@@ -794,11 +796,11 @@ export class SessionManager {
   // 입력한 값을 그대로 즉시 반영해 화면이 곧바로 갱신되게 한다(확인 문구 형식이 버전마다 달라질 수 있음).
   async renameSession(chatId: number, name: string, user: AuthUser): Promise<void> {
     const trimmed = name.trim();
-    if (!trimmed || trimmed.length > 200) throw new Error("이름은 1자 이상 200자 이하여야 합니다.");
+    if (!trimmed || trimmed.length > 200) throw new TextError("이름은 1자 이상 200자 이하여야 합니다.");
     const chat = this.getChat(chatId);
     const adapter = this.getAdapter(chat.provider);
-    if (!adapter.supportsSessionRename) throw new Error(`${adapter.displayLabel} CLI는 세션 이름 변경을 지원하지 않습니다.`);
-    this.assertChatNotBusy(chat, "이름 변경");
+    if (!adapter.supportsSessionRename) throw new TextError("{provider} CLI는 세션 이름 변경을 지원하지 않습니다.", { provider: adapter.displayLabel });
+    this.assertChatNotBusy(chat, phrase("이름 변경"));
     const terminal = await this.waitUntilReady(chatId, chat.provider);
     pastePromptToTmux(terminal.tmuxName, `/rename ${trimmed}`);
     sendTmuxEnter(terminal.tmuxName);
@@ -814,10 +816,10 @@ export class SessionManager {
   assignAccount(chatId: number, accountId: number | null, user: AuthUser): void {
     const chat = this.getChat(chatId);
     if (this.structuredTransport?.owns(chatId)) {
-      throw new Error("Codex app-server 후보 채팅은 인증 계정을 바꿀 수 없습니다.");
+      throw new TextError("Codex app-server 후보 채팅은 인증 계정을 바꿀 수 없습니다.");
     }
     if (this.terminals.has(chatId) || tmuxExists(chat.tmux_name)) {
-      throw new Error("실행 중인 채팅은 계정을 바꿀 수 없습니다. 먼저 채팅을 종료해주세요.");
+      throw new TextError("실행 중인 채팅은 계정을 바꿀 수 없습니다. 먼저 채팅을 종료해주세요.");
     }
     const account = this.accounts.requireForProvider(chat.provider, accountId);
     if (account.id === chat.account_id) return;
@@ -849,11 +851,11 @@ export class SessionManager {
     let chat = this.getChat(chatId);
     let adapter = this.getAdapter(chat.provider);
     // 분기 중에 서버가 꺼졌던 채팅이다. 화면이 원래 대화일 수 있어 보내지 않는다(#231).
-    if (chat.provider_session_id?.startsWith(FORK_PENDING)) throw new Error("분기를 마치지 못한 채팅입니다. 이 채팅을 지우고 원래 채팅에서 다시 분기해주세요.");
+    if (chat.provider_session_id?.startsWith(FORK_PENDING)) throw new TextError("분기를 마치지 못한 채팅입니다. 이 채팅을 지우고 원래 채팅에서 다시 분기해주세요.");
     // 대기 요청처럼 나중에 나가는 글도 관리자의 것만 넣는다.
-    if (user && user.role !== "admin") throw Object.assign(new Error("관리자만 채팅을 보낼 수 있습니다."), { statusCode: 403 });
+    if (user && user.role !== "admin") throw new TextError("관리자만 채팅을 보낼 수 있습니다.", {}, 403);
     // '!'는 승인 없이 셸 명령을 실행하므로 사용자가 쓴 글이 아니면 넣지 않는다.
-    if (!user && !options.userAuthored && promptCommandKind(text) === "shell") throw new Error("에이전트가 보내는 글은 !로 시작할 수 없습니다.");
+    if (!user && !options.userAuthored && promptCommandKind(text) === "shell") throw new TextError("에이전트가 보내는 글은 !로 시작할 수 없습니다.");
     if (this.structuredTransport?.ownsForSend(chatId)) {
       const prepared = prepareChatPrompt(chatId, chat.project_path, chat.workspace_path, text);
       try {
@@ -972,8 +974,8 @@ export class SessionManager {
         }
         if (!interruptedByMenu && !pasteLost) break;
         if (attempt === 1) {
-          if (pasteLost) throw new Error(`${adapter.displayLabel}가 아직 켜지는 중이라 메시지를 보내지 못했습니다. 잠시 뒤 다시 보내주세요.`);
-          throw new Error(`${adapter.displayLabel} 승인 화면과 입력이 겹쳐 메시지를 보내지 못했습니다. 다시 시도해주세요.`);
+          if (pasteLost) throw new TextError("{provider}가 아직 켜지는 중이라 메시지를 보내지 못했습니다. 잠시 뒤 다시 보내주세요.", { provider: adapter.displayLabel });
+          throw new TextError("{provider} 승인 화면과 입력이 겹쳐 메시지를 보내지 못했습니다. 다시 시도해주세요.", { provider: adapter.displayLabel });
         }
         terminal = await this.waitUntilReady(chatId, chat.provider);
         this.leaveCopyMode(terminal);
@@ -994,13 +996,14 @@ export class SessionManager {
         if (!submitted) {
           if (options.trackedDelivery) {
             throw new PromptDeliveryUnknownError(
-              `${adapter.displayLabel}에 메시지 입력을 시도했지만 제출 여부를 확인하지 못했습니다. 자동 재전송하지 않고 확인 필요 상태로 보존했습니다.`,
+              "{provider}에 메시지 입력을 시도했지만 제출 여부를 확인하지 못했습니다. 자동 재전송하지 않고 확인 필요 상태로 보존했습니다.",
               crypto.createHash("sha256").update(terminalText.replace(/\r\n/g, "\n").trim()).digest("hex"),
+              { provider: adapter.displayLabel },
             );
           }
           sendTmuxBackspace(terminal.tmuxName, promptCharacterCount(terminalText));
           await this.clearPromptDraft(chatId, adapter, terminal.tmuxName);
-          throw new Error(`${adapter.displayLabel}가 메시지 제출을 확인하지 못했습니다. 입력 내용을 복구했으니 다시 시도해주세요.`);
+          throw new TextError("{provider}가 메시지 제출을 확인하지 못했습니다. 입력 내용을 복구했으니 다시 시도해주세요.", { provider: adapter.displayLabel });
         }
       }
     } catch (error) {
@@ -1286,7 +1289,7 @@ export class SessionManager {
     while (Date.now() < deadline) {
       const terminal = this.terminals.get(chatId);
       const exit = terminal ? undefined : this.exits.get(chatId);
-      if (exit) throw new Error(exitMessage(this.getAdapter(provider).displayLabel, await exit));
+      if (exit) throw TextError.from(exitMessage(this.getAdapter(provider).displayLabel, await exit));
       const buffered = terminal ? stripAnsi(terminal.buffer).slice(-4_000) : "";
       const snapshot = terminal ? this.captureSnapshot(chatId) : "";
       const adapter = this.getAdapter(provider);
@@ -1305,24 +1308,24 @@ export class SessionManager {
         continue;
       }
       if (pendingMenu?.requestType === "cli_update") {
-        throw new Error("CLI가 업데이트 안내를 띄우고 있어 메시지를 보내지 않았습니다. 권한 요청 카드에서 '업데이트' 또는 '건너뛰기'를 고른 뒤 다시 보내주세요.");
+        throw new TextError("CLI가 업데이트 안내를 띄우고 있어 메시지를 보내지 않았습니다. 권한 요청 카드에서 '업데이트' 또는 '건너뛰기'를 고른 뒤 다시 보내주세요.");
       }
       if (pendingMenu?.requestType === "trust_directory") {
-        throw new Error("CLI가 이 작업 폴더를 신뢰할지 묻고 있어 메시지를 보내지 않았습니다. 권한 요청 카드에서 '신뢰함'을 누르거나 터미널 탭에서 신뢰를 고른 뒤 다시 보내주세요.");
+        throw new TextError("CLI가 이 작업 폴더를 신뢰할지 묻고 있어 메시지를 보내지 않았습니다. 권한 요청 카드에서 '신뢰함'을 누르거나 터미널 탭에서 신뢰를 고른 뒤 다시 보내주세요.");
       }
       if (pendingMenu) {
-        throw new Error("지금은 승인 요청이 떠 있어 입력을 보낼 수 없습니다. 승인 카드에서 먼저 처리해주세요.");
+        throw new TextError("지금은 승인 요청이 떠 있어 입력을 보낼 수 없습니다. 승인 카드에서 먼저 처리해주세요.");
       }
       // 로그인·약관·첫 설정 화면도 저절로 닫히지 않는다. 켜지면서 잠깐 스치는 화면은 넘긴다(#258).
       const blocker = terminal ? adapter.readStartupBlocker?.(snapshot) ?? null : null;
       if (!blocker) startupSince = 0;
       else if (!startupSince) startupSince = Date.now();
-      else if (Date.now() - startupSince >= CLI_MENU_NOTICE_MS) throw new Error(startupBlockerMessage(adapter.displayLabel, blocker));
+      else if (Date.now() - startupSince >= CLI_MENU_NOTICE_MS) throw TextError.from(startupBlockerMessage(adapter.displayLabel, blocker));
       // 승인 카드가 없는 선택 창은 저절로 닫히지 않는다. 15초를 기다리지 않고 바로 알린다(#205).
       if (!terminal || !adapter.isMenuOpen?.(snapshot)) menuSince = 0;
       else if (!menuSince) menuSince = Date.now();
       else if (Date.now() - menuSince >= CLI_MENU_NOTICE_MS) {
-        throw new Error(`${adapter.displayLabel}가 선택 창을 띄우고 있어 메시지를 보내지 않았습니다. 터미널 탭에서 고르거나 Esc로 닫은 뒤 다시 보내주세요.`);
+        throw new TextError("{provider}가 선택 창을 띄우고 있어 메시지를 보내지 않았습니다. 터미널 탭에서 고르거나 Esc로 닫은 뒤 다시 보내주세요.", { provider: adapter.displayLabel });
       }
       const initializing = adapter.isInitializing?.(snapshot) ?? false;
       if (terminal && !initializing && !blocker && (adapter.isReady(`${buffered}\n${snapshot}`) || hasPromptBox(adapter, snapshot))) {
@@ -1332,14 +1335,14 @@ export class SessionManager {
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    this.setStatus(chatId, "error", "CLI 입력 준비 시간을 초과했습니다.");
-    throw new Error("CLI가 입력 가능한 상태가 되지 않았습니다.");
+    this.setStatus(chatId, "error", phrase("CLI 입력 준비 시간을 초과했습니다."));
+    throw new TextError("CLI가 입력 가능한 상태가 되지 않았습니다.");
   }
 
   // 브라우저 터미널의 원시 키 입력을 연결된 PTY에 전달한다.
   writeTerminal(chatId: number, data: string, user: AuthUser): void {
     const terminal = this.terminals.get(chatId);
-    if (!terminal) throw new Error("실행 중인 터미널이 없습니다.");
+    if (!terminal) throw new TextError("실행 중인 터미널이 없습니다.");
     this.leaveCopyMode(terminal);
     // tmux는 Esc 바이트 뒤에 다른 키가 이어지는지 0.5초 기다린다. 이름 있는 키로 보내면 바로 전달된다(#286).
     if (data === "\u001b") sendTmuxEscape(terminal.tmuxName);
@@ -1439,7 +1442,7 @@ export class SessionManager {
       return;
     }
     const terminal = this.terminals.get(chatId);
-    if (!terminal) throw new Error("실행 중인 터미널이 없습니다.");
+    if (!terminal) throw new TextError("실행 중인 터미널이 없습니다.");
     // attach된 클라이언트 pty에 raw 0x1b 바이트를 직접 쓰면 클라이언트 쪽 이스케이프 시퀀스 파서에
     // 걸려 응답 생성이나 실행 중인 도구를 실제로는 중단시키지 못하는 경우가 있었다(Bash 도구 실행
     // 중 raw ESC로는 sleep이 끝까지 실행됐지만, tmux의 이름 있는 키 전송으로는 실제로 중단됨을 확인).
@@ -1513,7 +1516,7 @@ export class SessionManager {
     while (!this.readCliQueue(chatId).canSendNow) {
       if (Date.now() >= deadline) {
         if (!this.readCliQueue(chatId).items.length) return;
-        throw new Error("요청은 CLI 대기열에 넣었지만 하던 작업을 멈추지 못했습니다. 지금 작업이 끝나면 실행됩니다.");
+        throw new TextError("요청은 CLI 대기열에 넣었지만 하던 작업을 멈추지 못했습니다. 지금 작업이 끝나면 실행됩니다.");
       }
       await new Promise((resolve) => setTimeout(resolve, CLI_QUEUE_POLL_MS));
     }
@@ -1523,11 +1526,11 @@ export class SessionManager {
   // 하던 작업을 멈추고 CLI 대기열을 바로 보낸다. CLI가 단축키를 안내하는 화면에서만 누르고, 실제로 비워졌는지 확인한다(#133).
   async sendCliQueueNow(chatId: number, user: AuthUser): Promise<void> {
     const terminal = this.terminals.get(chatId);
-    if (!terminal) throw new Error("실행 중인 터미널이 없습니다.");
+    if (!terminal) throw new TextError("실행 중인 터미널이 없습니다.");
     this.leaveCopyMode(terminal);
     const key = this.getAdapter(this.getChat(chatId).provider).cliSendNowKey?.(this.captureSnapshot(chatId));
     const before = this.readCliQueue(chatId).items;
-    if (!key || !before.length) throw new Error("지금은 CLI 대기열을 바로 보낼 수 없습니다. 이미 실행을 시작했을 수 있습니다.");
+    if (!key || !before.length) throw new TextError("지금은 CLI 대기열을 바로 보낼 수 없습니다. 이미 실행을 시작했을 수 있습니다.");
     if (key === "escape") sendTmuxEscape(terminal.tmuxName);
     else if (key === "agy_send_now") sendTmuxAgySendNow(terminal.tmuxName);
     else if (key === "grok_send_now") sendTmuxEnter(terminal.tmuxName);
@@ -1538,15 +1541,15 @@ export class SessionManager {
       // 누른 뒤에 새로 들어온 글은 남아 있어도 된다. 누를 때 있던 글이 모두 나갔으면 보낸 것이다(#294).
       if (!this.readCliQueue(chatId).items.some((item) => before.includes(item)) || (key === "agy_send_now" && AGY_QUEUE_SENDING.test(this.captureSnapshot(chatId)))) return;
     }
-    throw new Error("CLI가 바로 보내기에 반응하지 않았습니다. 터미널 모드에서 확인해 주세요.");
+    throw new TextError("CLI가 바로 보내기에 반응하지 않았습니다. 터미널 모드에서 확인해 주세요.");
   }
 
   // Shift+Tab을 보내 Claude Code CLI의 기본(권한 요청)·auto-accept edits·plan mode를 다음 순서로 전환한다.
   cycleMode(chatId: number, user: AuthUser): void {
     const chat = this.getChat(chatId);
-    if (!this.getAdapter(chat.provider).detectPermissionMode) throw new Error("이 공급자는 모드 전환을 지원하지 않습니다.");
+    if (!this.getAdapter(chat.provider).detectPermissionMode) throw new TextError("이 공급자는 모드 전환을 지원하지 않습니다.");
     const terminal = this.terminals.get(chatId);
-    if (!terminal) throw new Error("실행 중인 터미널이 없습니다.");
+    if (!terminal) throw new TextError("실행 중인 터미널이 없습니다.");
     sendTmuxShiftTab(terminal.tmuxName);
     writeAudit(this.database, user.id, "chat.mode_cycle", "chat", chatId);
   }
@@ -1704,7 +1707,7 @@ export class SessionManager {
       // CLI가 오류로 끝났는지는 종료 값으로만 정한다. tmux는 CLI의 종료 값을 알려 주지 않는다.
       const failed = !alive && !wasStopping && Boolean(direct && event?.exitCode);
       const { displayLabel } = this.getAdapter(chat.provider);
-      this.setStatus(chat.id, alive ? "running" : failed ? "error" : "stopped", failed ? `${displayLabel}가 꺼졌습니다.` : null);
+      this.setStatus(chat.id, alive ? "running" : failed ? "error" : "stopped", failed ? phrase("{name}가 꺼졌습니다.", { name: displayLabel }) : null);
       // 마지막 출력까지 화면에 반영된 뒤에 꺼진 이유를 읽는다.
       const exit = new Promise<string>((resolve) => {
         const read = (): void => { resolve(exitReason(screen?.visibleText() ?? "")); screen?.dispose(); };
@@ -2007,7 +2010,7 @@ export class SessionManager {
   // 계획 원문은 초안 파일을 우선하고, 없으면 화면에 보이는 글을 쓴다.
   private planReviewOf(chat: ChatWithProject, hint: ApprovalHint): PlanReview {
     const draft = this.adapters.get(chat.provider)?.readPlanReviewDraft?.(chat.history_file, chat.provider_session_id);
-    return { plan: draft || hint.plan || hint.summary, summary: hint.summary, title: "계획 검토 · 실행 승인" };
+    return { plan: draft || hint.plan || hint.summary, summary: hint.summary, title: phrase("계획 검토 · 실행 승인") };
   }
 
   // 지금 터미널에 떠 있는 계획을 읽는다. 계획 창이 없으면 null이다.
@@ -2203,14 +2206,14 @@ export class SessionManager {
       SELECT c.*, p.path AS project_path, COALESCE(c.worktree_path, p.path) AS workspace_path
       FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?
     `).get(chatId) as ChatWithProject | undefined;
-    if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
+    if (!chat) throw new TextError("채팅을 찾을 수 없습니다.");
     return chat;
   }
 
   // 공급자 ID로 어댑터를 찾아 서비스가 공급자별 분기를 직접 갖지 않게 한다.
   private getAdapter(provider: Provider): ProviderAdapter {
     const adapter = this.adapters.get(provider);
-    if (!adapter) throw new Error("지원하지 않는 공급자입니다.");
+    if (!adapter) throw new TextError("지원하지 않는 공급자입니다.");
     return adapter;
   }
 
@@ -2230,10 +2233,11 @@ export class SessionManager {
   }
 
   // 채팅 상태와 오류를 갱신하고 웹에 알린다.
-  private setStatus(chatId: number, status: ChatRecord["status"], error: string | null): void {
-    this.database.prepare("UPDATE chats SET status = ?, last_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(status, error, chatId);
+  private setStatus(chatId: number, status: ChatRecord["status"], message: Message | null): void {
+    const error = message && plainText(message); const errorText = message && typeof message !== "string" ? message : undefined;
+    this.database.prepare("UPDATE chats SET status = ?, last_error = ?, last_error_text = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(status, error, errorText ? JSON.stringify(errorText) : null, chatId);
     console.debug("[web-agent-manager:chat:server]", "status:update", { at: new Date().toISOString(), chatId, status, hasError: Boolean(error) });
-    this.realtime.broadcast("chat_status", { chatId, status, error });
+    this.realtime.broadcast("chat_status", { chatId, status, error, errorText });
     // 터미널이 멈추거나 오류가 나면 더 이상 응답을 생성할 수 없으므로 생성 중 표시를 정리한다.
     if (status === "stopped" || status === "error") setChatBusy(this.database, this.realtime, chatId, false);
   }

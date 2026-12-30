@@ -4,12 +4,12 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { fillText, isLocalizedText, pickLanguage, translate, type Catalog, type Translation } from "../src/shared/i18n";
+import { fillText, isLocalizedText, joinTexts, phrase, pickLanguage, plainText, translate, type Catalog, type Translation } from "../src/shared/i18n";
 import en from "../src/shared/locales/en";
 import ja from "../src/shared/locales/ja";
 import zhCN from "../src/shared/locales/zh-CN";
-import { errorBody, TextError } from "../src/server/core/text-error";
-import { resolveLanguage, serverText, t, tLabel } from "../src/client/lib/i18n";
+import { errorBody, errorValue, replyError, replyReason, savedText, storedDetail, TextError } from "../src/server/core/text-error";
+import { resolveLanguage, serverLabel, serverLabels, serverText, t, tLabel } from "../src/client/lib/i18n";
 import { intervalLabel, weekdayLabel } from "../src/client/lib/schedules";
 import { withNodes } from "../src/client/lib/text-nodes";
 
@@ -26,17 +26,21 @@ function sources(folder: string): string[] {
     .filter((name) => /\.tsx?$/.test(name)).map((name) => path.join(folder, name));
 }
 
+// TextError와 그것을 이어받은 오류. 이 오류들의 첫 값은 번역할 문구다.
+const TEXT_ERRORS = new Set(["TextError", ...sources("src/server").flatMap((file) => [...fs.readFileSync(path.join(ROOT, file), "utf8").matchAll(/class (\w+) extends TextError\b/g)].map((match) => match[1]))]);
+
 // 코드에서 번역할 문구(t, phrase, TextError의 첫 값)와, 화면 코드에 직접 쓴 한국어를 찾는다.
 function scan(file: string, text = fs.readFileSync(path.join(ROOT, file), "utf8")): { used: string[]; problems: string[] } {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const translates = source.statements.some((node) => ts.isImportDeclaration(node) && /(?:^|\/)i18n$/.test((node.moduleSpecifier as ts.StringLiteral).text)
     && !!node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings) && node.importClause.namedBindings.elements.some((item) => item.name.text === "t"));
+  const route = file.startsWith(path.join("src/server/routes", path.sep));
   const used: string[] = [];
   const problems: string[] = [];
   const at = (node: ts.Node): string => `${file}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
   const visit = (node: ts.Node): void => {
     const callee = ts.isCallExpression(node) || ts.isNewExpression(node) ? node.expression.getText() : "";
-    if ((ts.isCallExpression(node) && ((callee === "t" && translates) || callee === "phrase")) || (ts.isNewExpression(node) && callee === "TextError")) {
+    if ((ts.isCallExpression(node) && ((callee === "t" && translates) || callee === "phrase")) || (ts.isNewExpression(node) && TEXT_ERRORS.has(callee))) {
       const [first, ...rest] = (node as ts.CallExpression | ts.NewExpression).arguments ?? [];
       if (first && ts.isStringLiteralLike(first)) used.push(first.text);
       else problems.push(`${at(node)} 번역할 문구는 값을 끼우지 않은 문장이어야 합니다`);
@@ -45,6 +49,9 @@ function scan(file: string, text = fs.readFileSync(path.join(ROOT, file), "utf8"
     }
     // 개발자가 보는 콘솔과 서버 기록은 번역하지 않는다.
     if (/^(?:console|log)\.|^logChatTrace$/.test(callee)) return;
+    // 라우트가 새로 만드는 오류는 모두 화면에 보인다. 번역할 수 있는 오류나 표시한 문구로 만든다.
+    if (route && callee === "Error" && HANGUL.test(node.getText())) problems.push(`${at(node)} new TextError로 만들어야 번역됩니다`);
+    if (route && ts.isPropertyAssignment(node) && node.name.getText() === "error" && (ts.isStringLiteralLike(node.initializer) || ts.isTemplateExpression(node.initializer)) && HANGUL.test(node.initializer.getText())) problems.push(`${at(node)} 응답의 error는 phrase나 errorBody로 만들어야 번역됩니다`);
     if (file.startsWith(SCREEN) && (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node) || ts.isJsxText(node)) && HANGUL.test(node.text.replace(NOT_SCREEN_TEXT, ""))) problems.push(`${at(node)} 직접 쓴 한국어: ${node.text.trim()}`);
     ts.forEachChild(node, visit);
   };
@@ -92,6 +99,15 @@ describe("여러 언어 바탕(#280)", () => {
     expect(scan("src/server/sample.ts", 'const a = "본문";').problems).toEqual([]);
     expect(scan(path.join("src/client", "sample.ts"), "const a = `[첨부: ${b}]`; const c = `[A-Z가-힣]+`;").problems).toEqual([]);
     expect(scan("shared.ts", 'const a = phrase("쉬움"); const b = "그대로";')).toEqual({ used: ["쉬움"], problems: [] });
+  });
+
+  it("라우트가 번역할 수 없는 오류를 새로 만들면 찾고, 이어받은 오류의 문구도 센다", () => {
+    const route = path.join("src/server/routes", "sample.ts");
+    const code = 'throw new Error("없습니다"); response.json({ error: "안 됩니다" }); response.json({ error: `안 됩니다 ${n}` });';
+    expect(scan(route, code).problems).toHaveLength(3);
+    expect(scan(path.join("src/server/services", "sample.ts"), code).problems).toEqual([]);
+    expect(scan(route, 'throw new TextError("없습니다"); response.json({ error: phrase("안 됩니다") }); throw new Error("English");')).toEqual({ used: ["없습니다", "안 됩니다"], problems: [] });
+    expect(scan("sample.ts", 'new PromptDeliveryUnknownError("모릅니다", hash);').used).toEqual(["모릅니다"]);
   });
 
   it("뜻이 다른 같은 말은 || 뒤에 뜻을 적어 나누고, 한국어 화면에는 앞부분만 보인다", () => {
@@ -157,5 +173,43 @@ describe("여러 언어 바탕(#280)", () => {
     expect(serverText({ error: "문장 1", errorText: { text: "문장 {a}", values: { a: 1 } } })).toBe("문장 1");
     expect(serverText({})).toBeNull();
     expect(isLocalizedText({ text: "a", values: [1] })).toBe(false);
+  });
+
+  it("값에 끼운 이름과 다른 오류의 이유도 함께 번역하고, 한국어 문장은 그대로다", () => {
+    const inner = new TextError("작업 폴더를 찾을 수 없습니다.");
+    const error = new TextError("{name}에 작업을 맡기지 못했습니다: {error}", { name: "PC", error: errorValue(inner) });
+    expect(error.message).toBe("PC에 작업을 맡기지 못했습니다: 작업 폴더를 찾을 수 없습니다.");
+    const { errorText } = errorBody(error);
+    expect(isLocalizedText(errorText)).toBe(true);
+    expect(translate(en, "en", errorText!.text, errorText!.values)).toBe("Could not delegate the task to PC: Working folder not found.");
+    expect(errorValue(new Error("raw"))).toBe("raw");
+  });
+
+  it("여러 문장을 이은 상태 글은 한국어로 저장하고, 화면에서는 문장마다 번역한다", () => {
+    const done = joinTexts([phrase("취약점을 찾지 못했습니다."), phrase("검사 {count}개는 끝내지 못했습니다.", { count: 2 })]);
+    const row = storedDetail(done);
+    expect(row.detail).toBe("취약점을 찾지 못했습니다. 검사 2개는 끝내지 못했습니다.");
+    const saved = savedText(row.detail_text)!;
+    expect(plainText(saved)).toBe(row.detail);
+    expect(translate(en, "en", saved.text, saved.values)).toBe("No vulnerabilities were found. 2 scans did not finish.");
+    // 값이 없는 문장은 글만 저장하고, 옛 행이나 망가진 행은 없는 것으로 본다.
+    expect(storedDetail("채팅을 지워 멈췄습니다.")).toEqual({ detail: "채팅을 지워 멈췄습니다.", detail_text: null });
+    expect([savedText(null), savedText("{"), savedText('{"text":1}')]).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("상태 글은 DB의 JSON 그대로도 읽고, 틀이 없으면 받은 글을 보인다", () => {
+    const { detail, detail_text } = storedDetail(phrase("{name}가 꺼졌습니다.", { name: "Codex" }));
+    expect(serverLabel("옛 글", detail_text)).toBe(detail);
+    expect([serverLabel("받은 글", null), serverLabel("받은 글", "{"), serverLabel(null)]).toEqual(["받은 글", "받은 글", ""]);
+    expect(serverLabels(["한 줄"], [phrase("{port}번 포트", { port: 22 }), "둘째 줄"])).toEqual(["22번 포트", "둘째 줄"]);
+    expect(serverLabels(["한 줄"], undefined)).toEqual(["한 줄"]);
+  });
+
+  it("다른 WAM의 오류는 번역용 틀까지 넘겨받고, 옛 WAM의 문장은 그대로 쓴다", () => {
+    const fallback = { text: "그 컴퓨터가 응답하지 않습니다." };
+    expect(errorBody(replyError(errorBody(new TextError("폴더가 아닙니다.")), fallback))).toEqual({ error: "폴더가 아닙니다.", errorText: { text: "폴더가 아닙니다.", values: {} } });
+    expect(replyError({ error: "옛 문장" }, fallback, 409)).toMatchObject({ message: "옛 문장", statusCode: 409 });
+    expect(replyError("깨진 답", fallback, 502)).toMatchObject({ message: fallback.text, statusCode: 502 });
+    expect(replyReason({}, 500)).toBe(500);
   });
 });

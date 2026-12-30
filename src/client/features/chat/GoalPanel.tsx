@@ -4,14 +4,14 @@ import { quickApi } from "../../lib/detail-views";
 import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
 import { useDetailNotice } from "./detail-tabs";
-import { t } from "../../lib/i18n";
+import { serverLabel, t } from "../../lib/i18n";
 
 const REFRESH_MS = 10_000;
 const ROUND_CHOICES = [3, 5, 10, 20];
 
 // 목표 반복이 어디까지 왔는지 한 줄로 알려준다.
 export function goalStatus(goal: Json): string {
-  if (goal.status !== "running") return goal.detail;
+  if (goal.status !== "running") return serverLabel(goal.detail, goal.detailText);
   if (goal.phase === "judging") return t("{count}번 중 {round}번째 · 다른 에이전트가 평가하는 중", { count: goal.maxRounds, round: goal.round });
   if (!goal.round) return t("하던 일이 끝나면 시작합니다.");
   return goal.phase === "sending" ? t("{count}번 중 {round}번째 평가를 마치고 남은 일을 넘기는 중", { count: goal.maxRounds, round: goal.round }) : t("{count}번 중 {round}번째 작업 중", { count: goal.maxRounds, round: goal.round });

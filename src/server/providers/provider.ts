@@ -4,6 +4,7 @@ import type { CliSendNowKey } from "./cli-queue";
 import type { Provider, UsageRecord } from "../../shared/types";
 import type { ProviderUsageCollector } from "./usage-collector";
 import type { ProviderModelOptionsCollector } from "./model-options-collector";
+import { phrase } from "../../shared/i18n";
 
 export interface ProviderLaunch {
   command: string;
@@ -149,7 +150,7 @@ export function startBackgroundTask(state: BackgroundTaskState, id: unknown, sta
 // 뒤에 띄운 명령의 시작을 기록한다. 이름은 화면 한 줄에 맞게 줄인다(#137).
 export function startBackgroundCommand(state: BackgroundTaskState, id: unknown, label: string, startedAt: string): void {
   if (typeof id !== "string" || !id || state.backgroundCommands.some((command) => command.id === id) || endedAfter(state, id, startedAt)) return;
-  state.backgroundCommands = [...state.backgroundCommands, { id, label: label.replace(/\s+/g, " ").trim().slice(0, 120) || "명령", startedAt }];
+  state.backgroundCommands = [...state.backgroundCommands, { id, label: label.replace(/\s+/g, " ").trim().slice(0, 120) || phrase("명령"), startedAt }];
 }
 
 // 뒤에 띄운 명령의 종료를 기록한다. 완료 알림과는 관계없다.

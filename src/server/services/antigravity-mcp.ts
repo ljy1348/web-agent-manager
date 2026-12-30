@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { TextError } from "../core/text-error";
 
 export interface AntigravityMcpServer extends Record<string, unknown> { command?: string; args?: string[]; env?: Record<string, string>; url?: string; headers?: Record<string, string>; disabled?: boolean }
 interface McpFile extends Record<string, unknown> { mcpServers: Record<string, AntigravityMcpServer> }
@@ -19,8 +20,8 @@ export function readAntigravityMcp(file = antigravityMcpFile()): McpFile {
   }
   if (!text.trim()) return { mcpServers: {} };
   let parsed: unknown;
-  try { parsed = JSON.parse(text); } catch { throw new Error("agy의 mcp_config.json 형식이 올바르지 않습니다."); }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("agy의 mcp_config.json 형식이 올바르지 않습니다.");
+  try { parsed = JSON.parse(text); } catch { throw new TextError("agy의 mcp_config.json 형식이 올바르지 않습니다."); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new TextError("agy의 mcp_config.json 형식이 올바르지 않습니다.");
   const servers = (parsed as McpFile).mcpServers;
   return { ...parsed, mcpServers: servers && typeof servers === "object" && !Array.isArray(servers) ? servers : {} };
 }

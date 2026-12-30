@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
+import { TextError } from "../core/text-error";
 
 // 돈이 나가는 단추로 볼 글자. 삭제나 전송은 묻지 않기로 했다(#346). 내역 보기나 결제 수단 고르기는 뺀다.
 const PAYMENT_LABEL = /(?:결제|구매|주문(?!서|자|\s*[/·])|송금|(?<!아)이체|납부|출금|(?<!고속|급속|무선)충전(?![기식용]|\s*케이블)|후원|기부(?![가-힣]*니)|입찰|매수|매도|환전|決済|購入|注文|支払い?|送金|振込|购买|支付|付款|下单|提交订单|结算|转账)(?!\s*(?:내역|목록|기록|조회|상세|방법|수단|안내|가이드|문의|후기|현황|관리|번호|취소|해지|履歴|方法|记录|历史|方式))|페이(?![가-힣])|\b(?:pay|buy|purchase|checkout|donate|withdraw|top.?up|(?:place|submit|complete|confirm|make|send|process|authorize)\s+(?:an?\s+|your\s+|the\s+|my\s+)?(?:payment|order|bid)|order\s+now|(?:send|transfer)\s+(?:money|funds))\b(?!\s+(?:history|methods?|options?))/gi;
@@ -147,13 +148,13 @@ export function samePayment(granted: Payment, now: Payment): boolean {
 // 주소창과 에이전트가 준 주소를 정리한다. 파일과 브라우저 내부 주소, WAM 자신은 열지 않는다.
 export function normalizeBrowserUrl(input: unknown, ownUrls: readonly string[]): string {
   const text = typeof input === "string" ? input.trim() : "";
-  if (!text || text.length > 4_000) throw new Error("주소를 입력해 주세요.");
+  if (!text || text.length > 4_000) throw new TextError("주소를 입력해 주세요.");
   const local = /^(?:localhost|127\.|\[::1\]|[\w-]+\.localhost)/i.test(text);
   let url: URL;
-  try { url = new URL(/^[a-z][a-z\d+.-]*:(?!\d)/i.test(text) ? text : `${local ? "http" : "https"}://${text}`); } catch { throw new Error("주소가 올바르지 않습니다."); }
-  if (!["http:", "https:"].includes(url.protocol)) throw new Error("http와 https 주소만 열 수 있습니다.");
-  if (isOwnPage(url.href, ownUrls)) throw new Error("WAM 자신의 화면은 이 브라우저에서 열 수 없습니다.");
-  if (isMetadataPage(url.href)) throw new Error("클라우드 서버의 내부 주소는 열 수 없습니다.");
+  try { url = new URL(/^[a-z][a-z\d+.-]*:(?!\d)/i.test(text) ? text : `${local ? "http" : "https"}://${text}`); } catch { throw new TextError("주소가 올바르지 않습니다."); }
+  if (!["http:", "https:"].includes(url.protocol)) throw new TextError("http와 https 주소만 열 수 있습니다.");
+  if (isOwnPage(url.href, ownUrls)) throw new TextError("WAM 자신의 화면은 이 브라우저에서 열 수 없습니다.");
+  if (isMetadataPage(url.href)) throw new TextError("클라우드 서버의 내부 주소는 열 수 없습니다.");
   return url.href;
 }
 

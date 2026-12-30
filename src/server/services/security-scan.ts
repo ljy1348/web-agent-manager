@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AuthUser, Provider } from "../../shared/types";
-import { phrase } from "../../shared/i18n";
+import { joinTexts, phrase, plainText, type LocalizedText, type Message } from "../../shared/i18n";
 import { writeAudit } from "../core/audit";
 import type { AppDatabase } from "../core/database";
 import { createLogger } from "../core/logger";
@@ -15,9 +15,10 @@ import type { SessionManager } from "./session-manager";
 import { codeAge, codePlaces, changeBase, committedFiles, contentIds, EMPTY_BLOBS, blobSizes, committedVersions, contentMarks, marksWith, ANY_CHANGE, exportSnapshot, filesCommittedIn, filesWithMarks, findCode, headCommit, localFiles, newestKnownCommit, outsideFolder, plainIds, repositoryPath, snapshotChanges, snapshotEntries, stashedFiles, stillHeld, unconvertedFiles, folderName, type HeldFile, within, scanPlace, SnapshotChangedError } from "./task-workspaces";
 import type { DockerState } from "../../shared/work-routing";
 import { ComputerUnreachableError, OUTDATED_COMPUTER, placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type TurnOutcome, type VerificationRequest, type VerificationRun } from "./verification-tasks";
+import { TextError, errorValue, savedText, storedDetail } from "../core/text-error";
 
 const log = createLogger("security-scan");
-const LOCAL_NAME = "이 컴퓨터";
+const LOCAL_NAME = phrase("이 컴퓨터");
 const STALL_MS = 3 * 60_000;
 // 한 채팅이 답하지 않고 계속 일하는 한도. 끝없이 사용량을 쓰지 않게 한다.
 const TASK_LIMIT_MS = 90 * 60_000;
@@ -78,16 +79,16 @@ interface Memory {
   // 보내기로 고른 파일에 들어 있던, 사용자가 고쳐 둔 글의 지문. 그 글은 다시 가리지 않는다.
   approved: string[];
 }
-interface Task extends VerificationRun { key: string; name: string; provider: Provider; area: Area | null; ids: number[]; state: "pending" | "running" | "done" | "failed"; startedAt: number | null; retried: boolean; declined?: boolean; error: string; unreachableAt?: number; retryAt?: number }
+interface Task extends VerificationRun { key: string; name: string; provider: Provider; area: Area | null; ids: number[]; state: "pending" | "running" | "done" | "failed"; startedAt: number | null; retried: boolean; declined?: boolean; error: Message; unreachableAt?: number; retryAt?: number }
 interface ScanRow {
   id: string; run_id: string; chat_id: number; settings_json: string; head_commit: string | null; phase: Phase; status: ScanStatus; tasks_json: string; findings_json: string; overview: string; notes_json: string; repeat: number; round: number;
-  prompt: string; prompt_at: string | null; idle_since: string | null; detail: string; created_by: number | null; created_at: string; ended_at: string | null;
+  prompt: string; prompt_at: string | null; idle_since: string | null; detail: string; detail_text: string | null; created_by: number | null; created_at: string; ended_at: string | null;
 }
 // 실행 하나. 같은 검사 결과에서 고치기나 다시 확인을 시작하면 번호가 바뀐다. 저장, 시키기, 사본은 모두 이 번호로 한다.
 type Run = Pick<ScanRow, "id" | "run_id">;
 export interface ScanView {
-  id: string; status: ScanStatus; phase: Phase; settings: Settings; findings: Finding[]; overview: string; notes: string[]; repeat: boolean; round: number; detail: string; createdAt: string; endedAt: string | null;
-  tasks: Array<Pick<Task, "name" | "provider" | "state" | "place" | "chatId" | "declined" | "error" | "attention">>;
+  id: string; status: ScanStatus; phase: Phase; settings: Settings; findings: Finding[]; overview: string; notes: string[]; noteTexts: Message[]; repeat: boolean; round: number; detail: string; detailText?: LocalizedText; createdAt: string; endedAt: string | null;
+  tasks: Array<Pick<Task, "name" | "provider" | "state" | "place" | "chatId" | "declined" | "attention"> & { error: string }>;
 }
 
 interface Dependencies {
@@ -117,9 +118,8 @@ interface Dependencies {
 
 const FRESH = { retest: null, retestNote: "", reply: "", disputed: false, disputes: 0, blocked: false } as const;
 const BLOCKED = /flagged for|usage polic|content polic/i;
-const SKIPPED = { state: "failed", declined: true, error: "앞에서 거절해 맡기지 않았습니다." } as const;
+const SKIPPED = { state: "failed", declined: true, error: phrase("앞에서 거절해 맡기지 않았습니다.") } as const;
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
-const fail = (message: string, statusCode: number): Error => Object.assign(new Error(message), { statusCode });
 // 회차마다 적은 것을 폴더별로 더한다.
 const mergeBefore = (past: Memory["earlier"], next: Memory["earlier"]): Memory["earlier"] => {
   const join = (left: string[], right: string[]): string[] => [...new Set([...left, ...right])]; const result = { ...past };
@@ -134,6 +134,8 @@ const joinMemory = (one: Memory, two: Partial<Memory>): Memory => ({
 const EMPTY_MEMORY: Memory = { earlier: {}, held: [], commits: [], unseen: [], cleared: [], picked: [], approved: [] };
 // 기억에서 stash를 적는 자리. 작업 폴더가 아니라 저장소에 하나다.
 const STASH = "refs/stash";
+// 파일 이름을 열 개까지만 적는다.
+const someFiles = (files: string[]): Message => files.length > 10 ? phrase("{files} 등", { files: files.slice(0, 10).join(", ") }) : files.join(", ");
 const batches = <Item>(items: Item[]): Item[][] => Array.from({ length: Math.ceil(items.length / BATCH) }, (_, index) => items.slice(index * BATCH, (index + 1) * BATCH));
 
 // 내 프로젝트의 사본에서 취약점을 찾고, 다른 에이전트가 확인하고, 고른 것을 고친 뒤 다시 확인한다(#213).
@@ -148,14 +150,14 @@ export class SecurityScanService {
   // 고를 수 있는 설정. 처음에는 이 채팅과 다른 공급자가 찾게 골라 둔다(#253).
   async options(chatId: number): Promise<unknown> {
     const chat = this.dependencies.database.prepare("SELECT c.provider, COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { provider: Provider; workspace: string } | undefined;
-    if (!chat) throw fail("채팅을 찾을 수 없습니다.", 404);
+    if (!chat) throw new TextError("채팅을 찾을 수 없습니다.", {}, 404);
     return { depths: SCAN_DEPTHS, finders: [this.defaultFinder(chat.provider)], declined: this.declinedBefore(), code: await codeAge(chat.workspace), codes: (await codePlaces(chat.workspace).catch(() => [])).slice(0, MAX_CODES), ...await placeOptions(this.dependencies) };
   }
 
   // 사본에 들어갈 커밋하지 않은 파일. 검사하거나 다시 확인하기 전에 보고 뺄 수 있다.
   async files(chatId: number, code: string | null): Promise<{ files: string[]; total: number; unconverted?: number }> {
     const chat = this.dependencies.database.prepare("SELECT COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { workspace: string } | undefined;
-    if (!chat) throw fail("채팅을 찾을 수 없습니다.", 404);
+    if (!chat) throw new TextError("채팅을 찾을 수 없습니다.", {}, 404);
     const source = await this.source(chat.workspace, code);
     const { shown } = await this.heldIn(await this.memory(source.cwd), {}, source);
     const files = [...new Set([...shown, ...source.ref ? [] : await snapshotChanges(source.cwd)])];
@@ -170,25 +172,22 @@ export class SecurityScanService {
 
   // 보여 준 적이 없어 뺀 파일을 기록에 남긴다. 빠진 파일이 있으면 확인 결과가 다를 수 있다.
   private noteHidden(run: Run, files: string[], held: string[] = []): void {
-    for (const [paths, what] of [[files, "커밋하지 않은 파일"], [held, "파일이 고치면서 커밋에 들어갔습니다. 저장소에 올리기 전에 확인하세요. 이 파일"]] as const) {
-      if (!paths.length) continue;
-      const note = `보여 준 적이 없는 ${what} ${paths.length}개는 사본에서 뺐습니다. 넣으려면 '이미 고쳤으면 다시 확인만 하기'에서 고르세요: ${paths.slice(0, 10).join(", ")}${paths.length > 10 ? " 등" : ""}`;
-      this.noteOnce(run, note);
-    }
+    if (files.length) this.noteOnce(run, phrase("보여 준 적이 없는 커밋하지 않은 파일 {count}개는 사본에서 뺐습니다. 넣으려면 '이미 고쳤으면 다시 확인만 하기'에서 고르세요: {files}", { count: files.length, files: someFiles(files) }));
+    if (held.length) this.noteOnce(run, phrase("보여 준 적이 없는 파일이 고치면서 커밋에 들어갔습니다. 저장소에 올리기 전에 확인하세요. 이 파일 {count}개는 사본에서 뺐습니다. 넣으려면 '이미 고쳤으면 다시 확인만 하기'에서 고르세요: {files}", { count: held.length, files: someFiles(held) }));
   }
 
   // 폴더 안에 따로 있는 저장소의 코드는 보지 못했다고 남긴다.
   private noteSeparate(run: Run, { separate = [] }: { separate?: string[] }): void {
-    if (separate.length) this.noteOnce(run, `이 폴더 안에 따로 있는 Git 저장소 ${separate.length}개는 검사하지 않았습니다. 그 폴더를 프로젝트로 추가해 검사하세요: ${separate.slice(0, 10).join(", ")}${separate.length > 10 ? " 등" : ""}`);
+    if (separate.length) this.noteOnce(run, phrase("이 폴더 안에 따로 있는 Git 저장소 {count}개는 검사하지 않았습니다. 그 폴더를 프로젝트로 추가해 검사하세요: {files}", { count: separate.length, files: someFiles(separate) }));
   }
 
   // 저장소에만 적힌 변환(암호화 등)을 쓰는 파일은 고쳤어도 커밋된 내용으로 보냈다고 남긴다.
   private noteUnconverted(run: Run, files: string[]): void {
-    if (files.length) this.noteOnce(run, `이 저장소에만 적힌 변환 설정을 쓰는 파일 ${files.length}개는 암호화하기 전 내용일 수 있어 커밋된 내용으로 보냈습니다. 고친 내용까지 확인하려면 먼저 커밋하세요: ${files.slice(0, 10).join(", ")}${files.length > 10 ? " 등" : ""}`);
+    if (files.length) this.noteOnce(run, phrase("이 저장소에만 적힌 변환 설정을 쓰는 파일 {count}개는 암호화하기 전 내용일 수 있어 커밋된 내용으로 보냈습니다. 고친 내용까지 확인하려면 먼저 커밋하세요: {files}", { count: files.length, files: someFiles(files) }));
   }
 
   // 같은 글을 되풀이해 남기지 않는다.
-  private noteOnce(run: Run, note: string): void { if (!this.find(run.id)!.notes_json.includes(JSON.stringify(note))) this.note(run, note); }
+  private noteOnce(run: Run, note: Message): void { if (!this.find(run.id)!.notes_json.includes(JSON.stringify(note))) this.note(run, note); }
 
   // 고치기 직전에 폴더마다 있던 커밋하지 않은 파일을 적어 둔다. 고치면서 바뀐 파일과 원래 있던 사용자의 파일을 가르는 데 쓴다.
   private async uncommitted(folders: string[], { seen = {}, fixed = {} }: Settings, heads: string[]): Promise<Record<string, Before>> {
@@ -213,9 +212,9 @@ export class SecurityScanService {
     for (const folder of folders) {
       // 다 적지 못하면 고친 뒤에 사용자의 파일을 가려낼 수 없으므로 시작하지 않는다.
       try { const top = await folderName(folder); result[top] = await read(folder, top); }
-      catch (error) { throw new Error(`작업 폴더의 커밋하지 않은 파일을 다 확인하지 못해 고치기를 시작하지 않았습니다. 필요 없는 파일을 .gitignore에 넣거나 정리한 뒤 다시 누르거나, 직접 고친 뒤 '이미 고쳤으면 다시 확인만 하기'를 쓰세요. 폴더: ${outsideFolder(folder) ?? folder} (${messageOf(error).slice(0, 200)})`); }
+      catch (error) { throw new TextError("작업 폴더의 커밋하지 않은 파일을 다 확인하지 못해 고치기를 시작하지 않았습니다. 필요 없는 파일을 .gitignore에 넣거나 정리한 뒤 다시 누르거나, 직접 고친 뒤 '이미 고쳤으면 다시 확인만 하기'를 쓰세요. 폴더: {path} ({error})", { path: outsideFolder(folder) ?? folder, error: messageOf(error).slice(0, 200) }); }
     }
-    const stash = await stashedFiles(folders[0], markOf, examples, chosen).catch((error: unknown) => { throw new Error(`고치기를 시작하지 않았습니다. ${messageOf(error).slice(0, 600)}`); }); limit(Math.max(stash.outside.length, stash.ids.length));
+    const stash = await stashedFiles(folders[0], markOf, examples, chosen).catch((error: unknown) => { throw new TextError("고치기를 시작하지 않았습니다. {error}", { error: messageOf(error).slice(0, 600) }); }); limit(Math.max(stash.outside.length, stash.ids.length));
     if (stash.ids.length) result[STASH] = { files: [], outside: stash.outside, unseen: stash.ids, head: null, marks: stash.marks };
     for (const item of Object.values(result)) {
       item.unseen = item.unseen.filter((id) => !shown.has(id));
@@ -331,23 +330,23 @@ export class SecurityScanService {
   // Git이 없는 폴더도 검사한다. separate는 그 안에 따로 있어 담지 못하는 저장소다.
   private async source(workspace: string, code: string | null | undefined): Promise<{ cwd: string; ref: string | null; code: string | null; separate?: string[] }> {
     const { cwd, separate } = await scanPlace(workspace, this.dependencies.scanFolder);
-    if (separate.length && !(await snapshotChanges(cwd)).length) throw fail(`이 폴더에는 따로 만든 Git 저장소만 있습니다. 검사할 폴더를 프로젝트로 추가해 주세요: ${separate.slice(0, 10).join(", ")}`, 400);
+    if (separate.length && !(await snapshotChanges(cwd)).length) throw new TextError("이 폴더에는 따로 만든 Git 저장소만 있습니다. 검사할 폴더를 프로젝트로 추가해 주세요: {items}", { items: separate.slice(0, 10).join(", ") });
     if (!code) return { cwd, ref: null, code: null, separate };
     const place = await findCode(cwd, code);
-    if (!place) throw fail(`이 저장소에서 브랜치나 작업 폴더를 찾지 못했습니다: ${code}`, 400);
+    if (!place) throw new TextError("이 저장소에서 브랜치나 작업 폴더를 찾지 못했습니다: {code}", { code });
     return { cwd: place.folder ?? cwd, ref: place.folder ? null : `refs/heads/${place.branch}`, code: place.current ? null : place.id };
   }
 
   async start(chatId: number, input: Record<string, unknown>, user: AuthUser): Promise<ScanView> {
     const { database } = this.dependencies;
     const chat = database.prepare("SELECT c.provider, c.project_id, COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ? AND c.delete_requested_at IS NULL").get(chatId) as { provider: Provider; project_id: number; workspace: string } | undefined;
-    if (!chat) throw fail("채팅을 찾을 수 없습니다.", 404);
+    if (!chat) throw new TextError("채팅을 찾을 수 없습니다.", {}, 404);
     const depth = SCAN_DEPTHS.find((item) => item.id === (input.depth ?? "normal"));
-    if (!depth || !["all", "recent"].includes(String(input.scope ?? "all"))) throw fail("검사 범위와 깊이를 골라주세요.", 400);
+    if (!depth || !["all", "recent"].includes(String(input.scope ?? "all"))) throw new TextError("검사 범위와 깊이를 골라주세요.");
     const place = String(input.place ?? "");
     const computer = place ? (await this.dependencies.computers()).find((item) => item.id === place) : { name: LOCAL_NAME };
-    if (!computer) throw fail("검사할 컴퓨터를 골라주세요.", 400);
-    if (place && await this.dependencies.docker(place).catch(() => undefined) === null) throw fail(OUTDATED_COMPUTER, 400);
+    if (!computer) throw new TextError("검사할 컴퓨터를 골라주세요.");
+    if (place && await this.dependencies.docker(place).catch(() => undefined) === null) throw TextError.from({ text: OUTDATED_COMPUTER });
     const wanted: unknown[] = Array.isArray(input.finders) && input.finders.length ? input.finders : [input.finder || this.defaultFinder(chat.provider)];
     const finders = [...new Set(wanted)].map((item) => { this.dependencies.validateProvider(item); return item; });
     const judge: unknown = input.judge || null; if (judge) this.dependencies.validateProvider(judge);
@@ -357,21 +356,21 @@ export class SecurityScanService {
       // 같은 프로젝트를 끝까지 검사한 적이 있으면 그 뒤에 바뀐 것만 본다.
       const previous = database.prepare("SELECT s.head_commit AS head FROM security_scans s JOIN chats c ON c.id = s.chat_id WHERE c.project_id = ? AND s.status = 'done' AND s.head_commit IS NOT NULL ORDER BY s.created_at DESC LIMIT 1").get(chat.project_id) as { head: string } | undefined;
       base = await changeBase(source.cwd, previous?.head ?? null, source.ref);
-      if (!base) throw fail("바뀐 코드를 찾지 못했습니다. 전체를 검사해주세요.", 400);
+      if (!base) throw new TextError("바뀐 코드를 찾지 못했습니다. 전체를 검사해주세요.");
     }
     // 보낼 수 있는 폴더인지 먼저 확인해, 채팅을 열기 전에 이유를 알린다.
     const files = this.shown(input);
     await this.checkSource(source, base, files);
     const past = await this.memory(source.cwd); const found = await this.heldIn(past, {}, source); const choice = await this.chosenIds(past, source, files, found.held);
     const hidden = source.ref || Array.isArray(input.files) ? [] : await snapshotChanges(source.cwd);
-    if (this.running(chatId)) throw fail("이미 검사하고 있습니다.", 409);
+    if (this.running(chatId)) throw new TextError("이미 검사하고 있습니다.", {}, 409);
     await this.remember(source, { held: found.held, unseen: found.unseen, ...choice }, files);
     const settings: Settings = { code: source.code, within: await this.places(source.cwd), seen: source.ref ? {} : { [await folderName(source.cwd)]: files }, depth: depth.id, scope: base ? "recent" : "all", base, place, placeName: computer.name, finders, judge: judge as Provider | null, cores: place ? await this.dependencies.computerCores?.(place).catch(() => null) ?? null : null };
     const quick = depth.areas === 1; const id = crypto.randomUUID(); const run: Run = { id, run_id: crypto.randomUUID() };
-    const tasks = quick ? finders.map((finder) => this.task(place, "전체", finder)) : [this.task(place, "위험한 곳 정리", finders[0])];
+    const tasks = quick ? finders.map((finder) => this.task(place, "전체", finder)) : [this.task(place, phrase("위험한 곳 정리"), finders[0])];
     const head = await headCommit(source.cwd, source.ref ?? "HEAD");
     // 준비하는 사이 다른 화면에서 먼저 시작했을 수 있다. 여기부터는 기다리지 않는다.
-    if (this.running(chatId)) throw fail("이미 검사하고 있습니다.", 409);
+    if (this.running(chatId)) throw new TextError("이미 검사하고 있습니다.", {}, 409);
     database.prepare("INSERT INTO security_scans(id, run_id, chat_id, settings_json, head_commit, phase, tasks_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(id, run.run_id, chatId, JSON.stringify(settings), head, quick ? "find" : "map", JSON.stringify(tasks), user.id, this.timestamp());
     this.noteHidden(run, hidden, Array.isArray(input.files) ? [] : found.shown);
@@ -382,13 +381,13 @@ export class SecurityScanService {
 
   // 사본을 만들 수 있는지 채팅을 열기 전에 확인한다.
   private async checkSource(source: { cwd: string; ref: string | null }, base: string | null, files: string[]): Promise<void> {
-    await exportSnapshot(source.cwd, base, source.ref, files).catch((error: unknown) => { throw fail(messageOf(error), 400); });
+    await exportSnapshot(source.cwd, base, source.ref, files).catch((error: unknown) => { throw error instanceof TextError ? error : new Error(messageOf(error)); });
   }
 
   // 고치기를 시키지 않고, 고른 브랜치나 작업 폴더의 코드로 다시 확인만 한다. 이미 고쳐 둔 코드를 반영하기 전에 볼 때 쓴다(#262).
   async retest(chatId: number, input: Record<string, unknown>, user: AuthUser): Promise<ScanView> {
     const { database } = this.dependencies; const row = this.latestRow(chatId);
-    if (!row) throw fail("검사한 결과가 없습니다.", 404);
+    if (!row) throw new TextError("검사한 결과가 없습니다.", {}, 404);
     const chat = database.prepare("SELECT COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { workspace: string };
     const source = await this.source(chat.workspace, typeof input.code === "string" ? input.code : null);
     const files = this.shown(input);
@@ -398,11 +397,11 @@ export class SecurityScanService {
     // 지금 결과에서 다시 확인할 것을 고른다. 준비하는 사이 사용자가 항목을 빼거나 다른 화면에서 먼저 시작했을 수 있어, 적기 직전에 다시 부르고 그 뒤로는 기다리지 않는다.
     const pick = (): { past: Settings; findings: Finding[]; chosen: Finding[] } => {
       const now = this.latestRow(chatId);
-      if (!now || now.status === "running") throw fail("진행 중인 검사가 끝난 뒤 다시 확인할 수 있습니다.", 409);
-      if (now.id !== row.id) throw fail("그사이 새로 검사했습니다. 결과를 확인한 뒤 다시 눌러주세요.", 409);
+      if (!now || now.status === "running") throw new TextError("진행 중인 검사가 끝난 뒤 다시 확인할 수 있습니다.", {}, 409);
+      if (now.id !== row.id) throw new TextError("그사이 새로 검사했습니다. 결과를 확인한 뒤 다시 눌러주세요.", {}, 409);
       const findings = this.findings(now); const ids = Array.isArray(input.ids) && input.ids.length ? input.ids.map(Number) : findings.map((item) => item.id);
       const chosen = findings.filter((item) => ids.includes(item.id) && item.status !== "false" && item.retest !== "fixed");
-      if (!chosen.length) throw fail("다시 확인할 항목이 없습니다.", 400);
+      if (!chosen.length) throw new TextError("다시 확인할 항목이 없습니다.");
       return { past: this.settings(now), findings, chosen };
     };
     pick();
@@ -410,7 +409,7 @@ export class SecurityScanService {
     const { past, findings, chosen } = pick();
     for (const item of chosen) Object.assign(item, { ...FRESH, reply: item.reply, retest: "fixing" });
     const run: Run = { id: row.id, run_id: crypto.randomUUID() };
-    database.prepare("UPDATE security_scans SET status = 'running', run_id = ?, phase = 'retest', repeat = 0, round = 1, settings_json = ?, tasks_json = ?, findings_json = ?, prompt = '', prompt_at = NULL, idle_since = NULL, detail = '', ended_at = NULL WHERE id = ? AND status <> 'running'")
+    database.prepare("UPDATE security_scans SET status = 'running', run_id = ?, phase = 'retest', repeat = 0, round = 1, settings_json = ?, tasks_json = ?, findings_json = ?, prompt = '', prompt_at = NULL, idle_since = NULL, detail = '', detail_text = NULL, ended_at = NULL WHERE id = ? AND status <> 'running'")
       .run(run.run_id, JSON.stringify({ ...past, code: source.code, within: known, seen: { ...past.seen, ...(source.ref ? {} : { [top]: files }) }, fixed: { ...past.fixed, ...(source.ref ? {} : { [top]: {} }) } }), JSON.stringify(this.judgeTasks(row, chosen, "다시 확인", true)), JSON.stringify(findings), row.id);
     this.noteHidden(run, hidden, Array.isArray(input.files) ? [] : found.shown);
     writeAudit(database, user.id, "chat.security_scan.retest", "chat", chatId, { scanId: row.id, count: chosen.length });
@@ -422,15 +421,15 @@ export class SecurityScanService {
   fix(chatId: number, input: Record<string, unknown>, user: AuthUser): ScanView {
     const { database } = this.dependencies;
     const row = this.latestRow(chatId);
-    if (!row) throw fail("검사한 결과가 없습니다.", 404);
-    if (row.status === "running") throw fail("검사가 끝난 뒤 고칠 수 있습니다.", 409);
+    if (!row) throw new TextError("검사한 결과가 없습니다.", {}, 404);
+    if (row.status === "running") throw new TextError("검사가 끝난 뒤 고칠 수 있습니다.", {}, 409);
     const findings = this.findings(row); const repeat = input.repeat === true; const ids = Array.isArray(input.ids) ? input.ids.map(Number) : repeat ? findings.map((item) => item.id) : [];
     const chosen = findings.filter((item) => ids.includes(item.id) && item.status !== "false" && item.retest !== "fixed");
-    if (!chosen.length) throw fail("고칠 항목을 골라주세요.", 400);
-    if ((database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId) as { status: string }).status !== "running") throw fail("터미널을 시작한 뒤 다시 눌러주세요.", 400);
-    if (database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running' UNION ALL SELECT 1 FROM assignment_runs WHERE chat_id = ? AND status = 'running'").get(chatId, chatId)) throw fail("이 채팅에서 진행 중인 과제나 목표 반복이 끝난 뒤 고칠 수 있습니다.", 409);
+    if (!chosen.length) throw new TextError("고칠 항목을 골라주세요.");
+    if ((database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId) as { status: string }).status !== "running") throw new TextError("터미널을 시작한 뒤 다시 눌러주세요.");
+    if (database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running' UNION ALL SELECT 1 FROM assignment_runs WHERE chat_id = ? AND status = 'running'").get(chatId, chatId)) throw new TextError("이 채팅에서 진행 중인 과제나 목표 반복이 끝난 뒤 고칠 수 있습니다.", {}, 409);
     for (const item of chosen) Object.assign(item, { ...FRESH, retest: "fixing" });
-    database.prepare("UPDATE security_scans SET status = 'running', run_id = ?, phase = 'fix', repeat = ?, round = 1, tasks_json = '[]', findings_json = ?, prompt = '', prompt_at = NULL, idle_since = NULL, detail = '', ended_at = NULL WHERE id = ? AND status <> 'running'").run(crypto.randomUUID(), repeat ? 1 : 0, JSON.stringify(findings), row.id);
+    database.prepare("UPDATE security_scans SET status = 'running', run_id = ?, phase = 'fix', repeat = ?, round = 1, tasks_json = '[]', findings_json = ?, prompt = '', prompt_at = NULL, idle_since = NULL, detail = '', detail_text = NULL, ended_at = NULL WHERE id = ? AND status <> 'running'").run(crypto.randomUUID(), repeat ? 1 : 0, JSON.stringify(findings), row.id);
     writeAudit(database, user.id, "chat.security_scan.fix", "chat", chatId, { scanId: row.id, count: chosen.length, repeat });
     void this.advanceAll().catch(() => undefined);
     return this.latest(chatId)!;
@@ -440,16 +439,16 @@ export class SecurityScanService {
   dismiss(chatId: number, input: Record<string, unknown>, user: AuthUser): ScanView {
     const row = this.latestRow(chatId); const findings = row ? this.findings(row) : [];
     const finding = findings.find((item) => item.id === Number(input.id) && item.status !== "false");
-    if (!row || !finding) throw fail("취약점을 찾을 수 없습니다.", 404);
-    if (row.status === "running") throw fail("검사가 끝난 뒤 바꿀 수 있습니다.", 409);
-    Object.assign(finding, { status: "false", retest: null, evidence: "사용자가 문제가 아니라고 정했습니다." });
+    if (!row || !finding) throw new TextError("취약점을 찾을 수 없습니다.", {}, 404);
+    if (row.status === "running") throw new TextError("검사가 끝난 뒤 바꿀 수 있습니다.", {}, 409);
+    Object.assign(finding, { status: "false", retest: null, evidence: phrase("사용자가 문제가 아니라고 정했습니다.") });
     this.dependencies.database.prepare("UPDATE security_scans SET findings_json = ? WHERE id = ? AND status <> 'running'").run(JSON.stringify(findings), row.id);
     writeAudit(this.dependencies.database, user.id, "chat.security_scan.dismiss", "chat", chatId, { scanId: row.id, findingId: finding.id });
     return this.latest(chatId)!;
   }
 
   // 검사를 멈춘다. 작업 채팅이 하던 일은 끊지 않고, 검사하던 채팅은 닫는다. 찾은 것은 남긴다.
-  async stop(chatId: number, user: AuthUser | null, detail = "사용자가 멈췄습니다."): Promise<ScanView | null> {
+  async stop(chatId: number, user: AuthUser | null, detail: Message = phrase("사용자가 멈췄습니다.")): Promise<ScanView | null> {
     const row = this.running(chatId);
     if (row) {
       this.end(row, "stopped", detail);
@@ -460,7 +459,7 @@ export class SecurityScanService {
   }
 
   // 작업 채팅을 중단했을 때는 고치던 것만 멈춘다. 따로 도는 검사는 그대로 둔다.
-  async stopFix(chatId: number, user: AuthUser | null, detail: string): Promise<void> { if (this.running(chatId)?.phase === "fix") await this.stop(chatId, user, detail); }
+  async stopFix(chatId: number, user: AuthUser | null, detail: Message): Promise<void> { if (this.running(chatId)?.phase === "fix") await this.stop(chatId, user, detail); }
 
   async advanceAll(): Promise<void> {
     const rows = this.dependencies.database.prepare("SELECT * FROM security_scans WHERE status = 'running'").all() as ScanRow[];
@@ -468,14 +467,14 @@ export class SecurityScanService {
       const key = `${row.id}:${row.run_id}`;
       if (this.advancing.has(key)) return;
       this.advancing.add(key);
-      try { await this.advance(row); } catch (error) { this.finish(row, "failed", messageOf(error)); } finally { this.advancing.delete(key); }
+      try { await this.advance(row); } catch (error) { this.finish(row, "failed", errorValue(error)); } finally { this.advancing.delete(key); }
     }));
   }
 
   private async advance(row: ScanRow): Promise<void> {
     const { database } = this.dependencies;
     const chat = database.prepare("SELECT c.status, c.delete_requested_at, COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(row.chat_id) as { status: string; delete_requested_at: string | null; workspace: string } | undefined;
-    if (!chat || chat.delete_requested_at) return this.finish(row, "stopped", "채팅을 지워 멈췄습니다.");
+    if (!chat || chat.delete_requested_at) return this.finish(row, "stopped", phrase("채팅을 지워 멈췄습니다."));
     if (row.phase === "fix") return this.advanceFix(row, chat.status, chat.workspace);
     const settings = this.settings(row); const tasks = this.tasks(row); const findings = this.findings(row);
     const save = (): boolean => this.update(row, { tasks_json: JSON.stringify(tasks), findings_json: JSON.stringify(findings) });
@@ -526,7 +525,7 @@ export class SecurityScanService {
   private assertWithin({ within: known, before }: Settings, top: string): void {
     const folders = known ?? Object.keys(before ?? {});
     if (folders.includes(top) || !folders.some((folder) => folder.startsWith(`${top}/`))) return;
-    throw new Error("검사하던 폴더가 그사이 바깥 폴더의 Git 저장소에 들어갔습니다. 고르지 않은 파일까지 보내지 않도록 멈췄습니다. 보낼 파일을 확인한 뒤 새로 검사해 주세요.");
+    throw new TextError("검사하던 폴더가 그사이 바깥 폴더의 Git 저장소에 들어갔습니다. 고르지 않은 파일까지 보내지 않도록 멈췄습니다. 보낼 파일을 확인한 뒤 새로 검사해 주세요.");
   }
 
   // 검사할 코드가 있는 폴더와 같은 저장소의 작업 폴더들
@@ -552,13 +551,13 @@ export class SecurityScanService {
       if (!source.ref) this.noteUnconverted(row, await unconvertedFiles(source.cwd));
       return bundle;
     }
-    throw new Error("사본을 만드는 동안 코드가 계속 바뀌어 멈췄습니다. 작업이 끝난 뒤 다시 눌러주세요.");
+    throw new TextError("사본을 만드는 동안 코드가 계속 바뀌어 멈췄습니다. 작업이 끝난 뒤 다시 눌러주세요.");
   }
 
   // 검사 채팅에 시키는 일은 모두 여기를 지난다. 멈춘 실행의 일은 시작하지 않는다. 준비하는 사이 멈출 수 있어, 확인하는 방법을 실제로 시작하는 곳까지 넘긴다.
   private async ask(run: Run, request: VerificationRequest): Promise<DelegationState> {
     const valid = (): boolean => this.alive(run);
-    if (!valid()) throw new Error("검사를 멈췄습니다.");
+    if (!valid()) throw new TextError("검사를 멈췄습니다.");
     return await this.dependencies.startVerification({ ...request, valid }) as DelegationState;
   }
 
@@ -575,10 +574,10 @@ export class SecurityScanService {
       if (error instanceof ComputerUnreachableError) {
         task.unreachableAt ??= this.now();
         const waiting = this.now() - task.unreachableAt < RECONNECT_LIMIT_MS;
-        Object.assign(task, { state: waiting ? "pending" : "failed", retryAt: this.now() + RECONNECT_MS, error: messageOf(error) });
+        Object.assign(task, { state: waiting ? "pending" : "failed", retryAt: this.now() + RECONNECT_MS, error: errorValue(error) });
         return;
       }
-      Object.assign(task, { state: "failed", error: `검사를 시작하지 못했습니다. ${messageOf(error)}` });
+      Object.assign(task, { state: "failed", error: phrase("검사를 시작하지 못했습니다. {error}", { error: errorValue(error) }) });
       this.handOver(row, task, tasks, findings);
     }
   }
@@ -588,16 +587,16 @@ export class SecurityScanService {
     let { response, error, turnError } = await readVerification(this.dependencies.database, task, (id) => this.dependencies.verificationStatus(id), this.now());
     // 한도가 풀리길 기다리지 않고 다른 공급자에게 넘긴다. 넘길 곳이 없으면 그대로 기다린다(#265).
     if (response === undefined && !error && task.attention === "rate_limited" && this.handOver(row, task, tasks, findings)) {
-      Object.assign(task, { state: "failed", error: "사용 한도에 걸려 다른 모델에게 넘겼습니다." });
+      Object.assign(task, { state: "failed", error: phrase("사용 한도에 걸려 다른 모델에게 넘겼습니다.") });
       await this.stopTasks([task]);
       return;
     }
-    if (response === undefined && !error && this.now() - task.startedAt! > TASK_LIMIT_MS) error = "너무 오래 걸려 멈췄습니다.";
+    if (response === undefined && !error && this.now() - task.startedAt! > TASK_LIMIT_MS) error = phrase("너무 오래 걸려 멈췄습니다.");
     if (response === undefined && !error) return;
     // 공급자가 요청을 막은 것도 거절로 본다(#257).
     const reason = response !== undefined ? parseDeclined(response) : turnError && BLOCKED.test(turnError) ? turnError.slice(0, 300) : null;
     if (reason) {
-      Object.assign(task, { state: "failed", declined: true, error: `검사를 거절했습니다. ${reason}` });
+      Object.assign(task, { state: "failed", declined: true, error: phrase("검사를 거절했습니다. {reason}", { reason }) });
       this.exclude(row, [task.provider], true);
       // 거절한 공급자에게 남은 분야를 또 보내 사용량을 쓰지 않는다.
       if (row.phase === "find") for (const item of tasks) if (item.state === "pending" && item.provider === task.provider) Object.assign(item, SKIPPED);
@@ -613,9 +612,9 @@ export class SecurityScanService {
           const sent = await this.ask(row, { chatId: row.chat_id, place: task.place, branch: "", bundle: "", prompt: RETRY_PROMPT, provider: task.provider, key: `scan:${task.key}:again`, targetChatId: task.chatId });
           Object.assign(task, { delegationId: sent.delegation.id, idleSince: null });
           return;
-        } catch (caught) { error = messageOf(caught); }
+        } catch (caught) { error = errorValue(caught); }
       }
-      error ??= "검사 결과를 읽지 못했습니다.";
+      error ??= phrase("검사 결과를 읽지 못했습니다.");
     }
     Object.assign(task, { state: "failed", error });
     if (turnError) this.handOver(row, task, tasks, findings);
@@ -652,7 +651,7 @@ export class SecurityScanService {
     if (row.phase === "find") {
       const found = parseFindings(response);
       if (!found) return false;
-      this.note(row, `${task.name} · ${PROVIDER_LABELS[task.provider]}: ${found.covered || "본 범위를 적지 않았습니다."}`);
+      this.note(row, joinTexts([task.name, joinTexts([PROVIDER_LABELS[task.provider], found.covered || phrase("본 범위를 적지 않았습니다.")], ": ")], " · "));
       for (const item of found.findings) {
         // 나눠 찾은 에이전트가 같은 곳을 함께 적으면 하나로 합치고 더 심각한 쪽을 따른다.
         const same = findings.find((other) => other.file === item.file && other.line !== null && other.line === item.line);
@@ -671,23 +670,23 @@ export class SecurityScanService {
     }
     // 고치다가 새로 생긴 문제도 목록에 넣어 이어서 해결한다.
     if (row.phase === "retest") for (const item of parseFindings(response)?.findings ?? []) {
-      if (!findings.some((other) => other.title === item.title && other.file === item.file)) findings.push({ ...item, id: findings.length + 1, status: "unconfirmed", evidence: "고친 뒤 다시 확인하다가 찾았습니다.", ...FRESH, retest: "open" });
+      if (!findings.some((other) => other.title === item.title && other.file === item.file)) findings.push({ ...item, id: findings.length + 1, status: "unconfirmed", evidence: phrase("고친 뒤 다시 확인하다가 찾았습니다."), ...FRESH, retest: "open" });
     }
     return true;
   }
 
   private nextPhase(row: ScanRow, tasks: Task[], findings: Finding[]): void {
     const errors = tasks.filter((task) => task.state === "failed");
-    for (const task of errors) this.note(row, `${task.name} · ${PROVIDER_LABELS[task.provider]}: ${task.error}`);
+    for (const task of errors) this.note(row, joinTexts([task.name, joinTexts([PROVIDER_LABELS[task.provider], task.error], ": ")], " · "));
     if (row.phase === "map") {
       const areas = tasks.filter((task) => task.area);
-      if (!areas.length) return this.finish(row, "failed", errors[0]?.error ?? "검사할 곳을 정하지 못했습니다.");
+      if (!areas.length) return this.finish(row, "failed", errors[0]?.error ?? phrase("검사할 곳을 정하지 못했습니다."));
       this.update(row, { phase: "find", tasks_json: JSON.stringify(areas) });
       return;
     }
     if (row.phase === "find") {
       if (errors.length === tasks.length) return this.finish(row, "failed", errors[0].error);
-      if (!findings.length) return this.finish(row, "done", `취약점을 찾지 못했습니다.${errors.length ? ` 검사 ${errors.length}개는 끝내지 못했습니다.` : ""} 안전하다는 보장은 아닙니다.${this.declinedNote(row.id)}`);
+      if (!findings.length) return this.finish(row, "done", joinTexts([phrase("취약점을 찾지 못했습니다."), ...(errors.length ? [phrase("검사 {count}개는 끝내지 못했습니다.", { count: errors.length })] : []), phrase("안전하다는 보장은 아닙니다."), ...this.declinedNote(row.id)]));
       // 맡은 분야를 하나도 해내지 못한 공급자에게는 확인도 맡기지 않는다.
       this.exclude(row, this.settings(row).finders.filter((finder) => tasks.every((task) => task.provider !== finder || task.state === "failed")));
       const sorted = [...findings].sort((left, right) => SEVERITIES.indexOf(left.severity) - SEVERITIES.indexOf(right.severity));
@@ -695,13 +694,13 @@ export class SecurityScanService {
       return;
     }
     if (row.phase === "confirm") {
-      for (const item of findings) if (item.status === "new") Object.assign(item, { status: "unconfirmed", evidence: "다른 에이전트가 확인하지 못했습니다." });
+      for (const item of findings) if (item.status === "new") Object.assign(item, { status: "unconfirmed", evidence: phrase("다른 에이전트가 확인하지 못했습니다.") });
       this.update(row, { findings_json: JSON.stringify(findings) });
       const count = (status: string): number => findings.filter((item) => item.status === status).length;
-      const skipped = (JSON.parse(this.find(row.id)!.notes_json) as string[]).length > 0 && errors.length ? " 일부는 확인하지 못했습니다." : "";
-      return this.finish(row, "done", count("confirmed") + count("unconfirmed") ? `확인된 취약점 ${count("confirmed")}개, 더 봐야 할 것 ${count("unconfirmed")}개입니다.${skipped}${this.declinedNote(row.id)}` : `찾은 후보가 모두 문제가 아니었습니다. 안전하다는 보장은 아닙니다.${this.declinedNote(row.id)}`);
+      const skipped = (JSON.parse(this.find(row.id)!.notes_json) as Message[]).length > 0 && errors.length ? [phrase("일부는 확인하지 못했습니다.")] : [];
+      return this.finish(row, "done", count("confirmed") + count("unconfirmed") ? joinTexts([phrase("확인된 취약점 {confirmed}개, 더 봐야 할 것 {unconfirmed}개입니다.", { confirmed: count("confirmed"), unconfirmed: count("unconfirmed") }), ...skipped, ...this.declinedNote(row.id)]) : joinTexts([phrase("찾은 후보가 모두 문제가 아니었습니다. 안전하다는 보장은 아닙니다."), ...this.declinedNote(row.id)]));
     }
-    for (const item of findings) if (item.retest === "fixing") Object.assign(item, { retest: "unknown", retestNote: "다시 확인하지 못했습니다." });
+    for (const item of findings) if (item.retest === "fixing") Object.assign(item, { retest: "unknown", retestNote: phrase("다시 확인하지 못했습니다.") });
     const left = findings.filter((item) => item.retest === "open");
     const again = left.filter((item) => !item.blocked && item.disputes < MAX_DISPUTES);
     if (row.repeat && again.length && row.round < MAX_FIX_ROUNDS) {
@@ -710,17 +709,16 @@ export class SecurityScanService {
       return;
     }
     this.update(row, { findings_json: JSON.stringify(findings) });
-    const count = (items: Finding[]): string => `${items.length}개`;
     const fixed = findings.filter((item) => item.retest === "fixed"); const split = left.filter((item) => item.disputes >= MAX_DISPUTES); const unknown = findings.filter((item) => item.retest === "unknown"); const rest = left.filter((item) => !split.includes(item));
-    this.finish(row, "done", [`막은 것을 확인한 취약점은 ${count(fixed)}입니다.`, ...(split.length ? [`${count(split)}는 의견이 갈려 직접 정해주세요.`] : []), ...(rest.length ? [`${count(rest)}는 아직 남았습니다.`] : []), ...(unknown.length ? [`${count(unknown)}는 확인하지 못했습니다.`] : []),
-      ...(!left.length && !unknown.length && !findings.some((item) => item.status !== "false" && item.retest !== "fixed") ? ["남은 취약점이 없습니다."] : []),
-      ...(this.settings(row).code ? [`확인한 코드: ${this.settings(row).code}.`] : [])].join(" "));
+    this.finish(row, "done", joinTexts([phrase("막은 것을 확인한 취약점은 {count}개입니다.", { count: fixed.length }), ...(split.length ? [phrase("{count}개는 의견이 갈려 직접 정해주세요.", { count: split.length })] : []), ...(rest.length ? [phrase("{count}개는 아직 남았습니다.", { count: rest.length })] : []), ...(unknown.length ? [phrase("{count}개는 확인하지 못했습니다.", { count: unknown.length })] : []),
+      ...(!left.length && !unknown.length && !findings.some((item) => item.status !== "false" && item.retest !== "fixed") ? [phrase("남은 취약점이 없습니다.")] : []),
+      ...(this.settings(row).code ? [phrase("확인한 코드: {code}.", { code: this.settings(row).code! })] : [])]));
   }
 
   // 작업 채팅이 쉬면 고칠 것을 보내고, 답을 마치면 다시 확인으로 넘어간다.
   private async advanceFix(row: ScanRow, status: string, workspace: string): Promise<void> {
     const { database } = this.dependencies;
-    if (["stopped", "stopping", "error"].includes(status)) return this.finish(row, "stopped", "채팅이 종료되어 고치기를 멈췄습니다.");
+    if (["stopped", "stopping", "error"].includes(status)) return this.finish(row, "stopped", phrase("채팅이 종료되어 고치기를 멈췄습니다."));
     const queued = database.prepare("SELECT 1 FROM chat_prompt_queue q WHERE q.chat_id = ? AND q.status IN ('queued', 'sending') AND NOT EXISTS (SELECT 1 FROM chat_prompt_queue_pauses p WHERE p.chat_id = q.chat_id)").get(row.chat_id);
     if (!isChatIdle(database, row.chat_id) || queued || this.dependencies.hasOpenWork(row.chat_id, row.prompt_at)) { if (row.idle_since) this.update(row, { idle_since: null }); return; }
     const fixing = this.findings(row).filter((item) => item.retest === "fixing");
@@ -748,7 +746,7 @@ export class SecurityScanService {
       for (const item of findings.filter((entry) => entry.retest === "fixing")) { const reply = replies.find((entry) => entry.id === item.id); Object.assign(item, { reply: reply?.evidence ?? "", disputed: reply?.verdict === "rejected", blocked: reply?.verdict === "blocked" }); }
       // 고친 쪽이 적은 곳의 코드로 확인한다. 적지 않았으면 앞에서 보던 곳을 그대로 본다.
       const named = parseCode(answer); const place = named ? await findCode(cwd, named).catch(() => null) : null; const settings = this.settings(row);
-      if (named && !place) this.note(row, `고친 쪽이 적은 브랜치나 작업 폴더를 이 저장소에서 찾지 못해 ${settings.code || "이 채팅의 폴더"}의 코드로 확인했습니다: ${named}`);
+      if (named && !place) this.note(row, phrase("고친 쪽이 적은 브랜치나 작업 폴더를 이 저장소에서 찾지 못해 {code}의 코드로 확인했습니다: {named}", { code: settings.code || { text: phrase("이 채팅의 폴더") }, named }));
       const code = named === "" || place?.current ? null : place?.id ?? settings.code ?? null;
       const made = [...new Set([...settings.made ?? [], ...place?.folder && !place.current && settings.folders && !settings.folders.includes(place.folder) ? [place.folder] : []])];
       const source = await this.source(workspace, code).catch(() => null);
@@ -762,8 +760,8 @@ export class SecurityScanService {
       return;
     }
     if (!row.idle_since) this.update(row, { idle_since: this.timestamp() });
-    else if (turn?.error) this.finish(row, "stopped", `채팅이 오류로 멈췄습니다. 채팅을 확인해 주세요. ${turn.error.slice(0, 500)}`);
-    else if (this.now() - Date.parse(row.idle_since) > STALL_MS) this.finish(row, "stopped", "채팅이 답을 끝내지 않고 멈췄습니다. 채팅을 확인해 주세요.");
+    else if (turn?.error) this.finish(row, "stopped", phrase("채팅이 오류로 멈췄습니다. 채팅을 확인해 주세요. {error}", { error: turn.error.slice(0, 500) }));
+    else if (this.now() - Date.parse(row.idle_since) > STALL_MS) this.finish(row, "stopped", phrase("채팅이 답을 끝내지 않고 멈췄습니다. 채팅을 확인해 주세요."));
   }
 
   private stopTasks(tasks: Task[]): Promise<void> {
@@ -791,32 +789,32 @@ export class SecurityScanService {
     return [...new Set([...(by.length ? finders.filter((item) => !by.includes(item)) : []), this.dependencies.defaultJudge(by[0] ?? finders[0]), ...finders])].filter((item) => !unusable.includes(item));
   }
 
-  private declinedNote(id: string): string {
+  private declinedNote(id: string): LocalizedText[] {
     const { declined = [] } = this.settings(this.find(id)!);
-    return declined.length ? ` 검사를 거절한 모델: ${declined.map((item) => PROVIDER_LABELS[item]).join(", ")}.` : "";
+    return declined.length ? [phrase("검사를 거절한 모델: {models}.", { models: declined.map((item) => PROVIDER_LABELS[item]).join(", ") })] : [];
   }
 
   private task(place: string, name: string, provider: Provider): Task { return { key: crypto.randomUUID(), name, provider, area: null, ids: [], place, state: "pending", delegationId: null, chatId: null, idleSince: null, startedAt: null, retried: false, error: "" }; }
   private areaLimit(row: ScanRow): number { return SCAN_DEPTHS.find((item) => item.id === this.settings(row).depth)!.areas; }
   // 어디까지 봤는지와 못 본 이유를 남긴다. 찾지 못한 것을 안전하다고 오해하지 않게 한다.
-  private note(run: Run, note: string): void { const row = this.find(run.id)!; this.update(run, { notes_json: JSON.stringify([...JSON.parse(row.notes_json) as string[], note].slice(-40)) }); }
+  private note(run: Run, note: Message): void { const row = this.find(run.id)!; this.update(run, { notes_json: JSON.stringify([...JSON.parse(row.notes_json) as Message[], note].slice(-40)) }); }
 
   // 끝난 이유를 적는다. 고치다 멈춘 항목은 다시 고를 수 있게 되돌린다. 이미 끝났으면 false다.
-  private end(row: ScanRow, status: Exclude<ScanStatus, "running">, detail: string): boolean {
+  private end(row: ScanRow, status: Exclude<ScanStatus, "running">, reason: Message): boolean {
     this.dropCopies(row);
-    const findings = this.findings(row).map((item) => item.retest === "fixing" ? { ...item, retest: null } : item.status === "new" ? { ...item, status: "unconfirmed" as const, evidence: "확인하기 전에 멈췄습니다." } : item);
-    return this.update(row, { status, detail: detail.slice(0, 500), findings_json: JSON.stringify(findings), ended_at: this.timestamp() });
+    const findings = this.findings(row).map((item) => item.retest === "fixing" ? { ...item, retest: null } : item.status === "new" ? { ...item, status: "unconfirmed" as const, evidence: phrase("확인하기 전에 멈췄습니다.") } : item);
+    return this.update(row, { status, ...storedDetail(reason), findings_json: JSON.stringify(findings), ended_at: this.timestamp() });
   }
 
   // 끝난 것을 한 번 알린다. 알림에는 취약점 내용을 넣지 않는다.
-  private finish(run: Run, status: Exclude<ScanStatus, "running">, detail: string): void {
+  private finish(run: Run, status: Exclude<ScanStatus, "running">, reason: Message): void {
     const { id } = run; const row = this.find(id)!;
-    if (!this.end({ ...row, run_id: run.run_id }, status, detail)) return;
+    if (!this.end({ ...row, run_id: run.run_id }, status, reason)) return;
     log.info("ended", { scanId: id, chatId: row.chat_id, status, phase: row.phase });
     void this.stopTasks(this.tasks(row));
     const title = (this.dependencies.database.prepare("SELECT title FROM chats WHERE id = ?").get(row.chat_id) as { title: string | null } | undefined)?.title || `채팅 #${row.chat_id}`;
     const heading = status === "done" ? "취약점 검사 끝" : "취약점 검사 멈춤";
-    void this.dependencies.notifications?.notify(`scan:${id}:${row.phase}:${this.now()}`, status === "done" ? "security_scan_done" : "security_scan_stopped", `${heading}\n${title}\n${detail}`, { push: { title: `#${row.chat_id} · ${title}`, body: `${heading} · ${detail}`, chatId: row.chat_id } });
+    void this.dependencies.notifications?.notify(`scan:${id}:${row.phase}:${this.now()}`, status === "done" ? "security_scan_done" : "security_scan_stopped", `${heading}\n${title}\n${plainText(reason)}`, { push: { title: `#${row.chat_id} · ${title}`, body: `${heading} · ${plainText(reason)}`, chatId: row.chat_id } });
   }
 
   // 공급자를 하나만 저장하던 때의 기록도 읽는다(#253).
@@ -886,9 +884,10 @@ export class SecurityScanService {
   private view(row: ScanRow): ScanView {
     // 파일 목록은 길고 화면에 쓰지 않는다.
     const { seen: _seen, fixed: _fixed, before: _before, within: _within, ...settings } = this.settings(row);
+    const notes = JSON.parse(row.notes_json) as Message[];
     return {
       id: row.id, status: row.status, phase: row.phase, settings, findings: this.findings(row).sort((left, right) => SEVERITIES.indexOf(left.severity) - SEVERITIES.indexOf(right.severity)), overview: row.overview,
-      notes: JSON.parse(row.notes_json) as string[], repeat: row.repeat === 1, round: row.round, detail: row.detail, createdAt: row.created_at, endedAt: row.ended_at, tasks: this.tasks(row).map(({ name, provider, state, place, chatId, declined, error, attention }) => ({ name, provider, state, place, chatId, declined, error, attention })),
+      notes: notes.map(plainText), noteTexts: notes, repeat: row.repeat === 1, round: row.round, detail: row.detail, detailText: savedText(row.detail_text), createdAt: row.created_at, endedAt: row.ended_at, tasks: this.tasks(row).map(({ name, provider, state, place, chatId, declined, error, attention }) => ({ name, provider, state, place, chatId, declined, error: plainText(error), attention })),
     };
   }
 }

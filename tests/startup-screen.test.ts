@@ -7,6 +7,7 @@ import { CodexAdapter } from "../src/server/providers/codex";
 import { GrokAdapter } from "../src/server/providers/grok";
 import type { ProviderAdapter } from "../src/server/providers/provider";
 import { startupBlockerMessage } from "../src/server/providers/startup-screen";
+import { plainText } from "../src/shared/i18n";
 
 const adapters = { claude: new ClaudeAdapter("", {}), codex: new CodexAdapter(), grok: new GrokAdapter(), agy: new AntigravityAdapter() } satisfies Record<string, ProviderAdapter>;
 type Name = keyof typeof adapters;
@@ -58,8 +59,8 @@ describe("CLI 첫 실행 화면 (#258)", () => {
   });
 
   it("종류마다 할 일을 알려 준다", () => {
-    expect(startupBlockerMessage("Grok", "login")).toContain("로그인한 뒤 다시");
-    expect(startupBlockerMessage("Antigravity", "terms")).toContain("약관 동의");
-    expect(startupBlockerMessage("Antigravity", "setup")).toContain("터미널 탭에서 설정");
+    expect(plainText(startupBlockerMessage("Grok", "login"))).toContain("로그인한 뒤 다시");
+    expect(plainText(startupBlockerMessage("Antigravity", "terms"))).toContain("약관 동의");
+    expect(plainText(startupBlockerMessage("Antigravity", "setup"))).toContain("터미널 탭에서 설정");
   });
 });

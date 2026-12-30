@@ -5,6 +5,8 @@ import path from "node:path";
 import { GROK_HOOK_FILE } from "./runtime-files";
 import { windowsName } from "../core/instruction-files";
 import { foldFileName } from "../core/security";
+import { TextError } from "../core/text-error";
+import { phrase, type LocalizedText, plainText } from "../../shared/i18n";
 
 export const SETTINGS_PROVIDERS = PROVIDER_IDS;
 export type SettingsProvider = Provider;
@@ -80,9 +82,9 @@ function excluded(names: string[], name: string): boolean {
 // 요청으로 받은 공급자 목록을 검증·중복 제거한다. 비어 있으면 전체 공급자.
 export function parseSettingsProviders(value: unknown): SettingsProvider[] {
   if (value === undefined || value === null) return [...SETTINGS_PROVIDERS];
-  if (!Array.isArray(value) || !value.every(isProvider)) throw Object.assign(new Error("공급자 목록이 올바르지 않습니다."), { statusCode: 400 });
+  if (!Array.isArray(value) || !value.every(isProvider)) throw new TextError("공급자 목록이 올바르지 않습니다.");
   const unique = [...new Set(value)];
-  if (!unique.length) throw Object.assign(new Error("공급자를 하나 이상 선택하세요."), { statusCode: 400 });
+  if (!unique.length) throw new TextError("공급자를 하나 이상 선택하세요.");
   return unique;
 }
 
@@ -123,13 +125,18 @@ const UNIX_ONLY_COMMAND = /(^|[\s"'=])\/(usr|bin|home|opt|tmp|etc|var|root)\/|\.
 
 // Windows에서 받은 번들 중 그대로는 동작하지 않을 훅 명령·셸 스크립트를 찾는다(#140). 적용은 막지 않고 알려만 준다.
 export function windowsCompatibilityWarnings(bundle: Pick<ProviderSettingsBundle, "files" | "claudeHooks">): string[] {
-  const warnings: string[] = [];
+  return windowsWarningTexts(bundle).map(plainText);
+}
+
+// 위 경고를 번역할 수 있게 틀과 값으로 만든다.
+function windowsWarningTexts(bundle: Pick<ProviderSettingsBundle, "files" | "claudeHooks">): LocalizedText[] {
+  const warnings: LocalizedText[] = [];
   const check = (source: string, commands: string[]) => {
-    for (const command of commands) if (UNIX_ONLY_COMMAND.test(command)) warnings.push(`${source} 훅 명령이 Linux 경로나 셸을 씁니다: ${command.slice(0, 120)}`);
+    for (const command of commands) if (UNIX_ONLY_COMMAND.test(command)) warnings.push(phrase("{source} 훅 명령이 Linux 경로나 셸을 씁니다: {command}", { source, command: command.slice(0, 120) }));
   };
   if (bundle.claudeHooks) check("Claude settings.json", hookCommands(bundle.claudeHooks));
   for (const file of bundle.files) {
-    if (file.path.endsWith(".sh")) warnings.push(`스킬의 셸 스크립트는 Windows에서 실행되지 않을 수 있습니다: ${file.path}`);
+    if (file.path.endsWith(".sh")) warnings.push(phrase("스킬의 셸 스크립트는 Windows에서 실행되지 않을 수 있습니다: {file}", { file: file.path }));
     else if (/(^|\/)hooks(\.json|\/[^/]+\.json)$/.test(file.path)) {
       try { check(file.path, hookCommands(JSON.parse(Buffer.from(file.content, "base64").toString("utf8")))); } catch { /* 형식 오류는 CLI가 알린다 */ }
     }
@@ -185,7 +192,7 @@ export class ProviderSettingsService {
     const file = this.abs(SCOPES.claude.claudeSettings!);
     if (!lstat(file)?.isFile()) return undefined;
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Claude settings.json 형식이 올바르지 않습니다.");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new TextError("Claude settings.json 형식이 올바르지 않습니다.");
     return parsed as Record<string, unknown>;
   }
 
@@ -216,8 +223,8 @@ export class ProviderSettingsService {
     const add = (provider: SettingsProvider, relative: string): void => {
       const data = fs.readFileSync(this.abs(relative));
       bytes += data.length;
-      if (bytes > MAX_TOTAL_BYTES) throw Object.assign(new Error("설정 번들이 20MiB를 넘습니다. 큰 파일이 든 스킬을 확인하세요."), { statusCode: 413 });
-      if (files.length >= MAX_FILES) throw Object.assign(new Error(`설정 파일이 ${MAX_FILES}개를 넘습니다.`), { statusCode: 413 });
+      if (bytes > MAX_TOTAL_BYTES) throw new TextError("설정 번들이 20MiB를 넘습니다. 큰 파일이 든 스킬을 확인하세요.", {}, 413);
+      if (files.length >= MAX_FILES) throw new TextError("설정 파일이 {max}개를 넘습니다.", { max: MAX_FILES }, 413);
       files.push({ provider, path: relative, content: data.toString("base64"), mode: fs.statSync(this.abs(relative)).mode & 0o777 });
     };
     // 스킬 내부도 일반 파일·폴더만 따라간다. 내부 symlink는 대상 컴퓨터에서 깨지거나 범위 밖을 가리킬 수 있다.
@@ -256,14 +263,14 @@ export class ProviderSettingsService {
     const [realBase, home] = [fs.realpathSync(base), fs.realpathSync(this.homeDir)];
     // 사용자가 CODEX_HOME으로 따로 정한 Codex 폴더만 홈 밖일 수 있다.
     const chosen = provider === "codex" && path.resolve(this.codexHome) !== path.resolve(this.homeDir, ".codex") && path.resolve(this.codexHome) !== path.join(home, ".codex");
-    if (!chosen && (realBase === home || !inside(home, realBase)) || !inside(realBase, fs.realpathSync(folder))) throw new Error(`설정 경로가 설정 폴더를 벗어납니다: ${relative}`);
+    if (!chosen && (realBase === home || !inside(home, realBase)) || !inside(realBase, fs.realpathSync(folder))) throw new TextError("설정 경로가 설정 폴더를 벗어납니다: {path}", { path: relative });
   }
 
   // 번들 파일 경로가 해당 공급자의 관리 범위(지침 파일, 스킬 폴더 하위, 훅 파일) 안인지 확인한다.
   private assertManagedPath(file: BundleFile): void {
     const scope = SCOPES[file.provider];
     const normalized = path.posix.normalize(file.path);
-    const bad = () => Object.assign(new Error(`허용되지 않은 설정 경로입니다: ${file.path}`), { statusCode: 400 });
+    const bad = () => new TextError("허용되지 않은 설정 경로입니다: {path}", { path: file.path });
     if (normalized !== file.path || normalized.startsWith("/") || normalized.split("/").includes("..") || file.path.includes("\\") || file.path.includes("\0")) throw bad();
     if (scope.instructions.includes(normalized) || scope.hookFiles?.includes(normalized)) return;
     if (scope.hookDir && path.posix.dirname(normalized) === scope.hookDir.dir && normalized.endsWith(".json") && !excluded(scope.hookDir.exclude, path.posix.basename(normalized))) return;
@@ -278,27 +285,27 @@ export class ProviderSettingsService {
   // 번들 형식을 검증한다. 원격에서 받은 번들도 이 검사를 통과해야만 파일을 쓴다.
   private validate(bundle: unknown): ProviderSettingsBundle {
     const value = bundle as ProviderSettingsBundle;
-    if (!value || value.schemaVersion !== 1 || !Array.isArray(value.files)) throw Object.assign(new Error("설정 번들 형식이 올바르지 않습니다."), { statusCode: 400 });
+    if (!value || value.schemaVersion !== 1 || !Array.isArray(value.files)) throw new TextError("설정 번들 형식이 올바르지 않습니다.");
     const providers = parseSettingsProviders(value.providers);
-    if (value.files.length > MAX_FILES) throw Object.assign(new Error("설정 파일 수가 너무 많습니다."), { statusCode: 413 });
+    if (value.files.length > MAX_FILES) throw new TextError("설정 파일 수가 너무 많습니다.", {}, 413);
     let bytes = 0;
     const seen = new Set<string>();
     for (const file of value.files) {
-      if (!file || !providers.includes(file.provider) || typeof file.path !== "string" || typeof file.content !== "string" || !Number.isInteger(file.mode)) throw Object.assign(new Error("설정 번들 파일 형식이 올바르지 않습니다."), { statusCode: 400 });
+      if (!file || !providers.includes(file.provider) || typeof file.path !== "string" || typeof file.content !== "string" || !Number.isInteger(file.mode)) throw new TextError("설정 번들 파일 형식이 올바르지 않습니다.");
       this.assertManagedPath(file);
-      if (seen.has(file.path)) throw Object.assign(new Error(`중복된 설정 경로입니다: ${file.path}`), { statusCode: 400 });
+      if (seen.has(file.path)) throw new TextError("중복된 설정 경로입니다: {path}", { path: file.path });
       seen.add(file.path);
       bytes += Buffer.byteLength(file.content, "base64");
     }
-    if (bytes > MAX_TOTAL_BYTES) throw Object.assign(new Error("설정 번들이 20MiB를 넘습니다."), { statusCode: 413 });
+    if (bytes > MAX_TOTAL_BYTES) throw new TextError("설정 번들이 20MiB를 넘습니다.", {}, 413);
     return { ...value, providers };
   }
 
   // 번들을 적용해 선택 공급자의 관리 범위를 번들과 같은 상태로 맞춘다(번들에 없는 지침·스킬·훅은 제거).
   // 호출 전에 현재 상태가 자동 백업되므로 되돌릴 수 있다. 대상 쪽 symlink 스킬(WAM 링크)은 건드리지 않는다.
-  apply(input: unknown, reason: "before-restore" | "before-sync", platform: NodeJS.Platform = process.platform): { backup: ProviderSettingsBackupMeta; written: number; removed: number; skipped: string[]; warnings: string[] } {
+  apply(input: unknown, reason: "before-restore" | "before-sync", platform: NodeJS.Platform = process.platform): { backup: ProviderSettingsBackupMeta; written: number; removed: number; skipped: string[]; warnings: string[]; warningTexts: LocalizedText[] } {
     const bundle = this.validate(input);
-    const warnings = platform === "win32" ? windowsCompatibilityWarnings(bundle) : [];
+    const warningTexts = platform === "win32" ? windowsWarningTexts(bundle) : [];
     // 하나라도 쓸 수 없는 자리면 아무것도 지우거나 쓰기 전에 멈춘다.
     for (const provider of bundle.providers) {
       const { instructions, skillsDir, hookFiles = [], hookDir, claudeSettings } = SCOPES[provider];
@@ -350,7 +357,7 @@ export class ProviderSettingsService {
         }
       }
     }
-    return { backup, written, removed, skipped, warnings };
+    return { backup, written, removed, skipped, warnings: warningTexts.map(plainText), warningTexts };
   }
 
   // 선택 공급자의 현재 설정을 백업 파일로 저장한다. 오래된 백업은 최근 MAX_BACKUPS개만 남긴다.
@@ -382,9 +389,9 @@ export class ProviderSettingsService {
   }
 
   private backupFile(id: string): string {
-    if (!/^[0-9A-Za-z-]{8,80}$/.test(id)) throw Object.assign(new Error("백업 ID가 올바르지 않습니다."), { statusCode: 400 });
+    if (!/^[0-9A-Za-z-]{8,80}$/.test(id)) throw new TextError("백업 ID가 올바르지 않습니다.");
     const file = path.join(this.backupRoot, `${id}.json`);
-    if (!fs.existsSync(file)) throw Object.assign(new Error("백업을 찾을 수 없습니다."), { statusCode: 404 });
+    if (!fs.existsSync(file)) throw new TextError("백업을 찾을 수 없습니다.", {}, 404);
     return file;
   }
 

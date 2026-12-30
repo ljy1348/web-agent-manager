@@ -1,6 +1,7 @@
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import type { NotificationPresentation, Notifier } from "./notifier";
+import { TextError } from "../core/text-error";
 
 interface NtfySettingsRow {
   topic: string | null;
@@ -46,8 +47,8 @@ function presentationFor(eventType: string): { title: string; tags: string[]; pr
 // 저장할 서버 주소를 확인한다. 직접 띄운 서버를 쓸 수 있어야 하므로 내부망 주소는 막지 않는다.
 function assertNtfyServerUrl(value: string): void {
   const url = URL.canParse(value) ? new URL(value) : null;
-  if (!url || !["http:", "https:"].includes(url.protocol)) throw new Error("ntfy 서버 URL은 http 또는 https 주소로 적어 주세요.");
-  if (url.username || url.password) throw new Error("ntfy 서버 URL에는 사용자 이름이나 비밀번호를 넣을 수 없습니다.");
+  if (!url || !["http:", "https:"].includes(url.protocol)) throw new TextError("ntfy 서버 URL은 http 또는 https 주소로 적어 주세요.");
+  if (url.username || url.password) throw new TextError("ntfy 서버 URL에는 사용자 이름이나 비밀번호를 넣을 수 없습니다.");
 }
 
 // ntfy.sh(또는 자체 호스팅 서버)의 topic으로 중복 없는 운영 알림을 전송한다. Slack과 별도 채널이라

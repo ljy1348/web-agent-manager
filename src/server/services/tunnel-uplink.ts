@@ -8,6 +8,7 @@ import { DirectStreams } from "./direct-streams";
 import type { DirectTransport } from "./direct-transport";
 import type { MainRoutes } from "./main-route";
 import { securePcSide, tunnelByteStream, TUNNEL_MAX_PAYLOAD } from "./tunnel-crypto";
+import { phrase } from "../../shared/i18n";
 
 export type UplinkState = "connecting" | "connected" | "rejected";
 // visits는 앱이 메인을 볼 때 쓰는 통로다.
@@ -107,10 +108,10 @@ export class TunnelUplink {
     let reason = "";
     let stream: Duplex | undefined;
     // 메인의 확인 신호가 끊기면 절전이나 망 변경으로 죽은 연결로 보고 새로 건다.
-    const goneSilent = (): void => { reason = "메인의 응답이 끊겼습니다."; webSocket.terminate(); };
+    const goneSilent = (): void => { reason = phrase("메인의 응답이 끊겼습니다."); webSocket.terminate(); };
     let silence = setTimeout(goneSilent, this.silenceMs);
     webSocket.on("ping", () => { clearTimeout(silence); silence = setTimeout(goneSilent, this.silenceMs); });
-    webSocket.on("unexpected-response", (_request, response) => { rejected = response.statusCode === 401; reason = rejected ? "메인이 이 컴퓨터의 연결을 거부했습니다(HTTP 401)." : `메인이 HTTP ${response.statusCode}로 응답했습니다.`; response.resume(); webSocket.terminate(); });
+    webSocket.on("unexpected-response", (_request, response) => { rejected = response.statusCode === 401; reason = rejected ? phrase("메인이 이 컴퓨터의 연결을 거부했습니다(HTTP 401).") : `메인이 HTTP ${response.statusCode}로 응답했습니다.`; response.resume(); webSocket.terminate(); });
     webSocket.on("error", (error) => { reason ||= error.message; webSocket.terminate(); });
     webSocket.on("close", () => {
       clearTimeout(silence);
@@ -118,8 +119,8 @@ export class TunnelUplink {
       this.sockets.delete(webSocket);
       if (!used) this.waiting -= 1;
       if (this.closed) return;
-      if (!ready) { this.noteFailure(reason || "연결이 바로 끊겼습니다."); return this.retryLater(rejected); }
-      if (!this.sockets.size) { this.currentState = "connecting"; this.noteFailure(reason || "메인과의 연결이 끊겼습니다."); }
+      if (!ready) { this.noteFailure(reason || phrase("연결이 바로 끊겼습니다.")); return this.retryLater(rejected); }
+      if (!this.sockets.size) { this.currentState = "connecting"; this.noteFailure(reason || phrase("메인과의 연결이 끊겼습니다.")); }
       this.fill();
     });
     webSocket.on("open", () => {

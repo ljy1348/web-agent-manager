@@ -5,13 +5,15 @@ import path from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
-import { parseDeviceTestCommands, type DeviceTestCommands, type DeviceTestReport, type DeviceTestStep } from "../../shared/device-tests";
+import type { DeviceTestCommands, DeviceTestReport, DeviceTestStep } from "../../shared/device-tests";
 import { createLogger } from "../core/logger";
 import { killProcessTree } from "../core/windows-command";
 import { serverOnlyVariables } from "./chat-shells";
 import { maskSecrets } from "./shared-memory";
 import { checkoutBundleFile } from "./task-workspaces";
 import { newVerificationFolder } from "./verification-workspaces";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 const log = createLogger("device-tests");
 const STEP_LIMIT_MS = 2 * 60 * 60_000;
@@ -31,11 +33,29 @@ const RUN_ID = /^[0-9a-f]{8}-[0-9a-f-]{27}$/;
 // 시험 도구들이 실패한 시험 하나를 적는 모양(Vitest·Jest, Playwright, TAP, pytest, Go, Rust)
 const FAILURE = /^\s*(?:FAIL(?:ED)?\s+\S|[✘×✗✕]\s|\d+\) \S.* › |not ok \d|--- FAIL: |test .+ \.\.\. FAILED$)/;
 const NOT_FOUND = new Set([127, 9009]);
-const CANCELLED = "멈춘 시험입니다.";
+const CANCELLED = phrase("멈춘 시험입니다.");
 const delay = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms).unref(); });
-const BUSY = "이 컴퓨터에서 이미 다른 시험을 돌리고 있습니다. 끝난 뒤 다시 시작해 주세요.";
+const BUSY = phrase("이 컴퓨터에서 이미 다른 시험을 돌리고 있습니다. 끝난 뒤 다시 시작해 주세요.");
 
-const httpError = (statusCode: number, message: string): Error => Object.assign(new Error(message), { statusCode });
+// 시험할 컴퓨터가 요청을 거절하는 오류를 만든다.
+const refused = (text: string): TextError => TextError.from({ text }, 409);
+const MAX_COMMAND = 500;
+const MAX_TESTS = 10;
+
+// 저장하거나 받은 명령을 확인한다. 한 줄에 명령 하나다.
+export function parseDeviceTestCommands(value: unknown): DeviceTestCommands {
+  const input = (value ?? {}) as { prepare?: unknown; tests?: unknown };
+  const line = (item: unknown): string => {
+    const text = typeof item === "string" ? item.trim() : "";
+    if (text.length > MAX_COMMAND || /[\r\n\0]/.test(text)) throw new TextError("명령은 한 줄에 {max}자까지 적을 수 있습니다.", { max: MAX_COMMAND });
+    return text;
+  };
+  const tests = (Array.isArray(input.tests) ? input.tests : []).map(line).filter(Boolean);
+  if (!tests.length) throw new TextError("실행할 시험 명령을 하나 이상 적어 주세요.");
+  if (tests.length > MAX_TESTS) throw new TextError("시험 명령은 {max}개까지 적을 수 있습니다.", { max: MAX_TESTS });
+  return { prepare: line(input.prepare ?? ""), tests };
+}
+
 // 색과 커서 이동 표시를 뺀다.
 const plain = (text: string): string => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
 
@@ -60,12 +80,12 @@ export class DeviceTestRunner {
 
   // 코드 묶음의 조각을 순서대로 이어 붙인다. 전체 크기는 제한하지 않고, 풀 자리가 남는지만 본다.
   async receive(id: unknown, index: number, body: Readable): Promise<{ bytes: number }> {
-    if (typeof id !== "string" || !RUN_ID.test(id)) throw httpError(400, "시험 번호가 올바르지 않습니다.");
-    if (this.cancelled.has(id)) throw httpError(409, CANCELLED);
-    if (this.active || (this.upload && this.upload.id !== id && this.uploading())) throw httpError(409, BUSY);
+    if (typeof id !== "string" || !RUN_ID.test(id)) throw new TextError("시험 번호가 올바르지 않습니다.");
+    if (this.cancelled.has(id)) throw refused(CANCELLED);
+    if (this.active || (this.upload && this.upload.id !== id && this.uploading())) throw refused(BUSY);
     if (index === 0 && this.upload?.id !== id) { this.dropUpload(); fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 }); this.forgetOld(); this.upload = { id, next: 0, bytes: 0, chunk: null, at: Date.now() }; }
     const upload = this.upload;
-    if (upload?.id !== id || upload.chunk || index !== upload.next) throw httpError(409, "코드를 받는 순서가 맞지 않습니다. 처음부터 다시 시작해 주세요.");
+    if (upload?.id !== id || upload.chunk || index !== upload.next) throw new TextError("코드를 받는 순서가 맞지 않습니다. 처음부터 다시 시작해 주세요.", {}, 409);
     const abort = new AbortController(); const done = this.append(upload, body, abort.signal);
     upload.chunk = { abort, done };
     try { await done; } finally { upload.chunk = null; }
@@ -76,11 +96,11 @@ export class DeviceTestRunner {
   private async append(upload: Upload, body: Readable, signal: AbortSignal): Promise<void> {
     try {
       const { bavail, bsize } = await fs.promises.statfs(this.folder);
-      if (bavail * bsize < upload.bytes * 2 + MAX_CHUNK_BYTES) throw httpError(507, "그 컴퓨터의 디스크 공간이 부족합니다.");
+      if (bavail * bsize < upload.bytes * 2 + MAX_CHUNK_BYTES) throw new TextError("그 컴퓨터의 디스크 공간이 부족합니다.", {}, 507);
       let size = 0;
-      await pipeline(body, async function* (source) { for await (const chunk of source as AsyncIterable<Buffer>) { size += chunk.length; if (size > MAX_CHUNK_BYTES) throw httpError(413, "조각이 너무 큽니다."); yield chunk; } }, fs.createWriteStream(this.bundle(upload.id), { flags: "a", mode: 0o600 }), { signal });
+      await pipeline(body, async function* (source) { for await (const chunk of source as AsyncIterable<Buffer>) { size += chunk.length; if (size > MAX_CHUNK_BYTES) throw new TextError("조각이 너무 큽니다.", {}, 413); yield chunk; } }, fs.createWriteStream(this.bundle(upload.id), { flags: "a", mode: 0o600 }), { signal });
       upload.next += 1; upload.bytes += size; upload.at = Date.now();
-    } catch (error) { this.dropUpload(); throw signal.aborted ? httpError(409, CANCELLED) : error; }
+    } catch (error) { this.dropUpload(); throw signal.aborted ? refused(CANCELLED) : error; }
   }
 
   private bundle(id: string): string { return path.join(this.folder, `${id}.bundle`); }
@@ -91,15 +111,15 @@ export class DeviceTestRunner {
   // 받은 코드로 시험을 등록하고 바로 돌려준다. 푸는 것부터는 뒤에서 이어가므로, 실패한 이유도 시험 결과에 남는다.
   // 같은 번호로 다시 오면 앞서 시작한 것을 돌려준다.
   start(input: { id?: unknown; branch?: unknown; folder?: unknown; commands?: unknown }): DeviceTestReport {
-    if (typeof input.id !== "string" || !RUN_ID.test(input.id)) throw httpError(400, "시험 번호가 올바르지 않습니다.");
+    if (typeof input.id !== "string" || !RUN_ID.test(input.id)) throw new TextError("시험 번호가 올바르지 않습니다.");
     const known = this.report(input.id);
     if (known) return known;
-    if (this.active) throw httpError(409, BUSY);
-    if (this.cancelled.has(input.id)) throw httpError(409, CANCELLED);
-    if (this.upload?.id !== input.id || this.upload.chunk) throw httpError(409, "받은 코드가 없습니다. 처음부터 다시 시작해 주세요.");
+    if (this.active) throw refused(BUSY);
+    if (this.cancelled.has(input.id)) throw refused(CANCELLED);
+    if (this.upload?.id !== input.id || this.upload.chunk) throw new TextError("받은 코드가 없습니다. 처음부터 다시 시작해 주세요.", {}, 409);
     try {
       const inside = typeof input.folder === "string" ? input.folder : "";
-      if (path.isAbsolute(inside) || inside.split(/[\\/]/).includes("..")) throw httpError(400, "시험할 폴더가 올바르지 않습니다.");
+      if (path.isAbsolute(inside) || inside.split(/[\\/]/).includes("..")) throw new TextError("시험할 폴더가 올바르지 않습니다.");
       const commands = parseDeviceTestCommands(input.commands);
       const report: DeviceTestReport = { id: input.id, status: "running", steps: pendingSteps(commands), failures: [], tail: "", error: null };
       this.save(report);
@@ -116,7 +136,7 @@ export class DeviceTestRunner {
     for (const known of [this.active?.report, this.finished]) if (known?.id === id) return known;
     try {
       const saved = JSON.parse(fs.readFileSync(path.join(this.folder, `${id}.json`), "utf8")) as DeviceTestReport;
-      return saved.status === "running" ? { ...saved, status: "failed", error: "시험하던 컴퓨터의 WAM이 다시 시작돼 중단됐습니다." } : saved;
+      return saved.status === "running" ? { ...saved, status: "failed", error: phrase("시험하던 컴퓨터의 WAM이 다시 시작돼 중단됐습니다.") } : saved;
     } catch { return null; }
   }
 
@@ -213,7 +233,7 @@ export class DeviceTestRunner {
     for (const stream of [child.stdout, child.stderr]) { const decoder = new StringDecoder("utf8"); stream.on("data", (data: Buffer) => append(decoder.write(data))); }
     const closed = new Promise<void>((resolve) => { child.once("close", () => resolve()); });
     let limited = false;
-    const timer = setTimeout(() => { limited = true; report.error = "시험이 너무 오래 걸려 멈췄습니다."; void this.endGroup(child); }, this.dependencies.stepLimitMs ?? STEP_LIMIT_MS);
+    const timer = setTimeout(() => { limited = true; report.error = phrase("시험이 너무 오래 걸려 멈췄습니다."); void this.endGroup(child); }, this.dependencies.stepLimitMs ?? STEP_LIMIT_MS);
     try {
       const code = await new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("exit", resolve); });
       // 뒤에 남긴 서버가 포트나 출력을 쥐고 있을 수 있어, 남은 것까지 끝난 뒤 다음으로 간다.

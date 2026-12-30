@@ -6,7 +6,7 @@ import type { Json } from "../types";
 import { AuthTerminal } from "../features/terminal/AuthTerminal";
 import { PROVIDER_EXCEPTIONS, PROVIDER_IDS, PROVIDER_LABELS } from "../../shared/providers";
 import { useDialogHistory } from "../lib/dialog-history";
-import { t } from "../lib/i18n";
+import { serverLabel, t } from "../lib/i18n";
 
 export const CLI_AUTH_LABELS: Record<string, string> = { ...PROVIDER_LABELS, github: "GitHub" };
 // 계정 슬롯이 있는 CLI만 그룹으로 그린다. GitHub는 슬롯이 없어 아래 별도 버튼이다.
@@ -101,7 +101,7 @@ export function CliAuthPanel({ open, user, socket, onClose, onRequireOpen, onPen
 
   // 계정 슬롯을 지운다. 인증이 든 폴더까지 지울지는 따로 확인받는다(되돌릴 수 없음).
   async function removeAccount(account: Json): Promise<void> {
-    if (!window.confirm(t("'{name}' 계정을 목록에서 제거할까요?", { name: account.label }))) return;
+    if (!window.confirm(t("'{name}' 계정을 목록에서 제거할까요?", { name: serverLabel(account.label) }))) return;
     const removeFiles = window.confirm(t("이 계정 폴더에 저장된 인증 정보도 함께 삭제할까요?\n\n확인을 누르면 폴더가 완전히 삭제되어 되돌릴 수 없습니다. 취소를 누르면 목록에서만 제거하고 폴더는 남겨둡니다."));
     setError("");
     try {
@@ -128,7 +128,7 @@ export function CliAuthPanel({ open, user, socket, onClose, onRequireOpen, onPen
   if (!open || user.role !== "admin") return null;
   const current = providers.find((provider) => provider.key === selected) ?? providers.find((provider) => provider.provider === selected);
   const currentAccount = accounts.find((account) => account.id === current?.accountId);
-  const headLabel = current?.accountLabel ? `${LABELS[current.provider]} · ${current.accountLabel}` : LABELS[current?.provider ?? selected];
+  const headLabel = current?.accountLabel ? `${LABELS[current.provider]} · ${serverLabel(current.accountLabel)}` : LABELS[current?.provider ?? selected];
   return createPortal(<div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) dismiss(); }}>
     <section className="cli-auth-dialog" role="dialog" aria-modal="true" aria-label={t("CLI 인증 관리")}>
       <header><div><span className="eyebrow">{t("초기 연결")}</span><h2>{t("CLI 인증 · 계정")}</h2></div><button type="button" className="icon-button" title={t("닫기")} aria-label={t("닫기")} onClick={() => dismiss()}><X size={18} /></button></header>
@@ -142,7 +142,7 @@ export function CliAuthPanel({ open, user, socket, onClose, onRequireOpen, onPen
               {!SINGLE_ACCOUNT_PROVIDERS.has(provider) && <button type="button" className="icon-button" title={t("{provider} 계정 추가", { provider: LABELS[provider] })} aria-label={t("{provider} 계정 추가", { provider: LABELS[provider] })} onClick={() => void addAccount(provider)}><Plus size={14} /></button>}
             </div>
             {providers.filter((entry) => entry.provider === provider).map((entry) => <button type="button" key={entry.key} className={selected === entry.key ? "active" : ""} onClick={() => setSelected(entry.key)}>
-              <span>{entry.accountLabel || LABELS[provider]}</span>
+              <span>{serverLabel(entry.accountLabel) || LABELS[provider]}</span>
               <small>{!entry.installed ? t("설치되지 않음") : entry.authenticated ? t("인증됨") : entry.running ? t("인증 진행 중") : t("인증 필요")}</small>
               {entry.authenticated && <CheckCircle2 size={16} />}
             </button>)}

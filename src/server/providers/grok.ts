@@ -15,6 +15,7 @@ import { grokSendNowKey, readGrokCliQueue, type CliSendNowKey } from "./cli-queu
 import type { OpenElsewhere } from "../../shared/cross-session";
 import { isSameProcessAlive } from "../core/process-alive";
 import { answerGrokPlan, answerGrokQuestion, grokQuestionHint, readGrokPlan, readGrokQuestion, readGrokRateLimit } from "./grok-question";
+import { TextError } from "../core/text-error";
 
 // Grok은 세션 하나를 파일이 아니라 디렉터리로 저장한다(`<기록루트>/<URL인코딩 cwd>/<세션UUID>/`).
 // 대화 본문은 chat_history.jsonl, 턴 종료는 events.jsonl, 턴 토큰은 updates.jsonl에 있으므로
@@ -178,13 +179,14 @@ function attachGrokTimes(messages: HistoryMessage[], times: Array<{ index: numbe
   // 되감은 뒤 같은 번호로 다시 물으면 뒤의 것이 지금 대화의 시각이다.
   const indexes = times.map((time) => time.index);
   const latest = indexes.reduce<number>((most, index) => Math.max(most, index ?? -1), -1);
+  const last = indexes.reduce<number>((previous, index) => index ?? previous, -1);
   let at = Date.parse(startedAt) || times[0].at;
   let place = -1;
   messages.forEach((message, order) => {
     if (message.role === "user") {
       let index = indexOf(message);
       // 턴 중에 대화가 압축되면 그 질문이 번호 없이 맨 앞에 남는다. 다음 질문의 바로 앞 번호다.
-      if (index === null && place < 0) index = (messages.slice(order + 1).filter((item) => item.role === "user").map(indexOf).find((item) => item !== null) ?? latest + 1) - 1;
+      if (index === null && place < 0) index = (messages.slice(order + 1).filter((item) => item.role === "user").map(indexOf).find((item) => item !== null) ?? last + 1) - 1;
       const found = index === null ? (times[place + 1]?.index === null ? place + 1 : -1) : indexes.lastIndexOf(index);
       if (found >= 0) { place = found; at = times[found].at; }
       // 방금 보내 아직 시각이 적히지 않은 질문은 지금으로 본다.
@@ -568,7 +570,7 @@ export class GrokAdapter implements ProviderAdapter {
   createLaunch(_cwd: string, resumeSessionId?: string, newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch {
     const args: string[] = [];
     if (profile) {
-      if (profile.additionalWritePaths.length) throw new Error("Grok TUI는 추가 쓰기 경로 project profile을 지원하지 않습니다.");
+      if (profile.additionalWritePaths.length) throw new TextError("Grok TUI는 추가 쓰기 경로 project profile을 지원하지 않습니다.");
       args.push("--sandbox", profile.sandbox === "danger-full-access" ? "off" : profile.sandbox === "workspace-write" ? "workspace" : "read-only");
       args.push("--permission-mode", profile.sandbox === "read-only" ? "plan" : profile.approvalMode === "never" ? "dontAsk" : "default");
       if (profile.model) args.push("--model", profile.model);
@@ -586,12 +588,12 @@ export class GrokAdapter implements ProviderAdapter {
     const folder = path.dirname(session.historyFile);
     const root = path.dirname(path.dirname(folder));
     if (!fs.existsSync(folder)) return null;
-    if (path.basename(folder) !== session.sessionId) throw new Error("Grok 대화 기록의 위치를 확인할 수 없습니다.");
+    if (path.basename(folder) !== session.sessionId) throw new TextError("Grok 대화 기록의 위치를 확인할 수 없습니다.");
     const target = path.join(root, encodeURIComponent(to), session.sessionId);
-    if (fs.existsSync(target)) throw new Error("새 폴더에 같은 Grok 대화 기록이 이미 있습니다.");
+    if (fs.existsSync(target)) throw new TextError("새 폴더에 같은 Grok 대화 기록이 이미 있습니다.");
     const summary = path.join(folder, "summary.json");
     const data = JSON.parse(fs.readFileSync(summary, "utf8")) as Record<string, any>;
-    if (path.resolve(String(data.info?.cwd ?? "")) !== path.resolve(from)) throw new Error("Grok 대화의 작업 폴더가 채팅과 다릅니다.");
+    if (path.resolve(String(data.info?.cwd ?? "")) !== path.resolve(from)) throw new TextError("Grok 대화의 작업 폴더가 채팅과 다릅니다.");
     data.info.cwd = to;
     if (typeof data.git_root_dir === "string") data.git_root_dir = `${to}${path.sep}`;
     const temporary = `${summary}.${process.pid}.tmp`;
@@ -739,7 +741,7 @@ export class GrokAdapter implements ProviderAdapter {
     const updateIndex = grokUpdatePromptIndex(lines);
     if (updateIndex >= 0) return { requestType: "cli_update", summary: lines.slice(Math.max(0, updateIndex - 6), updateIndex + 1).join("\n").trim() };
     const plan = readGrokPlan(lines);
-    if (plan) return { requestType: "plan_sidebar_review", summary: "Grok이 만든 계획", plan: plan.plan, planSidebarFocused: plan.promptFocused };
+    if (plan) return { requestType: "plan_sidebar_review", summary: phrase("Grok이 만든 계획"), plan: plan.plan, planSidebarFocused: plan.promptFocused };
     const question = readGrokQuestion(lines);
     if (question) return grokQuestionHint(question);
     const screen = readApprovalScreen(lines);
@@ -874,7 +876,7 @@ export class GrokAdapter implements ProviderAdapter {
 // grok CLI가 제공하는 모델. `grok models`가 돌려주는 값과 같은 ID를 쓴다.
 const GROK_MODELS: Array<{ id: string; label: string; description: string }> = [
   { id: "grok-4.6", label: "Grok 4.6", description: "SpaceXAI's latest frontier model" },
-  { id: "grok-4.5", label: "Grok 4.5", description: "이전 세대 모델" },
+  { id: "grok-4.5", label: "Grok 4.5", description: phrase("이전 세대 모델") },
 ];
 
 // `--reasoning-effort`가 받는 값(grok 1.0.5 문서 기준).

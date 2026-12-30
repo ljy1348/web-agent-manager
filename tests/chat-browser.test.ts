@@ -835,12 +835,13 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   }, 120_000);
 
   it("앞 버전에서 쓰던 로그인은 온전히 옮길 수 있을 때만 전용 브라우저로 옮기고, 옮기는 중에 꺼져도 잃지 않는다 (#355)", async () => {
-    const inner = service as any; const original = inner.app.choose; const use = (own: string | null): void => { inner.app.choose = () => ({ file: executable, own, fallback: own && executable }); };
+    const inner = service as any; const original = inner.app.choose; const use = (own: string | null, file = executable): void => { inner.app.choose = () => ({ file, own, fallback: own && executable }); };
     const names = async (): Promise<string[]> => (await inner.sessions.get(1).context.cookies()).map((cookie: { name: string }) => cookie.name).sort();
     const from = async (): Promise<string> => (await inner.savedCookies(1, inner.readSites(1))).from;
     // 앞 버전은 만료일이 없는 쿠키만 배열로 적었다.
-    const asOld = async (): Promise<void> => {
-      await service.clear(1, 1); use(null); await service.open(1, `${local}/login`, 1); await inner.sessions.get(1).context.addCookies([{ name: "long", value: "1", domain: "127.0.0.1", path: "/", expires: Math.floor(Date.now() / 1_000) + 3_600 }]); await service.close(1);
+    const asOld = async (clear = true): Promise<void> => {
+      if (clear) await service.clear(1, 1);
+      use(null); await service.open(1, `${local}/login`, 1); await inner.sessions.get(1).context.addCookies([{ name: "long", value: "1", domain: "127.0.0.1", path: "/", expires: Math.floor(Date.now() / 1_000) + 3_600 }]); await service.close(1);
       const { cookies } = await inner.savedCookies(1, inner.readSites(1)); inner.dependencies.vault.put("project", "1", "browser", "session-cookies", JSON.stringify(cookies.filter((cookie: { expires: number }) => cookie.expires === -1)));
       expect(await from()).toBe("old");
     };
@@ -855,6 +856,13 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       // 옮기다 실패하면 열지 않고, 다음에 다시 옮긴다.
       await service.close(1); use("1.0.0.0"); const restore = inner.restoreCookies; inner.restoreCookies = async (session: any) => { await session.context.clearCookies(); throw new Error("끊김"); };
       await expect(service.open(1, local, 1)).rejects.toThrow("끊김"); inner.restoreCookies = restore; await service.open(1, local, 1); expect(await names()).toEqual(["long", "session"]);
+      // 앞 버전으로 되돌렸다 다시 올리면 그동안 쓴 로그인을 따른다. 그동안 지웠으면 지워진 채로 연다.
+      await inner.sessions.get(1).context.addCookies([{ name: "own", value: "1", domain: "127.0.0.1", path: "/", expires: Math.floor(Date.now() / 1_000) + 3_600 }]); await service.close(1);
+      await asOld(false); inner.dependencies.vault.put("project", "1", "browser", "session-cookies", "[]"); use("999.0.0.0"); await service.open(1, local, 1); expect(await names()).toContain("long"); expect(inner.sessions.get(1).kind).toBe("own"); await service.close(1);
+      fs.rmSync(path.join(root, "browser-profiles", "project-1"), { recursive: true, force: true }); await service.open(1, local, 1); expect(inner.sessions.get(1).kind).toBe("own"); expect(await names()).toEqual([]);
+      // 방금 복사한 전용 브라우저가 켜지지 않으면 복사한 것을 남기지 않는다. 다른 프로젝트는 그대로 전용으로 연다.
+      await asOld(); use("997.0.0.0", process.execPath); await service.open(1, local, 1); expect(inner.sessions.get(1).kind).toBe("installed"); expect(await names()).toEqual(["long", "session"]);
+      expect(fs.existsSync(path.join(root, "browser-profiles", "project-1-own"))).toBe(false); expect([...inner.broken.keys()]).toEqual([1]); await service.close(1);
     } finally { inner.app.choose = original; }
   }, 120_000);
 

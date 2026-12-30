@@ -8,6 +8,7 @@ import type { Notifier } from "./notifier";
 import { isReadOnlyChat } from "./project-profile-launch";
 import { maskSecrets } from "./shared-memory";
 import { TerminalScreen } from "./terminal-screen";
+import { TextError } from "../core/text-error";
 
 const REQUEST_TIMEOUT_MS = 20_000;
 const APPROVAL_WAIT_MS = 25_000;
@@ -112,7 +113,7 @@ export class ComputerAccessService {
   decide(chatId: number, requestId: unknown, decision: "deny" | "once" | "always", userId: number): boolean {
     const job = this.jobs.get(chatId);
     if (!job || job.approval.id !== requestId) return false;
-    if (job.state !== "waiting" || job.expiresAt < Date.now()) throw new Error("이미 끝난 승인 요청입니다.");
+    if (job.state !== "waiting" || job.expiresAt < Date.now()) throw new TextError("이미 끝난 승인 요청입니다.");
     writeAudit(this.dependencies.database, userId, "computer.command_approval", "chat", String(chatId), { computer: job.computer.name, decision });
     if (decision === "deny") { this.end(chatId, job, { status: "denied", message: "사용자가 거절했습니다. 다른 방법으로 우회하지 말고 사용자에게 물어보세요." }); return true; }
     if (decision === "always") this.allowed.add(`${chatId} ${job.computer.id}`);

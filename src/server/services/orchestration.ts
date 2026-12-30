@@ -12,6 +12,8 @@ import { projectHint } from "./remote-delegation";
 import type { SessionManager } from "./session-manager";
 import { branchCommit, changeSummary, exportBranch, headCommit, importBranch, mergeBranch, recentCommits, uncommittedFiles } from "./task-workspaces";
 import { parseWorkRequest, type WorkRouter, type WorkRouteResult } from "./work-router";
+import { TextError, replyError, errorValue, savedText } from "../core/text-error";
+import { phrase, plainText, type Message } from "../../shared/i18n";
 
 const MAX_TASKS = 20;
 // 터미널이 죽거나 한도가 끝났을 때 자동으로 다시 맡기는 횟수까지 합한 최대 시도.
@@ -33,7 +35,7 @@ interface TaskRow {
   orchestration_id: string; key: string; position: number; title: string; prompt: string; depends_json: string; options_json: string; status: TaskStatus;
   attempt: number; turn: number; delegation_id: string | null; node_id: string | null; node_name: string | null; chat_id: number | null; branch: string | null; start_commit: string | null;
   // 이어서 할 폴더가 있는 컴퓨터. ''는 이 컴퓨터, null이면 처음부터 한다.
-  resume_node: string | null; conflict_rounds: number; commit_asked: number; route_json: string | null; result: string | null; note: string | null; error: string | null;
+  resume_node: string | null; conflict_rounds: number; commit_asked: number; route_json: string | null; result: string | null; note: string | null; error: string | null; message_text: string | null;
   started_at: string | null; completed_at: string | null;
 }
 interface TaskOptions { work: WorkRequest; computer?: string; provider?: Provider; model?: string; effort?: string; account?: string; sideEffects?: boolean }
@@ -123,7 +125,7 @@ export class OrchestrationService {
   // 사용자가 채팅마다 켜고 끈다. 끄면 새 작업만 시작하지 않고 실행 중인 작업은 그대로 둔다.
   setEnabled(chatId: number, enabled: boolean, userId: number | null): { enabled: boolean } {
     const changed = this.dependencies.database.prepare("UPDATE chats SET orchestration_enabled = ? WHERE id = ? AND delete_requested_at IS NULL").run(enabled ? 1 : 0, chatId).changes;
-    if (!changed) throw new Error("채팅을 찾을 수 없습니다.");
+    if (!changed) throw new TextError("채팅을 찾을 수 없습니다.");
     writeAudit(this.dependencies.database, userId, "chat.orchestration", "chat", chatId, { enabled });
     return { enabled };
   }
@@ -168,7 +170,7 @@ export class OrchestrationService {
     for (const key of list(params.cancel)) await this.cancelTask(row.id, key);
     if (list(params.retry).length || params.add !== undefined) {
       this.requireEnabled(row.source_chat_id!);
-      if (row.status === "cancelled") throw new Error("취소한 작업은 다시 시작할 수 없습니다. 새로 시작하세요.");
+      if (row.status === "cancelled") throw new TextError("취소한 작업은 다시 시작할 수 없습니다. 새로 시작하세요.");
       const add = params.add === undefined ? [] : parseTasks(params.add, this.tasks(row.id).map((task) => task.key));
       for (const key of list(params.retry)) this.retryTask(row.id, key);
       this.insertTasks(row.id, add);
@@ -198,11 +200,11 @@ export class OrchestrationService {
   // 사용자가 화면에서 누른 멈춤·다시 하기.
   async act(id: string, input: { action?: unknown; task?: unknown }, userId: number | null): Promise<unknown> {
     const row = this.find(id);
-    if (!row) throw new Error("나눠 맡긴 작업을 찾을 수 없습니다.");
+    if (!row) throw new TextError("나눠 맡긴 작업을 찾을 수 없습니다.");
     writeAudit(this.dependencies.database, userId, `orchestration.${String(input.action)}`, "orchestration", id, { task: input.task ?? null });
     if (input.action === "cancel") return input.task ? this.cancelTask(id, String(input.task)) : this.cancel(id);
-    if (input.action !== "retry" || !input.task) throw new Error("지원하지 않는 동작입니다.");
-    if (row.status === "cancelled") throw new Error("취소한 작업은 다시 시작할 수 없습니다.");
+    if (input.action !== "retry" || !input.task) throw new TextError("지원하지 않는 동작입니다.");
+    if (row.status === "cancelled") throw new TextError("취소한 작업은 다시 시작할 수 없습니다.");
     this.retryTask(id, String(input.task)); this.reopen(id);
     return this.view(id);
   }
@@ -227,7 +229,7 @@ export class OrchestrationService {
     if (row.status === "running") {
       if (!row.source_chat_id) { await this.cancel(id); return; }
       for (const task of this.tasks(id).filter((item) => item.status === "running")) {
-        try { await this.collect(row, task); } catch (error) { this.updateTask(task, { note: `상태를 확인하지 못했습니다: ${messageOf(error)}` }); }
+        try { await this.collect(row, task); } catch (error) { this.updateTask(task, { note: phrase("상태를 확인하지 못했습니다: {error}", { error: errorValue(error) }) }); }
       }
       if (this.enabled(row.source_chat_id)) for (const task of this.ready(id)) await this.startTask(row, task);
       await this.settle(id);
@@ -248,11 +250,11 @@ export class OrchestrationService {
     let task = this.task(row.id, queued.key)!;
     if (task.status !== "waiting" || this.find(row.id)!.status !== "running" || !this.enabled(row.source_chat_id!)) return;
     const options = JSON.parse(task.options_json) as TaskOptions;
-    const later = (note: string): void => { this.retryAfter.set(taskId(task), this.now() + ROUTE_RETRY_MS); this.updateTask(task, { note }); };
+    const later = (note: Message): void => { this.retryAfter.set(taskId(task), this.now() + ROUTE_RETRY_MS); this.updateTask(task, { note }); };
     const project = database.prepare("SELECT id, name, path FROM projects WHERE id = ?").get(row.project_id) as { id: number; name: string; path: string };
     const named = this.namedComputer(options);
-    if (named === undefined) return this.failTask(task, `연결된 컴퓨터가 아닙니다: ${options.computer}`);
-    if (!row.base_commit && named) return this.failTask(task, "Git 저장소가 아닌 프로젝트는 다른 컴퓨터에 나눠 맡길 수 없습니다.");
+    if (named === undefined) return this.failTask(task, phrase("연결된 컴퓨터가 아닙니다: {computer}", { computer: options.computer! }));
+    if (!row.base_commit && named) return this.failTask(task, phrase("Git 저장소가 아닌 프로젝트는 다른 컴퓨터에 나눠 맡길 수 없습니다."));
     const find = (computerId?: string): Promise<WorkRouteResult> => this.findPlace(row, project, options, this.avoid.get(taskId(task)) ?? [], computerId, true);
     let route: WorkRouteResult; let resumed = false;
     try {
@@ -260,7 +262,7 @@ export class OrchestrationService {
         // 하던 폴더가 남아 있는 컴퓨터를 먼저 쓴다. 그곳을 못 쓰면 다른 곳에서 처음부터 한다.
         try { route = await find(task.resume_node); resumed = true; } catch { route = await find(); }
       } else route = await find();
-    } catch (error) { later(`맡길 곳을 기다립니다. ${messageOf(error)}`); return; }
+    } catch (error) { later(phrase("맡길 곳을 기다립니다. {error}", { error: errorValue(error) })); return; }
 
     const attempt = task.attempt + 1;
     const branch = !row.base_commit ? null : resumed && task.branch ? task.branch : `wam/${row.id.slice(0, 8)}/${task.key}${attempt > 1 ? `-${attempt}` : ""}`;
@@ -299,12 +301,12 @@ export class OrchestrationService {
   // 작업에 맞는 곳을 고른다. computerId는 ''면 이 컴퓨터, 비우면 계획에 적은 범위다. limited면 컴퓨터별 동시 실행 수를 지킨다.
   private async findPlace(row: OrchestrationRow, project: { name: string; path: string }, options: TaskOptions, avoid: Place[], computerId: string | undefined, limited: boolean): Promise<WorkRouteResult> {
     const running = this.dependencies.database.prepare("SELECT node_id, options_json FROM orchestration_tasks WHERE status = 'running'").all() as Array<{ node_id: string | null; options_json: string }>;
-    const limit = (computer: RoutingComputer): string | null => {
+    const limit = (computer: RoutingComputer): Message | null => {
       const here = running.filter((item) => item.node_id === computer.id);
-      if (!row.base_commit && here.length) return "Git 저장소가 아니라 한 번에 하나씩 합니다";
-      if (here.length >= taskLimit(computer.machine, here.length)) return `이미 ${here.length}개를 하고 있습니다`;
+      if (!row.base_commit && here.length) return phrase("Git 저장소가 아니라 한 번에 하나씩 합니다");
+      if (here.length >= taskLimit(computer.machine, here.length)) return phrase("이미 {count}개를 하고 있습니다", { count: here.length });
       const heavy = here.filter((item) => (JSON.parse(item.options_json) as TaskOptions).work.heavy).length;
-      return options.work.heavy && heavy >= heavyTaskLimit(computer.machine) ? "무거운 작업을 하고 있습니다" : null;
+      return options.work.heavy && heavy >= heavyTaskLimit(computer.machine) ? phrase("무거운 작업을 하고 있습니다") : null;
     };
     const target = computerId ?? this.namedComputer(options)?.id;
     return this.dependencies.router.route(options.work, {
@@ -325,9 +327,9 @@ export class OrchestrationService {
 
   private async remote(nodeId: string, path: string, body: unknown): Promise<unknown> {
     const reply = await this.dependencies.federation.request(nodeId, path, "POST", body, WORKSPACE_TIMEOUT_MS);
-    let value: { error?: string } = {};
-    try { value = JSON.parse(Buffer.from(reply.body).toString("utf8")) as { error?: string }; } catch { /* 옛 버전은 화면 HTML을 돌려준다. */ }
-    if (reply.status !== 200) throw new Error(value.error ?? "그 컴퓨터의 WAM 업데이트가 필요합니다.");
+    let value: unknown = {};
+    try { value = JSON.parse(Buffer.from(reply.body).toString("utf8")); } catch { /* 옛 버전은 화면 HTML을 돌려준다. */ }
+    if (reply.status !== 200) throw replyError(value, { text: phrase("그 컴퓨터의 WAM 업데이트가 필요합니다.") });
     return value;
   }
 
@@ -347,27 +349,27 @@ export class OrchestrationService {
       return;
     }
     let view: DelegationView;
-    try { view = await this.dependencies.status(task.delegation_id) as DelegationView; } catch (error) { return this.failTask(task, messageOf(error)); }
+    try { view = await this.dependencies.status(task.delegation_id) as DelegationView; } catch (error) { return this.failTask(task, errorValue(error)); }
     const { delegation } = view;
     if (delegation.target_chat_id && delegation.target_chat_id !== task.chat_id) this.updateTask(task, { chat_id: delegation.target_chat_id });
-    if (delegation.status === "failed") return this.recover(row, this.task(row.id, task.key)!, delegation.error ?? "작업이 실패했습니다.", false);
+    if (delegation.status === "failed") return this.recover(row, this.task(row.id, task.key)!, delegation.error ?? phrase("작업이 실패했습니다."), false);
     if (delegation.status === "completed") {
       const response = view.result?.response ?? "";
       if (task.turn === 0 || !task.result) this.updateTask(task, { result: response });
       return this.integrate(row, this.task(row.id, task.key)!);
     }
     // 연결이 끊긴 컴퓨터에서는 작업이 계속되고 있을 수 있어 다른 곳에 다시 맡기지 않는다.
-    if (delegation.offline_since) { this.updateTask(task, { note: view.note ?? "컴퓨터 연결이 끊겼습니다. 다시 연결되면 이어서 확인합니다." }); return; }
+    if (delegation.offline_since) { this.updateTask(task, { note: view.note ?? phrase("컴퓨터 연결이 끊겼습니다. 다시 연결되면 이어서 확인합니다.") }); return; }
     const attention = task.node_id ? delegation.attention : chatAttention(database, task.chat_id);
     if (attention === "rate_limited") return this.leaveLimited(row, task);
-    if (attention === "approval") { this.updateTask(task, { note: "권한 요청에 답을 기다립니다." }); return; }
+    if (attention === "approval") { this.updateTask(task, { note: phrase("권한 요청에 답을 기다립니다.") }); return; }
     if (task.note) this.updateTask(task, { note: null });
   }
 
   // 한도가 끝난 작업을 다른 계정이나 컴퓨터로 옮긴다. 옮길 곳이 없으면 초기화를 기다린다.
   private async leaveLimited(row: OrchestrationRow, task: TaskRow): Promise<void> {
     const options = JSON.parse(task.options_json) as TaskOptions;
-    const note = "계정 한도가 끝나 초기화를 기다립니다.";
+    const note = phrase("계정 한도가 끝나 초기화를 기다립니다.");
     if ((this.retryAfter.get(taskId(task)) ?? 0) > this.now()) return;
     this.retryAfter.set(taskId(task), this.now() + ROUTE_RETRY_MS);
     if (!this.canRerun(row, task, options) || !this.enabled(row.source_chat_id!)) { this.updateTask(task, { note }); return; }
@@ -380,7 +382,7 @@ export class OrchestrationService {
     this.avoid.set(taskId(task), avoid);
     await this.stopChat(task);
     this.retryAfter.delete(taskId(task));
-    this.updateTask(task, { status: "waiting", resume_node: task.node_id ?? "", delegation_id: null, note: "한도가 끝나 다른 계정으로 옮깁니다." });
+    this.updateTask(task, { status: "waiting", resume_node: task.node_id ?? "", delegation_id: null, note: phrase("한도가 끝나 다른 계정으로 옮깁니다.") });
   }
 
   // 전용 폴더에서만 일하는 작업은 다시 해도 안전하다. 배포처럼 바깥에 영향을 주는 작업은 자동으로 다시 하지 않는다.
@@ -388,11 +390,11 @@ export class OrchestrationService {
     return Boolean(row.base_commit) && !options.sideEffects && task.attempt < MAX_ATTEMPTS;
   }
 
-  private recover(row: OrchestrationRow, task: TaskRow, reason: string, notStarted: boolean): void {
+  private recover(row: OrchestrationRow, task: TaskRow, reason: Message, notStarted: boolean): void {
     const options = JSON.parse(task.options_json) as TaskOptions;
     if (!this.canRerun(row, task, options)) return this.failTask(task, reason);
     this.retryAfter.set(taskId(task), this.now() + ROUTE_RETRY_MS);
-    this.updateTask(task, { status: "waiting", delegation_id: null, resume_node: notStarted ? null : task.node_id ?? "", note: `다시 맡깁니다. ${reason}` });
+    this.updateTask(task, { status: "waiting", delegation_id: null, resume_node: notStarted ? null : task.node_id ?? "", note: phrase("다시 맡깁니다. {reason}", { reason: typeof reason === "string" ? { text: reason } : reason }) });
   }
 
   // 끝난 작업의 커밋을 합치기용 브랜치에 모은다. 사용자의 작업 폴더는 건드리지 않는다.
@@ -414,13 +416,13 @@ export class OrchestrationService {
       const integration = await workspaces.ensureTaskWorktree(row.project_id, mainBranch(row.id), null);
       const { conflicts } = await mergeBranch(integration, task.branch, `${task.title} (${task.key})`);
       if (conflicts.length) {
-        if (task.conflict_rounds >= MAX_CONFLICT_ROUNDS) return this.failTask(task, `다른 작업과 충돌해 합치지 못했습니다: ${conflicts.slice(0, 10).join(", ")}. 작업 결과는 ${task.branch} 브랜치에 있습니다.`);
+        if (task.conflict_rounds >= MAX_CONFLICT_ROUNDS) return this.failTask(task, phrase("다른 작업과 충돌해 합치지 못했습니다: {files}. 작업 결과는 {branch} 브랜치에 있습니다.", { files: conflicts.slice(0, 10).join(", "), branch: task.branch! }));
         if (task.node_id) await this.prepareRemote(row, task.node_id, project, null, (await branchCommit(project.path, mainBranch(row.id)))!);
-        if (!this.updateTask(task, { conflict_rounds: task.conflict_rounds + 1, note: "다른 작업과 충돌해 맡은 에이전트가 정리합니다." })) return;
+        if (!this.updateTask(task, { conflict_rounds: task.conflict_rounds + 1, note: phrase("다른 작업과 충돌해 맡은 에이전트가 정리합니다.") })) return;
         return this.followUp(row, task, `먼저 끝난 다른 작업과 같은 곳을 고쳐 충돌합니다: ${conflicts.join(", ")}\n이 폴더에서 \`git merge ${mainBranch(row.id)}\`를 실행하고, 양쪽 의도를 모두 살려 충돌을 해결한 뒤 관련 테스트를 확인하고 커밋하세요. 어느 쪽 의도인지 알 수 없으면 추측하지 말고 부모에게 질문하세요.`);
       }
     }
-    this.completeTask(task, dirty.length ? `커밋하지 않고 남은 파일: ${dirty.slice(0, 10).join(", ")}` : null);
+    this.completeTask(task, dirty.length ? phrase("커밋하지 않고 남은 파일: {files}", { files: dirty.slice(0, 10).join(", ") }) : null);
   }
 
   // 작업을 한 채팅에 이어서 시킨다.
@@ -431,7 +433,7 @@ export class OrchestrationService {
         sourceChatId: row.source_chat_id, targetChatId: task.chat_id, prompt: `[WAM 오케스트레이션] ${text}`, idempotencyKey: requestKey(task, turn), ...(task.node_id ? { computer: task.node_id } : {}),
       }, {}) as DelegationView;
       if (!this.updateTask(task, { turn, delegation_id: sent.delegation.id })) await this.stopChat({ ...task, delegation_id: sent.delegation.id }); // 보내는 사이 취소했다.
-    } catch (error) { this.failTask(task, `이어서 시키지 못했습니다: ${messageOf(error)}${task.branch ? `. 작업 결과는 ${task.branch} 브랜치에 있습니다.` : ""}`); }
+    } catch (error) { this.failTask(task, task.branch ? phrase("이어서 시키지 못했습니다: {error}. 작업 결과는 {branch} 브랜치에 있습니다.", { error: errorValue(error), branch: task.branch }) : phrase("이어서 시키지 못했습니다: {error}", { error: errorValue(error) })); }
   }
 
   private buildPrompt(row: OrchestrationRow, task: TaskRow, resumed: boolean): string {
@@ -552,7 +554,7 @@ export class OrchestrationService {
 
   private async cancelTask(id: string, key: string): Promise<unknown> {
     const task = this.task(id, key);
-    if (!task) throw new Error(`작업을 찾을 수 없습니다: ${key}`);
+    if (!task) throw new TextError("작업을 찾을 수 없습니다: {key}", { key });
     if (!["waiting", "running"].includes(task.status)) return this.view(id);
     this.updateTask(task, { status: "cancelled", completed_at: this.timestamp(), note: null });
     if (task.status === "running") await this.stopChat(task);
@@ -577,7 +579,7 @@ export class OrchestrationService {
 
   private retryTask(id: string, key: string): void {
     const task = this.task(id, key);
-    if (!task || !["failed", "cancelled"].includes(task.status)) throw new Error(`실패했거나 취소한 작업만 다시 할 수 있습니다: ${key}`);
+    if (!task || !["failed", "cancelled"].includes(task.status)) throw new TextError("실패했거나 취소한 작업만 다시 할 수 있습니다: {key}", { key });
     this.retryAfter.delete(taskId(task));
     this.updateTask(task, { status: "waiting", delegation_id: null, resume_node: task.branch && task.chat_id ? task.node_id ?? "" : null, error: null, note: null, completed_at: null });
   }
@@ -586,8 +588,8 @@ export class OrchestrationService {
     this.dependencies.database.prepare("UPDATE orchestrations SET status = 'running', completed_at = NULL, reported_at = NULL, stalled_since = NULL, stall_notified_at = NULL WHERE id = ? AND status = 'completed'").run(id);
   }
 
-  private completeTask(task: TaskRow, note: string | null = null): void { this.updateTask(task, { status: "completed", completed_at: this.timestamp(), note, error: null }); }
-  private failTask(task: TaskRow, error: string): void { this.updateTask(task, { status: "failed", completed_at: this.timestamp(), error, note: null }); }
+  private completeTask(task: TaskRow, note: Message | null = null): void { this.updateTask(task, { status: "completed", completed_at: this.timestamp(), note, error: null }); }
+  private failTask(task: TaskRow, error: Message): void { this.updateTask(task, { status: "failed", completed_at: this.timestamp(), error, note: null }); }
 
   private requireEnabled(chatId: number): void {
     if (!this.enabled(chatId)) throw new Error("이 채팅은 오케스트레이션이 꺼져 있어 작업을 나눠 맡길 수 없습니다. 직접 하거나, 필요하면 채팅의 상세 정보에서 오케스트레이션을 켜 달라고 사용자에게 말하세요.");
@@ -614,8 +616,8 @@ export class OrchestrationService {
         const route = task.route_json ? JSON.parse(task.route_json) as WorkRouteResult : null;
         const open = task.status === "running" ? question.get(task.delegation_id, task.delegation_id) as { id: string; question: string } | undefined : undefined;
         return {
-          key: task.key, title: task.title, status: task.status, dependsOn: dependencies(task), attempt: task.attempt, note: task.note, error: task.error, branch: task.branch,
-          computer: task.attempt ? task.node_name ?? "이 컴퓨터" : null, nodeId: task.node_id, chatId: task.chat_id, provider: route?.provider ?? null, providerLabel: route?.providerLabel ?? null, model: route?.modelLabel ?? null, account: route?.accountLabel ?? null, reasons: route?.reasons ?? [],
+          key: task.key, title: task.title, status: task.status, dependsOn: dependencies(task), attempt: task.attempt, note: task.note, error: task.error, messageText: savedText(task.message_text), branch: task.branch,
+          computer: task.attempt ? task.node_name ?? phrase("이 컴퓨터") : null, nodeId: task.node_id, chatId: task.chat_id, provider: route?.provider ?? null, providerLabel: route?.providerLabel ?? null, model: route?.modelLabel ?? null, account: route?.accountLabel ?? null, reasons: route?.reasons ?? [], reasonTexts: route?.reasonTexts,
           question: open ?? null, result: task.result ? task.result.slice(0, resultLength) : null, startedAt: task.started_at, completedAt: task.completed_at,
         };
       }),
@@ -632,7 +634,12 @@ export class OrchestrationService {
   private tasks(id: string): TaskRow[] { return this.dependencies.database.prepare("SELECT * FROM orchestration_tasks WHERE orchestration_id = ? ORDER BY position").all(id) as TaskRow[]; }
   private task(id: string, key: string): TaskRow | undefined { return this.dependencies.database.prepare("SELECT * FROM orchestration_tasks WHERE orchestration_id = ? AND key = ?").get(id, key) as TaskRow | undefined; }
   // 보내거나 확인하는 사이 취소·다시 하기가 들어올 수 있어, 읽었을 때와 상태가 같을 때만 고친다.
-  private updateTask(task: TaskRow, values: Partial<TaskRow>): boolean {
+  private updateTask(task: TaskRow, { note, error, ...rest }: Partial<Omit<TaskRow, "note" | "error">> & { note?: Message | null; error?: Message | null }): boolean {
+    // note와 error는 함께 쓰지 않아 틀과 값은 한 칸에 둔다.
+    const message = error ?? note; const values: Partial<TaskRow> = { ...rest };
+    if (note !== undefined) values.note = note && plainText(note);
+    if (error !== undefined) values.error = error && plainText(error);
+    if (note !== undefined || error !== undefined) values.message_text = message && typeof message !== "string" ? JSON.stringify(message) : null;
     const keys = Object.keys(values);
     return this.dependencies.database.prepare(`UPDATE orchestration_tasks SET ${keys.map((key) => `${key} = ?`).join(", ")} WHERE orchestration_id = ? AND key = ? AND status = ? AND attempt = ?`)
       .run(...keys.map((key) => values[key as keyof TaskRow] ?? null), task.orchestration_id, task.key, task.status, task.attempt).changes > 0;

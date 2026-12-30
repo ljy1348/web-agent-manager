@@ -9,7 +9,8 @@ export const LANGUAGES = [
 ] as const;
 
 export type Language = typeof LANGUAGES[number]["id"];
-export type TextValues = Record<string, string | number>;
+// 값에 다시 번역할 문구를 넣을 수 있다. 예: 항목 이름, 다른 오류의 이유
+export type TextValues = Record<string, string | number | LocalizedText>;
 // 수에 따라 모양이 바뀌는 언어는 values.count로 one/other를 고른다.
 export type Translation = string | { one: string; other: string };
 export type Catalog = Record<string, Translation>;
@@ -33,18 +34,38 @@ export function pickLanguage(preferred: readonly string[]): Language {
   return "en";
 }
 
-// 서버나 공용 코드에 한국어로 적어 두고 화면에서 바꿔 보일 짧은 이름을 표시한다. 값은 그대로다.
-export function phrase<const T extends string>(text: T): T {
-  return text;
+// 서버나 공용 코드에 한국어로 적어 두고 화면에서 바꿔 보일 문구를 표시한다. 값을 주면 틀과 값으로 묶고, 없으면 글 그대로다.
+export function phrase<const T extends string>(text: T): T;
+export function phrase(text: string, values: TextValues): LocalizedText;
+export function phrase(text: string, values?: TextValues): string | LocalizedText {
+  return values ? { text, values } : text;
+}
+
+// 문장 그대로이거나, 화면이 번역할 수 있게 틀과 값으로 둔 글.
+export type Message = string | LocalizedText;
+
+// 기록과 옛 화면이 읽는 한국어 문장으로 바꾼다.
+export function plainText(message: Message): string {
+  return typeof message === "string" ? message : fillText(message.text, message.values);
+}
+
+// 여러 문장을 한 줄로 잇는다. 번역할 때도 문장마다 따로 바꾼다.
+export function joinTexts(parts: readonly Message[], separator = " "): LocalizedText {
+  return { text: parts.map((_, index) => `{${index}}`).join(separator), values: Object.fromEntries(parts.map((part, index) => [index, typeof part === "string" ? part && { text: part } : part])) };
 }
 
 // 문장의 {이름} 자리에 값을 넣는다. 값이 없는 자리는 그대로 남겨 빠뜨린 것이 보이게 한다.
 export function fillText(text: string, values: TextValues = {}): string {
-  return text.replace(/\{(\w+)\}/g, (slot, name: string) => (Object.hasOwn(values, name) ? String(values[name]) : slot));
+  return text.replace(/\{(\w+)\}/g, (slot, name: string) => {
+    if (!Object.hasOwn(values, name)) return slot;
+    const value = values[name];
+    return typeof value === "object" ? fillText(value.text, value.values) : String(value);
+  });
 }
 
 // 문구 파일에서 번역을 찾아 값을 넣는다. 문구 파일에 없으면 한국어 문장으로 보여준다.
-export function translate(catalog: Catalog, language: Language, text: string, values: TextValues = {}): string {
+export function translate(catalog: Catalog, language: Language, text: string, given: TextValues = {}): string {
+  const values = Object.fromEntries(Object.entries(given).map(([name, value]) => [name, typeof value === "object" ? translate(catalog, language, value.text, value.values) : value]));
   const entry = Object.hasOwn(catalog, text) ? catalog[text] : text;
   if (typeof entry === "string") return fillText(entry, values);
   const one = new Intl.PluralRules(language).select(Number(values.count)) === "one";
@@ -57,5 +78,5 @@ export function isLocalizedText(value: unknown): value is LocalizedText {
   const { text, values } = value as { text?: unknown; values?: unknown };
   if (typeof text !== "string" || !text) return false;
   return values === undefined || (!!values && typeof values === "object" && !Array.isArray(values)
-    && Object.values(values).every((item) => typeof item === "string" || typeof item === "number"));
+    && Object.values(values).every((item) => typeof item === "string" || typeof item === "number" || isLocalizedText(item)));
 }

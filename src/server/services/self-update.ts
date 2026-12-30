@@ -12,6 +12,7 @@ import { readUpdateResult, UPDATE_DIR, writePending, type UpdateResult } from ".
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
 import type { Notifier } from "./notifier";
+import { TextError } from "../core/text-error";
 
 const log = createLogger("self-update");
 const REPOSITORY = "ljy1348/web-agent-manager";
@@ -115,7 +116,7 @@ export function desktopAsset(version: string, platform: NodeJS.Platform = proces
 // macOS 앱은 심볼릭 링크와 실행 권한을 지켜야 해서 시스템 도구로 푼다.
 function extractMacApp(archive: string, directory: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    execFile("/usr/bin/ditto", ["-x", "-k", archive, directory], { timeout: INSTALL_TIMEOUT_MS }, (error) => error ? reject(new Error(`받은 앱을 풀지 못했습니다: ${error.message.slice(-300)}`)) : resolve());
+    execFile("/usr/bin/ditto", ["-x", "-k", archive, directory], { timeout: INSTALL_TIMEOUT_MS }, (error) => error ? reject(new TextError("받은 앱을 풀지 못했습니다: {error}", { error: error.message.slice(-300) })) : resolve());
   });
 }
 
@@ -124,7 +125,7 @@ function extractWindowsApp(archive: string, directory: string): Promise<void> {
   fs.mkdirSync(directory, { recursive: true });
   const tar = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
   return new Promise((resolve, reject) => {
-    execFile(tar, ["-xf", path.relative(directory, archive)], { cwd: directory, timeout: INSTALL_TIMEOUT_MS, windowsHide: true }, (error) => error ? reject(new Error(`받은 앱을 풀지 못했습니다: ${error.message.slice(-300)}`)) : resolve());
+    execFile(tar, ["-xf", path.relative(directory, archive)], { cwd: directory, timeout: INSTALL_TIMEOUT_MS, windowsHide: true }, (error) => error ? reject(new TextError("받은 앱을 풀지 못했습니다: {error}", { error: error.message.slice(-300) })) : resolve());
   });
 }
 
@@ -133,7 +134,7 @@ function readInstallerVersion(file: string): Promise<string> {
   const powershell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   return new Promise((resolve, reject) => {
     execFile(powershell, ["-NoProfile", "-NonInteractive", "-Command", "(Get-Item -LiteralPath $env:WAM_INSTALLER).VersionInfo.ProductVersion"], { env: { ...process.env, WAM_INSTALLER: file }, timeout: 60_000, windowsHide: true },
-      (error, stdout) => error ? reject(new Error(`설치 파일의 버전을 읽지 못했습니다: ${error.message.slice(-300)}`)) : resolve(stdout.trim()));
+      (error, stdout) => error ? reject(new TextError("설치 파일의 버전을 읽지 못했습니다: {error}", { error: error.message.slice(-300) })) : resolve(stdout.trim()));
   });
 }
 
@@ -142,7 +143,7 @@ function npmInstall(directory: string): Promise<void> {
   const resolved = resolveExecutableCommand("npm", ["ci", "--omit=dev"], findExecutable);
   return new Promise((resolve, reject) => {
     execFile(resolved.command, resolved.args, { cwd: directory, timeout: INSTALL_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, windowsVerbatimArguments: resolved.verbatim, windowsHide: true },
-      (error, _stdout, stderr) => error ? reject(new Error(`의존성을 설치하지 못했습니다: ${(stderr || error.message).trim().slice(-500)}`)) : resolve());
+      (error, _stdout, stderr) => error ? reject(new TextError("의존성을 설치하지 못했습니다: {error}", { error: (stderr || error.message).trim().slice(-500) })) : resolve());
   });
 }
 
@@ -227,7 +228,7 @@ export class SelfUpdateService {
 
   // 이 컴퓨터에서 만든 앱을 쓰는 방식을 바꾼다. 끄면 이 기능이 남긴 기록도 지운다(#357).
   setLocalBuilds(mode: LocalBuildMode): UpdateStatus {
-    if (!this.localBuildsDir) throw new Error("이 컴퓨터에서는 만든 앱으로 바꿀 수 없습니다.");
+    if (!this.localBuildsDir) throw new TextError("이 컴퓨터에서는 만든 앱으로 바꿀 수 없습니다.");
     this.failedLocal = null;
     this.saveState({ localBuilds: mode, ...(mode === "off" ? { rejected: [] } : {}) });
     if (mode === "off") try { fs.rmSync(path.join(this.localBuildsDir, LOCAL_BUILD_INSTALLED), { force: true }); } catch { /* 남아도 다음 번호가 높아질 뿐이다. */ }
@@ -265,7 +266,7 @@ export class SelfUpdateService {
   private async fetchLatest(): Promise<void> {
     try {
       const [releases, policy] = await Promise.all([this.fetchJson(RELEASES_URL), this.fetchPolicy()]);
-      if (!Array.isArray(releases)) throw new Error("릴리스 목록 형식을 알 수 없습니다.");
+      if (!Array.isArray(releases)) throw new TextError("릴리스 목록 형식을 알 수 없습니다.");
       const checksums = this.desktopUpdateDir ? "RELEASE-SHA256SUMS" : "SHA256SUMS";
       const released = releases
         // 설치 파일을 올리는 중인 릴리스는 체크섬이 없으므로 아직 내놓지 않는다. 사전 릴리스는 번호로 구분되는 미리보기만 읽는다(#319).
@@ -300,7 +301,7 @@ export class SelfUpdateService {
   }
 
   private async readJson(response: Response): Promise<any> {
-    if (!response.ok) throw new Error(`업데이트 정보를 읽지 못했습니다(HTTP ${response.status}).`);
+    if (!response.ok) throw new TextError("업데이트 정보를 읽지 못했습니다(HTTP {status}).", { status: response.status });
     return response.json();
   }
 
@@ -317,9 +318,9 @@ export class SelfUpdateService {
   // 자동 설치는 준비하는 동안 시작된 작업이 끝날 때까지 재시작을 미룬다.
   install(version: string, automatic = false): UpdateStatus {
     const status = this.status();
-    if (!status.canInstall) throw new Error("이 설치 방식은 여기서 업데이트할 수 없습니다. 안내에 따라 직접 업데이트하세요.");
-    if (this.progress) throw new Error("이미 업데이트하고 있습니다.");
-    if (status.preview?.version !== version && status.localBuilds?.version !== version && !status.choices.some((choice) => choice.version === version)) throw new Error("설치할 수 있는 버전이 아닙니다. 다시 확인해 주세요.");
+    if (!status.canInstall) throw new TextError("이 설치 방식은 여기서 업데이트할 수 없습니다. 안내에 따라 직접 업데이트하세요.");
+    if (this.progress) throw new TextError("이미 업데이트하고 있습니다.");
+    if (status.preview?.version !== version && status.localBuilds?.version !== version && !status.choices.some((choice) => choice.version === version)) throw new TextError("설치할 수 있는 버전이 아닙니다. 다시 확인해 주세요.");
     this.installError = null;
     this.progress = { version, step: "download" };
     void this.prepare(version).then(() => this.restartWhenReady(version, automatic)).catch((error) => {
@@ -337,7 +338,7 @@ export class SelfUpdateService {
   private async restartWhenReady(version: string, automatic: boolean): Promise<void> {
     const { backupDatabase, isIdle, restart, idlePollMs = IDLE_POLL_MS } = this.dependencies;
     const assertStillWanted = (): void => {
-      if (automatic && !(isLocalBuild(version) ? this.state.localBuilds === "auto" : this.state.autoPatch)) throw new Error("자동 업데이트를 꺼서 설치를 취소했습니다.");
+      if (automatic && !(isLocalBuild(version) ? this.state.localBuilds === "auto" : this.state.autoPatch)) throw new TextError("자동 업데이트를 꺼서 설치를 취소했습니다.");
     };
     do {
       assertStillWanted();
@@ -368,13 +369,13 @@ export class SelfUpdateService {
     fs.mkdirSync(workDir, { recursive: true, mode: 0o700 });
     const [sums, archive] = await Promise.all([this.download(`${base}/SHA256SUMS`, 60_000), this.download(`${base}/${name}`, 10 * 60_000)]);
     const expected = sums.toString("utf8").split("\n").map((line) => line.trim().split(/\s+/)).find((parts) => parts[1] === name)?.[0];
-    if (!expected || createHash("sha256").update(archive).digest("hex") !== expected) throw new Error("내려받은 파일이 공개된 체크섬과 다릅니다.");
+    if (!expected || createHash("sha256").update(archive).digest("hex") !== expected) throw new TextError("내려받은 파일이 공개된 체크섬과 다릅니다.");
     const archivePath = path.join(workDir, "download.zip");
     fs.writeFileSync(archivePath, archive);
     try { extractZip(archivePath, staged); } finally { fs.rmSync(archivePath, { force: true }); }
     const required = ["start-server.mjs", "dist/server/src/server/index.js", "dist/server/scripts/start-server.js"];
     if (readAppVersion(staged) !== version || !required.every((name) => fs.existsSync(path.join(staged, name)))) {
-      throw new Error("내려받은 파일의 버전이나 구성이 올바르지 않습니다.");
+      throw new TextError("내려받은 파일의 버전이나 구성이 올바르지 않습니다.");
     }
     this.progress = { version, step: "install" };
     await (this.dependencies.installPackages ?? npmInstall)(staged);
@@ -396,10 +397,10 @@ export class SelfUpdateService {
     const [sums, digest] = local ? await this.copyLocal(local, version, name, target)
       : await Promise.all([this.download(`${base}/RELEASE-SHA256SUMS`, 60_000), this.downloadTo(`${base}/${name}`, target, 30 * 60_000)]);
     const expected = sums.toString("utf8").split("\n").map((line) => line.trim().split(/\s+/)).find((parts) => parts[1] === name)?.[0];
-    if (!expected || digest !== expected) throw new Error(local ? "복사한 앱이 만들 때의 체크섬과 다릅니다. 다시 만들어 주세요." : "내려받은 파일이 공개된 체크섬과 다릅니다.");
+    if (!expected || digest !== expected) throw local ? new TextError("복사한 앱이 만들 때의 체크섬과 다릅니다. 다시 만들어 주세요.") : new TextError("내려받은 파일이 공개된 체크섬과 다릅니다.");
     const mac = (this.dependencies.platform ?? process.platform) === "darwin";
     if (!mac && !this.portable) {
-      if (local && await (this.dependencies.installerVersion ?? readInstallerVersion)(target) !== version) throw new Error("이 컴퓨터에서 만든 설치 파일의 버전이 다릅니다. 다시 만들어 주세요.");
+      if (local && await (this.dependencies.installerVersion ?? readInstallerVersion)(target) !== version) throw new TextError("이 컴퓨터에서 만든 설치 파일의 버전이 다릅니다. 다시 만들어 주세요.");
       return;
     }
     this.progress = { version, step: "install" };
@@ -409,7 +410,7 @@ export class SelfUpdateService {
     const contents = path.join(next, "web-agent-manager.app", "Contents");
     const required = mac ? [path.join(contents, "MacOS", "web-agent-manager")] : [path.join(next, "web-agent-manager.exe"), path.join(next, "resources", "app.asar"), path.join(next, "resources", "node", "node.exe")];
     if (!required.every((file) => fs.existsSync(file)) || readAppVersion(mac ? path.join(contents, "Resources", "app") : path.join(next, "resources", "app.asar.unpacked")) !== version) {
-      throw new Error("내려받은 앱의 버전이나 구성이 올바르지 않습니다.");
+      throw new TextError("내려받은 앱의 버전이나 구성이 올바르지 않습니다.");
     }
   }
 
@@ -426,7 +427,7 @@ export class SelfUpdateService {
   // 큰 파일을 메모리에 모두 올리지 않고 저장하면서 체크섬을 구한다.
   private async downloadTo(url: string, target: string, timeoutMs: number): Promise<string> {
     const response = await this.fetcher(url, { headers: { "user-agent": "web-agent-manager" }, signal: AbortSignal.timeout(timeoutMs) });
-    if (!response.ok || !response.body) throw new Error(`설치 파일을 내려받지 못했습니다(HTTP ${response.status}).`);
+    if (!response.ok || !response.body) throw new TextError("설치 파일을 내려받지 못했습니다(HTTP {status}).", { status: response.status });
     return this.saveTo(Readable.fromWeb(response.body as never), target);
   }
 
@@ -440,7 +441,7 @@ export class SelfUpdateService {
 
   private async download(url: string, timeoutMs: number): Promise<Buffer> {
     const response = await this.fetcher(url, { headers: { "user-agent": "web-agent-manager" }, signal: AbortSignal.timeout(timeoutMs) });
-    if (!response.ok) throw new Error(`설치 파일을 내려받지 못했습니다(HTTP ${response.status}).`);
+    if (!response.ok) throw new TextError("설치 파일을 내려받지 못했습니다(HTTP {status}).", { status: response.status });
     return Buffer.from(await response.arrayBuffer());
   }
 

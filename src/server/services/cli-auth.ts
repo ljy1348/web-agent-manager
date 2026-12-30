@@ -9,6 +9,7 @@ import { createLogger } from "../core/logger";
 import { findExecutable } from "./agent-integration";
 import { resolveCommand, resolvePtyCommand } from "../core/windows-command";
 import { configDirEnvironmentName, defaultCodexHome, type AgentAccountService } from "./agent-accounts";
+import { TextError } from "../core/text-error";
 
 export type CliAuthProvider = Provider | "github";
 
@@ -272,13 +273,13 @@ export class CliAuthManager {
 
   start(provider: CliAuthProvider, accountId: number | null): void {
     const command = AUTH_COMMANDS[provider];
-    if (!command) throw new Error("지원하지 않는 인증 공급자입니다.");
+    if (!command) throw new TextError("지원하지 않는 인증 공급자입니다.");
     const target = this.requireTarget(provider, accountId);
     const key = authSessionKey(provider, target.accountId);
     const existing = this.sessions.get(key);
     if (existing?.running) return;
     const executable = this.runtime.findExecutable(command.executable);
-    if (!executable) throw new Error(`${command.executable} CLI가 설치되어 있지 않습니다.`);
+    if (!executable) throw new TextError("{name} CLI가 설치되어 있지 않습니다.", { name: command.executable });
     // Windows의 codex.cmd 같은 스크립트형 CLI는 cmd.exe로 감싸야 로그인 터미널이 뜬다(#143).
     const ptyCommand = resolvePtyCommand(executable, command.args);
     const child = this.runtime.spawn(ptyCommand.file, ptyCommand.args as string[], {

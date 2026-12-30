@@ -31,20 +31,3 @@ export interface DeviceTestState {
 }
 
 export const isDeviceTestActive = (status: DeviceTestStatus): boolean => status === "sending" || status === "running";
-
-const MAX_COMMAND = 500;
-const MAX_TESTS = 10;
-
-// 저장하거나 받은 명령을 확인한다. 한 줄에 명령 하나다.
-export function parseDeviceTestCommands(value: unknown): DeviceTestCommands {
-  const input = (value ?? {}) as { prepare?: unknown; tests?: unknown };
-  const line = (item: unknown): string => {
-    const text = typeof item === "string" ? item.trim() : "";
-    if (text.length > MAX_COMMAND || /[\r\n\0]/.test(text)) throw new Error(`명령은 한 줄에 ${MAX_COMMAND}자까지 적을 수 있습니다.`);
-    return text;
-  };
-  const tests = (Array.isArray(input.tests) ? input.tests : []).map(line).filter(Boolean);
-  if (!tests.length) throw new Error("실행할 시험 명령을 하나 이상 적어 주세요.");
-  if (tests.length > MAX_TESTS) throw new Error(`시험 명령은 ${MAX_TESTS}개까지 적을 수 있습니다.`);
-  return { prepare: line(input.prepare ?? ""), tests };
-}

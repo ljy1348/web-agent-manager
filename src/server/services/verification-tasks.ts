@@ -2,6 +2,7 @@ import type { AppDatabase } from "../core/database";
 import type { Provider } from "../../shared/types";
 import type { DockerState } from "../../shared/work-routing";
 import type { SessionManager } from "./session-manager";
+import { phrase, type Message } from "../../shared/i18n";
 
 // 확인 채팅이 쉬고 있는데 이만큼 지나도 답이 끝나지 않으면 멈춘 것으로 본다.
 const STALL_MS = 3 * 60_000;
@@ -15,7 +16,7 @@ export interface VerificationRun { place: string; delegationId: string | null; c
 
 export interface Computer { id: string; name: string; online: boolean }
 // 코드를 받을 수 없는 옛 버전 컴퓨터에 맡기려 할 때의 안내(#241).
-export const OUTDATED_COMPUTER = "그 컴퓨터의 WAM이 옛 버전이라 코드를 받을 수 없습니다. 그 컴퓨터의 앱을 먼저 업데이트해주세요.";
+export const OUTDATED_COMPUTER = phrase("그 컴퓨터의 WAM이 옛 버전이라 코드를 받을 수 없습니다. 그 컴퓨터의 앱을 먼저 업데이트해주세요.");
 // 다른 컴퓨터에 닿지 못해 맡기지 못한 오류. 공급자가 하지 못한 것과 구분해 같은 공급자로 다시 보낸다(#266).
 export class ComputerUnreachableError extends Error {}
 // 통로가 끊기거나 응답이 없어서 난 오류인지 본다. fetch는 연결 오류를 TypeError로 던진다.
@@ -72,22 +73,22 @@ export function turnOutcome(after: Array<{ role: string; kind: string; content: 
 }
 
 // 맡긴 채팅의 답을 읽는다. 답이 왔으면 response, 꺼지거나 끊겨 답할 수 없으면 error, 아직이면 빈 값이다.
-export async function readVerification(database: AppDatabase, run: VerificationRun, status: (delegationId: string) => Promise<unknown>, now: number): Promise<{ response?: string; error?: string; turnError?: string }> {
+export async function readVerification(database: AppDatabase, run: VerificationRun, status: (delegationId: string) => Promise<unknown>, now: number): Promise<{ response?: string; error?: Message; turnError?: string }> {
   const { delegation, result } = await status(run.delegationId!) as DelegationState;
   run.chatId = delegation.target_chat_id;
   run.attention = delegation.attention ?? null;
   if (delegation.status === "completed") {
     // 다른 컴퓨터가 옛 버전이면 오류를 따로 알려 주지 않으므로 받은 대화에서 직접 찾는다(#257).
     const failure = turnError(result?.messages ?? []);
-    if (failure) return { error: `오류로 끝났습니다. ${failure.slice(0, 300)}`, turnError: failure };
+    if (failure) return { error: phrase("오류로 끝났습니다. {error}", { error: failure.slice(0, 300) }), turnError: failure };
     return { response: result?.response ?? "" };
   }
-  if (delegation.status === "failed") return { error: `확인하지 못했습니다. ${delegation.error ?? ""}`.trim() };
+  if (delegation.status === "failed") return { error: delegation.error ? phrase("확인하지 못했습니다. {error}", { error: { text: delegation.error } }) : phrase("확인하지 못했습니다.") };
   const alive = run.place ? !delegation.offline_since : run.attention === "subagents"
     || database.prepare("SELECT 1 FROM chats c WHERE c.id = ? AND (c.status = 'starting' OR (c.status = 'running' AND c.busy = 1) OR EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending'))").get(run.chatId);
   if (alive) run.idleSince = null;
   else if (!run.idleSince) run.idleSince = now;
-  else if (now - run.idleSince > STALL_MS) return { error: run.place ? "그 컴퓨터와 연결이 끊겨 확인하지 못했습니다." : "확인하던 채팅이 답을 끝내지 않고 멈췄습니다." };
+  else if (now - run.idleSince > STALL_MS) return { error: run.place ? phrase("그 컴퓨터와 연결이 끊겨 확인하지 못했습니다.") : phrase("확인하던 채팅이 답을 끝내지 않고 멈췄습니다.") };
   return {};
 }
 

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { TextError } from "./text-error";
 
 const DUMMY_PASSWORD_SALT = Buffer.alloc(16);
 const DUMMY_PASSWORD_HASH = `scrypt:${DUMMY_PASSWORD_SALT.toString("base64")}:${crypto.scryptSync("invalid-password", DUMMY_PASSWORD_SALT, 64).toString("base64")}`;
@@ -98,7 +99,7 @@ export function assertAllowedPath(target: string, allowedRoots: string[], mustEx
   const allowed = allowedRoots.some((root) => {
     return isInsideRoot(candidate, canonicalPath(root));
   });
-  if (!allowed) throw new Error("허용된 프로젝트 경로를 벗어났습니다.");
+  if (!allowed) throw new TextError("허용된 프로젝트 경로를 벗어났습니다.");
   return candidate;
 }
 
@@ -123,7 +124,7 @@ export function safeBasename(value: string): string {
   const basename = value.normalize("NFC").trim();
   const reserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
   if (!basename || basename !== path.basename(basename) || basename.includes("\\") || basename === "." || basename === ".." || /[\x00-\x1f\x7f]/.test(basename) || /[. ]$/.test(basename) || reserved.test(basename)) {
-    throw new Error("유효하지 않은 파일명입니다.");
+    throw new TextError("유효하지 않은 파일명입니다.");
   }
   return basename;
 }

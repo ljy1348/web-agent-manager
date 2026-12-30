@@ -2,12 +2,12 @@ import React, { useEffect, useState } from "react";
 import { api } from "../../api";
 import type { ConnectedComputer } from "../federation/FederationSettingsCard";
 import "./provider-settings-card.css";
-import { formatNumber, t } from "../../lib/i18n";
+import { formatNumber, serverLabel, serverLabels, t } from "../../lib/i18n";
 
 interface ProjectItem { id: number; name: string; path: string }
 interface EnvironmentStep { kind: "node" | "python"; dir: string; venvName?: string; pythonVersion?: string }
-interface Preview { fileCount: number; bytes: number; steps: EnvironmentStep[]; warnings: string[]; busyChats: number[] }
-interface JobStep { label: string; command: string; status: "pending" | "running" | "succeeded" | "failed" | "skipped"; output: string }
+interface Preview { fileCount: number; bytes: number; steps: EnvironmentStep[]; warnings: string[]; warningTexts?: unknown[]; busyChats: number[] }
+interface JobStep { label: string; labelText?: unknown; command: string; status: "pending" | "running" | "succeeded" | "failed" | "skipped"; output: string }
 interface Job { id: string; projectPath: string; status: "running" | "succeeded" | "failed"; steps: JobStep[] }
 interface Transfer { id: string; nodeId: string; state: "uploading" | "extracting" | "done" | "failed"; destination: string; sentBytes: number; sourceBytes: number; error?: string; remoteJob?: Job }
 
@@ -109,7 +109,7 @@ export function ProjectTransferCard({ nodes }: { nodes: ConnectedComputer[] }): 
       {preview && <div className="provider-settings-summary-item project-transfer-preview">
         <strong>{t("파일 {count}개", { count: formatNumber(preview.fileCount) })} · {formatBytes(preview.bytes)}</strong>
         {preview.steps.length ? preview.steps.map((step) => <small key={`${step.kind}:${step.dir}:${step.venvName ?? ""}`}>{t("보내지 않는 환경: {name}", { name: describeStep(step) })}</small>) : <small>{t("다시 설치할 실행 환경 없음")}</small>}
-        {preview.warnings.map((warning) => <small key={warning} className="project-transfer-warning">⚠ {warning}</small>)}
+        {serverLabels(preview.warnings, preview.warningTexts).map((warning) => <small key={warning} className="project-transfer-warning">⚠ {warning}</small>)}
         {preview.busyChats.length > 0 && <small className="project-transfer-warning">{t("작업 중인 채팅({chats})이 끝난 뒤에 옮길 수 있습니다.", { chats: preview.busyChats.map((id) => `#${id}`).join(", ") })}</small>}
       </div>}
       {preview && preview.steps.length > 0 && <label className="idle-toggle"><input type="checkbox" checked={install} onChange={(event) => setInstall(event.target.checked)} />{t("대상에서 의존성도 설치 (프로젝트와 패키지의 설치 스크립트가 실행되므로 믿는 프로젝트만)")}</label>}
@@ -123,9 +123,9 @@ export function ProjectTransferCard({ nodes }: { nodes: ConnectedComputer[] }): 
       <strong>{nodes.find((node) => node.id === job.nodeId)?.name}: {job.job.status === "running" ? t("실행 환경 재구성 진행 중") : job.job.status === "succeeded" ? t("실행 환경 재구성 완료") : t("실행 환경 재구성 일부 실패")}</strong>
       {job.job.steps.length === 0 && <p className="muted">{t("다시 설치할 환경이 없습니다.")}</p>}
       {job.job.steps.map((step, index) => <details key={index} className={`project-transfer-step status-${step.status}`} open={step.status === "failed"}>
-        <summary><span>{step.label}</span><i>{stepLabel(step.status)}</i></summary>
+        <summary><span>{serverLabel(step.label, step.labelText)}</span><i>{stepLabel(step.status)}</i></summary>
         <code>{step.command}</code>
-        {step.output && <pre>{step.output}</pre>}
+        {step.output && <pre>{serverLabel(step.output)}</pre>}
       </details>)}
     </div>}
     {status && <p className="attachment-status provider-settings-status" aria-live="polite">{status}</p>}

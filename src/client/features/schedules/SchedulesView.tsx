@@ -4,7 +4,7 @@ import { api } from "../../api";
 import type { Json } from "../../types";
 import { scheduleTimingLabel, weekdayLabel, WEEKDAYS } from "../../lib/schedules";
 import { enabledProviders } from "../../lib/providers";
-import { t } from "../../lib/i18n";
+import { serverLabel, t } from "../../lib/i18n";
 
 type ScheduleMode = "new_chat" | "existing_chat";
 type Repeat = "daily" | "weekly" | "interval" | "once";
@@ -194,8 +194,8 @@ export function SchedulesView({ user, project, projects, providers, accounts, on
         return <article className={`schedule-card${active ? "" : " disabled"}`} key={schedule.id}>
           <div className="schedule-card-head"><div><strong>{schedule.name}</strong><span>{schedule.project_name} · {scheduleTimingLabel(schedule)} · {schedule.timezone}</span></div><span className={`schedule-status ${schedule.last_status || "idle"}`}>{statusLabel(schedule)}</span></div>
           <p>{schedule.prompt}</p>
-          <small>{schedule.mode === "new_chat" ? `${t("매번 새 {provider} 채팅", { provider: schedule.provider })}${schedule.account_label ? ` · ${schedule.account_label}` : ""}` : `${t("기존 채팅 #{id}", { id: schedule.chat_id })} ${schedule.chat_title || t("(삭제됨)")}`}</small>
-          {schedule.last_error && <div className="error compact">{schedule.last_error}</div>}
+          <small>{schedule.mode === "new_chat" ? `${t("매번 새 {provider} 채팅", { provider: schedule.provider })}${schedule.account_label ? ` · ${serverLabel(schedule.account_label)}` : ""}` : `${t("기존 채팅 #{id}", { id: schedule.chat_id })} ${schedule.chat_title || t("(삭제됨)")}`}</small>
+          {schedule.last_error && <div className="error compact">{serverLabel(schedule.last_error)}</div>}
           <div className="schedule-actions">
             <button type="button" onClick={() => edit(schedule)}>{t("수정")}</button>
             <button type="button" onClick={() => void mutate(schedule.id, "toggle", !active)} disabled={!!busy}>{active ? t("일시정지") : t("다시 시작||일정")}</button>

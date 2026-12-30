@@ -1,5 +1,6 @@
 import type { Provider } from "../../shared/types";
 import { stripAnsi } from "../core/security";
+import { phrase, type LocalizedText } from "../../shared/i18n";
 
 // CLI가 대화를 시작하기 전에 사용자의 답을 기다리는 화면의 종류(#258).
 export type StartupBlocker = "login" | "terms" | "setup";
@@ -59,8 +60,8 @@ export function readStartupBlocker(provider: Provider, output: string): StartupB
 }
 
 // 메시지를 보내지 못한 이유와 할 일을 알려 준다. 약관 동의와 설정은 사용자가 정할 일이라 대신 고르지 않는다.
-export function startupBlockerMessage(label: string, kind: StartupBlocker): string {
-  if (kind === "login") return `${label}에 로그인해야 해서 메시지를 보내지 않았습니다. 설정의 'CLI 계정·인증'이나 터미널 탭에서 로그인한 뒤 다시 보내주세요.`;
-  if (kind === "terms") return `${label}의 약관 동의가 필요해 메시지를 보내지 않았습니다. 터미널 탭에서 내용을 읽고 정한 뒤 다시 보내주세요.`;
-  return `${label}의 첫 설정이 끝나지 않아 메시지를 보내지 않았습니다. 터미널 탭에서 설정을 마친 뒤 다시 보내주세요.`;
+export function startupBlockerMessage(label: string, kind: StartupBlocker): LocalizedText {
+  if (kind === "login") return phrase("{name}에 로그인해야 해서 메시지를 보내지 않았습니다. 설정의 'CLI 계정·인증'이나 터미널 탭에서 로그인한 뒤 다시 보내주세요.", { name: label });
+  if (kind === "terms") return phrase("{name}의 약관 동의가 필요해 메시지를 보내지 않았습니다. 터미널 탭에서 내용을 읽고 정한 뒤 다시 보내주세요.", { name: label });
+  return phrase("{name}의 첫 설정이 끝나지 않아 메시지를 보내지 않았습니다. 터미널 탭에서 설정을 마친 뒤 다시 보내주세요.", { name: label });
 }

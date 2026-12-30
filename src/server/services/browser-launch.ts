@@ -96,7 +96,7 @@ function findProgram(name: string): string | null {
 async function virtualDisplay(program: string, env: Record<string, string>): Promise<{ child: ChildProcess; display: string }> {
   const child = spawn(program, ["-displayfd", "3", "-screen", "0", `${SCREEN.width}x${SCREEN.height}x24`, "-nolisten", "tcp"], { env, stdio: ["ignore", "ignore", "ignore", "pipe"], detached: true });
   const number = await new Promise<string>((resolve, reject) => {
-    const fail = (): void => { child.kill(); reject(new Error("가상 화면을 켜지 못했습니다.")); };
+    const fail = (): void => { child.kill(); reject(new TextError("가상 화면을 켜지 못했습니다.")); };
     const timer = setTimeout(fail, START_TIMEOUT_MS);
     let text = "";
     child.once("error", fail);
@@ -179,7 +179,7 @@ export async function closeLeftover(profile: string): Promise<void> {
         try { process.kill(pid, "SIGKILL"); } catch { /* 그사이 끝났다. */ }
         for (const until = Date.now() + 2_000; !closed && Date.now() < until;) { closed = await gone(); if (!closed) await sleep(50); }
       }
-      if (!closed && !await gone()) throw new Error("앞서 켠 브라우저가 닫히지 않아 새로 켜지 않았습니다. 잠시 뒤 다시 열어 주세요.");
+      if (!closed && !await gone()) throw new TextError("앞서 켠 브라우저가 닫히지 않아 새로 켜지 않았습니다. 잠시 뒤 다시 열어 주세요.");
     } finally { void browser?.close().catch(() => undefined); }
   }
   fs.rmSync(file, { force: true });
@@ -271,9 +271,7 @@ export async function attachBrowser(channel: BrowserChannel, endpointUrl: string
   try { browser = await CdpBrowser.connect(endpointUrl, { noDefaults: true, timeout: ATTACH_TIMEOUT_MS }); } catch (error) {
     const text = String(error);
     log.info("쓰던 브라우저에 연결하지 못했습니다", { channel, error });
-    throw new Error(/DevToolsActivePort|ECONNREFUSED/.test(text)
-      ? `이 컴퓨터에서 켜져 있는 ${name}에 연결할 수 없습니다. ${name} 주소창에 ${channel === "chrome" ? "chrome" : "edge"}://inspect/#remote-debugging을 열어 원격 디버깅을 허용한 뒤 다시 눌러 주세요.`
-      : `${name}에서 연결을 허용하지 않았습니다. 다시 누르고 ${name}에 뜨는 창에서 허용해 주세요.`);
+    throw /DevToolsActivePort|ECONNREFUSED/.test(text) ? new TextError("이 컴퓨터에서 켜져 있는 {name}에 연결할 수 없습니다. {name} 주소창에 {scheme}://inspect/#remote-debugging을 열어 원격 디버깅을 허용한 뒤 다시 눌러 주세요.", { name, scheme: channel === "chrome" ? "chrome" : "edge" }) : new TextError("{name}에서 연결을 허용하지 않았습니다. 다시 누르고 {name}에 뜨는 창에서 허용해 주세요.", { name });
   }
   const context = browser.contexts()[0];
   // 듣는 곳이 없으면 사용자의 다른 탭에 뜬 확인창까지 저절로 닫힌다.
@@ -348,11 +346,11 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
         // 맥에서 크롬이 켜지다 스스로 죽을 때가 있다(SIGABRT). 한 번만 다시 켠다. tmux가 앞의 것을 아직 거두지 않았을 수 있어 이름을 달리한다. 종료 코드로 끝났으면 다시 켜도 같다.
         if (again) { restarted = true; chrome = startProgram(options, `wam-browser-${port}-again`, env, executablePath, args); remember(); continue; }
       }
-      if (chrome.ended()) throw new Error("브라우저가 켜지자마자 꺼졌습니다. 이 프로젝트의 브라우저 창이 이미 열려 있는지 확인해 주세요.");
+      if (chrome.ended()) throw new TextError("브라우저가 켜지자마자 꺼졌습니다. 이 프로젝트의 브라우저 창이 이미 열려 있는지 확인해 주세요.");
       url = await endpoint(port);
       if (!url) await sleep(100);
     }
-    if (!url) throw new Error("브라우저가 제때 켜지지 않았습니다. 다시 열어 주세요.");
+    if (!url) throw new TextError("브라우저가 제때 켜지지 않았습니다. 다시 열어 주세요.");
     remember(url);
     browser = await CdpBrowser.connect(url, { timeout: START_TIMEOUT_MS });
     const cdp = await browser.newBrowserCDPSession();

@@ -14,7 +14,7 @@ import { enabledProviders } from "../../lib/providers";
 import type { Json } from "../../types";
 import { FileNameDialog } from "./FileNameDialog";
 import "./files-panel.css";
-import { formatDate, t } from "../../lib/i18n";
+import { formatDate, serverLabel, t } from "../../lib/i18n";
 
 export interface FileTarget {
   projectId: number;
@@ -124,7 +124,7 @@ function PreviewContent({ preview, project, chatId, workspacePath, openProjectFi
   const url = versionedUrl(projectFileContentUrl(project.id, preview.path, chatId), preview.modifiedAt);
   const downloadUrl = projectFileDownloadUrl(project.id, preview.path, chatId);
   if (!preview.previewable) return <div className="file-preview-empty">
-    <p className="muted">{preview.reason || t("미리볼 수 없는 파일입니다.")}</p>
+    <p className="muted">{serverLabel(preview.reason) || t("미리볼 수 없는 파일입니다.")}</p>
     {!preview.error && <a className="file-preview-download-btn" href={downloadUrl} download><Download size={14} aria-hidden="true" />{t("파일 다운로드")}</a>}
   </div>;
   if (preview.kind === "markdown") {

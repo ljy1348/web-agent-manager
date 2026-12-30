@@ -928,7 +928,7 @@ function App(): React.ReactElement {
         }
         // chat_status는 usage/approvals 배열 길이와 무관하게 오므로, 상태를 직접 반영해 재개 진행 상황이 화면에 즉시 보이게 한다.
         if (message.type === "chat_status" && Number.isInteger(message.payload?.chatId)) {
-          const patch = (item: Json): Json => item.id === message.payload.chatId ? { ...item, status: message.payload.status, last_error: message.payload.error } : item;
+          const patch = (item: Json): Json => item.id === message.payload.chatId ? { ...item, status: message.payload.status, last_error: message.payload.error, last_error_text: message.payload.errorText } : item;
           setChats((items: Json[]) => items.map(patch));
           setChat((currentChat: Json | null) => currentChat ? patch(currentChat) : currentChat);
         }

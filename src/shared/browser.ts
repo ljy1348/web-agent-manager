@@ -52,6 +52,8 @@ export interface BrowserApproval {
   lasting?: boolean;
   site: string;
   summary: string;
+  // summary에 값이 끼었을 때의 틀과 값(#280).
+  summaryText?: LocalizedText;
 }
 
 export interface BrowserState {

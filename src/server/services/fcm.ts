@@ -2,6 +2,7 @@ import { GoogleAuth } from "google-auth-library";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import type { NotificationPresentation, Notifier } from "./notifier";
+import { TextError } from "../core/text-error";
 
 interface PushDeviceRow {
   id: number;
@@ -86,7 +87,7 @@ export class FcmNotifier implements Notifier {
   // 현재 사용자에게 FCM 토큰을 귀속시키고 토큰 회전 시 기존 행을 갱신한다.
   registerDevice(userId: number, token: string, label?: string): void {
     const normalizedToken = token.trim();
-    if (normalizedToken.length < 20 || normalizedToken.length > 4096) throw new Error("FCM 등록 정보가 올바르지 않습니다.");
+    if (normalizedToken.length < 20 || normalizedToken.length > 4096) throw new TextError("FCM 등록 정보가 올바르지 않습니다.");
     const normalizedLabel = label?.trim().slice(0, 120) || null;
     this.database.prepare(`
       INSERT INTO push_devices(user_id, platform, token, label, active)

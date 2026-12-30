@@ -259,9 +259,9 @@ async function main(): Promise<void> {
     approvals,
     credentialVault,
     {
-      onStatus: (chatId, status, error) => {
-        database.prepare("UPDATE chats SET status=?, last_error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(status, error, chatId);
-        realtime.broadcast("chat_status", { chatId, status, error });
+      onStatus: (chatId, status, error, errorText) => {
+        database.prepare("UPDATE chats SET status=?, last_error=?, last_error_text=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(status, error, errorText ? JSON.stringify(errorText) : null, chatId);
+        realtime.broadcast("chat_status", { chatId, status, error, errorText });
       },
       onBusy: (chatId, busy) => setChatBusy(database, realtime, chatId, busy),
       onEvent: (event) => {

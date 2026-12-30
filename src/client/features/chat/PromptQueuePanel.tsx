@@ -3,7 +3,7 @@ import { ChevronDown, ChevronUp } from "lucide-react";
 import type { Json } from "../../types";
 import type { CliQueueState } from "../../../shared/types";
 import { queuedText } from "../../message-display";
-import { t } from "../../lib/i18n";
+import { serverLabel, t } from "../../lib/i18n";
 
 const COLLAPSED_KEY = "web_agent_manager_queue_collapsed";
 
@@ -101,7 +101,7 @@ export function PromptQueuePanel(props: PromptQueuePanelProps): React.JSX.Elemen
                 <button type="button" className="danger" disabled={isSending} onClick={() => void run(item.id, () => props.onCancel(item.id), t("대기 요청을 취소하지 못했습니다."))}>{t("취소")}</button>
               </div>
             </>}
-            {item.error && <div className="queued-prompt-error">{item.error}</div>}
+            {item.error && <div className="queued-prompt-error">{serverLabel(item.error)}</div>}
           </article>;
         })}
       </div>}

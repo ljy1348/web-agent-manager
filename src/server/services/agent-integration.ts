@@ -9,6 +9,8 @@ import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { globalAgentSkillsInstalled, installGlobalAgentSkills, type AgentSkillProvider, type SkillInstallResult } from "./agent-skill-installer";
 import { defaultCodexHome } from "./agent-accounts";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 export type AgentIntegrationProvider = AgentSkillProvider;
 
@@ -295,7 +297,7 @@ export class AgentIntegrationManager {
   // 명시적으로 선택한 공급자에 글로벌 스킬과 사용자 범위 stdio MCP를 설치한다.
   async install(provider: AgentIntegrationProvider): Promise<{ integration: AgentIntegrationStatus; skills: SkillInstallResult }> {
     const executable = this.runtime.findExecutable(PROVIDER_INFO[provider].command);
-    if (!executable) throw new Error(`${provider} CLI가 설치되어 있지 않습니다.`);
+    if (!executable) throw new TextError("{provider} CLI가 설치되어 있지 않습니다.", { provider });
     const skills = installGlobalAgentSkills(provider, this.skillHome(provider), this.config.rootDir);
     if (skills.errors.length) throw new Error(skills.errors.join("\n"));
     const current = await this.inspectProvider(provider);
@@ -309,10 +311,10 @@ export class AgentIntegrationManager {
     }
     const socketVariable = `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${agentSocketPath(this.config.dataDir)}`;
     const result = await this.runtime.run(executable, mcpAddArgs(provider, socketVariable, launch), this.cliEnv(provider));
-    if (result.status !== 0) throw new Error((result.stderr || result.stdout || "MCP 설치에 실패했습니다.").trim());
+    if (result.status !== 0) throw new Error((result.stderr || result.stdout || phrase("MCP 설치에 실패했습니다.")).trim());
     const integration = await this.inspectProvider(provider);
     this.statuses.set(provider, integration);
-    if (!integration.ready) throw new Error("MCP 설치 후 연동 상태를 확인하지 못했습니다.");
+    if (!integration.ready) throw new TextError("MCP 설치 후 연동 상태를 확인하지 못했습니다.");
     this.saveSuccess(integration);
     return { integration, skills };
   }
@@ -322,7 +324,7 @@ export class AgentIntegrationManager {
     const productionEntry = path.join(this.config.rootDir, "dist", "server", "scripts", "web-agent-manager-agent.js");
     if (fs.existsSync(productionEntry)) return { command: process.execPath, args: [productionEntry, "--mcp"] };
     const tsxEntry = path.join(this.config.rootDir, "node_modules", "tsx", "dist", "cli.mjs");
-    if (!fs.existsSync(tsxEntry)) throw new Error("MCP 실행 파일을 찾을 수 없습니다. 먼저 npm run build를 실행해주세요.");
+    if (!fs.existsSync(tsxEntry)) throw new TextError("MCP 실행 파일을 찾을 수 없습니다. 먼저 npm run build를 실행해주세요.");
     return { command: process.execPath, args: [tsxEntry, path.join(this.config.rootDir, "scripts", "web-agent-manager-agent.ts"), "--mcp"] };
   }
 }

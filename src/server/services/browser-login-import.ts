@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { BrowserCookie, CdpContext, CookieInput } from "./browser-cdp";
 import { belongsTo, isSharedDomain, siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
 import { hostOf, siteOf } from "./browser-rules";
+import { TextError } from "../core/text-error";
 
 const MAX_COOKIES = 500;
 const MAX_COOKIE_CHARS = 8_192;
@@ -18,8 +19,8 @@ const SAME_SITE: Record<string, "None" | "Lax" | "Strict"> = { no_restriction: "
 function parseCookie(value: unknown, site: string): ImportedCookie {
   const cookie = (value ?? {}) as Record<string, unknown>;
   const { name, domain, path } = cookie;
-  if (typeof name !== "string" || typeof cookie.value !== "string" || typeof domain !== "string" || typeof path !== "string" || name.length + cookie.value.length > MAX_COOKIE_CHARS || domain.length > 255 || !path.startsWith("/") || path.length > 1_024) throw new Error("로그인 정보의 형식이 올바르지 않습니다.");
-  if (siteOf(`https://${domain.replace(/^\./, "")}`) !== site) throw new Error("고른 사이트가 아닌 로그인이 섞여 있습니다.");
+  if (typeof name !== "string" || typeof cookie.value !== "string" || typeof domain !== "string" || typeof path !== "string" || name.length + cookie.value.length > MAX_COOKIE_CHARS || domain.length > 255 || !path.startsWith("/") || path.length > 1_024) throw new TextError("로그인 정보의 형식이 올바르지 않습니다.");
+  if (siteOf(`https://${domain.replace(/^\./, "")}`) !== site) throw new TextError("고른 사이트가 아닌 로그인이 섞여 있습니다.");
   const sameSite = SAME_SITE[String(cookie.sameSite)];
   return { name, value: cookie.value, domain, path, secure: cookie.secure === true, httpOnly: cookie.httpOnly === true, expires: typeof cookie.expires === "number" && cookie.expires > 0 ? cookie.expires : -1, ...(sameSite ? { sameSite } : {}) };
 }
@@ -31,9 +32,9 @@ export function parseLoginImport(value: unknown): LoginImport {
   if (body.kind === "bookmarks" && Array.isArray(body.bookmarks)) {
     return { kind: "bookmarks", bookmarks: body.bookmarks.slice(0, MAX_BOOKMARKS).flatMap((item: { title?: unknown; url?: unknown } | null) => typeof item?.url === "string" && /^https?:\/\//i.test(item.url) && item.url.length <= 2_000 ? [{ title: String(item.title ?? "").slice(0, 200), url: item.url }] : []) };
   }
-  if (body.kind !== "site" || typeof body.site !== "string" || !Array.isArray(body.cookies) || body.cookies.length > MAX_COOKIES) throw new Error("보낸 내용의 형식이 올바르지 않습니다.");
+  if (body.kind !== "site" || typeof body.site !== "string" || !Array.isArray(body.cookies) || body.cookies.length > MAX_COOKIES) throw new TextError("보낸 내용의 형식이 올바르지 않습니다.");
   const site = body.site.toLowerCase();
-  if (!/^[a-z\d.-]{1,253}$/.test(site) || siteOf(`https://${site}`) !== site) throw new Error("사이트 이름이 올바르지 않습니다.");
+  if (!/^[a-z\d.-]{1,253}$/.test(site) || siteOf(`https://${site}`) !== site) throw new TextError("사이트 이름이 올바르지 않습니다.");
   return { kind: "site", site, cookies: body.cookies.map((cookie) => parseCookie(cookie, site)), from: typeof body.sender === "string" ? body.sender.slice(0, 100) : "", renewed: body.renewed === true };
 }
 

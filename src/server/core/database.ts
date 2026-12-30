@@ -2404,7 +2404,9 @@ export function openDatabase(config: AppConfig): AppDatabase {
     // 이 채팅의 AI가 브라우저에서 결제까지 묻지 않고 한다(#346).
     ["browser_auto", "INTEGER NOT NULL DEFAULT 0"],
     // 이 채팅에서 따로 정한 리뷰 모델(#316). 비어 있으면 설정을 따른다.
-    ["review_models", "TEXT"]]) {
+    ["review_models", "TEXT"],
+    // last_error에 값이 끼었을 때의 틀과 값(#280).
+    ["last_error_text", "TEXT"]]) {
     if (!chatColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE chats ADD COLUMN ${name} ${type}`);
   }
   if (!(database.prepare("PRAGMA table_info(pr_watches)").all() as Array<{ name: string }>).some((column) => column.name === "bots")) {
@@ -2461,6 +2463,11 @@ export function openDatabase(config: AppConfig): AppDatabase {
   if (!(database.prepare("PRAGMA table_info(remote_delegations)").all() as Array<{ name: string }>).some((column) => column.name === "limited_until")) {
     database.exec("ALTER TABLE remote_delegations ADD COLUMN limited_until TEXT");
   }
+  // 값이 낀 이유를 화면이 자기 언어로 바꿀 수 있게 틀과 값(JSON)을 함께 둔다(#280).
+  for (const table of ["goal_runs", "assignment_runs", "security_scans", "pr_watches", "limit_handovers"]) {
+    if (!(database.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).some((column) => column.name === "detail_text")) database.exec(`ALTER TABLE ${table} ADD COLUMN detail_text TEXT`);
+  }
+  if (!(database.prepare("PRAGMA table_info(orchestration_tasks)").all() as Array<{ name: string }>).some((column) => column.name === "message_text")) database.exec("ALTER TABLE orchestration_tasks ADD COLUMN message_text TEXT");
   if (!(database.prepare("PRAGMA table_info(security_scans)").all() as Array<{ name: string }>).some((column) => column.name === "run_id")) {
     database.exec("ALTER TABLE security_scans ADD COLUMN run_id TEXT NOT NULL DEFAULT ''");
   }

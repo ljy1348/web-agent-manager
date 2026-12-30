@@ -8,6 +8,8 @@ import { afterAnswerGuidance } from "./delegation-questions";
 import type { FederationService } from "./federation";
 import type { SessionManager } from "./session-manager";
 import type { WorkRouteResult } from "./work-router";
+import { TextError, replyError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 const run = promisify(execFile);
 // 새 채팅의 CLI가 뜰 때까지 기다리므로 넉넉히 둔다. 시간이 지나도 같은 요청 키로 다시 보내 중복 없이 확인한다.
@@ -72,7 +74,7 @@ export async function projectHint(project: { name: string; path: string }, remot
 }
 
 // 이 컴퓨터에 같은 프로젝트가 없다는 오류. 프로젝트와 상관없는 일이면 새 폴더에서 시작할 수 있다(#325).
-export class NoMatchingProjectError extends Error {}
+export class NoMatchingProjectError extends TextError {}
 
 // 같은 프로젝트가 없어도 되는 요청인지 본다.
 export const allowsNoProject = (hint: unknown, error: unknown): boolean => error instanceof NoMatchingProjectError && (hint as ProjectHint | null)?.optional === true;
@@ -84,7 +86,7 @@ export async function resolveMatchingProject(database: AppDatabase, hint: unknow
   if (typeof path === "string" && path) {
     const exact = projects.find((project) => project.path === path);
     if (exact) return exact.id;
-    throw new Error(`이 컴퓨터에 등록된 프로젝트가 아닙니다: ${path}`);
+    throw new TextError("이 컴퓨터에 등록된 프로젝트가 아닙니다: {path}", { path });
   }
   const wanted = typeof remoteUrl === "string" ? remoteUrl : null;
   let candidates = projects.filter((project) => project.name === name);
@@ -96,8 +98,8 @@ export async function resolveMatchingProject(database: AppDatabase, hint: unknow
     else candidates = candidates.filter((project) => remotes[projects.indexOf(project)] === null);
   }
   if (candidates.length === 1) return candidates[0].id;
-  if (candidates.length) throw new Error(`같은 프로젝트가 여러 개라 고를 수 없습니다. remoteProjectPath로 지정하세요: ${candidates.map((item) => item.path).join(", ")}`);
-  throw new NoMatchingProjectError(`이 컴퓨터에 "${String(name ?? "")}" 프로젝트가 없습니다. 같은 저장소를 프로젝트로 등록한 뒤 다시 맡기세요.`);
+  if (candidates.length) throw new TextError("같은 프로젝트가 여러 개라 고를 수 없습니다. remoteProjectPath로 지정하세요: {items}", { items: candidates.map((item) => item.path).join(", ") });
+  throw new NoMatchingProjectError("이 컴퓨터에 \"{name}\" 프로젝트가 없습니다. 같은 저장소를 프로젝트로 등록한 뒤 다시 맡기세요.", { name: String(name ?? "") });
 }
 
 // 프로젝트의 채팅이 다른 컴퓨터에 맡긴 작업 목록. 화면에 보일 값만 고른다.
@@ -133,7 +135,7 @@ export class RemoteDelegationService {
     const query = typeof params.provider === "string" ? `?provider=${encodeURIComponent(params.provider)}` : "";
     const reply = await this.dependencies.federation.request(node.id, `/agent-delegations/models${query}`, "GET", undefined, STATUS_TIMEOUT_MS);
     const body = parseReply(reply.body) as { providers?: unknown; error?: string };
-    if (!body.providers) throw new Error(body.error ?? "그 컴퓨터의 WAM이 작업 받기를 지원하지 않습니다. 같은 버전으로 업데이트해주세요.");
+    if (!body.providers) throw replyError(body, { text: phrase("그 컴퓨터의 WAM이 작업 받기를 지원하지 않습니다. 같은 버전으로 업데이트해주세요.") });
     return { computer: node.name, ...body };
   }
 
@@ -142,7 +144,7 @@ export class RemoteDelegationService {
     const node = this.findComputer(params.computer);
     const reply = await this.dependencies.federation.request(node.id, "/projects", "GET", undefined, STATUS_TIMEOUT_MS);
     const body = parseReply(reply.body) as { projects?: Array<Record<string, unknown>>; error?: string };
-    if (!Array.isArray(body.projects)) throw new Error(body.error ?? "그 컴퓨터의 프로젝트를 읽지 못했습니다.");
+    if (!Array.isArray(body.projects)) throw replyError(body, { text: phrase("그 컴퓨터의 프로젝트를 읽지 못했습니다.") });
     return { computer: node.name, projects: body.projects.map(({ name, path, updated_at }) => ({ name, path, updated_at })) };
   }
 
@@ -151,8 +153,8 @@ export class RemoteDelegationService {
     const wanted = String(value).trim();
     const nodes = this.dependencies.federation.list();
     const node = nodes.find((item) => item.id === wanted) ?? nodes.find((item) => item.name.toLowerCase() === wanted.toLowerCase());
-    if (!node) throw new Error(`연결된 컴퓨터가 아닙니다: ${wanted}. 가능한 컴퓨터: ${nodes.filter(canManage).map((item) => item.name).join(", ") || "없음"}`);
-    if (!canManage(node)) throw new Error(`${node.name}은(는) 상태만 볼 수 있게 연결돼 있어 작업을 맡길 수 없습니다.`);
+    if (!node) throw new TextError("연결된 컴퓨터가 아닙니다: {name}. 가능한 컴퓨터: {computers}", { name: wanted, computers: nodes.filter(canManage).map((item) => item.name).join(", ") || { text: phrase("없음") } });
+    if (!canManage(node)) throw new TextError("{name}은(는) 상태만 볼 수 있게 연결돼 있어 작업을 맡길 수 없습니다.", { name: node.name });
     return node;
   }
 
@@ -163,7 +165,7 @@ export class RemoteDelegationService {
   async send(params: Record<string, unknown>, context: { sourceChatId: number | null; depth: number; project: { id: number; name: string; path: string } | null; route?: WorkRouteResult; workspaceBranch?: string; workspaceFolder?: string; noQuestions?: boolean; valid?: () => boolean }): Promise<unknown> {
     const { database } = this.dependencies;
     const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
-    if (!prompt || prompt.length > 100_000) throw new Error("전달할 작업은 1자 이상 100,000자 이하여야 합니다.");
+    if (!prompt || prompt.length > 100_000) throw new TextError("전달할 작업은 1자 이상 100,000자 이하여야 합니다.");
     const node = this.findComputer(params.computer);
     const key = typeof params.idempotencyKey === "string" && params.idempotencyKey.trim() ? params.idempotencyKey.trim().slice(0, 200) : crypto.randomUUID();
     const existing = database.prepare("SELECT id FROM remote_delegations WHERE idempotency_key = ?").get(key) as { id: string } | undefined;
@@ -179,7 +181,7 @@ export class RemoteDelegationService {
       ...(context.workspaceBranch ? { workspaceBranch: context.workspaceBranch } : {}), ...(context.workspaceFolder ? { workspaceFolder: context.workspaceFolder } : {}), ...(context.noQuestions ? { noQuestions: true } : {}), ...(context.route?.reviewer ? { reviewer: true } : {}),
       parentLabel: context.sourceChatId ? `메인 WAM의 채팅 #${context.sourceChatId}` : "메인 WAM",
     };
-    if (context.valid?.() === false) throw new Error("그사이 멈춘 작업이라 맡기지 않았습니다.");
+    if (context.valid?.() === false) throw new TextError("그사이 멈춘 작업이라 맡기지 않았습니다.");
     const at = this.timestamp();
     database.prepare(`INSERT INTO remote_delegations(id, idempotency_key, source_chat_id, project_id, node_id, node_name, provider, prompt, request_json, route_json, status, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
@@ -187,7 +189,7 @@ export class RemoteDelegationService {
     writeAudit(database, null, "agent.delegate_remote", "federation_node", node.id, { delegationId: id, sourceChatId: context.sourceChatId });
     await this.refresh(id, true);
     const row = this.row(id)!;
-    if (row.status === "failed") throw new Error(`${node.name}에 작업을 맡기지 못했습니다: ${row.error}`);
+    if (row.status === "failed") throw new TextError("{name}에 작업을 맡기지 못했습니다: {error}", { name: node.name, error: String(row.error) });
     return this.view(id);
   }
 
@@ -227,9 +229,9 @@ export class RemoteDelegationService {
   async answer(params: Record<string, unknown>): Promise<unknown | null> {
     const row = this.dependencies.database.prepare("SELECT * FROM remote_delegations WHERE question_id = ?").get(String(params.questionId ?? "")) as RemoteRow | undefined;
     if (!row) return null;
-    if (params.sourceChatId !== undefined && Number(params.sourceChatId) !== row.source_chat_id) throw new Error("이 작업을 맡긴 부모 채팅에서만 답할 수 있습니다.");
+    if (params.sourceChatId !== undefined && Number(params.sourceChatId) !== row.source_chat_id) throw new TextError("이 작업을 맡긴 부모 채팅에서만 답할 수 있습니다.");
     const reply = await this.call(row, `/agent-delegations/external/${row.remote_delegation_id}/answer`, "POST", { questionId: row.question_id, answer: params.answer });
-    if (reply.status !== 200) throw new Error(reply.body.error ?? "답을 전달하지 못했습니다.");
+    if (reply.status !== 200) throw replyError(reply.body, { text: phrase("답을 전달하지 못했습니다.") });
     this.update(row.id, { question_id: null, question: null, question_seen_at: null, question_notified_at: null });
     return { questionId: params.questionId, delegationId: row.id, status: "answered", guidance: "답을 자식 채팅에 전달하고 작업을 이어갑니다. 결과는 web_agent_manager_wait_delegation에 delegationId를 넣어 받으세요." };
   }
@@ -257,7 +259,7 @@ export class RemoteDelegationService {
     const row = this.row(id);
     if (!row || row.status === "completed" || row.status === "failed") return;
     const node = this.dependencies.federation.list().find((item) => item.id === row.node_id);
-    if (!node) return this.fail(id, "컴퓨터 연결이 해제돼 결과를 받을 수 없습니다.");
+    if (!node) return this.fail(id, phrase("컴퓨터 연결이 해제돼 결과를 받을 수 없습니다."));
     let reply: { status: number; body: RemoteReply };
     try {
       if (row.stop_requested_at && row.remote_chat_id && await this.closeChat(row)) return;
@@ -277,9 +279,9 @@ export class RemoteDelegationService {
     if (!body.delegation) {
       // 멈춤이 전해졌는지 모르는 일시적인 실패면 다음 주기에 다시 알린다.
       if (row.stop_requested_at && !row.remote_delegation_id && !body.cancelled && (status === 429 || status >= 500)) return this.unreachable(row);
-      if (row.stop_requested_at && !row.remote_delegation_id) return this.fail(id, body.cancelled ? "사용자가 멈췄습니다." : "멈췄습니다. 그 컴퓨터의 WAM이 옛 버전이라 이미 시작했는지는 확인하지 못했습니다. 그쪽 채팅 목록을 확인해 주세요.");
-      if (row.status === "pending") return this.fail(id, body.error ?? "그 컴퓨터의 WAM이 작업 받기를 지원하지 않습니다. 같은 버전으로 업데이트해주세요.");
-      if (body.missing) return this.fail(id, "맡긴 채팅이 그 컴퓨터에서 삭제됐습니다.");
+      if (row.stop_requested_at && !row.remote_delegation_id) return this.fail(id, body.cancelled ? phrase("사용자가 멈췄습니다.") : phrase("멈췄습니다. 그 컴퓨터의 WAM이 옛 버전이라 이미 시작했는지는 확인하지 못했습니다. 그쪽 채팅 목록을 확인해 주세요."));
+      if (row.status === "pending") return this.fail(id, body.error ?? phrase("그 컴퓨터의 WAM이 작업 받기를 지원하지 않습니다. 같은 버전으로 업데이트해주세요."));
+      if (body.missing) return this.fail(id, phrase("맡긴 채팅이 그 컴퓨터에서 삭제됐습니다."));
       return;
     }
     const done = body.delegation.status === "completed" || Boolean(body.delegation.completed_at);
@@ -290,7 +292,7 @@ export class RemoteDelegationService {
     this.update(id, {
       remote_delegation_id: String(body.delegation.id), remote_chat_id: Number(body.delegation.target_chat_id),
       provider: String(body.delegation.provider ?? row.provider ?? ""), title: body.delegation.title ? String(body.delegation.title) : row.title,
-      status: done ? "completed" : failed ? "failed" : "sent", error: failed ? String(body.delegation.error ?? "작업이 실패했습니다.") : null, offline_since: null,
+      status: done ? "completed" : failed ? "failed" : "sent", error: failed ? String(body.delegation.error ?? phrase("작업이 실패했습니다.")) : null, offline_since: null,
       attention: !done && !failed && body.delegation.attention ? String(body.delegation.attention) : null,
       ...(done ? { result_json: JSON.stringify(body.result ?? null) } : {}), ...(done || failed ? { completed_at: this.timestamp() } : {}),
       question_id: questionId, question: questionId ? body.question!.question : null,
@@ -318,7 +320,7 @@ export class RemoteDelegationService {
     if (status !== 200 || !chat) return false;
     if (chat.origin === "delegation" && chat.status !== "stopped" && chat.status !== "stopping"
       && (await this.call(row, `/chats/${row.remote_chat_id}/stop`, "POST", {})).status >= 300) return false;
-    this.fail(row.id, "사용자가 멈췄습니다.");
+    this.fail(row.id, phrase("사용자가 멈췄습니다."));
     return true;
   }
 

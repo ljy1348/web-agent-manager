@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
+import { TextError } from "../core/text-error";
 
 const CHECK_INTERVAL_MS = 10 * 60_000;
 // 위임으로 만든 서브에이전트 채팅은 사람이 쓰는 채팅과 달리 다시 볼 일이 드물어 24시간을 기다리지 않는다.
@@ -139,7 +140,7 @@ export class IdleChatReaper {
   updateSettings(enabled: boolean, timeoutHours: number): IdleChatSettings {
     const hours = Math.round(Number(timeoutHours));
     if (!Number.isFinite(hours) || hours < MIN_TIMEOUT_HOURS || hours > MAX_TIMEOUT_HOURS) {
-      throw new Error(`자동 종료 기준 시간은 ${MIN_TIMEOUT_HOURS}~${MAX_TIMEOUT_HOURS}시간 사이여야 합니다.`);
+      throw new TextError("자동 종료 기준 시간은 {min}~{max}시간 사이여야 합니다.", { min: MIN_TIMEOUT_HOURS, max: MAX_TIMEOUT_HOURS });
     }
     this.database.prepare(`
       INSERT INTO idle_chat_settings(id, enabled, timeout_hours, updated_at) VALUES (1, ?, ?, CURRENT_TIMESTAMP)

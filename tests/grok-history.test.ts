@@ -309,6 +309,8 @@ describe("GrokAdapter 기록 파싱", () => {
     expect(minutes([user("압축된 질문"), { type: "assistant", content: "답" }], [sent(1, 0), sent(9, 1)])).toEqual([9, 9]);
     expect(minutes([user("압축된 질문"), user("다음", 2)], [sent(1, 0), sent(9, 1), sent(12, 2)])).toEqual([9, 12]);
     expect(minutes([user("처음", 0), user("끼어든 말"), user("또 끼어든 말"), user("다음", 1)], [sent(1, 0), sent(3), sent(5), sent(9, 1)])).toEqual([1, 3, 5, 9]);
+    // 되감은 뒤의 질문이 턴 중에 압축됐다.
+    expect(minutes([user("압축된 질문")], [sent(1, 0), sent(3, 1), sent(5, 2), sent(7, 3), sent(9, 1)])).toEqual([9]);
     // 되감아 같은 번호로 다시 물었다.
     expect(minutes([user("처음", 0), user("다시", 1)], [sent(1, 0), sent(3, 1), sent(5, 2), sent(9, 1)])).toEqual([1, 9]);
   });

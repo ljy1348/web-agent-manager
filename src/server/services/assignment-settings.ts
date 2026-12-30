@@ -1,5 +1,6 @@
 import type { Provider } from "../../shared/types";
 import { phrase } from "../../shared/i18n";
+import { TextError } from "../core/text-error";
 
 const MAX_CHECKS = 30;
 const MAX_CHECK_LENGTH = 300;
@@ -52,14 +53,12 @@ export interface AssignmentSettings {
 
 export interface AssignmentTimes { startedAt: number; deadlineAt: number; wrapUpAt: number }
 
-const invalid = (message: string): Error => Object.assign(new Error(message), { statusCode: 400 });
-
 // 확인 항목과 제출물을 읽는다. 종류별 기본값으로 저장할 때도 쓴다.
 export function parseChecklist(input: Record<string, unknown>): { type: AssignmentType; checks: string[]; deliverables: Deliverable[] } {
   const type = ASSIGNMENT_TYPES.find((item) => item.id === (input.type ?? "backend"));
-  if (!type) throw invalid("과제 종류가 올바르지 않습니다.");
+  if (!type) throw new TextError("과제 종류가 올바르지 않습니다.");
   const checks = (Array.isArray(input.checks) ? input.checks : type.checks).map((item) => typeof item === "string" ? item.trim() : "").filter(Boolean);
-  if (!checks.length || checks.length > MAX_CHECKS || checks.some((item) => item.length > MAX_CHECK_LENGTH)) throw invalid(`확인 항목을 1~${MAX_CHECKS}개, 한 줄에 ${MAX_CHECK_LENGTH}자 이하로 적어주세요.`);
+  if (!checks.length || checks.length > MAX_CHECKS || checks.some((item) => item.length > MAX_CHECK_LENGTH)) throw new TextError("확인 항목을 1~{max}개, 한 줄에 {length}자 이하로 적어주세요.", { max: MAX_CHECKS, length: MAX_CHECK_LENGTH });
   const wanted = Array.isArray(input.deliverables) ? input.deliverables : type.deliverables;
   return { type, checks, deliverables: DELIVERABLES.map((item) => item.id).filter((id) => wanted.includes(id)) };
 }
@@ -68,10 +67,10 @@ export function parseChecklist(input: Record<string, unknown>): { type: Assignme
 export function parseTimes(input: Record<string, unknown>, now: number): AssignmentTimes {
   const deadlineAt = input.deadline ? Date.parse(String(input.deadline)) : now + Number(input.minutes) * MINUTE;
   const total = (deadlineAt - now) / MINUTE;
-  if (!Number.isFinite(total) || total < 15 || total > MAX_HOURS * 60) throw invalid("남은 시간은 15분에서 14일 사이로 정해주세요.");
+  if (!Number.isFinite(total) || total < 15 || total > MAX_HOURS * 60) throw new TextError("남은 시간은 15분에서 14일 사이로 정해주세요.");
   const automatic = Math.min(180, Math.max(Math.min(10, total / 3), total * 0.2));
   const reserve = input.wrapUpMinutes === undefined || input.wrapUpMinutes === null || input.wrapUpMinutes === "" ? automatic : Number(input.wrapUpMinutes);
-  if (!Number.isFinite(reserve) || reserve < 5 || reserve > total * 0.7) throw invalid("정리 시간은 5분 이상, 전체 시간의 70% 이하로 정해주세요.");
+  if (!Number.isFinite(reserve) || reserve < 5 || reserve > total * 0.7) throw new TextError("정리 시간은 5분 이상, 전체 시간의 70% 이하로 정해주세요.");
   return { startedAt: now, deadlineAt, wrapUpAt: Math.round(deadlineAt - reserve * MINUTE) };
 }
 
@@ -82,7 +81,7 @@ export function closeTime({ startedAt, deadlineAt, wrapUpAt }: AssignmentTimes):
 
 // AI 사용 규칙을 읽는다. 금지된 과제는 시작하지 않는다.
 export function parsePolicy(value: unknown): AssignmentSettings["aiPolicy"] {
-  if (value === "banned") throw invalid("AI를 쓰면 안 되는 과제는 진행할 수 없습니다.");
-  if (value !== "allowed" && value !== "disclose" && value !== "unknown") throw invalid("AI 사용 규칙을 골라주세요.");
+  if (value === "banned") throw new TextError("AI를 쓰면 안 되는 과제는 진행할 수 없습니다.");
+  if (value !== "allowed" && value !== "disclose" && value !== "unknown") throw new TextError("AI 사용 규칙을 골라주세요.");
   return value;
 }

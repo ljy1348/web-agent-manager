@@ -60,6 +60,24 @@ export function serverText(body: { error?: unknown; errorText?: unknown }): stri
   return typeof body.error === "string" && body.error ? translate(loaded.catalog, language, body.error) : null;
 }
 
+// 서버가 보낸 상태나 이유를 고른 언어로 바꾼다. text는 값이 낀 문장의 틀과 값이고, 옛 버전 서버는 보내지 않는다.
+// DB에 저장한 JSON 그대로도 받는다.
+export function serverLabel(label: unknown, text?: unknown): string {
+  let errorText = text;
+  if (typeof text === "string") try { errorText = JSON.parse(text); } catch { errorText = undefined; }
+  return serverText({ error: label, errorText }) ?? "";
+}
+
+// 서버가 보낸 글 목록을 고른 언어로 바꾼다. texts는 옛 버전 서버와 옛 기록에는 없다.
+export function serverLabels(labels: readonly unknown[], texts?: readonly unknown[]): string[] {
+  return (texts ?? labels).map((item) => typeof item === "string" ? serverLabel(item) : serverLabel(null, item));
+}
+
+// 서버가 보낸 이유 목록을 고른 언어로 바꿔 잇는다. texts는 옛 버전 서버와 옛 기록에는 없다.
+export function serverList(labels: readonly unknown[], texts: readonly unknown[] | undefined): string {
+  return serverLabels(labels, texts).join(", ");
+}
+
 // 언어를 저장하고 화면을 새로 연다. 이미 그려진 문구까지 한 번에 바뀐다.
 export function changeLanguage(choice: LanguageChoice): void {
   if (choice === "auto") window.localStorage.removeItem(STORAGE_KEY);

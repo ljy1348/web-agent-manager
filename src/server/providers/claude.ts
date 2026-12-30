@@ -20,6 +20,7 @@ import { isExpiredResetTime } from "./usage-utils";
 import { USAGE_KEEPALIVE_PROMPT } from "../../shared/usage-keepalive";
 import { collectClaudeModelOptions, collectClaudeUsage } from "./claude-usage-collector";
 import { formatClaudeModelId } from "../../shared/model-label";
+import { TextError } from "../core/text-error";
 
 // Claude API 프로토콜은 도구 실행 결과를 "user" 역할 턴으로 되돌려주므로,
 // 사람이 입력한 메시지와 구분하기 위해 tool_result만 담긴 턴인지 확인한다.
@@ -1037,7 +1038,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     ensureClaudeOnboardingComplete(os.homedir());
     const args = ["--settings", this.settingsFile];
     if (profile) {
-      if (profile.sandbox === "danger-full-access") throw new Error("Claude TUI에는 danger-full-access project profile을 적용하지 않습니다.");
+      if (profile.sandbox === "danger-full-access") throw new TextError("Claude TUI에는 danger-full-access project profile을 적용하지 않습니다.");
       if (profile.sandbox === "read-only") args.push("--restricted");
       args.push("--permission-mode", profile.sandbox === "read-only" ? "plan" : profile.approvalMode === "never" ? "dontAsk" : "manual");
       if (profile.model) args.push("--model", profile.model);
@@ -1486,7 +1487,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   // Claude 실제 /model 화면에서 안정 ID와 같은 모델을 다시 찾아 현재 번호로 선택한다. ID로 못 찾으면
   // 목록 항목의 실제 이름(modelLabel)과 정확히 같은 메뉴 항목을 고른다(#236).
   async applyModelSelection(io: TmuxIO, _modelIndex: number, _effortId: string | null, modelId?: string | null, modelLabel?: string | null): Promise<void> {
-    if (!await io.waitForModelMenu("models", 2_500)) throw new Error("Claude 모델 선택 화면을 찾지 못했습니다.");
+    if (!await io.waitForModelMenu("models", 2_500)) throw new TextError("Claude 모델 선택 화면을 찾지 못했습니다.");
     const models = this.openModelMenu(io.snapshot());
     let target: ModelChoice | undefined;
     if (modelId === "default") target = models.find((model) => model.id === "default" || model.id.startsWith("default-"));
@@ -1506,7 +1507,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       const labelSlug = claudeSelectionSlug(modelLabel);
       target = models.find((model) => model.id === labelSlug);
     }
-    if (!target) throw new Error(`Claude 현재 모델 메뉴에서 선택 항목을 찾지 못했습니다. 메뉴에 보이는 모델: ${models.map((model) => model.label).join(", ")}`);
+    if (!target) throw new TextError("Claude 현재 모델 메뉴에서 선택 항목을 찾지 못했습니다. 메뉴에 보이는 모델: {items}", { items: models.map((model) => model.label).join(", ") });
     io.sendText(String(target.index));
     io.sendEnter();
   }

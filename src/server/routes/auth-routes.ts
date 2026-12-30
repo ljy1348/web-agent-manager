@@ -11,6 +11,8 @@ import { LoginRateLimiter } from "../core/login-rate-limit";
 import { consumeOneTimeLoginCode, issueOneTimeLoginCode, OneTimeCodeLimitError, ONE_TIME_CODE_TTL_MINUTES, TEMPORARY_SESSION_TTL_MINUTES } from "../core/one-time-login";
 import { MfaService } from "../core/mfa";
 import { MobileDeviceTrustService } from "../services/mobile-device-trust";
+import { errorBody, TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 const AUTH_AUDIT_MAX_ROWS = 10_000;
 const AUTH_AUDIT_RETENTION_DAYS = 30;
@@ -92,7 +94,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
     if (limit.allowed) return true;
     if (limit.shouldAudit) writeAudit(database, request.authUser!.id, "auth.reauthenticate.rate_limited", "web_session", request.authSession!.id, { retryAfterMs: limit.retryAfterMs, scope: limit.scope, path: request.path, ...loginRequestIdentifiers(request) });
     response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));
-    response.status(429).json({ error: "본인 확인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요." });
+    response.status(429).json({ error: phrase("본인 확인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요.") });
     return false;
   };
   // 로그인 세션은 유효하므로 401(세션 만료로 해석돼 로그인 화면으로 이동)이 아닌 403으로 알린다.
@@ -113,20 +115,20 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
   // 사용자가 한 명도 없을 때 신뢰 네트워크에서, 서버 화면의 설정 코드를 아는 사람만 첫 관리자 계정을 생성한다(#254).
   router.post("/setup", async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!request.trustedNetwork) return response.status(403).json({ error: "초기 설정은 내부망에서만 가능합니다. 공개 주소가 HTTPS이면 WEB_AGENT_MANAGER_TRUSTED_PROXIES나 WEB_AGENT_MANAGER_TRUSTED_NETWORKS를 먼저 설정하세요." });
-      if (!setupCode.required()) return response.status(409).json({ error: "초기 설정이 이미 완료되었습니다." });
-      if (!setupCode.matches(request.body?.setupCode)) return response.status(403).json({ error: "설정 코드가 맞지 않습니다. 서버를 실행한 화면에 나온 코드를 넣어주세요." });
+      if (!request.trustedNetwork) return response.status(403).json({ error: phrase("초기 설정은 내부망에서만 가능합니다. 공개 주소가 HTTPS이면 WEB_AGENT_MANAGER_TRUSTED_PROXIES나 WEB_AGENT_MANAGER_TRUSTED_NETWORKS를 먼저 설정하세요.") });
+      if (!setupCode.required()) return response.status(409).json({ error: phrase("초기 설정이 이미 완료되었습니다.") });
+      if (!setupCode.matches(request.body?.setupCode)) return response.status(403).json({ error: phrase("설정 코드가 맞지 않습니다. 서버를 실행한 화면에 나온 코드를 넣어주세요.") });
       const username = typeof request.body?.username === "string" ? request.body.username.trim() : "";
       const password = typeof request.body?.password === "string" ? request.body.password : "";
-      if (!/^[^\s\x00-\x1f]{2,64}$/.test(username)) throw new Error("관리자 아이디는 공백 없이 2~64자여야 합니다.");
-      if (password.length < 12 || password.length > 256) throw new Error("비밀번호는 12~256자여야 합니다.");
+      if (!/^[^\s\x00-\x1f]{2,64}$/.test(username)) throw new TextError("관리자 아이디는 공백 없이 2~64자여야 합니다.");
+      if (password.length < 12 || password.length > 256) throw new TextError("비밀번호는 12~256자여야 합니다.");
       const passwordHash = await hashPassword(password);
       const result = database.transaction(() => {
         const count = (database.prepare("SELECT COUNT(*) AS count FROM users WHERE temporary_expires_at IS NULL").get() as { count: number }).count;
         if (count !== 0) return null;
         return database.prepare("INSERT INTO users(username, password_hash, role) VALUES (?, ?, 'admin')").run(username, passwordHash);
       })();
-      if (!result) return response.status(409).json({ error: "초기 설정이 이미 완료되었습니다." });
+      if (!result) return response.status(409).json({ error: phrase("초기 설정이 이미 완료되었습니다.") });
       setupCode.clear();
       writeAudit(database, Number(result.lastInsertRowid), "auth.setup", "user", Number(result.lastInsertRowid));
       response.status(201).json({ created: true });
@@ -149,18 +151,18 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       if (!limit.allowed) {
         if (limit.shouldAudit) recordLoginAudit(rateLimitUsername, "rate_limited", { method: "password", retryAfterMs: limit.retryAfterMs, scope: limit.scope, ...loginRequestIdentifiers(request as AuthenticatedRequest) });
         response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));
-        return response.status(429).json({ error: "로그인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요." });
+        return response.status(429).json({ error: phrase("로그인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요.") });
       }
       if (!validInput) {
         const failure = loginRateLimiter.recordFailure(clientAddress, limiterKey);
         recordLoginAudit(rateLimitUsername, "invalid", { method: "password", reason: "invalid_format", ...failure, ...loginRequestIdentifiers(request as AuthenticatedRequest) });
-        return response.status(400).json({ error: "로그인 정보 형식이 올바르지 않습니다." });
+        return response.status(400).json({ error: phrase("로그인 정보 형식이 올바르지 않습니다.") });
       }
       const user = await verifyLoginCredentials(database, username, password);
       if (!user) {
         const failure = loginRateLimiter.recordFailure(clientAddress, limiterKey);
         recordLoginAudit(username, "invalid", { method: "password", reason: "bad_credentials", ...failure, ...loginRequestIdentifiers(request as AuthenticatedRequest) });
-        return response.status(401).json({ error: "로그인 정보가 올바르지 않습니다." });
+        return response.status(401).json({ error: phrase("로그인 정보가 올바르지 않습니다.") });
       }
       loginRateLimiter.resetAccount(clientAddress, limiterKey);
       if (mfa.enabled(user.id)) {
@@ -200,17 +202,17 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       if (!limit.allowed) {
         if (limit.shouldAudit) recordLoginAudit("<mfa>", "rate_limited", { method: "mfa", retryAfterMs: limit.retryAfterMs, scope: limit.scope, ...loginRequestIdentifiers(request) });
         response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));
-        return response.status(429).json({ error: "인증 시도가 너무 많습니다. 잠시 후 다시 시도해주세요." });
+        return response.status(429).json({ error: phrase("인증 시도가 너무 많습니다. 잠시 후 다시 시도해주세요.") });
       }
       const verified = mfa.consumeLoginChallenge(challengeToken, code);
       if (!verified) {
         const failure = loginRateLimiter.recordFailure(clientAddress, limiterKey);
         recordLoginAudit("<mfa>", "invalid", { method: "mfa", ...failure, ...loginRequestIdentifiers(request) });
-        return response.status(401).json({ error: "인증 코드가 올바르지 않거나 만료되었습니다." });
+        return response.status(401).json({ error: phrase("인증 코드가 올바르지 않거나 만료되었습니다.") });
       }
       loginRateLimiter.resetAccount(clientAddress, limiterKey);
       const result = createWebSession(database, config, verified.userId);
-      if (!result) return response.status(401).json({ error: "로그인 계정을 사용할 수 없습니다." });
+      if (!result) return response.status(401).json({ error: phrase("로그인 계정을 사용할 수 없습니다.") });
       setWebSessionCookie(response, config, result.token);
       rememberLoginDevice(response, database, config, result.user.id);
       writeAudit(database, result.user.id, "auth.login", "user", result.user.id, { method: verified.method, username: result.user.username, role: result.user.role, temporary: false, sessionExpiresAt: result.expiresAt, networkTrusted: !!request.trustedNetwork, ...loginRequestIdentifiers(request) });
@@ -242,7 +244,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
           ? Math.min(ONE_TIME_CODE_TTL_MINUTES * 60, Math.max(1, Math.ceil((earliest - Date.now()) / 1000)))
           : ONE_TIME_CODE_TTL_MINUTES * 60;
         response.setHeader("Retry-After", String(retryAfterSeconds));
-        return response.status(429).json({ error: error.message });
+        return response.status(429).json(errorBody(error));
       }
       next(error);
     }
@@ -262,14 +264,14 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
           maybePruneAuthAudits();
         }
         response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));
-        return response.status(429).json({ error: "로그인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요." });
+        return response.status(429).json({ error: phrase("로그인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요.") });
       }
       const result = validInput ? await consumeOneTimeLoginCode(database, config, code) : null;
       if (!result) {
         const failure = loginRateLimiter.recordFailure(clientAddress, rateLimitKey);
         writeAudit(database, null, "auth.one_time_login.failed", "one_time_login_code", null, { method: "one_time_code", reason: validInput ? "unknown_or_expired_code" : "invalid_format", validFormat: validInput, ...failure, ...loginRequestIdentifiers(request) });
         maybePruneAuthAudits();
-        return response.status(401).json({ error: "일회용 코드가 올바르지 않거나 만료되었습니다." });
+        return response.status(401).json({ error: phrase("일회용 코드가 올바르지 않거나 만료되었습니다.") });
       }
       loginRateLimiter.resetAccount(clientAddress, rateLimitKey);
       setWebSessionCookie(response, config, result.token, TEMPORARY_SESSION_TTL_MINUTES);
@@ -298,7 +300,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
     response.status(204).end();
   });
   router.get("/me", (request: AuthenticatedRequest, response) => {
-    if (!request.authUser || !request.authSession) return response.status(401).json({ error: "로그인이 필요합니다." });
+    if (!request.authUser || !request.authSession) return response.status(401).json({ error: phrase("로그인이 필요합니다.") });
     response.json({
       user: request.authUser,
       csrfToken: request.authSession.csrfToken,
@@ -331,7 +333,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       if (!limit.allowed) {
         if (limit.shouldAudit) writeAudit(database, request.authUser!.id, "auth.reauthenticate.rate_limited", "web_session", request.authSession!.id, { retryAfterMs: limit.retryAfterMs, scope: limit.scope, ...loginRequestIdentifiers(request) });
         response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));
-        return response.status(429).json({ error: "본인 확인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요." });
+        return response.status(429).json({ error: phrase("본인 확인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요.") });
       }
       const user = await verifyLoginCredentials(database, request.authUser!.username, currentPassword);
       let method: "password" | "totp" | "recovery" = "password";
@@ -341,7 +343,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
         const failure = loginRateLimiter.recordFailure(clientAddress, limiterKey);
         writeAudit(database, request.authUser!.id, "auth.reauthenticate.failed", "web_session", request.authSession!.id, { ...failure, ...loginRequestIdentifiers(request) });
         // 로그인 세션은 유효하므로 401(세션 만료로 해석돼 로그인 화면으로 이동)이 아닌 403으로 알린다.
-        return response.status(403).json({ error: "비밀번호 또는 인증 코드가 올바르지 않습니다." });
+        return response.status(403).json({ error: phrase("비밀번호 또는 인증 코드가 올바르지 않습니다.") });
       }
       loginRateLimiter.resetAccount(clientAddress, limiterKey);
       database.prepare("UPDATE web_sessions SET reauthenticated_at = CURRENT_TIMESTAMP WHERE id = ?").run(request.authSession!.id);
@@ -357,7 +359,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const currentPassword = typeof request.body?.currentPassword === "string" ? request.body.currentPassword : "";
       if (!passwordCheckAllowed(request, response)) return;
       const user = await verifyLoginCredentials(database, request.authUser!.username, currentPassword);
-      if (!user) return rejectPasswordCheck(request, response, "현재 비밀번호가 올바르지 않습니다.");
+      if (!user) return rejectPasswordCheck(request, response, phrase("현재 비밀번호가 올바르지 않습니다."));
       // MFA를 이미 쓰는 계정은 비밀번호만으로 횟수를 되돌리지 않는다. 번갈아 호출해 인증 코드를 무제한 시도하는 것을 막는다.
       if (!mfa.enabled(user.id)) passwordCheckPassed(request);
       const setup = mfa.beginSetup(user.id, user.username);
@@ -369,7 +371,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
     const code = typeof request.body?.code === "string" ? request.body.code : "";
     if (!passwordCheckAllowed(request, response)) return;
     const recoveryCodes = mfa.confirmSetup(request.authUser!.id, code);
-    if (!recoveryCodes) return rejectPasswordCheck(request, response, "인증 코드가 올바르지 않거나 등록 시간이 만료되었습니다.");
+    if (!recoveryCodes) return rejectPasswordCheck(request, response, phrase("인증 코드가 올바르지 않거나 등록 시간이 만료되었습니다."));
     passwordCheckPassed(request);
     writeAudit(database, request.authUser!.id, "auth.mfa.enabled", "user", request.authUser!.id, { recoveryCodeCount: recoveryCodes.length });
     response.json({ enabled: true, recoveryCodes });
@@ -379,9 +381,9 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const currentPassword = typeof request.body?.currentPassword === "string" ? request.body.currentPassword : "";
       const code = typeof request.body?.code === "string" ? request.body.code : "";
       if (!passwordCheckAllowed(request, response)) return;
-      if (!await verifyLoginCredentials(database, request.authUser!.username, currentPassword)) return rejectPasswordCheck(request, response, "현재 비밀번호가 올바르지 않습니다.");
+      if (!await verifyLoginCredentials(database, request.authUser!.username, currentPassword)) return rejectPasswordCheck(request, response, phrase("현재 비밀번호가 올바르지 않습니다."));
       const method = mfa.consumeUserCode(request.authUser!.id, code);
-      if (!method) return rejectPasswordCheck(request, response, "인증 코드가 올바르지 않습니다.");
+      if (!method) return rejectPasswordCheck(request, response, phrase("인증 코드가 올바르지 않습니다."));
       passwordCheckPassed(request);
       const revokedCount = database.transaction(() => {
         mfa.disable(request.authUser!.id);
@@ -407,14 +409,14 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
     try {
       const currentPassword = typeof request.body?.currentPassword === "string" ? request.body.currentPassword : "";
       const newPassword = typeof request.body?.newPassword === "string" ? request.body.newPassword : "";
-      if (newPassword.length < 12 || newPassword.length > 256) throw new Error("새 비밀번호는 12~256자여야 합니다.");
+      if (newPassword.length < 12 || newPassword.length > 256) throw new TextError("새 비밀번호는 12~256자여야 합니다.");
       // 비밀번호와 세션만 가진 사람이 주인을 내보내지 못하게, MFA 계정은 코드까지 넣은 본인 확인이 먼저다.
       if (mfa.enabled(request.authUser!.id) && !reauthenticatedSinceMfa(request)) {
-        return response.status(403).json({ error: "비밀번호를 바꾸려면 인증 코드로 본인 확인을 먼저 해주세요.", reauthRequired: true });
+        return response.status(403).json({ error: phrase("비밀번호를 바꾸려면 인증 코드로 본인 확인을 먼저 해주세요."), reauthRequired: true });
       }
       if (!passwordCheckAllowed(request, response)) return;
       const row = database.prepare("SELECT password_hash FROM users WHERE id = ? AND temporary_expires_at IS NULL").get(request.authUser!.id) as { password_hash: string } | undefined;
-      if (!await verifyPassword(currentPassword, row?.password_hash ?? dummyPasswordHash()) || !row) return rejectPasswordCheck(request, response, "현재 비밀번호가 올바르지 않습니다.");
+      if (!await verifyPassword(currentPassword, row?.password_hash ?? dummyPasswordHash()) || !row) return rejectPasswordCheck(request, response, phrase("현재 비밀번호가 올바르지 않습니다."));
       passwordCheckPassed(request);
       const passwordHash = await hashPassword(newPassword);
       const revokedCount = database.transaction(() => {
@@ -437,12 +439,12 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const validChatId = Number.isInteger(chatId) && chatId > 0 ? chatId : null;
       if (validProjectId) {
         const project = database.prepare("SELECT id FROM projects WHERE id = ? AND active = 1").get(validProjectId);
-        if (!project) throw new Error("프로젝트를 찾을 수 없습니다.");
+        if (!project) throw new TextError("프로젝트를 찾을 수 없습니다.");
       }
       if (validChatId) {
         const chat = database.prepare("SELECT project_id FROM chats WHERE id = ?").get(validChatId) as { project_id: number } | undefined;
-        if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
-        if (validProjectId && chat.project_id !== validProjectId) throw new Error("채팅이 선택한 프로젝트에 속하지 않습니다.");
+        if (!chat) throw new TextError("채팅을 찾을 수 없습니다.");
+        if (validProjectId && chat.project_id !== validProjectId) throw new TextError("채팅이 선택한 프로젝트에 속하지 않습니다.");
       }
       const finalProjectId = validProjectId ?? (validChatId ? (database.prepare("SELECT project_id FROM chats WHERE id = ?").get(validChatId) as { project_id: number }).project_id : null);
       database.prepare("UPDATE users SET last_project_id = ?, last_chat_id = ? WHERE id = ?").run(finalProjectId, validChatId, request.authUser!.id);
@@ -456,11 +458,11 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
   router.put("/chat-view-mode", requireAuth, requireCsrf, (request: AuthenticatedRequest, response, next) => {
     try {
       const chatViewMode = request.body?.chatViewMode;
-      if (chatViewMode !== "chat" && chatViewMode !== "terminal") return response.status(400).json({ error: "채팅 화면 모드가 올바르지 않습니다." });
+      if (chatViewMode !== "chat" && chatViewMode !== "terminal") return response.status(400).json({ error: phrase("채팅 화면 모드가 올바르지 않습니다.") });
       // 터미널 구독은 WebSocket에서 관리자만 통과하므로, 비관리자에게 저장을 허용하면 화면에
       // 그려지지도 않는 값만 DB에 남는다. 권한 경계는 그대로 WebSocket 쪽이 담당한다.
       if (chatViewMode === "terminal" && request.authUser!.role !== "admin") {
-        return response.status(403).json({ error: "터미널 모드는 관리자만 사용할 수 있습니다." });
+        return response.status(403).json({ error: phrase("터미널 모드는 관리자만 사용할 수 있습니다.") });
       }
       database.prepare("UPDATE users SET chat_view_mode = ? WHERE id = ?").run(chatViewMode, request.authUser!.id);
       request.authUser!.chat_view_mode = chatViewMode;

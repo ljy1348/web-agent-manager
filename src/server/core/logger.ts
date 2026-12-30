@@ -4,6 +4,7 @@ import readline from "node:readline";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 import type { AuthenticatedRequest } from "./auth";
 import { readProductEnv } from "./config";
+import { phrase } from "../../shared/i18n";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -320,7 +321,7 @@ export async function readLogLines(directory: string, query: LogQuery): Promise<
 // 관리자용 서버·클라이언트 로그 조회 핸들러를 만든다. 연결 컴퓨터 로그도 federation 중계로 같은 경로를 쓴다.
 export function createLogReadHandler(): RequestHandler {
   return (request: Request, response: Response, next: NextFunction) => {
-    if (!logsDir) return response.status(503).json({ error: "로그 디렉터리가 준비되지 않았습니다." });
+    if (!logsDir) return response.status(503).json({ error: phrase("로그 디렉터리가 준비되지 않았습니다.") });
     readLogLines(logsDir, parseLogQuery(request.query as Record<string, unknown>)).then((result) => response.json(result)).catch(next);
   };
 }

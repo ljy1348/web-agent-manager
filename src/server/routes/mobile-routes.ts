@@ -10,6 +10,7 @@ import type { ProviderAdapter } from "../providers/provider";
 import { parseUsageResetMoment, withAbsoluteResets } from "../services/usage-reset-notifier";
 import { parseResetTime } from "../services/rate-limit-resume";
 import { disabledProviders } from "../services/provider-preferences";
+import { phrase } from "../../shared/i18n";
 
 const WIDGET_PROVIDER_ORDER: Record<string, number> = {
   claude: 0,
@@ -188,7 +189,7 @@ export function createMobileRouter(database: AppDatabase, usage: UsageMonitor, m
   router.post("/mobile/push/test", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
       const status = fcm.status();
-      if (!status.enabled || status.registeredDevices === 0) return response.status(409).json({ error: "FCM을 활성화하고 Android 기기를 등록해야 합니다." });
+      if (!status.enabled || status.registeredDevices === 0) return response.status(409).json({ error: phrase("FCM을 활성화하고 Android 기기를 등록해야 합니다.") });
       await fcm.notify(`fcm-test:${Date.now()}:${request.authUser!.id}`, "test", "Android 앱 FCM 알림 테스트입니다.");
       response.json({ requested: true });
     } catch (error) { next(error); }

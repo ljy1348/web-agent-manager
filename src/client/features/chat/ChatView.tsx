@@ -41,7 +41,7 @@ import { effectiveChatViewMode } from "../../lib/chat-view-mode";
 import { preloadDetail } from "../../lib/detail-views";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { compactProviderLabel, enabledProviders } from "../../lib/providers";
-import { locale, t, tLabel } from "../../lib/i18n";
+import { locale, serverLabel, t, tLabel } from "../../lib/i18n";
 
 // 맨 위에서 이 픽셀 이내로 스크롤하면 이전 대화를 더 불러온다.
 const TOP_LOAD_THRESHOLD_PX = 200;
@@ -311,7 +311,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     const params = new URLSearchParams({ kinds: "commands,skills" });
     if (project?.id) params.set("projectId", String(project.id));
     void api(`/tools/catalog?${params}`).then((data) => {
-      if (active) setCommandItems((data.items || []).filter((item: Json) => ["commands", "skills"].includes(item.kind) && item.command));
+      if (active) setCommandItems((data.items || []).filter((item: Json) => ["commands", "skills"].includes(item.kind) && item.command).map((item: Json) => ({ ...item, description: serverLabel(item.description) })));
     }).catch(() => { if (active) setCommandItems([]); });
     return () => { active = false; };
   }, [project?.id]);
@@ -564,7 +564,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     const own = accountList.filter((account: Json) => account.provider === provider.id);
     const shortName = compactProviderLabel(provider.id, provider.label);
     if (own.length < 2) return [{ key: provider.id, provider: provider.id, accountId: null, label: provider.label, shortLabel: shortName }];
-    return own.map((account: Json) => ({ key: `${provider.id}:${account.id}`, provider: provider.id, accountId: account.id as number, label: `${provider.label} · ${account.label}`, shortLabel: `${shortName} · ${account.label}` }));
+    return own.map((account: Json) => ({ key: `${provider.id}:${account.id}`, provider: provider.id, accountId: account.id as number, label: `${provider.label} · ${tLabel(account.label)}`, shortLabel: `${shortName} · ${tLabel(account.label)}` }));
   });
   // 지금 쓰는 계정은 맨 뒤로 보내 다른 계정이 먼저 골라지게 한다.
   const usesCurrentAccount = (target: CreateTarget): boolean => target.provider === selectedChat?.provider && (target.accountId === null || target.accountId === (selectedChat?.account_id ?? accountList.find((account: Json) => account.provider === target.provider && account.is_default)?.id));
@@ -1508,7 +1508,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
         : <span className="transport-badge" title={`limited cohort: ${selectedChat.transport_cohort || t("미상")}`}>{t("app-server 후보")}</span>)}
       {selectedChat && !structuredChat && user?.role === "admin" && accountList.filter((account: Json) => account.provider === selectedChat.provider).length > 1 && ["stopped", "error"].includes(selectedChat.status)
         && <select className="chat-account-select" aria-label={t("이 채팅의 인증 계정")} value={selectedChat.account_id ?? ""} onChange={(event) => void changeAccount(Number(event.target.value))}>
-          {accountList.filter((account: Json) => account.provider === selectedChat.provider).map((account: Json) => <option key={account.id} value={account.id}>{account.label}</option>)}
+          {accountList.filter((account: Json) => account.provider === selectedChat.provider).map((account: Json) => <option key={account.id} value={account.id}>{tLabel(account.label)}</option>)}
         </select>}
       {selectedChat && usageSummary}</div></div>{selectedChat && user?.role === "admin" && <div className="workspace-head-actions">
         {!phone && modeTabs}
@@ -1602,7 +1602,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
                 }}><Square size={13} aria-hidden="true" />{interrupting ? t("중지 중…") : t("중지")}</button>}</div>}
         {backgroundSummary && <div className="busy-indicator background" role="status"><span className="busy-dots"><i /><i /><i /></span>{t("답변은 끝났고 뒤에서 작업중 · {work}", { work: backgroundSummary })}</div>}
         {/* app-server 채팅은 터미널이 없어 연결·응답 실패 사유를 여기서만 볼 수 있다(#143). */}
-        {selectedChat && structuredChat && selectedChat.last_error && <div className="error compact structured-chat-error" role="alert">{selectedChat.last_error}</div>}
+        {selectedChat && structuredChat && selectedChat.last_error && <div className="error compact structured-chat-error" role="alert">{serverLabel(selectedChat.last_error, selectedChat.last_error_text)}</div>}
         {selectedChat && viewOnly && <div className="composer view-only-notice" role="note">{t("관리자만 채팅을 보낼 수 있습니다. 이 계정에서는 대화를 보기만 할 수 있습니다.")}</div>}
         {selectedChat && !viewOnly && <form className="composer" onDragOver={(event) => event.preventDefault()} onDrop={handleDrop} onSubmit={(event) => {
           event.preventDefault();

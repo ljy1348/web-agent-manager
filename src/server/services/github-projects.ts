@@ -8,6 +8,7 @@ import { ghEnvironment, runGitCommand } from "../core/git-command";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
 import { GitDataCache } from "./git-cache";
+import { TextError, errorValue } from "../core/text-error";
 
 export interface GithubRepository {
   id?: string;
@@ -69,7 +70,7 @@ const DEFAULT_RUNTIME: ProjectCommandRuntime = { run: runCommand };
 // 새로 만들 GitHub 저장소 이름을 검증한다. owner는 생략할 수 있다.
 function assertNewRepositoryName(value: string): string {
   const name = value.trim();
-  if (!/^(?:[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+$/.test(name) || name.includes("..")) throw new Error("유효한 GitHub 저장소 이름이 필요합니다.");
+  if (!/^(?:[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+$/.test(name) || name.includes("..")) throw new TextError("유효한 GitHub 저장소 이름이 필요합니다.");
   return name;
 }
 
@@ -77,7 +78,7 @@ function assertNewRepositoryName(value: string): string {
 function assertRepositoryName(value: string): string {
   const repository = value.trim();
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) || repository.includes("..")) {
-    throw new Error("유효한 GitHub 저장소 이름(owner/name)이 필요합니다.");
+    throw new TextError("유효한 GitHub 저장소 이름(owner/name)이 필요합니다.");
   }
   return repository;
 }
@@ -159,14 +160,14 @@ export class GithubProjectService {
     description?: string;
   }): Promise<{ project: ProjectRecord; repository: GithubRepository | null }> {
     const workspacePath = assertAllowedPath(input.workspacePath, this.config.allowedRoots);
-    if (!fs.statSync(workspacePath).isDirectory()) throw new Error("워크스페이스 경로가 디렉터리가 아닙니다.");
+    if (!fs.statSync(workspacePath).isDirectory()) throw new TextError("워크스페이스 경로가 디렉터리가 아닙니다.");
     const directoryName = safeBasename(input.directoryName);
     const projectPath = assertAllowedPath(path.join(workspacePath, directoryName), this.config.allowedRoots, false);
     const parentMatches = process.platform === "win32"
       ? path.dirname(projectPath).toLowerCase() === workspacePath.toLowerCase()
       : path.dirname(projectPath) === workspacePath;
-    if (!parentMatches) throw new Error("프로젝트는 선택한 워크스페이스 바로 아래에 생성해야 합니다.");
-    if (fs.existsSync(projectPath)) throw new Error("같은 이름의 파일 또는 폴더가 이미 존재합니다.");
+    if (!parentMatches) throw new TextError("프로젝트는 선택한 워크스페이스 바로 아래에 생성해야 합니다.");
+    if (fs.existsSync(projectPath)) throw new TextError("같은 이름의 파일 또는 폴더가 이미 존재합니다.");
     if (input.createGithub) assertNewRepositoryName(input.repository || directoryName);
 
     fs.mkdirSync(projectPath);
@@ -185,7 +186,7 @@ export class GithubProjectService {
       } catch (error) {
         // 폴더만 남으면 같은 이름으로 다시 만들 수 없으므로 로컬 프로젝트로 등록해 두고 이유를 알린다(#110).
         this.saveProject(projectPath, input.name?.trim() || directoryName);
-        throw new Error(`프로젝트 폴더는 만들어 등록했지만 GitHub 저장소는 만들지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
+        throw new TextError("프로젝트 폴더는 만들어 등록했지만 GitHub 저장소는 만들지 못했습니다: {error}", { error: errorValue(error) });
       }
     }
     return { project: this.saveProject(projectPath, input.name?.trim() || directoryName), repository };
@@ -207,7 +208,7 @@ export class GithubProjectService {
       this.database.prepare("UPDATE projects SET active = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(pathProject.id);
       return { project: { ...pathProject, active: 1 }, reused: true };
     }
-    if (fs.existsSync(destination) && fs.readdirSync(destination).length > 0) throw new Error("clone 대상 경로가 비어 있지 않습니다.");
+    if (fs.existsSync(destination) && fs.readdirSync(destination).length > 0) throw new TextError("clone 대상 경로가 비어 있지 않습니다.");
     await this.runtime.run("gh", ["repo", "clone", repository, destination], this.config.homeDir);
     return { project: this.saveProject(destination, repository.split("/")[1]), reused: false };
   }
@@ -222,11 +223,11 @@ export class GithubProjectService {
     description?: string;
   }): Promise<{ project: ProjectRecord; repository: GithubRepository | null }> {
     const actualPath = assertAllowedPath(input.projectPath, this.config.allowedRoots);
-    if (!fs.statSync(actualPath).isDirectory()) throw new Error("프로젝트 경로가 디렉터리가 아닙니다.");
+    if (!fs.statSync(actualPath).isDirectory()) throw new TextError("프로젝트 경로가 디렉터리가 아닙니다.");
     let repository: GithubRepository | null = null;
     if (input.createGithub) {
       const existingRemote = await this.gitRemote(actualPath);
-      if (existingRemote) throw new Error("이미 origin 원격 저장소가 연결되어 있습니다.");
+      if (existingRemote) throw new TextError("이미 origin 원격 저장소가 연결되어 있습니다.");
       try {
         await this.runtime.run("git", ["rev-parse", "--is-inside-work-tree"], actualPath);
       } catch {

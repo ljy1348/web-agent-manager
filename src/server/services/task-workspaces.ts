@@ -9,6 +9,8 @@ import { SNAPSHOT_EXCLUDES } from "../core/secret-files";
 import { ATTACHMENTS_DIRNAME } from "./chat-prompt";
 import type { GitWorkspaceService } from "./git-workspaces";
 import { resolveMatchingProject } from "./remote-delegation";
+import { TextError, errorValue } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 const GIT_TIMEOUT_MS = 120_000;
 const LONG_GIT_TIMEOUT_MS = 30 * 60_000;
@@ -23,11 +25,11 @@ const DEPENDENCY_FOLDERS = ["node_modules", "__pycache__", ".venv"];
 // 나눠 맡긴 작업이 쓰는 브랜치 이름. 다른 컴퓨터가 보낸 이름도 이 형식만 받는다.
 const TASK_BRANCH = /^wam\/[0-9a-f]{8}\/[a-z0-9][a-z0-9-]{0,49}$/;
 export function assertTaskBranch(value: unknown): string {
-  if (typeof value !== "string" || !TASK_BRANCH.test(value)) throw new Error("작업 브랜치 이름이 올바르지 않습니다.");
+  if (typeof value !== "string" || !TASK_BRANCH.test(value)) throw new TextError("작업 브랜치 이름이 올바르지 않습니다.");
   return value;
 }
 export function assertCommit(value: unknown): string {
-  if (typeof value !== "string" || !COMMIT.test(value)) throw new Error("커밋 번호가 올바르지 않습니다.");
+  if (typeof value !== "string" || !COMMIT.test(value)) throw new TextError("커밋 번호가 올바르지 않습니다.");
   return value;
 }
 
@@ -84,7 +86,7 @@ async function rawGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv, isol
     return (await runGitCommand(place.cwd, ["-c", "core.quotePath=false", ...args], { env: { ...process.env, ...place.env, ...env }, isolateFilters, input, encoding, timeout, maxBuffer: 20 * 1024 * 1024 })).stdout;
   } catch (error) {
     const detail = error as { stderr?: string; message?: string };
-    throw new Error((detail.stderr && Buffer.from(detail.stderr, encoding).toString("utf8").trim().slice(0, 1_000)) || detail.message || "Git 명령을 실행하지 못했습니다.");
+    throw new Error((detail.stderr && Buffer.from(detail.stderr, encoding).toString("utf8").trim().slice(0, 1_000)) || detail.message || phrase("Git 명령을 실행하지 못했습니다."));
   }
 }
 
@@ -186,21 +188,21 @@ async function withTemporaryFile<Result>(work: (file: string) => Promise<Result>
 export async function exportBranch(cwd: string, branch: string, known: string | null): Promise<string | null> {
   const range = [`refs/heads/${branch}`, ...(known ? [`^${known}`] : [])];
   if (await git(cwd, ["rev-list", "--count", ...range]) === "0") return null;
-  return createBundle(cwd, range, "그 컴퓨터의 저장소를 먼저 최신으로 맞춰 주세요.");
+  return createBundle(cwd, range, phrase("그 컴퓨터의 저장소를 먼저 최신으로 맞춰 주세요."));
 }
 
 // 커밋을 파일 하나로 묶어 base64로 돌려준다. 너무 크면 할 일을 함께 알린다.
 async function createBundle(cwd: string, range: string[], hint: string): Promise<string> {
   return withTemporaryFile(async (file) => {
     await git(cwd, ["bundle", "create", file, ...range]);
-    if (fs.statSync(file).size > MAX_BUNDLE_BYTES) throw new Error(`컴퓨터끼리 주고받을 코드가 너무 큽니다(최대 ${MAX_BUNDLE_BYTES / 1024 / 1024}MB). ${hint}`);
+    if (fs.statSync(file).size > MAX_BUNDLE_BYTES) throw new TextError("컴퓨터끼리 주고받을 코드가 너무 큽니다(최대 {max}MB). {hint}", { max: MAX_BUNDLE_BYTES / 1024 / 1024, hint: { text: hint } });
     return fs.readFileSync(file).toString("base64");
   });
 }
 
 // 현재 커밋까지의 기록 전체를 묶는다. 저장소가 없는 곳에서도 새로 받은 것처럼 열 수 있다(#211).
 export async function exportHead(cwd: string): Promise<string> {
-  return createBundle(cwd, ["HEAD"], "큰 파일을 저장소에서 빼 주세요.");
+  return createBundle(cwd, ["HEAD"], phrase("큰 파일을 저장소에서 빼 주세요."));
 }
 
 export class SnapshotChangedError extends Error {}
@@ -217,17 +219,17 @@ export async function exportSnapshot(cwd: string, base: string | null, source: s
       // 인덱스에 담은 뒤에 가려서, 담는 사이에 생긴 파일도 빠지지 않게 한다.
       const known = new Set(allowed); const hidden = (await indexChanges(top, index)).filter((item) => !known.has(item.file));
       if (hidden.length) await git(top, ["update-index", "-z", "--index-info"], env, undefined, indexInput(hidden.map((item) => ({ file: item.file, value: `${item.mode} ${item.blob}` }))));
-      if (hidden.length && (await indexChanges(top, index)).some((item) => !known.has(item.file))) throw new Error("보내지 않기로 한 파일을 사본에서 빼지 못해 멈췄습니다.");
+      if (hidden.length && (await indexChanges(top, index)).some((item) => !known.has(item.file))) throw new TextError("보내지 않기로 한 파일을 사본에서 빼지 못해 멈췄습니다.");
     }
     // 보낼 파일이 살펴본 뒤에 바뀌었거나 사라졌으면 살펴본 것과 다른 코드가 나간다.
     if (checked && allowed) { const now = new Map((await indexChanges(top, index)).map((item) => [item.file, item.id])); if (allowed.some((file) => checked.get(file) !== now.get(file))) throw new SnapshotChangedError(); }
     const tree = await treeWithoutHeld(top, index, held);
-    if (tree === await git(top, ["hash-object", "-t", "tree", "--stdin"], undefined, undefined, "")) throw new Error("검사할 파일이 없습니다. 보낼 파일을 하나 이상 골라 주세요.");
+    if (tree === await git(top, ["hash-object", "-t", "tree", "--stdin"], undefined, undefined, "")) throw new TextError("검사할 파일이 없습니다. 보낼 파일을 하나 이상 골라 주세요.");
     // 이전 코드에도 가려야 할 파일이 커밋돼 있을 수 있다.
     const parent = base ? await git(top, ["commit-tree", "--no-gpg-sign", "-m", "이전 코드", await withSnapshotIndex(top, assertCommit(base), (_top, before) => treeWithoutHeld(top, before, held))], env) : null;
     const commit = await git(top, ["commit-tree", "--no-gpg-sign", "-m", "검사할 코드", ...(parent ? ["-p", parent] : []), tree], env);
     await git(top, ["update-ref", ref, commit]);
-    try { return await createBundle(top, [ref], "큰 파일을 .gitignore에 넣어 주세요."); } finally { await git(top, ["update-ref", "-d", ref]).catch(() => undefined); }
+    try { return await createBundle(top, [ref], phrase("큰 파일을 .gitignore에 넣어 주세요.")); } finally { await git(top, ["update-ref", "-d", ref]).catch(() => undefined); }
   });
 }
 
@@ -239,7 +241,7 @@ async function treeWithoutHeld(top: string, env: { GIT_INDEX_FILE: string }, hel
     // 일부 기록만 받은 폴더에는 되돌릴 내용이 없을 수 있다. 그때는 뺀다.
     const present = await blobSizes(top, kept.flatMap(({ to }) => to ? [to.split(" ")[1]] : [])); const target = (to: string | null): string | null => to && present.has(to.split(" ")[1]) ? to : null;
     await git(top, ["update-index", "-z", "--index-info"], env, undefined, indexInput(kept.map(({ file, entry, to }) => ({ file, value: target(to) ?? `0 ${"0".repeat(entry.split(" ")[1].length)}` }))));
-    kept = await read(); if (kept.length) throw new Error("가려야 할 파일을 사본에서 빼지 못해 멈췄습니다.");
+    kept = await read(); if (kept.length) throw new TextError("가려야 할 파일을 사본에서 빼지 못해 멈췄습니다.");
   }
   return git(top, ["write-tree"], env);
 }
@@ -451,14 +453,14 @@ async function convertedTexts(folder: string, items: Stored[], env?: NodeJS.Proc
   // 줄바꿈이 들었거나 빈칸으로 시작하는 이름은 여러 개를 한꺼번에 읽는 명령에 넘길 수 없어 하나씩 읽는다.
   const odd = (file: string): boolean => /^\s|\n/.test(nameBytes(file).toString("latin1"));
   for (const { file, id } of items.filter((item) => odd(item.file))) {
-    const name = nameBytes(file).toString("utf8"); if (!Buffer.from(name).equals(nameBytes(file))) throw new Error(`이름이 특이해 확인할 수 없는 파일이 있습니다. 파일: ${file}`);
+    const name = nameBytes(file).toString("utf8"); if (!Buffer.from(name).equals(nameBytes(file))) throw new TextError("이름이 특이해 확인할 수 없는 파일이 있습니다. 파일: {file}", { file });
     result.push({ file, id, text: await rawGit(folder, ["cat-file", "--filters", `--path=${name}`, id], env) });
   }
   for (const group of bySize(items.filter((item) => !odd(item.file)), (item) => item.size)) {
     // 변환한 뒤의 크기는 알려 주지 않으므로, 파일마다 앞에 겹치지 않는 표시를 넣어 나눈다.
     const mark = `wam-${crypto.randomUUID()}`; const input = Buffer.concat(group.map(({ file, id }) => Buffer.concat([Buffer.from(`${id} `), nameBytes(file), Buffer.from("\n")])));
     const texts = (await rawGit(folder, ["cat-file", "--filters", `--batch=${mark}`], env, undefined, input)).split(`${mark}\n`).slice(1);
-    if (texts.length !== group.length) throw new Error("저장된 파일을 다 읽지 못했습니다.");
+    if (texts.length !== group.length) throw new TextError("저장된 파일을 다 읽지 못했습니다.");
     group.forEach(({ file, id }, index) => result.push({ file, id, text: texts[index].slice(0, -1) }));
   }
   return result;
@@ -484,8 +486,8 @@ async function stashedPlain(top: string, stash: string, index: string | undefine
   const sources = [rulesIn(new Map([...await files(stash), ...await files(untracked)])), rulesIn(new Map(await files(index)))]; const result: Array<{ file: string; id: string; text: string }> = [];
   for (const rules of sources.filter((item, order) => order === 0 || (index && !sameEntries(item, sources[0])))) await withRules(top, rules, async (folder, env) => {
     const { items, closed } = await convertible(top, folder, list, env);
-    if (closed.length) throw new Error(`git stash에 이 저장소에만 적힌 변환으로 암호화한 파일이 있어, 꺼냈을 때 가려낼 수 없습니다. stash를 정리한 뒤 다시 누르세요. 파일: ${[...new Set(closed.map((item) => item.file))].slice(0, 5).join(", ")}`);
-    result.push(...await convertedTexts(folder, items, env).catch((error: unknown) => { throw new Error(`git stash의 파일을 풀어 확인하지 못했습니다. stash를 정리한 뒤 다시 누르세요. ${error instanceof Error ? error.message : String(error)}`); }));
+    if (closed.length) throw new TextError("git stash에 이 저장소에만 적힌 변환으로 암호화한 파일이 있어, 꺼냈을 때 가려낼 수 없습니다. stash를 정리한 뒤 다시 누르세요. 파일: {items}", { items: [...new Set(closed.map((item) => item.file))].slice(0, 5).join(", ") });
+    result.push(...await convertedTexts(folder, items, env).catch((error: unknown) => { throw new TextError("git stash의 파일을 풀어 확인하지 못했습니다. stash를 정리한 뒤 다시 누르세요. {error}", { error: errorValue(error) }); }));
   });
   return result;
 }
@@ -757,12 +759,12 @@ async function longGit(cwd: string, args: string[], env: NodeJS.ProcessEnv = {})
 export async function sourceCommit(folder: string): Promise<string | null> {
   const commit = await headCommit(folder);
   if (commit) return commit;
-  const unreadable = new Error("Git 저장소를 읽지 못해 코드를 보내지 않았습니다. 이 폴더에서 git status가 되는지 확인해 주세요.");
+  const unreadable = new TextError("Git 저장소를 읽지 못해 코드를 보내지 않았습니다. 이 폴더에서 git status가 되는지 확인해 주세요.");
   if (!await git(folder, ["rev-parse", "--git-dir"]).catch(() => null)) {
     for (let place = path.resolve(folder); ; place = path.dirname(place)) { if (fs.existsSync(path.join(place, ".git"))) throw unreadable; if (place === path.dirname(place)) return null; }
   }
   const [refs, branch] = await Promise.all([git(folder, ["for-each-ref", "--count=1"]), git(folder, ["symbolic-ref", "--quiet", "HEAD"])]).catch(() => { throw unreadable; });
-  if (refs) throw new Error("지금 브랜치에 커밋이 없거나 읽지 못했습니다. 먼저 커밋해 주세요.");
+  if (refs) throw new TextError("지금 브랜치에 커밋이 없거나 읽지 못했습니다. 먼저 커밋해 주세요.");
   // 가리키는 브랜치 파일이 있는데도 읽지 못했으면 첫 커밋 전이 아니라 손상된 것이다.
   if (fs.existsSync(path.resolve(folder, await git(folder, ["rev-parse", "--git-path", branch])))) throw unreadable;
   return null;
@@ -855,7 +857,7 @@ export class ExternalTaskWorkspaces {
 
   // 프로젝트로 등록하지 않은 코드를 새 폴더에 받는다. 제출할 과제를 이 컴퓨터에서 확인할 때 쓴다(#211).
   async receive(input: Record<string, unknown>): Promise<{ folder: string }> {
-    if (!this.createFolder) throw new Error("이 컴퓨터의 WAM은 과제 확인을 지원하지 않습니다.");
+    if (!this.createFolder) throw new TextError("이 컴퓨터의 WAM은 과제 확인을 지원하지 않습니다.");
     return { folder: await this.createFolder(input) };
   }
 

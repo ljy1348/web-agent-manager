@@ -49,6 +49,8 @@ import { awaitsDeviceTests, type DeviceTestService } from "./device-tests";
 import { canWriteFolder, inheritedRestrictions, withinRestrictions } from "./project-profile-launch";
 import { assertDelegablePrompt } from "../routes/tool-routes";
 import { promptCommandKind } from "../../shared/prompt-input";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 // 같은 프로젝트가 없는 컴퓨터에서 시작한 자식에게 알리는 글(#325).
@@ -525,10 +527,10 @@ export class AgentBridge {
     const automatic = params.computer === "auto";
     // 이어서 시키는 작업은 그 채팅의 컴퓨터와 모델을 그대로 쓴다.
     if (!params.work || Number(params.targetChatId)) {
-      if (automatic) throw new Error("computer: \"auto\"는 work(작업 종류와 난이도)와 함께 새 작업에만 쓸 수 있습니다.");
+      if (automatic) throw new TextError("computer: \"auto\"는 work(작업 종류와 난이도)와 함께 새 작업에만 쓸 수 있습니다.");
       return send(params);
     }
-    if (!router) throw new Error("이 서버에서는 자동 선택을 쓸 수 없습니다. provider를 직접 정해 주세요.");
+    if (!router) throw new TextError("이 서버에서는 자동 선택을 쓸 수 없습니다. provider를 직접 정해 주세요.");
     const key = typeof params.idempotencyKey === "string" ? params.idempotencyKey.trim().slice(0, 200) : "";
     if (key) {
       // 같은 요청을 다시 보낸 것이면 새로 고르지 않고 처음 보낸 곳의 결과를 돌려준다.
@@ -538,7 +540,7 @@ export class AgentBridge {
     }
     const project = this.resolveWorkProject(params, this.resolveSourceChatId(params));
     const text = (value: unknown): string | undefined => typeof value === "string" && value.trim() ? value.trim() : undefined;
-    if (params.provider !== undefined && !this.isSupportedProvider(params.provider)) throw new Error(`대상 공급자(${this.supportedProviders()})가 올바르지 않습니다.`);
+    if (params.provider !== undefined && !this.isSupportedProvider(params.provider)) throw new TextError("대상 공급자({providers})가 올바르지 않습니다.", { providers: this.supportedProviders() });
     const computer = automatic ? undefined : text(params.computer);
     const route = await router.route(params.work, {
       includeRemote: automatic, computerId: computer && this.dependencies.remote ? this.dependencies.remote.findComputer(computer).id : undefined,
@@ -560,7 +562,7 @@ export class AgentBridge {
 
   // 메인이 맡길 곳을 고를 때 쓰는 이 컴퓨터의 사양·한도와, 같은 프로젝트가 있는지를 알려 준다(#169).
   async capacity(project: unknown): Promise<unknown> {
-    if (!this.dependencies.router) throw new Error("이 서버에서는 자동 선택을 쓸 수 없습니다.");
+    if (!this.dependencies.router) throw new TextError("이 서버에서는 자동 선택을 쓸 수 없습니다.");
     const problem = project ? await resolveMatchingProject(this.dependencies.database, project).then(() => null, (error: Error) => allowsNoProject(project, error) ? null : error.message) : null;
     return { ...await this.dependencies.router.describe(), problem };
   }
@@ -568,14 +570,14 @@ export class AgentBridge {
   // 지정한 다른 컴퓨터로 작업을 보낸다. 깊이 제한은 메인에서 센 값을 이어 간다(#168).
   private async sendRemote(params: Record<string, unknown>, route?: WorkRouteResult, workspaceBranch?: string): Promise<unknown> {
     const { remote } = this.dependencies;
-    if (!remote) throw new Error("이 서버에서는 다른 컴퓨터에 작업을 맡길 수 없습니다.");
+    if (!remote) throw new TextError("이 서버에서는 다른 컴퓨터에 작업을 맡길 수 없습니다.");
     const sourceChatId = this.resolveSourceChatId(params);
-    if (this.profileOf(sourceChatId)) throw new Error("권한 설정이 적용된 채팅은 다른 컴퓨터에 작업을 맡길 수 없습니다. 그 컴퓨터에서는 같은 권한을 보장할 수 없기 때문입니다.");
+    if (this.profileOf(sourceChatId)) throw new TextError("권한 설정이 적용된 채팅은 다른 컴퓨터에 작업을 맡길 수 없습니다. 그 컴퓨터에서는 같은 권한을 보장할 수 없기 때문입니다.");
     // '/' 명령은 어떤 스킬이 있는지 아는 받는 컴퓨터가 확인한다.
-    if (typeof params.prompt === "string" && promptCommandKind(params.prompt) === "shell") throw new Error("맡기는 글은 !로 시작할 수 없습니다. 승인 없이 셸 명령이 실행되기 때문입니다.");
+    if (typeof params.prompt === "string" && promptCommandKind(params.prompt) === "shell") throw new TextError("맡기는 글은 !로 시작할 수 없습니다. 승인 없이 셸 명령이 실행되기 때문입니다.");
     const lineage = this.resolveDelegationLineage(null, sourceChatId);
     const depth = lineage.depth + 1;
-    if (depth > MAX_DELEGATION_DEPTH) throw new Error(`작업 전달 깊이는 ${MAX_DELEGATION_DEPTH}단계까지 허용합니다.`);
+    if (depth > MAX_DELEGATION_DEPTH) throw new TextError("작업 전달 깊이는 {max}단계까지 허용합니다.", { max: MAX_DELEGATION_DEPTH });
     const project = Number(params.targetChatId) ? null : this.resolveWorkProject(params, sourceChatId);
     return remote.send(params, { sourceChatId, depth, project, route, workspaceBranch });
   }
@@ -585,7 +587,7 @@ export class AgentBridge {
   async dockerAt(place: string): Promise<DockerState | null> {
     if (!place) return localDockerState();
     const reply = await this.dependencies.federation?.request(place, "/agent-delegations/docker", "GET", undefined, 8_000);
-    if (reply && reply.status >= 500) throw new Error("그 컴퓨터가 응답하지 않습니다.");
+    if (reply && reply.status >= 500) throw new TextError("그 컴퓨터가 응답하지 않습니다.");
     if (reply?.status !== 200) return null;
     try { return (JSON.parse(Buffer.from(reply.body).toString("utf8")) as { state?: DockerState }).state ?? null; } catch { return null; }
   }
@@ -602,7 +604,7 @@ export class AgentBridge {
     const { database, remote, federation, projectlessProject } = this.dependencies;
     const params = { sourceChatId: chatId, prompt, idempotencyKey: key, ...(targetChatId ? { targetChatId } : { createNew: true, provider }) };
     if (place) {
-      if (!remote || !federation) throw new Error("이 서버에서는 다른 컴퓨터에서 확인할 수 없습니다.");
+      if (!remote || !federation) throw new TextError("이 서버에서는 다른 컴퓨터에서 확인할 수 없습니다.");
       const context = { sourceChatId: chatId, depth: this.resolveDelegationLineage(null, chatId).depth + 1, project: database.prepare("SELECT p.id, p.name, p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { id: number; name: string; path: string } };
       if (targetChatId || database.prepare("SELECT 1 FROM remote_delegations WHERE idempotency_key = ?").get(key)) return remote.send({ ...params, computer: place }, { ...context, noQuestions: true, valid });
       const reply = await federation.request(place, "/agent-delegations/workspaces/receive", "POST", { branch, bundle }, WORKSPACE_TIMEOUT_MS)
@@ -615,7 +617,7 @@ export class AgentBridge {
       return remote.send({ ...params, computer: place }, { ...context, workspaceBranch: branch, workspaceFolder: received.folder, noQuestions: true, valid });
     }
     if (targetChatId) return this.sendDelegation(params, { allowQuestions: false, automatic: true, valid });
-    if (!projectlessProject) throw new Error("이 서버에서는 받은 코드를 확인할 수 없습니다.");
+    if (!projectlessProject) throw new TextError("이 서버에서는 받은 코드를 확인할 수 없습니다.");
     const project = projectlessProject();
     const sent = database.prepare("SELECT 1 FROM delegations WHERE idempotency_key = ?").get(key);
     const worktree = sent ? undefined : { path: await createVerificationWorkspace(project.path, { branch, bundle }), branch };
@@ -726,7 +728,7 @@ export class AgentBridge {
   // 메인의 부모가 보낸 답을 자식에게 넣는다(#168).
   answerExternal(delegationId: string, questionId: unknown, answer: unknown): unknown {
     if (!this.dependencies.database.prepare(`SELECT 1 FROM delegation_questions q JOIN delegations d ON d.id = q.delegation_id
-      WHERE q.id = ? AND d.id = ? AND d.external_parent IS NOT NULL`).get(questionId, delegationId)) throw new Error("질문을 찾을 수 없습니다.");
+      WHERE q.id = ? AND d.id = ? AND d.external_parent IS NOT NULL`).get(questionId, delegationId)) throw new TextError("질문을 찾을 수 없습니다.");
     return this.questions.answer({ questionId, answer });
   }
 
@@ -746,7 +748,7 @@ export class AgentBridge {
       const project = this.dependencies.database.prepare(
         "SELECT id, name, path FROM projects WHERE id = ? AND active = 1",
       ).get(projectId) as { id: number; name: string; path: string } | undefined;
-      if (!project) throw new Error("등록된 프로젝트를 찾을 수 없습니다.");
+      if (!project) throw new TextError("등록된 프로젝트를 찾을 수 없습니다.");
       return project;
     }
     const explicitPath = typeof params.projectPath === "string" ? params.projectPath : "";
@@ -760,7 +762,7 @@ export class AgentBridge {
       const project = projects.find((item) => actual === item.path || actual.startsWith(`${item.path}${path.sep}`));
       if (project) return project;
     }
-    throw new Error("등록된 프로젝트 ID 또는 경로가 필요합니다.");
+    throw new TextError("등록된 프로젝트 ID 또는 경로가 필요합니다.");
   }
 
   // 프로젝트의 공개 가능한 채팅 메타데이터를 최근 순으로 반환한다.
@@ -779,7 +781,7 @@ export class AgentBridge {
     if (params.sourceChatId === undefined) return null;
     const sourceChatId = Number(params.sourceChatId);
     if (!this.dependencies.database.prepare("SELECT 1 FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(sourceChatId)) {
-      throw new Error("맡기는 채팅이 삭제됐거나 삭제하는 중이라 작업을 맡길 수 없습니다.");
+      throw new TextError("맡기는 채팅이 삭제됐거나 삭제하는 중이라 작업을 맡길 수 없습니다.");
     }
     return sourceChatId;
   }
@@ -801,7 +803,7 @@ export class AgentBridge {
         FROM chats WHERE project_id = ? AND (? IS NULL OR provider = ?) AND delete_requested_at IS NULL ORDER BY ${chatRecentAt()} DESC LIMIT 1
       `).get(project.id, provider ?? null, provider ?? null) as BridgeChat | undefined;
     }
-    if (!chat || !this.isVisibleChat(chat as unknown as Record<string, unknown>)) throw new Error("채팅을 찾을 수 없습니다.");
+    if (!chat || !this.isVisibleChat(chat as unknown as Record<string, unknown>)) throw new TextError("채팅을 찾을 수 없습니다.");
     return chat;
   }
 
@@ -923,7 +925,7 @@ export class AgentBridge {
     const providers = params.provider === undefined ? this.dependencies.adapters.map((adapter) => adapter.id) : [params.provider];
     return {
       providers: providers.map((provider) => {
-        if (!this.isSupportedProvider(provider)) throw new Error(`공급자(${this.supportedProviders()})가 올바르지 않습니다.`);
+        if (!this.isSupportedProvider(provider)) throw new TextError("공급자({providers})가 올바르지 않습니다.", { providers: this.supportedProviders() });
         const options = this.dependencies.modelOptions?.(provider) ?? null;
         return {
           provider,
@@ -942,19 +944,19 @@ export class AgentBridge {
   // 새 채팅을 실행할 계정을 이름이나 번호로 찾는다.
   private resolveAccount(provider: Provider, params: Record<string, unknown>): number {
     const { accounts } = this.dependencies;
-    if (!accounts) throw new Error("이 서버는 위임 채팅의 계정 지정을 지원하지 않습니다.");
+    if (!accounts) throw new TextError("이 서버는 위임 채팅의 계정 지정을 지원하지 않습니다.");
     if (params.accountId) return accounts.requireForProvider(provider, Number(params.accountId)).id;
     const label = String(params.account).trim().toLowerCase();
     const list = accounts.list(provider);
     const found = list.find((item) => item.label.toLowerCase() === label);
-    if (!found) throw new Error(`계정을 찾을 수 없습니다: ${String(params.account)}(가능: ${list.map((item) => item.label).join(", ")}).`);
+    if (!found) throw new TextError("계정을 찾을 수 없습니다: {account}(가능: {items}).", { account: String(params.account), items: list.map((item) => item.label).join(", ") });
     return found.id;
   }
 
   // 대상 채팅이 없을 때 지정 프로젝트와 공급자로 새 위임 채팅 레코드를 만든다. 모델을 지정하면 그 모델로 시작한다(#169).
   private createTargetChat(projectId: number, provider: Provider, launchModel: LaunchModel | null = null, accountId: number | null = null, worktree?: { path: string; branch: string }, restrictions: string | null = null): BridgeChat {
     const adapter = this.adapterById.get(provider);
-    if (!adapter) throw new Error("지원하지 않는 공급자입니다.");
+    if (!adapter) throw new TextError("지원하지 않는 공급자입니다.");
     // 관리자가 끈 공급자로는 위임 채팅을 새로 만들지 않는다(#194).
     assertProviderEnabled(this.dependencies.database, provider, adapter.displayLabel);
     const placeholder = `pending_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -970,7 +972,7 @@ export class AgentBridge {
       catch (error) { this.dependencies.database.prepare("DELETE FROM chats WHERE id = ?").run(chatId); throw error; }
     }
     if (launchModel) {
-      if (!this.dependencies.sessions.setLaunchModel) throw new Error("이 서버는 위임 채팅의 모델 지정을 지원하지 않습니다.");
+      if (!this.dependencies.sessions.setLaunchModel) throw new TextError("이 서버는 위임 채팅의 모델 지정을 지원하지 않습니다.");
       this.dependencies.sessions.setLaunchModel(chatId, launchModel);
       // 표시용 값이자 Codex 앱 서버 경로의 모델 ID 출처다. 기록이 붙으면 실제 모델로 다시 갱신된다.
       this.dependencies.database.prepare("UPDATE chats SET model = ? WHERE id = ?").run(launchModelLabel(launchModel), chatId);
@@ -997,13 +999,13 @@ export class AgentBridge {
     const source = this.workspaceOf(sourceChatId);
     if (canWriteFolder(profile, source.path, project.path)) return undefined;
     if (source.projectId === project.id && source.own) return { path: source.path, branch: source.branch ?? "" };
-    throw new Error("쓰기 범위가 작업 폴더로 정해진 채팅은 다른 프로젝트에 작업을 맡길 수 없습니다. 사용자에게 그 프로젝트에서 직접 맡겨 달라고 하세요.");
+    throw new TextError("쓰기 범위가 작업 폴더로 정해진 채팅은 다른 프로젝트에 작업을 맡길 수 없습니다. 사용자에게 그 프로젝트에서 직접 맡겨 달라고 하세요.");
   }
 
   // 에이전트가 번호로 고른 채팅을 찾는다. 목록에서 뺀 프로젝트의 채팅은 읽거나 다시 켜지 못한다.
   private requestedChat(params: Record<string, unknown>): BridgeChat {
     const chat = this.resolveChat(params);
-    if (!this.dependencies.database.prepare("SELECT 1 FROM projects WHERE id = ? AND active = 1").get(chat.project_id)) throw new Error("채팅을 찾을 수 없습니다.");
+    if (!this.dependencies.database.prepare("SELECT 1 FROM projects WHERE id = ? AND active = 1").get(chat.project_id)) throw new TextError("채팅을 찾을 수 없습니다.");
     return chat;
   }
 
@@ -1016,7 +1018,7 @@ export class AgentBridge {
   private async sendDelegation(params: Record<string, unknown>, options: { allowQuestions: boolean; automatic?: boolean; external?: { parent: string; depth: number; reviewer?: boolean }; route?: WorkRouteResult; worktree?: { path: string; branch: string }; valid?: () => boolean } = { allowQuestions: true }): Promise<unknown> {
     const assertValid = (): void => { if (options.valid?.() === false) throw new Error(CANCELLED); };
     const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
-    if (!prompt || prompt.length > 100_000) throw new Error("전달할 작업은 1자 이상 100,000자 이하여야 합니다.");
+    if (!prompt || prompt.length > 100_000) throw new TextError("전달할 작업은 1자 이상 100,000자 이하여야 합니다.");
     const validSourceChatId = options.external ? null : this.resolveSourceChatId(params);
     const idempotencyKey = typeof params.idempotencyKey === "string" && params.idempotencyKey.trim()
       ? params.idempotencyKey.trim().slice(0, 200)
@@ -1033,15 +1035,15 @@ export class AgentBridge {
     const wantsAccount = Boolean(params.account || params.accountId);
     const wantsModel = wantsAccount || (params.model !== undefined && params.model !== null && params.model !== "") || (params.effort !== undefined && params.effort !== null && params.effort !== "");
     if (Number.isInteger(targetChatId) && targetChatId > 0) {
-      if (wantsModel) throw new Error("모델·추론 강도·계정은 새 자식 채팅(createNew: true)을 만들 때만 지정할 수 있습니다. 기존 채팅은 그 채팅의 모델 그대로 받습니다.");
+      if (wantsModel) throw new TextError("모델·추론 강도·계정은 새 자식 채팅(createNew: true)을 만들 때만 지정할 수 있습니다. 기존 채팅은 그 채팅의 모델 그대로 받습니다.");
       target = this.requestedChat({ chatId: targetChatId });
-      if (profile && !withinRestrictions(this.profileOf(target.id), profile, this.workspaceOf(target.id).path, this.workspaceOf(validSourceChatId!).path)) throw new Error("권한 설정이 적용된 채팅은 새 자식 채팅(createNew: true)이나 권한이 더 넓지 않은 채팅에만 작업을 맡길 수 있습니다.");
+      if (profile && !withinRestrictions(this.profileOf(target.id), profile, this.workspaceOf(target.id).path, this.workspaceOf(validSourceChatId!).path)) throw new TextError("권한 설정이 적용된 채팅은 새 자식 채팅(createNew: true)이나 권한이 더 넓지 않은 채팅에만 작업을 맡길 수 있습니다.");
       await assertDelegablePrompt(target.provider, this.projectPath(target.project_id), prompt);
       assertValid();
     } else {
       const project = this.resolveProject(params);
       const provider = params.provider;
-      if (!this.isSupportedProvider(provider)) throw new Error(`대상 공급자(${this.supportedProviders()})가 필요합니다.`);
+      if (!this.isSupportedProvider(provider)) throw new TextError("대상 공급자({providers})가 필요합니다.", { providers: this.supportedProviders() });
       await assertDelegablePrompt(provider, project.path, prompt);
       assertValid();
       if (params.createNew === true || profile) {
@@ -1049,7 +1051,7 @@ export class AgentBridge {
         const worktree = options.worktree ?? (profile ? this.restrictedWorkspace(validSourceChatId!, profile, project) : undefined);
         target = this.createTargetChat(project.id, provider, launchModel, wantsAccount ? this.resolveAccount(provider, params) : null, worktree, inheritedRestrictions(profile, provider));
       } else {
-        if (wantsModel) throw new Error("모델·추론 강도·계정을 지정하려면 createNew: true로 새 자식 채팅을 만들어야 합니다.");
+        if (wantsModel) throw new TextError("모델·추론 강도·계정을 지정하려면 createNew: true로 새 자식 채팅을 만들어야 합니다.");
         const existingTarget = this.dependencies.database.prepare(`
           SELECT id, project_id, provider, provider_session_id, tmux_name, title, status, busy, history_file, updated_at
           FROM chats WHERE project_id = ? AND provider = ? AND delete_requested_at IS NULL ORDER BY ${chatRecentAt()} DESC LIMIT 1
@@ -1059,16 +1061,16 @@ export class AgentBridge {
           : this.createTargetChat(project.id, provider);
       }
     }
-    if (validSourceChatId === target.id) throw new Error("같은 채팅으로 작업을 다시 전달할 수 없습니다.");
+    if (validSourceChatId === target.id) throw new TextError("같은 채팅으로 작업을 다시 전달할 수 없습니다.");
     const parentDelegationId = typeof params.parentDelegationId === "string" && params.parentDelegationId.trim()
       ? params.parentDelegationId.trim()
       : null;
     const lineage = this.resolveDelegationLineage(parentDelegationId, validSourceChatId);
     if (options.external) lineage.depth = options.external.depth;
-    if (lineage.depth > MAX_DELEGATION_DEPTH) throw new Error(`작업 전달 깊이는 ${MAX_DELEGATION_DEPTH}단계까지 허용합니다.`);
-    if (lineage.chatIds.has(target.id)) throw new Error("조상 채팅으로 작업을 다시 전달할 수 없습니다. 맡은 작업이 애매하면 web_agent_manager_ask_parent로 질문하세요.");
+    if (lineage.depth > MAX_DELEGATION_DEPTH) throw new TextError("작업 전달 깊이는 {max}단계까지 허용합니다.", { max: MAX_DELEGATION_DEPTH });
+    if (lineage.chatIds.has(target.id)) throw new TextError("조상 채팅으로 작업을 다시 전달할 수 없습니다. 맡은 작업이 애매하면 web_agent_manager_ask_parent로 질문하세요.");
     const waiting = this.questions.openQuestionOfTarget(target.id);
-    if (waiting) throw new Error(`채팅 #${target.id}이 앞선 작업의 답을 기다리고 있습니다. 새 작업 대신 web_agent_manager_answer_question으로 답하세요(questionId: ${waiting.id}).`);
+    if (waiting) throw new TextError("채팅 #{id}이 앞선 작업의 답을 기다리고 있습니다. 새 작업 대신 web_agent_manager_answer_question으로 답하세요(questionId: {question}).", { id: target.id, question: waiting.id });
 
     const id = crypto.randomUUID();
     // 슬래시 명령은 뒤에 글을 붙이면 명령 인자가 바뀌므로 안내를 넣지 않는다.
@@ -1156,7 +1158,7 @@ export class AgentBridge {
              baseline_message_count, baseline_turn_end, result_json, completed_at, limit_state, reviewer, automatic
       FROM delegations WHERE id = ?
     `).get(delegationId) as BridgeDelegation | undefined;
-    if (!delegation) throw new Error("작업 전달 기록을 찾을 수 없습니다.");
+    if (!delegation) throw new TextError("작업 전달 기록을 찾을 수 없습니다.");
     if (delegation.completed_at && delegation.result_json) return this.getDelegation({ delegationId });
     if (delegation.status === "failed") return this.getDelegation({ delegationId });
     // 질문을 남기고 턴을 마친 자식은 끝난 것이 아니다. 답을 넣은 뒤의 턴에서 다시 판정한다.
@@ -1219,7 +1221,7 @@ export class AgentBridge {
       && !this.waitsForSubagents(chat, session, since)) {
       this.dependencies.database.prepare(`
         UPDATE delegations SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
-      `).run(interrupted ? "작업이 중간에 멈춰 답을 받지 못했습니다. 이어서 시키려면 같은 채팅에 다시 맡기세요." : "응답 없이 턴이 종료되었습니다.", delegationId);
+      `).run(interrupted ? phrase("작업이 중간에 멈춰 답을 받지 못했습니다. 이어서 시키려면 같은 채팅에 다시 맡기세요.") : phrase("응답 없이 턴이 종료되었습니다."), delegationId);
       return this.getDelegation({ delegationId });
     }
     if (!chat.busy && ["stopped", "error"].includes(chat.status)) {
@@ -1357,7 +1359,7 @@ export class AgentBridge {
              c.provider, c.title, c.status AS chat_status, c.busy
       FROM delegations d JOIN chats c ON c.id = d.target_chat_id WHERE d.id = ?
     `).get(id) as Record<string, unknown> | undefined;
-    if (!delegation) throw new Error("작업 전달 기록을 찾을 수 없습니다.");
+    if (!delegation) throw new TextError("작업 전달 기록을 찾을 수 없습니다.");
     let result: unknown = null;
     if (typeof delegation.result_json === "string") {
       try {

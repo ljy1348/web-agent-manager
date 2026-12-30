@@ -20,6 +20,8 @@ import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
 import { resolveCliUpdate } from "../services/homebrew-update";
 import { withAbsoluteResets } from "../services/usage-reset-notifier";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 const runFile = promisify(execFile);
 
@@ -76,7 +78,7 @@ export function createOperationsRouter(
   })();
   const getProvider = (value: string): Provider => {
     const provider = value as Provider;
-    if (!adapterById.has(provider)) throw new Error("지원하지 않는 공급자입니다.");
+    if (!adapterById.has(provider)) throw new TextError("지원하지 않는 공급자입니다.");
     return provider;
   };
   router.get("/providers", (_request, response) => {
@@ -101,11 +103,11 @@ export function createOperationsRouter(
   router.put("/providers/:provider/enabled", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
     try {
       const provider = getProvider(String(request.params.provider));
-      if (typeof request.body?.enabled !== "boolean") throw new Error("enabled는 true 또는 false여야 합니다.");
+      if (typeof request.body?.enabled !== "boolean") throw new TextError("enabled는 true 또는 false여야 합니다.");
       const enabled = request.body.enabled as boolean;
       const disabled = disabledProviders(database);
       if (!enabled && adapters.every((adapter) => adapter.id === provider || disabled.has(adapter.id))) {
-        throw new Error("최소 한 개의 공급자는 사용 중이어야 합니다.");
+        throw new TextError("최소 한 개의 공급자는 사용 중이어야 합니다.");
       }
       setProviderEnabled(database, provider, enabled);
       usage.applyProviderPreferenceChange();
@@ -129,9 +131,9 @@ export function createOperationsRouter(
   });
   router.post("/admin/providers/codex/shadow/chats/:chatId/probe", requireAdmin, async (request, response, next) => {
     try {
-      if (!codexShadow) throw Object.assign(new Error("Codex app-server shadow가 비활성화되어 있습니다."), { statusCode: 409 });
+      if (!codexShadow) throw new TextError("Codex app-server shadow가 비활성화되어 있습니다.", {}, 409);
       const chatId = Number(request.params.chatId);
-      if (!Number.isInteger(chatId) || chatId < 1) throw new Error("유효한 채팅 ID가 필요합니다.");
+      if (!Number.isInteger(chatId) || chatId < 1) throw new TextError("유효한 채팅 ID가 필요합니다.");
       response.json({ observation: await codexShadow.probeChat(chatId) });
     } catch (error) {
       next(error);
@@ -147,8 +149,8 @@ export function createOperationsRouter(
       provider = getProvider(String(request.params.provider));
       const adapter = adapterById.get(provider)!;
       const updateLaunch = adapter.cliUpdateCommand;
-      if (!updateLaunch) throw new Error("이 공급자는 CLI 업데이트를 지원하지 않습니다.");
-      if (updatingProviders.has(provider)) throw Object.assign(new Error("이 공급자의 CLI 업데이트가 이미 진행 중입니다."), { statusCode: 409 });
+      if (!updateLaunch) throw new TextError("이 공급자는 CLI 업데이트를 지원하지 않습니다.");
+      if (updatingProviders.has(provider)) throw new TextError("이 공급자의 CLI 업데이트가 이미 진행 중입니다.", {}, 409);
       updatingProviders.add(provider);
       updateLockHeld = true;
       const versions = await runtimeSnapshot;
@@ -158,10 +160,10 @@ export function createOperationsRouter(
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         writeAudit(database, request.authUser!.id, "provider.cli_update", "provider", provider, { previousVersion, result: "failed", error: message.slice(0, 500) });
-        throw new Error(`${adapter.displayLabel} CLI 업데이트에 실패했습니다: ${message.split("\n").filter(Boolean).slice(-2).join(" ").slice(0, 300)}`);
+        throw new TextError("{provider} CLI 업데이트에 실패했습니다: {error}", { provider: adapter.displayLabel, error: message.split("\n").filter(Boolean).slice(-2).join(" ").slice(0, 300) });
       }
       const currentVersion = await readVersion(adapter.cliVersionCommand.command, adapter.cliVersionCommand.args);
-      const warnings = currentVersion ? [] : ["업데이트 후 CLI 버전을 확인하지 못했습니다."];
+      const warnings = currentVersion ? [] : [phrase("업데이트 후 CLI 버전을 확인하지 못했습니다.")];
       if (currentVersion) versions[provider] = currentVersion;
       const restartedMonitorCount = usage.restartProviderTerminals(provider);
       writeAudit(database, request.authUser!.id, "provider.cli_update", "provider", provider, {
@@ -229,7 +231,7 @@ export function createOperationsRouter(
         response.status(204).end();
         return;
       }
-      if (!["accept", "acceptForSession", "decline", "cancel"].includes(decision)) throw new Error("유효하지 않은 승인 결정입니다.");
+      if (!["accept", "acceptForSession", "decline", "cancel"].includes(decision)) throw new TextError("유효하지 않은 승인 결정입니다.");
       // AskUserQuestion처럼 실제 답변이 필요한 도구 호출은 사용자가 고른 답을 여기 실어 보낸다.
       const answer = typeof request.body?.answer === "string" && request.body.answer.trim() ? request.body.answer.trim().slice(0, 4000) : undefined;
       approvals.decide(approvalId, decision as "accept" | "acceptForSession" | "decline" | "cancel", request.authUser!, answer);
@@ -242,7 +244,7 @@ export function createOperationsRouter(
   // 채팅의 상세 정보에서 작업 폴더 밖 접근을 모두 허용하거나 다시 묻게 한다(#293).
   router.put("/chats/:id/outside-access", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
-      if (typeof request.body?.enabled !== "boolean") throw new Error("허용 여부를 확인해 주세요.");
+      if (typeof request.body?.enabled !== "boolean") throw new TextError("허용 여부를 확인해 주세요.");
       response.json(approvals.setAllowOutside(Number(request.params.id), request.body.enabled, request.authUser!));
     } catch (error) { next(error); }
   });
@@ -274,7 +276,7 @@ export function createOperationsRouter(
   router.put("/usage/claude/keychain", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
     try {
       const enabled = request.body?.enabled;
-      if (typeof enabled !== "boolean") return void response.status(400).json({ error: "켜고 끄는 값이 필요합니다." });
+      if (typeof enabled !== "boolean") return void response.status(400).json({ error: phrase("켜고 끄는 값이 필요합니다.") });
       usage.setClaudeKeychainEnabled(enabled);
       writeAudit(database, request.authUser!.id, "usage.claude_keychain", "provider", "claude", { enabled });
       response.json({ enabled });
@@ -288,7 +290,7 @@ export function createOperationsRouter(
       const provider = getProvider(String(request.params.provider));
       const accountId = Number(request.body?.accountId);
       const label = provider === "claude" ? "Claude" : "Codex";
-      if (!Number.isInteger(accountId) || accountId < 1) throw new Error(`유효한 ${label} 계정을 지정해주세요.`);
+      if (!Number.isInteger(accountId) || accountId < 1) throw new TextError("유효한 {label} 계정을 지정해주세요.", { label });
       const result = await usage.redeemResetCredit(provider, accountId);
       writeAudit(database, request.authUser!.id, "usage.reset_credit.redeem", "provider", provider, {
         accountId,
@@ -339,7 +341,7 @@ export function createOperationsRouter(
   // 이 컴퓨터의 서버 설정과 내부망 노출을 읽기만 해서 점검한다. 연결된 컴퓨터에도 같은 경로로 묻는다(#269).
   router.get("/system/security-check", requireAdmin, requireNonTemporarySession, async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!security) throw new Error("이 서버에서는 보안 점검을 쓸 수 없습니다.");
+      if (!security) throw new TextError("이 서버에서는 보안 점검을 쓸 수 없습니다.");
       const result = await security.check();
       writeAudit(database, request.authUser!.id, "system.security_check", "system", null, { danger: result.items.filter((item) => item.level === "danger").length, warn: result.items.filter((item) => item.level === "warn").length });
       response.json(result);
@@ -350,12 +352,12 @@ export function createOperationsRouter(
   router.post("/system/processes/:pid/kill", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const pid = Number(request.params.pid);
-      if (!Number.isInteger(pid) || pid <= 1) throw new Error("유효하지 않은 PID입니다.");
-      if (pid === process.pid) throw new Error("이 앱 자신의 프로세스는 종료할 수 없습니다.");
+      if (!Number.isInteger(pid) || pid <= 1) throw new TextError("유효하지 않은 PID입니다.");
+      if (pid === process.pid) throw new TextError("이 앱 자신의 프로세스는 종료할 수 없습니다.");
       // 서버를 띄운 watch 프로세스나 MCP 브리지처럼 앱 구동에 필요한 프로세스도 막는다. 화면에서
       // 버튼을 없애는 것만으로는 API를 직접 부르는 경로가 남는다.
       const systemProcess = metrics.snapshot().latest?.processes.find((item) => item.pid === pid && item.group.kind === "system");
-      if (systemProcess) throw new Error("web-agent-manager 시스템 프로세스는 대시보드에서 종료할 수 없습니다.");
+      if (systemProcess) throw new TextError("web-agent-manager 시스템 프로세스는 대시보드에서 종료할 수 없습니다.");
       const force = request.body?.force === true;
       process.kill(pid, force ? "SIGKILL" : "SIGTERM");
       writeAudit(database, request.authUser!.id, "process.kill", "process", String(pid), { force });
@@ -363,7 +365,7 @@ export function createOperationsRouter(
       // 신호를 받은 프로세스가 정리하고 꺼질 틈을 준 뒤 목록을 고친다.
       setTimeout(() => void metrics.refreshProcesses(), 1_000).unref();
     } catch (error) {
-      next(error instanceof Error && (error as NodeJS.ErrnoException).code === "ESRCH" ? new Error("이미 종료된 프로세스입니다.") : error);
+      next(error instanceof Error && (error as NodeJS.ErrnoException).code === "ESRCH" ? new TextError("이미 종료된 프로세스입니다.") : error);
     }
   });
   router.get("/slack", (_request, response) => response.json(slack.status()));

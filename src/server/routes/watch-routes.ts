@@ -7,6 +7,7 @@ import { TextError } from "../core/text-error";
 import type { ComputerAssistService } from "../services/computer-assist";
 import { parseReceived } from "../services/watch-inbox";
 import type { WatchService } from "../services/watch-service";
+import { phrase } from "../../shared/i18n";
 
 const log = createLogger("watch");
 export const WATCH_HOOK_PATH = "/api/watch-hook";
@@ -25,20 +26,20 @@ export function createWatchHookRouter(watches: Pick<WatchService, "admit" | "rec
       const token = /^\/([\w-]{43})\/?$/.exec(request.path)?.[1];
       const source = token ? watches.admit(token) : null;
       // 본문은 주소를 확인한 뒤에만 읽는다.
-      if (!source) { response.status(404).json({ error: "받는 주소가 아닙니다." }); return; }
-      if (source === "busy") { response.set("retry-after", "60").status(429).json({ error: "알림이 너무 많이 왔습니다. 잠시 뒤 다시 보내 주세요." }); return; }
-      if (request.method !== "POST") { response.set("allow", "POST").status(405).json({ error: "POST로 보내 주세요." }); return; }
+      if (!source) { response.status(404).json({ error: phrase("받는 주소가 아닙니다.") }); return; }
+      if (source === "busy") { response.set("retry-after", "60").status(429).json({ error: phrase("알림이 너무 많이 왔습니다. 잠시 뒤 다시 보내 주세요.") }); return; }
+      if (request.method !== "POST") { response.set("allow", "POST").status(405).json({ error: phrase("POST로 보내 주세요.") }); return; }
       const events = await parseReceived(request.headers["content-type"] ?? "", await body(request, response));
-      if (!events) { response.status(422).json({ error: "제목이나 내용을 읽을 수 없습니다. title이나 message 칸이 있는 JSON으로 보내 주세요." }); return; }
+      if (!events) { response.status(422).json({ error: phrase("제목이나 내용을 읽을 수 없습니다. title이나 message 칸이 있는 JSON으로 보내 주세요.") }); return; }
       // 알림 채널이 느려도 보낸 도구를 기다리게 하지 않는다.
       void watches.receive(source, events);
       response.json({ received: events.length });
     } catch (error) {
       const status = (error as { status?: unknown })?.status;
       if (response.headersSent) return;
-      if (typeof status === "number" && status >= 400 && status < 500) { response.status(status).json({ error: status === 413 ? "알림이 너무 큽니다." : "본문을 읽지 못했습니다." }); return; }
+      if (typeof status === "number" && status >= 400 && status < 500) { response.status(status).json({ error: status === 413 ? phrase("알림이 너무 큽니다.") : phrase("본문을 읽지 못했습니다.") }); return; }
       log.error("감시 알림을 받지 못했습니다", { error });
-      response.status(500).json({ error: "알림을 받지 못했습니다." });
+      response.status(500).json({ error: phrase("알림을 받지 못했습니다.") });
     }
   });
   return router;

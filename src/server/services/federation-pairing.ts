@@ -9,16 +9,14 @@ import { createFederationAgentToken, normalizeFederationUrl, setFederationTokenA
 import { createKeyPair, deriveTunnelSecrets, formatPairingLink, parsePairingLink, seal, unseal } from "./tunnel-crypto";
 import type { MainRoutes } from "./main-route";
 import { TunnelUplink, type UplinkState } from "./tunnel-uplink";
+import { TextError, replyError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 const PAIRING_TTL_MS = 10 * 60_000;
 const MAX_PENDING_PAIRINGS = 20;
 
 interface PendingPairing { privateKey: crypto.KeyObject; publicKey: string; code: string; userId: number; expiresAt: number }
 interface UplinkRow { id: string; main_url: string; node_id: string; secret_credential_id: string; agent_token_id: string; access: ConnectionAccess; created_at: string }
-
-function pairingError(message: string, statusCode: number): Error {
-  return Object.assign(new Error(message), { statusCode });
-}
 
 // 메인 쪽 짝 맺기. 링크는 한 번만 쓸 수 있고 10분 뒤 사라진다. 서버를 다시 켜면 새로 만들어야 한다(#167).
 export class FederationPairingService {
@@ -29,7 +27,7 @@ export class FederationPairingService {
   createLink(userId: number): { link: string; expiresAt: string } {
     const url = new URL(this.publicUrl);
     if (["localhost", "127.0.0.1", "[::1]", "0.0.0.0"].includes(url.hostname)) {
-      throw pairingError("다른 컴퓨터가 접속할 이 WAM의 주소가 설정돼 있지 않습니다. 서버의 PUBLIC_URL을 먼저 설정해주세요.", 409);
+      throw new TextError("다른 컴퓨터가 접속할 이 WAM의 주소가 설정돼 있지 않습니다. 서버의 PUBLIC_URL을 먼저 설정해주세요.", {}, 409);
     }
     const origin = normalizeFederationUrl(url.origin);
     for (const [id, item] of this.pending) if (item.expiresAt <= this.now()) this.pending.delete(id);
@@ -46,13 +44,13 @@ export class FederationPairingService {
   accept(body: Record<string, unknown> | undefined): { sealed: string; node: FederationNode } {
     const id = typeof body?.id === "string" ? body.id : "";
     const pairing = this.pending.get(id);
-    if (!pairing || pairing.expiresAt <= this.now()) { this.pending.delete(id); throw pairingError("연결 링크가 만료됐거나 이미 사용됐습니다. 메인에서 새 링크를 만들어주세요.", 410); }
-    if (typeof body?.key !== "string" || typeof body.sealed !== "string" || body.sealed.length > 4_096) throw pairingError("연결 요청 형식이 올바르지 않습니다.", 400);
+    if (!pairing || pairing.expiresAt <= this.now()) { this.pending.delete(id); throw new TextError("연결 링크가 만료됐거나 이미 사용됐습니다. 메인에서 새 링크를 만들어주세요.", {}, 410); }
+    if (typeof body?.key !== "string" || typeof body.sealed !== "string" || body.sealed.length > 4_096) throw new TextError("연결 요청 형식이 올바르지 않습니다.");
     let secrets; let hello: Record<string, unknown>;
     try {
       secrets = deriveTunnelSecrets(pairing.privateKey, body.key, pairing.code, [id, body.key, pairing.publicKey]);
       hello = unseal(secrets.box, "pc", body.sealed);
-    } catch { throw pairingError("연결 요청을 확인하지 못했습니다.", 403); }
+    } catch { throw new TextError("연결 요청을 확인하지 못했습니다.", {}, 403); }
     this.pending.delete(id);
     const node = this.federation.addTunnel(String(hello.name ?? ""), String(hello.agentToken ?? ""), secrets, pairing.userId, parseConnectionAccess(hello.access) ?? "full");
     return { sealed: seal(secrets.box, "main", { nodeId: node.id, name: node.name }), node };
@@ -79,7 +77,7 @@ export class FederationUplinkService {
   async connect(input: string, name: string, userId: number, access: ConnectionAccess = "full"): Promise<{ id: string; mainUrl: string; name: string }> {
     const link = parsePairingLink(input);
     const mainUrl = normalizeFederationUrl(link.origin);
-    if (mainUrl === new URL(this.publicUrl).origin) throw pairingError("이 링크는 이 컴퓨터에서 만든 것입니다. 연결할 다른 컴퓨터의 WAM에 붙여넣어 주세요.", 400);
+    if (mainUrl === new URL(this.publicUrl).origin) throw new TextError("이 링크는 이 컴퓨터에서 만든 것입니다. 연결할 다른 컴퓨터의 WAM에 붙여넣어 주세요.");
     const keys = createKeyPair();
     const secrets = deriveTunnelSecrets(keys.privateKey, link.publicKey, link.code, [link.id, keys.publicKey, link.publicKey]);
     const agentToken = createFederationAgentToken(this.database, userId, access);
@@ -88,9 +86,9 @@ export class FederationUplinkService {
       const reply = await fetch(`${mainUrl}/api/federation/pair`, {
         method: "POST", headers: { "Content-Type": "application/json" }, redirect: "manual", signal: AbortSignal.timeout(20_000),
         body: JSON.stringify({ id: link.id, key: keys.publicKey, sealed: seal(secrets.box, "pc", { name: name.trim() || os.hostname(), agentToken, access }) }),
-      }).catch(() => { throw pairingError(`메인 WAM(${mainUrl})에 접속하지 못했습니다. 인터넷 연결과 메인 상태를 확인해주세요.`, 502); });
+      }).catch(() => { throw new TextError("메인 WAM({url})에 접속하지 못했습니다. 인터넷 연결과 메인 상태를 확인해주세요.", { url: mainUrl }, 502); });
       const result = await reply.json().catch(() => null) as { sealed?: string; error?: string } | null;
-      if (!reply.ok || !result?.sealed) throw pairingError(result?.error ?? `메인 WAM이 연결을 받지 않았습니다(${reply.status}). 메인도 이 기능이 있는 버전인지 확인해주세요.`, 502);
+      if (!reply.ok || !result?.sealed) throw replyError(result, { text: phrase("메인 WAM이 연결을 받지 않았습니다({status}). 메인도 이 기능이 있는 버전인지 확인해주세요."), values: { status: reply.status } }, 502);
       // 메인만 만들 수 있는 응답인지 확인한다. 중간에서 바꿨다면 여기서 실패한다.
       const welcome = unseal(secrets.box, "main", result.sealed);
       const id = crypto.randomUUID();

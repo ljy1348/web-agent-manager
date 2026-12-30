@@ -3,7 +3,7 @@ import { api } from "../../api";
 import { quickApi } from "../../lib/detail-views";
 import { isDeviceTestActive, type DeviceTestRun, type DeviceTestState } from "../../../shared/device-tests";
 import { useDetailNotice } from "./detail-tabs";
-import { t, tLabel } from "../../lib/i18n";
+import { serverLabel, t, tLabel } from "../../lib/i18n";
 
 const REFRESH_MS = 5_000;
 const STATUS: Record<DeviceTestRun["status"], string> = { sending: t("코드 보내는 중"), running: t("시험 중"), passed: t("통과"), failed: t("실패"), stopped: t("멈춤") };
@@ -15,7 +15,7 @@ function RunView({ run, saving, onStop }: { run: DeviceTestRun; saving: boolean;
   const active = isDeviceTestActive(run.status);
   return <li className="device-test-run">
     <p role="status"><b className={run.status === "failed" ? "hot" : ""}>{tLabel(run.name)}: {run.offline ? t("연결 끊김, 다시 기다리는 중") : active && run.stopping ? t("멈추는 중") : STATUS[run.status]}</b> <small>{run.commit ? t("커밋 {id}", { id: run.commit.slice(0, 8) }) : run.commit === "" && t("커밋 없이 폴더의 파일")}</small></p>
-    {run.error && <p className="chat-detail-error">{run.error}</p>}
+    {run.error && <p className="chat-detail-error">{serverLabel(run.error)}</p>}
     <ul className="assignment-checks">{run.steps.map((step, index) => <li key={index}><div><span>{step.command}</span><b className={step.status === "failed" ? "hot" : ""}>{STEP[step.status]}{step.seconds !== null && ` · ${duration(step.seconds)}`}</b></div></li>)}</ul>
     {run.failures.length > 0 && <details open><summary>{t("실패한 시험 {count}개", { count: run.failures.length })}</summary><p className="goal-panel-text">{run.failures.join("\n")}</p></details>}
     {run.tail && <details><summary>{t("마지막 출력")}</summary><pre className="goal-panel-text">{run.tail}</pre></details>}

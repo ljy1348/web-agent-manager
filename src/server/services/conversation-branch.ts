@@ -11,6 +11,8 @@ import type { HistoryCache } from "./history-cache";
 import { inheritedRestrictions, projectProfileLaunch } from "./project-profile-launch";
 import { assertProviderEnabled } from "./provider-preferences";
 import type { RealtimeHub } from "./realtime";
+import { TextError, errorValue } from "../core/text-error";
+import { phrase, type Message } from "../../shared/i18n";
 
 interface ChatRowWithWorkspace extends ChatRecord {
   project_path: string;
@@ -103,9 +105,7 @@ export class ConversationBranchService {
       WHERE c.id = ?
     `).get(chatId) as ChatRowWithWorkspace | undefined;
     if (!row) {
-      const error = new Error("채팅을 찾을 수 없습니다.") as Error & { statusCode?: number };
-      error.statusCode = 404;
-      throw error;
+      throw new TextError("채팅을 찾을 수 없습니다.", {}, 404);
     }
     return row;
   }
@@ -113,15 +113,15 @@ export class ConversationBranchService {
   async forkChat(chatId: number, user: AuthUser, options: ForkChatOptions = {}): Promise<ChatRecord> {
     const source = this.getChat(chatId);
     const adapter = this.adapters.get(source.provider);
-    if (!adapter) throw new Error("지원하지 않는 공급자입니다.");
+    if (!adapter) throw new TextError("지원하지 않는 공급자입니다.");
     if (!adapter.supportsFork) {
-      throw new Error(`${adapter.displayLabel}는 CLI/API 대화 분기를 아직 지원하지 않습니다.`);
+      throw new TextError("{provider}는 CLI/API 대화 분기를 아직 지원하지 않습니다.", { provider: adapter.displayLabel });
     }
     if (!source.provider_session_id) {
-      throw new Error("분기할 공급자 세션 기록이 아직 없습니다. 대화를 한 번 이상 주고받은 뒤 시도해주세요.");
+      throw new TextError("분기할 공급자 세션 기록이 아직 없습니다. 대화를 한 번 이상 주고받은 뒤 시도해주세요.");
     }
     if (source.busy) {
-      throw new Error("작업 중인 채팅은 응답이 완료된 뒤 분기할 수 있습니다.");
+      throw new TextError("작업 중인 채팅은 응답이 완료된 뒤 분기할 수 있습니다.");
     }
     const turnId = options.turnId?.trim() || undefined;
     const baseTitle = options.title?.trim() || `${source.title || adapter.displayLabel} (분기)`;
@@ -132,10 +132,10 @@ export class ConversationBranchService {
     }
 
     if (turnId) {
-      throw new Error(`${adapter.displayLabel}는 특정 턴 지정 분기를 CLI에서 지원하지 않습니다. 현재 시점 분기만 가능합니다.`);
+      throw new TextError("{provider}는 특정 턴 지정 분기를 CLI에서 지원하지 않습니다. 현재 시점 분기만 가능합니다.", { provider: adapter.displayLabel });
     }
     if (!adapter.createForkLaunch && !adapter.forkInTerminal) {
-      throw new Error(`${adapter.displayLabel} 대화 분기 실행기가 준비되지 않았습니다.`);
+      throw new TextError("{provider} 대화 분기 실행기가 준비되지 않았습니다.", { provider: adapter.displayLabel });
     }
 
     const newSessionId = adapter.supportsNewSessionId ? crypto.randomUUID() : null;
@@ -174,7 +174,7 @@ export class ConversationBranchService {
       const thread = object(response?.thread);
       forkedThreadId = typeof thread?.id === "string" ? thread.id.trim() : "";
       forkedPath = typeof thread?.path === "string" && thread.path.trim() ? thread.path.trim() : null;
-      if (!forkedThreadId) throw new Error("Codex thread/fork 응답에서 새 스레드 ID를 받지 못했습니다.");
+      if (!forkedThreadId) throw new TextError("Codex thread/fork 응답에서 새 스레드 ID를 받지 못했습니다.");
       // 분기 직후 로드된 스레드 writer 잠금을 즉시 해제해 후속 resume·revert에서 active writer 충돌을 막는다.
       await client.request("thread/unsubscribe", { threadId: forkedThreadId }).catch(() => undefined);
     } finally {
@@ -202,14 +202,14 @@ export class ConversationBranchService {
     const source = this.getChat(chatId);
     const sourceAdapter = this.adapters.get(source.provider);
     const adapter = this.adapters.get(options.provider);
-    if (!sourceAdapter || !adapter) throw new Error("지원하지 않는 공급자입니다.");
+    if (!sourceAdapter || !adapter) throw new TextError("지원하지 않는 공급자입니다.");
     assertProviderEnabled(this.database, options.provider, adapter.displayLabel ?? options.provider);
-    if (source.busy) throw new Error("작업 중인 채팅은 응답이 끝나거나 중단한 뒤 이어받을 수 있습니다.");
+    if (source.busy) throw new TextError("작업 중인 채팅은 응답이 끝나거나 중단한 뒤 이어받을 수 있습니다.");
     const account = this.accounts.requireForProvider(options.provider, options.accountId ?? null);
     const session = source.history_file ? this.historyCache.get(sourceAdapter, source.history_file) : null;
     const sourceLabel = sourceAdapter.displayLabel ?? source.provider;
     const transcript = buildContinuationTranscript({ chatId, label: sourceLabel, title: source.title }, session?.messages ?? []);
-    if (!transcript) throw new Error("이어받을 대화가 아직 없습니다. 한 번 이상 주고받은 채팅에서 시도해주세요.");
+    if (!transcript) throw new TextError("이어받을 대화가 아직 없습니다. 한 번 이상 주고받은 채팅에서 시도해주세요.");
     const title = `${source.title || sourceLabel} (이어서)`.slice(0, 120);
     // 모델은 공급자마다 달라 새 채팅의 기본값을 쓰고, 권한 제한은 그대로 물려준다. 그 제한을 지킬 수 없는 공급자로는 이어가지 않는다.
     const restrictions = this.continuedRestrictions(source, adapter);
@@ -231,10 +231,10 @@ export class ConversationBranchService {
   }
 
   // 이 채팅을 그 공급자로 이어갈 수 없는 이유. 권한 제한을 지킬 수 있으면 null이다.
-  continuationProblem(chatId: number, provider: Provider): string | null {
+  continuationProblem(chatId: number, provider: Provider): Message | null {
     const adapter = this.adapters.get(provider);
-    if (!adapter) return "지원하지 않는 공급자입니다.";
-    try { this.continuedRestrictions(this.getChat(chatId), adapter); return null; } catch (error) { return error instanceof Error ? error.message : String(error); }
+    if (!adapter) return phrase("지원하지 않는 공급자입니다.");
+    try { this.continuedRestrictions(this.getChat(chatId), adapter); return null; } catch (error) { return errorValue(error); }
   }
 
   // 이어받는 채팅에 넣을 권한 설정을 만들고, 공급자가 그대로 실행할 수 있는지 실행 인자를 만들어 확인한다.
@@ -243,7 +243,7 @@ export class ConversationBranchService {
     const profile = projectProfileLaunch(restrictions, source.workspace_path);
     if (!profile) return null;
     try { adapter.createLaunch(source.workspace_path, undefined, undefined, profile); } catch (error) {
-      throw new Error(`이 채팅의 권한 설정을 ${adapter.displayLabel ?? adapter.id}에서 지킬 수 없어 이어갈 수 없습니다: ${error instanceof Error ? error.message : String(error)}`);
+      throw new TextError("이 채팅의 권한 설정을 {provider}에서 지킬 수 없어 이어갈 수 없습니다: {error}", { provider: adapter.displayLabel ?? adapter.id, error: errorValue(error) });
     }
     return restrictions;
   }
@@ -282,12 +282,12 @@ export class ConversationBranchService {
   async rewindChat(chatId: number, user: AuthUser, options: RewindChatOptions = {}): Promise<RewindChatResult> {
     const chat = this.getChat(chatId);
     const adapter = this.adapters.get(chat.provider);
-    if (!adapter) throw new Error("지원하지 않는 공급자입니다.");
-    if (chat.busy) throw new Error("작업 중인 채팅은 완료되거나 중지한 뒤 되감을 수 있습니다.");
+    if (!adapter) throw new TextError("지원하지 않는 공급자입니다.");
+    if (chat.busy) throw new TextError("작업 중인 채팅은 완료되거나 중지한 뒤 되감을 수 있습니다.");
 
     if (options.mode === "tui" || (!options.beforeTurnId && adapter.rewindTuiTrigger)) {
       if (!adapter.rewindTuiTrigger) {
-        throw new Error(`${adapter.displayLabel}는 TUI 되감기 피커를 지원하지 않습니다.`);
+        throw new TextError("{provider}는 TUI 되감기 피커를 지원하지 않습니다.", { provider: adapter.displayLabel });
       }
       const trigger = await this.sessions.triggerRewindTui(chatId);
       writeAudit(this.database, user.id, "chat.rewind_tui", "chat", chatId, { provider: chat.provider, trigger });
@@ -295,11 +295,11 @@ export class ConversationBranchService {
     }
 
     if (chat.provider !== "codex") {
-      throw new Error(`${adapter.displayLabel}는 턴 지정 API 되감기를 지원하지 않습니다.`);
+      throw new TextError("{provider}는 턴 지정 API 되감기를 지원하지 않습니다.", { provider: adapter.displayLabel });
     }
     const beforeTurnId = options.beforeTurnId?.trim();
-    if (!beforeTurnId) throw new Error("되감을 기준 턴 ID(beforeTurnId)가 필요합니다.");
-    if (!chat.provider_session_id) throw new Error("되감을 Codex 스레드 ID가 없습니다.");
+    if (!beforeTurnId) throw new TextError("되감을 기준 턴 ID(beforeTurnId)가 필요합니다.");
+    if (!chat.provider_session_id) throw new TextError("되감을 Codex 스레드 ID가 없습니다.");
 
     const wasRunning = chat.status === "running" || this.sessions.isAttached(chatId);
     if (wasRunning) {

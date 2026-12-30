@@ -5,6 +5,7 @@ import { Agent } from "undici";
 import { WebSocket, WebSocketServer } from "ws";
 import { DirectStreams } from "./direct-streams";
 import { secureMainSide, tunnelByteStream, TUNNEL_MAX_PAYLOAD } from "./tunnel-crypto";
+import { TextError } from "../core/text-error";
 
 const HANDSHAKE_TIMEOUT_MS = 15_000;
 const HEARTBEAT_MS = 25_000;
@@ -18,7 +19,7 @@ interface Waiter { resolve(socket: tls.TLSSocket): void; reject(error: Error): v
 interface NodeState { direct?: DirectStreams; idle: tls.TLSSocket[]; waiters: Waiter[]; open: Set<WebSocket>; lastSeenAt: number; ready: boolean; agent: Agent }
 
 function offline(): Error {
-  return Object.assign(new Error("그 컴퓨터가 메인에 연결돼 있지 않습니다. 전원과 인터넷, WAM 실행 상태를 확인해주세요."), { statusCode: 502 });
+  return new TextError("그 컴퓨터가 메인에 연결돼 있지 않습니다. 전원과 인터넷, WAM 실행 상태를 확인해주세요.", {}, 502);
 }
 
 // 메인 쪽 통로. PC가 미리 걸어 둔 연결을 모아 두었다가 요청마다 하나씩 꺼내 쓴다(#167).

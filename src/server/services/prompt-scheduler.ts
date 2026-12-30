@@ -4,6 +4,7 @@ import { writeAudit } from "../core/audit";
 import { createLogger } from "../core/logger";
 import type { ProviderAdapter } from "../providers/provider";
 import type { AuthUser, Provider } from "../../shared/types";
+import { TextError } from "../core/text-error";
 
 export type PromptScheduleMode = "new_chat" | "existing_chat";
 
@@ -62,14 +63,14 @@ const MAX_INTERVAL_MINUTES = 7 * 24 * 60;
 
 function assertTimezone(timezone: string): string {
   const value = timezone.trim();
-  if (!value || value.length > 100) throw new Error("유효한 시간대가 필요합니다.");
-  try { new Intl.DateTimeFormat("en-US", { timeZone: value }).format(new Date()); } catch { throw new Error("유효한 IANA 시간대가 필요합니다."); }
+  if (!value || value.length > 100) throw new TextError("유효한 시간대가 필요합니다.");
+  try { new Intl.DateTimeFormat("en-US", { timeZone: value }).format(new Date()); } catch { throw new TextError("유효한 IANA 시간대가 필요합니다."); }
   return value;
 }
 
 function assertDailyTime(time: string): string {
   const value = time.trim();
-  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) throw new Error("매일 실행 시각은 HH:MM 형식이어야 합니다.");
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) throw new TextError("매일 실행 시각은 HH:MM 형식이어야 합니다.");
   return value;
 }
 
@@ -78,21 +79,21 @@ function assertRunDate(date: string): string {
   const value = date.trim();
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   const parsed = match ? new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))) : null;
-  if (!parsed || parsed.toISOString().slice(0, 10) !== value) throw new Error("1회 실행 날짜는 YYYY-MM-DD 형식이어야 합니다.");
+  if (!parsed || parsed.toISOString().slice(0, 10) !== value) throw new TextError("1회 실행 날짜는 YYYY-MM-DD 형식이어야 합니다.");
   return value;
 }
 
 // 요일 목록을 검증해 중복 없이 정렬한다. 7일 모두 고르면 매일과 같으므로 비운다.
 function normalizeWeekdays(value: unknown): number[] | null {
   if (value == null || (Array.isArray(value) && !value.length)) return null;
-  if (!Array.isArray(value) || value.some((day) => !Number.isInteger(day) || day < 0 || day > 6)) throw new Error("요일은 0(일요일)부터 6(토요일)까지여야 합니다.");
+  if (!Array.isArray(value) || value.some((day) => !Number.isInteger(day) || day < 0 || day > 6)) throw new TextError("요일은 0(일요일)부터 6(토요일)까지여야 합니다.");
   const days = [...new Set(value as number[])].sort();
   return days.length === 7 ? null : days;
 }
 
 function normalizeInterval(value: unknown): number | null {
   if (value == null) return null;
-  if (!Number.isInteger(value) || (value as number) < MIN_INTERVAL_MINUTES || (value as number) > MAX_INTERVAL_MINUTES) throw new Error("실행 간격은 15분 이상 7일 이하여야 합니다.");
+  if (!Number.isInteger(value) || (value as number) < MIN_INTERVAL_MINUTES || (value as number) > MAX_INTERVAL_MINUTES) throw new TextError("실행 간격은 15분 이상 7일 이하여야 합니다.");
   return value as number;
 }
 
@@ -208,7 +209,7 @@ export class PromptScheduler {
     const stamp = localScheduleStamp(this.now(), timezone);
     if (runDate) {
       if (enabled && (runDate < stamp.date || (runDate === stamp.date && dailyTime <= stamp.time))) {
-        throw new Error("이미 지난 1회 실행 시각입니다. 앞으로의 날짜·시각을 지정해주세요.");
+        throw new TextError("이미 지난 1회 실행 시각입니다. 앞으로의 날짜·시각을 지정해주세요.");
       }
       return null;
     }
@@ -231,14 +232,14 @@ export class PromptScheduler {
 
   delete(id: number, userId: number): void {
     this.require(id);
-    if (this.running.has(id)) throw new Error("실행 중인 일정은 삭제할 수 없습니다.");
+    if (this.running.has(id)) throw new TextError("실행 중인 일정은 삭제할 수 없습니다.");
     this.database.prepare("DELETE FROM prompt_schedules WHERE id = ?").run(id);
     writeAudit(this.database, userId, "prompt_schedule.delete", "prompt_schedule", id);
   }
 
   async runNow(id: number, userId: number): Promise<Record<string, unknown>> {
     const schedule = this.require(id);
-    if (this.running.has(id)) throw new Error("이미 실행 중인 일정입니다.");
+    if (this.running.has(id)) throw new TextError("이미 실행 중인 일정입니다.");
     const stamp = localScheduleStamp(this.now(), schedule.timezone);
     // 1회 예약을 즉시 실행하면 그 한 번을 쓴 것으로 보고 끈다. 매일 예약은 오늘 몫을 쓴 것으로 치지 않아 정해진 시각에도 실행한다(#110).
     this.database.prepare(`
@@ -316,11 +317,11 @@ export class PromptScheduler {
   }
 
   private createChat(schedule: PromptScheduleRow): number {
-    if (!schedule.provider) throw new Error("새 채팅 일정의 공급자가 없습니다.");
+    if (!schedule.provider) throw new TextError("새 채팅 일정의 공급자가 없습니다.");
     const adapter = this.adapters.get(schedule.provider);
-    if (!adapter) throw new Error("지원하지 않는 공급자입니다.");
+    if (!adapter) throw new TextError("지원하지 않는 공급자입니다.");
     const project = this.database.prepare("SELECT id FROM projects WHERE id = ? AND active = 1").get(schedule.project_id);
-    if (!project) throw new Error("프로젝트가 없거나 비활성 상태입니다.");
+    if (!project) throw new TextError("프로젝트가 없거나 비활성 상태입니다.");
     const account = this.accounts.requireForProvider(schedule.provider, schedule.account_id);
     const placeholder = `pending_${crypto.randomUUID().replaceAll("-", "")}`;
     const result = this.database.prepare(`
@@ -334,42 +335,42 @@ export class PromptScheduler {
   }
 
   private requireTargetChat(schedule: PromptScheduleRow): number {
-    if (!schedule.chat_id) throw new Error("지정된 기존 채팅이 삭제되었습니다.");
+    if (!schedule.chat_id) throw new TextError("지정된 기존 채팅이 삭제되었습니다.");
     const chat = this.database.prepare(`
       SELECT c.id FROM chats c JOIN projects p ON p.id = c.project_id
       WHERE c.id = ? AND c.project_id = ? AND p.active = 1 AND c.delete_requested_at IS NULL
     `).get(schedule.chat_id, schedule.project_id) as { id: number } | undefined;
-    if (!chat) throw new Error("지정된 채팅 또는 프로젝트를 사용할 수 없습니다.");
+    if (!chat) throw new TextError("지정된 채팅 또는 프로젝트를 사용할 수 없습니다.");
     return chat.id;
   }
 
   private validate(input: PromptScheduleInput): Required<Omit<PromptScheduleInput, "provider" | "accountId" | "chatId" | "runDate" | "weekdays" | "intervalMinutes">> & { provider: Provider | null; accountId: number | null; chatId: number | null; runDate: string | null; weekdays: number[] | null; intervalMinutes: number | null } {
     const name = input.name.trim();
     const prompt = input.prompt.trim();
-    if (!name || name.length > 120) throw new Error("일정 이름은 1자 이상 120자 이하여야 합니다.");
-    if (!prompt || prompt.length > 100_000) throw new Error("입력 문구는 1자 이상 100,000자 이하여야 합니다.");
-    if (!Number.isInteger(input.projectId) || input.projectId <= 0) throw new Error("프로젝트가 필요합니다.");
+    if (!name || name.length > 120) throw new TextError("일정 이름은 1자 이상 120자 이하여야 합니다.");
+    if (!prompt || prompt.length > 100_000) throw new TextError("입력 문구는 1자 이상 100,000자 이하여야 합니다.");
+    if (!Number.isInteger(input.projectId) || input.projectId <= 0) throw new TextError("프로젝트가 필요합니다.");
     const project = this.database.prepare("SELECT id FROM projects WHERE id = ? AND active = 1").get(input.projectId);
-    if (!project) throw new Error("프로젝트를 찾을 수 없습니다.");
-    if (!(["new_chat", "existing_chat"] as string[]).includes(input.mode)) throw new Error("유효한 실행 방식이 필요합니다.");
+    if (!project) throw new TextError("프로젝트를 찾을 수 없습니다.");
+    if (!(["new_chat", "existing_chat"] as string[]).includes(input.mode)) throw new TextError("유효한 실행 방식이 필요합니다.");
 
     let provider: Provider | null = null;
     let accountId: number | null = null;
     let chatId: number | null = null;
     if (input.mode === "new_chat") {
-      if (!input.provider || !this.adapters.has(input.provider)) throw new Error("새 채팅에 사용할 공급자가 필요합니다.");
+      if (!input.provider || !this.adapters.has(input.provider)) throw new TextError("새 채팅에 사용할 공급자가 필요합니다.");
       provider = input.provider;
       const account = this.accounts.requireForProvider(provider, input.accountId);
       accountId = account.id;
     } else {
       chatId = Number(input.chatId);
       const chat = this.database.prepare("SELECT id FROM chats WHERE id = ? AND project_id = ? AND delete_requested_at IS NULL").get(chatId, input.projectId);
-      if (!chat) throw new Error("선택한 프로젝트의 기존 채팅이 필요합니다.");
+      if (!chat) throw new TextError("선택한 프로젝트의 기존 채팅이 필요합니다.");
     }
     const runDate = input.runDate && input.runDate.trim() ? assertRunDate(input.runDate) : null;
     const weekdays = normalizeWeekdays(input.weekdays);
     const intervalMinutes = normalizeInterval(input.intervalMinutes);
-    if ([runDate, input.weekdays?.length, intervalMinutes].filter(Boolean).length > 1) throw new Error("날짜, 요일, 간격 가운데 하나만 지정할 수 있습니다.");
+    if ([runDate, input.weekdays?.length, intervalMinutes].filter(Boolean).length > 1) throw new TextError("날짜, 요일, 간격 가운데 하나만 지정할 수 있습니다.");
     return {
       name,
       projectId: input.projectId,
@@ -388,9 +389,9 @@ export class PromptScheduler {
   }
 
   private require(id: number): PromptScheduleRow {
-    if (!Number.isInteger(id) || id <= 0) throw new Error("유효한 일정 ID가 필요합니다.");
+    if (!Number.isInteger(id) || id <= 0) throw new TextError("유효한 일정 ID가 필요합니다.");
     const schedule = this.database.prepare("SELECT * FROM prompt_schedules WHERE id = ?").get(id) as PromptScheduleRow | undefined;
-    if (!schedule) throw new Error("일정을 찾을 수 없습니다.");
+    if (!schedule) throw new TextError("일정을 찾을 수 없습니다.");
     return schedule;
   }
 

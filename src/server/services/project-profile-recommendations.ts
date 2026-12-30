@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { phrase } from "../../shared/i18n";
 
 export interface ProjectProfileVerificationStep {
   kind: "static" | "focused_test" | "full_test" | "build" | "ui" | "contract" | "human_review";
@@ -46,14 +47,14 @@ export function registeredProjectProfileRecommendation(
           includePaths: ["src/main/**/controller/**", "src/main/**/dto/**", "src/test/**"] },
       ] : [],
       protectedActions: ["production_database", "redis", "credential_change", "deploy", "database_migration", "schema_apply"],
-      warnings: gradle ? [] : ["맞춤 검증 wrapper 없음: gradlew"],
+      warnings: gradle ? [] : [phrase("맞춤 검증 wrapper 없음: gradlew")],
     };
   }
   if (projectName === "WSS-admin-web") return {
     id: "wss-admin-fullstack",
     verificationSteps: [...npmStep(scripts, "test", "full_test"), ...npmStep(scripts, "build", "build"), humanReview(["frontend/**"])],
     protectedActions: ["external_mysql", "aws", "cloudwatch", "fcm", "sql_execution", "deploy", "credential_change"],
-    warnings: scripts.has("test") && scripts.has("build") ? [] : ["맞춤 test/build script 확인 필요"],
+    warnings: scripts.has("test") && scripts.has("build") ? [] : [phrase("맞춤 test/build script 확인 필요")],
   };
   if (projectName === "myagent") return {
     id: "wam-provider-runtime",
@@ -63,20 +64,20 @@ export function registeredProjectProfileRecommendation(
       ...npmStep(scripts, "test:ui", "ui", { timeoutMs: 1_800_000, includePaths: ["src/client/**", "tests/e2e/**"] }),
     ],
     protectedActions: ["production_database", "process_restart", "tmux_or_cli_stop", "release", "credential_change"],
-    warnings: scripts.has("verify") && scripts.has("test:ui") ? [] : ["맞춤 verify/test:ui script 확인 필요"],
+    warnings: scripts.has("verify") && scripts.has("test:ui") ? [] : [phrase("맞춤 verify/test:ui script 확인 필요")],
   };
   if (projectName === "geulmeok-frontend") return {
     id: "geulmeok-react-ui",
     verificationSteps: [...npmStep(scripts, "build", "build"), humanReview()],
     protectedActions: ["sibling_repository_write", "gocd_deploy", "deploy_wait"],
-    warnings: scripts.has("build") ? [] : ["맞춤 build script 확인 필요"],
+    warnings: scripts.has("build") ? [] : [phrase("맞춤 build script 확인 필요")],
   };
   if (projectName === "geulmeok-scrap") return {
     id: "geulmeok-fixture-scraper",
     reasoningEffort: "high",
     verificationSteps: [humanReview()],
     protectedActions: ["live_scrape", "production_database", "session_cookie", "scheduled_trigger", "long_collection"],
-    warnings: file("pyproject.toml") ? [] : ["pyproject.toml 없음"],
+    warnings: file("pyproject.toml") ? [] : [phrase("pyproject.toml 없음")],
   };
   if (projectName === "resume") {
     const nestedTest = file("job-automation/package.json");
@@ -87,7 +88,7 @@ export function registeredProjectProfileRecommendation(
         humanReview(),
       ],
       protectedActions: ["personal_data_write", "unsupported_claim", "existing_submission_overwrite"],
-      warnings: nestedTest ? [] : ["job-automation test 없음"],
+      warnings: nestedTest ? [] : [phrase("job-automation test 없음")],
     };
   }
   if (projectName === "스터디") return {
@@ -101,7 +102,7 @@ export function registeredProjectProfileRecommendation(
     reasoningEffort: "high",
     verificationSteps: [...npmStep(scripts, "test", "full_test"), ...npmStep(scripts, "typecheck", "static")],
     protectedActions: ["gcsim_install", "full_benchmark", "large_search", "version_or_data_update"],
-    warnings: scripts.has("test") && scripts.has("typecheck") ? [] : ["맞춤 test/typecheck script 확인 필요"],
+    warnings: scripts.has("test") && scripts.has("typecheck") ? [] : [phrase("맞춤 test/typecheck script 확인 필요")],
   };
   return null;
 }

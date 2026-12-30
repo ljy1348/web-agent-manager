@@ -18,6 +18,7 @@ import type { ProviderAdapter } from "../providers/provider";
 import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout, readRolloutFirstLine, rolloutWrittenAt } from "../providers/codex-rollout-file";
 import { canonicalPath, isInsideRoot } from "../core/security";
 import { defaultCodexHome } from "./agent-accounts";
+import { phrase } from "../../shared/i18n";
 
 interface ResolvedNativeSubagent {
   summary: NativeSubagentSummary;
@@ -267,7 +268,7 @@ function collectClaudeSubagents(chat: ChatRecord): ResolvedNativeSubagent[] {
     const title = meta?.description?.trim() || role || `Claude 에이전트 ${agentId.slice(0, 8)}`;
     const model = meta?.model?.trim() || meta?.pickedEffortModel?.trim() || null;
     const depth = typeof meta?.spawnDepth === "number" && Number.isFinite(meta.spawnDepth) ? meta.spawnDepth : 1;
-    const description = meta?.requestShape ? `${meta.requestShape === "background" ? "백그라운드" : "포그라운드"} 실행` : null;
+    const description = meta?.requestShape ? meta.requestShape === "background" ? phrase("백그라운드 실행") : phrase("포그라운드 실행") : null;
 
     results.push({
       summary: {

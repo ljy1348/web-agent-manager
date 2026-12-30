@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../../api";
 import { copyText } from "../../lib/clipboard";
-import { formatDate, t, tLabel } from "../../lib/i18n";
+import { formatDate, serverLabel, t } from "../../lib/i18n";
 import { canManage, type ConnectionAccess } from "../../../shared/computer-status";
 import { RemoteUpdate } from "./RemoteUpdate";
 
@@ -166,7 +166,7 @@ export function FederationSettingsCard({ nodes, refresh }: { nodes: ConnectedCom
       <p className="muted">{access === "view" ? t("메인은 이 컴퓨터의 CPU·메모리·디스크 상태와 버전만 봅니다. 채팅, 파일, 터미널, 업데이트는 이 컴퓨터가 모두 거절합니다.") : t("메인의 관리자가 이 컴퓨터의 채팅, 파일, 터미널을 모두 다룰 수 있습니다.")}</p>
       <div className="slack-settings-actions"><button disabled={busy || !receivedLink.trim()}>{t("연결")}</button></div>
     </form>
-    {uplinks.map((uplink) => <div className="session-security-row" key={uplink.id}><span><strong>{t("메인")} {uplink.main_url}</strong><small>{UPLINK_STATE_LABELS[uplink.state]}{uplink.direct ? ` · ${t("직접 통신 중")}` : ""}{uplink.error ? ` · ${tLabel(uplink.error)}` : ""}</small></span>{uplink.token_id && <AccessSelect label={t("{name}이 할 수 있는 일", { name: uplink.main_url })} value={uplink.access ?? "full"} disabled={busy} onChange={(value) => void changeAccess(uplink.token_id!, value)} />}<button type="button" disabled={busy} onClick={() => void removeUplink(uplink)}>{t("연결 끊기||컴퓨터")}</button></div>)}
+    {uplinks.map((uplink) => <div className="session-security-row" key={uplink.id}><span><strong>{t("메인")} {uplink.main_url}</strong><small>{UPLINK_STATE_LABELS[uplink.state]}{uplink.direct ? ` · ${t("직접 통신 중")}` : ""}{uplink.error ? ` · ${serverLabel(uplink.error)}` : ""}</small></span>{uplink.token_id && <AccessSelect label={t("{name}이 할 수 있는 일", { name: uplink.main_url })} value={uplink.access ?? "full"} disabled={busy} onChange={(value) => void changeAccess(uplink.token_id!, value)} />}<button type="button" disabled={busy} onClick={() => void removeUplink(uplink)}>{t("연결 끊기||컴퓨터")}</button></div>)}
     {direct !== null && (nodes.some((node) => node.tunnel && canManage(node)) || uplinks.some((uplink) => uplink.access !== "view")) && <>
       <label className="idle-toggle"><input type="checkbox" checked={direct} disabled={busy} onChange={(event) => void changeDirect(event.target.checked)} />{t("가능하면 두 컴퓨터가 직접 통신")}</label>
       <p className="muted idle-note">{t("파일과 화면이 메인 주소를 거치지 않아 빨라집니다. 안 되는 망이면 지금처럼 메인 주소를 거칩니다. 서로의 위치를 찾을 때 Cloudflare와 Google의 공개 서버에 IP 주소가 보이지만, 채팅이나 파일 내용은 보내지 않습니다.")}</p>

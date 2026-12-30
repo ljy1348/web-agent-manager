@@ -21,6 +21,7 @@ import { collectCodexModelOptions, collectCodexUsage } from "./codex-usage-colle
 import { findExecutable } from "../services/agent-integration";
 import { readShellModeDraft } from "./shell-mode";
 import { readStartupBlocker, type StartupBlocker } from "./startup-screen";
+import { TextError } from "../core/text-error";
 
 // Codex가 세션 시작 시 AGENTS.md 등 프로젝트 지침을 첫 user 턴으로 자동 주입할 때 붙이는 고정 헤더.
 const PROJECT_INSTRUCTIONS_MARKER = /^#\s+[\w.-]+\.md instructions\b/i;
@@ -1023,7 +1024,7 @@ export class CodexAdapter implements ProviderAdapter {
   // 훅을 뺀 공통 Codex 실행 인자를 만든다.
   private baseLaunch(resumeSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch {
     if (profile?.allowedTools.length || profile?.disallowedTools.length) {
-      throw new Error("Codex TUI는 project profile 도구 allow/deny를 안전하게 적용할 수 없습니다.");
+      throw new TextError("Codex TUI는 project profile 도구 allow/deny를 안전하게 적용할 수 없습니다.");
     }
     const sandboxArgs = ["--sandbox", profile?.sandbox ?? "danger-full-access"];
     if (profile) {
@@ -1310,7 +1311,7 @@ export class CodexAdapter implements ProviderAdapter {
   private async waitForModelListMenu(io: TmuxIO): Promise<void> {
     if (!await io.waitForModelMenu("models", 1_500)) {
       io.sendEnter();
-      if (!await io.waitForModelMenu("models", 2_000)) throw new Error("Codex 모델 선택 화면을 찾지 못했습니다.");
+      if (!await io.waitForModelMenu("models", 2_000)) throw new TextError("Codex 모델 선택 화면을 찾지 못했습니다.");
     }
   }
 
@@ -1335,11 +1336,11 @@ export class CodexAdapter implements ProviderAdapter {
     const visible = codexMenu(io.snapshot())?.rows.find(wanted);
     if (visible?.index && visible.index < 10) io.sendText(String(visible.index));
     else if (await this.moveMenuCursor(io, wanted)) io.sendEnter();
-    else throw new Error("Codex 모델 선택 항목을 찾지 못했습니다.");
-    if (!await io.waitForModelMenu("efforts", 2_000)) throw new Error("Codex 추론 강도 선택 화면을 찾지 못했습니다.");
+    else throw new TextError("Codex 모델 선택 항목을 찾지 못했습니다.");
+    if (!await io.waitForModelMenu("efforts", 2_000)) throw new TextError("Codex 추론 강도 선택 화면을 찾지 못했습니다.");
     const menu = codexMenu(io.snapshot())!;
     const effort = effortId ? menu.rows.find((row) => codexEffortId(row.label) === effortId) : menu.rows.find((row) => row.cursor) ?? menu.rows[0];
-    if (!effort) throw new Error("이 Codex 모델은 고른 추론 강도를 지원하지 않습니다.");
+    if (!effort) throw new TextError("이 Codex 모델은 고른 추론 강도를 지원하지 않습니다.");
     // Enter나 번호로 고르면 전체 기본 모델까지 바뀐다. 이 채팅에만 적용하는 키가 있으면 그것을 쓴다.
     if (menu.session && await this.moveMenuCursor(io, (row) => row.id === effort.id)) io.sendText("s");
     else io.sendText(String(effort.index));

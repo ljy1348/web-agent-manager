@@ -4,6 +4,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import type { AppDatabase } from "../core/database";
 import { openToOthers, restrictWindowsDirectory } from "../core/owner-only";
+import { TextError } from "../core/text-error";
 
 const MAGIC = Buffer.from("WAMBAK01");
 const TAG_BYTES = 16;
@@ -66,14 +67,14 @@ interface ParsedArchive {
 
 function assertPassphrase(passphrase: string): void {
   if (typeof passphrase !== "string" || passphrase.length < MIN_PASSPHRASE_LENGTH || passphrase.length > 1024) {
-    throw new Error(`백업 passphrase는 ${MIN_PASSPHRASE_LENGTH}~1024자여야 합니다.`);
+    throw new TextError("백업 passphrase는 {min}~1024자여야 합니다.", { min: MIN_PASSPHRASE_LENGTH });
   }
 }
 
 function secureDirectory(directory: string): void {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const stat = fs.lstatSync(directory);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("백업 디렉터리가 안전한 일반 디렉터리가 아닙니다.");
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new TextError("백업 디렉터리가 안전한 일반 디렉터리가 아닙니다.");
   if (openToOthers(stat)) fs.chmodSync(directory, 0o700);
 }
 
@@ -87,7 +88,7 @@ function readExact(fd: number, length: number, position: number): Buffer {
   let offset = 0;
   while (offset < length) {
     const count = fs.readSync(fd, result, offset, length - offset, position + offset);
-    if (!count) throw new Error("백업 파일이 중간에서 끝났습니다.");
+    if (!count) throw new TextError("백업 파일이 중간에서 끝났습니다.");
     offset += count;
   }
   return result;
@@ -112,8 +113,8 @@ function hashFile(file: string): string {
 
 function validateSourceFile(file: string, label: string): fs.Stats {
   const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`${label}은 symlink가 아닌 일반 파일이어야 합니다.`);
-  if (openToOthers(stat) || (stat.mode & 0o400) === 0) throw new Error(`${label} 권한은 소유자가 읽을 수 있는 소유자 전용이어야 합니다.`);
+  if (!stat.isFile() || stat.isSymbolicLink()) throw new TextError("{label}은 symlink가 아닌 일반 파일이어야 합니다.", { label });
+  if (openToOthers(stat) || (stat.mode & 0o400) === 0) throw new TextError("{label} 권한은 소유자가 읽을 수 있는 소유자 전용이어야 합니다.", { label });
   return stat;
 }
 
@@ -132,36 +133,36 @@ function tableExists(database: Database.Database, table: string): boolean {
 
 function parseArchive(file: string): ParsedArchive {
   const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("백업은 symlink가 아닌 일반 파일이어야 합니다.");
+  if (!stat.isFile() || stat.isSymbolicLink()) throw new TextError("백업은 symlink가 아닌 일반 파일이어야 합니다.");
   const minimum = MAGIC.length + 4 + 2 + TAG_BYTES + DIGEST_BYTES;
-  if (stat.size < minimum) throw new Error("백업 파일이 너무 짧습니다.");
+  if (stat.size < minimum) throw new TextError("백업 파일이 너무 짧습니다.");
   const fd = fs.openSync(file, "r");
   try {
-    if (!readExact(fd, MAGIC.length, 0).equals(MAGIC)) throw new Error("지원하지 않는 백업 형식입니다.");
+    if (!readExact(fd, MAGIC.length, 0).equals(MAGIC)) throw new TextError("지원하지 않는 백업 형식입니다.");
     const headerLength = readExact(fd, 4, MAGIC.length).readUInt32BE(0);
-    if (headerLength <= 1 || headerLength > MAX_HEADER_BYTES) throw new Error("백업 manifest 크기가 올바르지 않습니다.");
+    if (headerLength <= 1 || headerLength > MAX_HEADER_BYTES) throw new TextError("백업 manifest 크기가 올바르지 않습니다.");
     const header = readExact(fd, headerLength, MAGIC.length + 4);
     const manifest = JSON.parse(header.toString("utf8")) as FullBackupManifest;
-    if (manifest.format !== "wam-full-backup" || manifest.schemaVersion !== 1 || !BACKUP_ID.test(manifest.id)) throw new Error("백업 manifest 형식이 올바르지 않습니다.");
+    if (manifest.format !== "wam-full-backup" || manifest.schemaVersion !== 1 || !BACKUP_ID.test(manifest.id)) throw new TextError("백업 manifest 형식이 올바르지 않습니다.");
     if (manifest.cipher?.algorithm !== "aes-256-gcm" || manifest.kdf?.algorithm !== "scrypt"
-      || manifest.kdf.N !== SCRYPT_N || manifest.kdf.r !== SCRYPT_R || manifest.kdf.p !== SCRYPT_P) throw new Error("지원하지 않는 백업 암호화 설정입니다.");
+      || manifest.kdf.N !== SCRYPT_N || manifest.kdf.r !== SCRYPT_R || manifest.kdf.p !== SCRYPT_P) throw new TextError("지원하지 않는 백업 암호화 설정입니다.");
     if (Buffer.from(manifest.cipher.nonce, "base64").length !== 12
-      || Buffer.from(manifest.kdf.salt, "base64").length !== 16) throw new Error("백업 nonce 또는 KDF salt가 올바르지 않습니다.");
-    if (!Array.isArray(manifest.entries) || !manifest.entries.length) throw new Error("백업 항목이 없습니다.");
+      || Buffer.from(manifest.kdf.salt, "base64").length !== 16) throw new TextError("백업 nonce 또는 KDF salt가 올바르지 않습니다.");
+    if (!Array.isArray(manifest.entries) || !manifest.entries.length) throw new TextError("백업 항목이 없습니다.");
     const paths = new Set<string>();
     let ciphertextBytes = 0;
     for (const entry of manifest.entries) {
       if (!ALLOWED_ENTRIES.has(entry.path) || paths.has(entry.path) || !Number.isSafeInteger(entry.size) || entry.size < 0
         || !Number.isInteger(entry.mode) || entry.mode < 0o400 || entry.mode > 0o700 || (entry.mode & 0o077) !== 0
-        || !/^[a-f0-9]{64}$/.test(entry.sha256) || !["database", "key"].includes(entry.kind)) throw new Error("백업 항목 manifest가 올바르지 않습니다.");
+        || !/^[a-f0-9]{64}$/.test(entry.sha256) || !["database", "key"].includes(entry.kind)) throw new TextError("백업 항목 manifest가 올바르지 않습니다.");
       paths.add(entry.path);
       ciphertextBytes += entry.size;
     }
-    if (!paths.has("web-agent-manager.sqlite") || manifest.ciphertextBytes !== ciphertextBytes) throw new Error("백업 DB 또는 크기 manifest가 올바르지 않습니다.");
+    if (!paths.has("web-agent-manager.sqlite") || manifest.ciphertextBytes !== ciphertextBytes) throw new TextError("백업 DB 또는 크기 manifest가 올바르지 않습니다.");
     const ciphertextOffset = MAGIC.length + 4 + headerLength;
     const tagOffset = ciphertextOffset + ciphertextBytes;
     const digestOffset = tagOffset + TAG_BYTES;
-    if (digestOffset + DIGEST_BYTES !== stat.size) throw new Error("백업 파일 전체 길이가 manifest와 다릅니다.");
+    if (digestOffset + DIGEST_BYTES !== stat.size) throw new TextError("백업 파일 전체 길이가 manifest와 다릅니다.");
     return { manifest, header, ciphertextOffset, tagOffset, digestOffset, size: stat.size };
   } finally {
     fs.closeSync(fd);
@@ -189,12 +190,12 @@ function validateRestoredDatabase(file: string, entries: FullBackupEntry[]): voi
   const database = new Database(file);
   try {
     const result = database.pragma("integrity_check") as Array<{ integrity_check: string }>;
-    if (result[0]?.integrity_check !== "ok") throw new Error("복구 DB integrity_check가 실패했습니다.");
+    if (result[0]?.integrity_check !== "ok") throw new TextError("복구 DB integrity_check가 실패했습니다.");
     const hasMfa = tableExists(database, "user_mfa") && !!database.prepare("SELECT 1 FROM user_mfa LIMIT 1").get();
     const hasVault = tableExists(database, "credential_vault_entries") && !!database.prepare("SELECT 1 FROM credential_vault_entries LIMIT 1").get();
     const paths = new Set(entries.map((entry) => entry.path));
-    if (hasMfa && !paths.has("secrets/mfa-master.key")) throw new Error("MFA 데이터에 필요한 key가 백업에 없습니다.");
-    if (hasVault && !paths.has("secrets/credential-vault.key")) throw new Error("credential vault 데이터에 필요한 key가 백업에 없습니다.");
+    if (hasMfa && !paths.has("secrets/mfa-master.key")) throw new TextError("MFA 데이터에 필요한 key가 백업에 없습니다.");
+    if (hasVault && !paths.has("secrets/credential-vault.key")) throw new TextError("credential vault 데이터에 필요한 key가 백업에 없습니다.");
     // 이전 cookie/challenge를 새 호스트에서 부활시키지 않고, tmux가 없는 채팅은 정지 상태로 시작한다.
     database.transaction(() => {
       for (const table of ["web_sessions", "mfa_login_challenges", "mobile_trust_challenges", "mobile_trust_login_challenges", "one_time_login_codes", "credential_vault_leases"]) {
@@ -216,11 +217,11 @@ export async function restoreFullBackup(archive: string, destinationDataDir: str
   const existing = fs.existsSync(destination);
   if (existing) {
     const stat = fs.lstatSync(destination);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || fs.readdirSync(destination).length) throw new Error("복구 대상 dataDir는 비어 있는 일반 디렉터리여야 합니다.");
+    if (!stat.isDirectory() || stat.isSymbolicLink() || fs.readdirSync(destination).length) throw new TextError("복구 대상 dataDir는 비어 있는 일반 디렉터리여야 합니다.");
   }
   const parent = path.dirname(destination);
   const parentStat = fs.lstatSync(parent);
-  if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) throw new Error("복구 대상의 상위 경로가 안전한 일반 디렉터리가 아닙니다.");
+  if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) throw new TextError("복구 대상의 상위 경로가 안전한 일반 디렉터리가 아닙니다.");
   const staging = path.join(parent, `.${path.basename(destination)}.restore-${crypto.randomUUID()}`);
   secureDirectory(staging);
   restrictWindowsDirectory(staging);
@@ -231,7 +232,7 @@ export async function restoreFullBackup(archive: string, destinationDataDir: str
   try {
     const storedDigest = readExact(fd, DIGEST_BYTES, parsed.digestOffset);
     const nonce = Buffer.from(parsed.manifest.cipher.nonce, "base64");
-    if (nonce.length !== 12) throw new Error("백업 nonce가 올바르지 않습니다.");
+    if (nonce.length !== 12) throw new TextError("백업 nonce가 올바르지 않습니다.");
     const decipher = crypto.createDecipheriv("aes-256-gcm", key, nonce);
     decipher.setAAD(parsed.header);
     decipher.setAuthTag(readExact(fd, TAG_BYTES, parsed.tagOffset));
@@ -244,7 +245,7 @@ export async function restoreFullBackup(archive: string, destinationDataDir: str
     const finishEntry = (): void => {
       if (currentFd !== null) { fs.closeSync(currentFd); currentFd = null; }
       const entry = parsed.manifest.entries[entryIndex];
-      if (entryHash.digest("hex") !== entry.sha256) throw new Error(`복구 항목 hash가 일치하지 않습니다: ${entry.path}`);
+      if (entryHash.digest("hex") !== entry.sha256) throw new TextError("복구 항목 hash가 일치하지 않습니다: {path}", { path: entry.path });
       entryIndex += 1;
       if (entryIndex < parsed.manifest.entries.length) {
         entryRemaining = parsed.manifest.entries[entryIndex].size;
@@ -254,11 +255,11 @@ export async function restoreFullBackup(archive: string, destinationDataDir: str
     const writePlaintext = (plaintext: Buffer): void => {
       let offset = 0;
       while (offset < plaintext.length || (entryIndex < parsed.manifest.entries.length && entryRemaining === 0)) {
-        if (entryIndex >= parsed.manifest.entries.length) throw new Error("복구 payload가 manifest보다 큽니다.");
+        if (entryIndex >= parsed.manifest.entries.length) throw new TextError("복구 payload가 manifest보다 큽니다.");
         const entry = parsed.manifest.entries[entryIndex];
         if (currentFd === null && entryRemaining > 0) {
           const target = path.join(staging, entry.path);
-          if (!target.startsWith(`${staging}${path.sep}`)) throw new Error("복구 경로가 staging을 벗어났습니다.");
+          if (!target.startsWith(`${staging}${path.sep}`)) throw new TextError("복구 경로가 staging을 벗어났습니다.");
           fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
           currentFd = fs.openSync(target, "wx", entry.mode & 0o700);
         }
@@ -283,8 +284,8 @@ export async function restoreFullBackup(archive: string, destinationDataDir: str
       writePlaintext(decipher.update(encrypted));
     }
     writePlaintext(decipher.final());
-    if (entryIndex !== parsed.manifest.entries.length) throw new Error("복구 payload가 manifest보다 짧습니다.");
-    if (!crypto.timingSafeEqual(Buffer.from(ciphertextHash.digest("hex"), "hex"), storedDigest)) throw new Error("백업 ciphertext hash가 일치하지 않습니다.");
+    if (entryIndex !== parsed.manifest.entries.length) throw new TextError("복구 payload가 manifest보다 짧습니다.");
+    if (!crypto.timingSafeEqual(Buffer.from(ciphertextHash.digest("hex"), "hex"), storedDigest)) throw new TextError("백업 ciphertext hash가 일치하지 않습니다.");
     validateRestoredDatabase(path.join(staging, "web-agent-manager.sqlite"), parsed.manifest.entries);
     fs.writeFileSync(path.join(staging, "restore-manifest.json"), `${JSON.stringify({
       backupId: parsed.manifest.id, restoredAt: new Date().toISOString(), sourceSha256: hashFile(archivePath),
@@ -331,7 +332,7 @@ export class FullBackupService {
       let counts: Record<string, number>;
       try {
         const integrity = snapshotDb.pragma("integrity_check") as Array<{ integrity_check: string }>;
-        if (integrity[0]?.integrity_check !== "ok") throw new Error("백업 DB integrity_check가 실패했습니다.");
+        if (integrity[0]?.integrity_check !== "ok") throw new TextError("백업 DB integrity_check가 실패했습니다.");
         counts = tableCounts(snapshotDb);
       } finally { snapshotDb.close(); }
       const sources: Array<{ entryPath: string; source: string; kind: "database" | "key" }> = [
@@ -356,7 +357,7 @@ export class FullBackupService {
         ciphertextBytes: entries.reduce((sum, entry) => sum + entry.size, 0),
       };
       const header = Buffer.from(JSON.stringify(manifest), "utf8");
-      if (header.length > MAX_HEADER_BYTES) throw new Error("백업 manifest가 너무 큽니다.");
+      if (header.length > MAX_HEADER_BYTES) throw new TextError("백업 manifest가 너무 큽니다.");
       const key = deriveKey(passphrase, manifest);
       const cipher = crypto.createCipheriv("aes-256-gcm", key, nonce);
       cipher.setAAD(header);
@@ -397,10 +398,10 @@ export class FullBackupService {
   }
 
   file(id: string): string {
-    if (!BACKUP_ID.test(id)) throw new Error("백업 ID가 올바르지 않습니다.");
+    if (!BACKUP_ID.test(id)) throw new TextError("백업 ID가 올바르지 않습니다.");
     const file = path.join(this.root, `${id}.wambackup`);
     const parsed = parseArchive(file);
-    if (parsed.manifest.id !== id) throw new Error("백업 ID와 manifest가 다릅니다.");
+    if (parsed.manifest.id !== id) throw new TextError("백업 ID와 manifest가 다릅니다.");
     return file;
   }
 

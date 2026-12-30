@@ -18,6 +18,8 @@ import { BENCHMARK_ATTRIBUTION, type ModelBenchmarkService } from "./model-bench
 import { disabledProviders } from "./provider-preferences";
 import type { SystemMetricsService } from "./system-metrics";
 import type { UsageMonitor } from "./usage-monitor";
+import { TextError } from "../core/text-error";
+import { phrase, joinTexts, plainText, type Message } from "../../shared/i18n";
 
 const CAPACITY_TIMEOUT_MS = 10_000;
 
@@ -48,12 +50,12 @@ export function parseWorkRequest(value: unknown): WorkRequest {
   const work = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   const pick = <Item extends { id: string; label: string }>(list: readonly Item[], input: unknown, name: string): Item["id"] => {
     const found = list.find((item) => item.id === input);
-    if (!found) throw new Error(`${name}는 ${list.map((item) => `${item.id}(${item.label})`).join(", ")} 가운데 하나여야 합니다.`);
+    if (!found) throw new TextError("{name}는 {items} 가운데 하나여야 합니다.", { name: { text: name }, items: list.map((item) => `${item.id}(${item.label})`).join(", ") });
     return found.id;
   };
-  if (work.os !== undefined && !["macos", "windows", "linux"].includes(String(work.os))) throw new Error("운영체제는 macos, windows, linux 가운데 하나여야 합니다.");
+  if (work.os !== undefined && !["macos", "windows", "linux"].includes(String(work.os))) throw new TextError("운영체제는 macos, windows, linux 가운데 하나여야 합니다.");
   return {
-    kind: pick(WORK_KINDS, work.kind, "작업 종류(kind)") as WorkKind, difficulty: pick(DIFFICULTIES, work.difficulty, "난이도(difficulty)") as Difficulty,
+    kind: pick(WORK_KINDS, work.kind, phrase("작업 종류(kind)")) as WorkKind, difficulty: pick(DIFFICULTIES, work.difficulty, phrase("난이도(difficulty)")) as Difficulty,
     heavy: work.load === "heavy" || work.heavy === true, ...(work.os ? { os: work.os as WorkRequest["os"] } : {}), ...(work.gpu === true ? { gpu: true } : {}), ...(work.docker === true ? { docker: true } : {}),
   };
 }
@@ -68,9 +70,9 @@ function parseRule(value: unknown, message: string): RoutingRule {
 
 // 리뷰 모델 목록을 확인한다. 같은 모델을 두 번 고르면 한도가 끝났을 때 넘어갈 곳이 없다.
 export function parseReviewModels(value: unknown): RoutingRule[] {
-  if (!Array.isArray(value) || value.length > MAX_REVIEW_MODELS) throw new Error(`리뷰 모델은 ${MAX_REVIEW_MODELS}개까지 정할 수 있습니다.`);
-  const models = value.map((item) => parseRule(item, "리뷰 모델이 올바르지 않습니다."));
-  if (new Set(models.map((item) => `${item.provider}|${item.model}`)).size !== models.length) throw new Error("1순위와 2순위는 다른 모델이어야 합니다.");
+  if (!Array.isArray(value) || value.length > MAX_REVIEW_MODELS) throw new TextError("리뷰 모델은 {max}개까지 정할 수 있습니다.", { max: MAX_REVIEW_MODELS });
+  const models = value.map((item) => parseRule(item, phrase("리뷰 모델이 올바르지 않습니다.")));
+  if (new Set(models.map((item) => `${item.provider}|${item.model}`)).size !== models.length) throw new TextError("1순위와 2순위는 다른 모델이어야 합니다.");
   return models;
 }
 
@@ -78,16 +80,16 @@ export function parseReviewModels(value: unknown): RoutingRule[] {
 export function parseRoutingSettings(value: unknown): RoutingSettings {
   const input = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   const reserve = Number(input.reservePercent ?? DEFAULT_ROUTING_SETTINGS.reservePercent);
-  if (!["quality", "balanced", "saver"].includes(String(input.preference))) throw new Error("고르는 기준이 올바르지 않습니다.");
+  if (!["quality", "balanced", "saver"].includes(String(input.preference))) throw new TextError("고르는 기준이 올바르지 않습니다.");
   const computer = String(input.computer ?? DEFAULT_ROUTING_SETTINGS.computer);
-  if (!["auto", "power", "quota"].includes(computer)) throw new Error("컴퓨터를 고르는 기준이 올바르지 않습니다.");
-  if (!Number.isFinite(reserve) || reserve < 0 || reserve > 90) throw new Error("남겨 둘 한도는 0~90% 사이여야 합니다.");
+  if (!["auto", "power", "quota"].includes(computer)) throw new TextError("컴퓨터를 고르는 기준이 올바르지 않습니다.");
+  if (!Number.isFinite(reserve) || reserve < 0 || reserve > 90) throw new TextError("남겨 둘 한도는 0~90% 사이여야 합니다.");
   const keys = new Set(WORK_KINDS.flatMap((kind) => DIFFICULTIES.map((difficulty) => ruleKey(kind.id, difficulty.id))));
   const rules: RoutingSettings["rules"] = {};
   for (const [key, raw] of Object.entries((input.rules ?? {}) as Record<string, RoutingRule | null>)) {
     if (!raw) continue;
-    if (!keys.has(key)) throw new Error("작업별 모델 설정이 올바르지 않습니다.");
-    rules[key] = parseRule(raw, "작업별 모델 설정이 올바르지 않습니다.");
+    if (!keys.has(key)) throw new TextError("작업별 모델 설정이 올바르지 않습니다.");
+    rules[key] = parseRule(raw, phrase("작업별 모델 설정이 올바르지 않습니다."));
   }
   return { preference: input.preference as RoutingSettings["preference"], computer: computer as RoutingSettings["computer"], reservePercent: Math.round(reserve), rules };
 }
@@ -130,7 +132,7 @@ export class WorkRouter {
     const { database } = this.dependencies;
     const read = (json: string | null | undefined): RoutingRule[] | null => { try { return json ? parseReviewModels(JSON.parse(json)) : null; } catch { return null; } };
     const chat = chatId === undefined ? undefined : database.prepare("SELECT review_models AS json FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(chatId) as { json: string | null } | undefined;
-    if (chatId !== undefined && !chat) throw new Error("채팅을 찾을 수 없습니다.");
+    if (chatId !== undefined && !chat) throw new TextError("채팅을 찾을 수 없습니다.");
     const saved = database.prepare("SELECT models_json AS json FROM review_model_settings WHERE id = 1").get() as { json: string } | undefined;
     return { defaults: read(saved?.json) ?? [], chat: read(chat?.json), providers: mergeProviders(this.providers()) };
   }
@@ -196,15 +198,15 @@ export class WorkRouter {
   async computers(includeRemote: boolean, project?: unknown): Promise<{ computers: RoutingComputer[]; unavailable: Array<{ id: string; name: string; reason: string }> }> {
     const unavailable: Array<{ id: string; name: string; reason: string }> = [];
     const [own, ...remote] = await Promise.all([
-      this.describe().then((value): RoutingComputer => ({ id: null, name: "이 컴퓨터", ...value })),
+      this.describe().then((value): RoutingComputer => ({ id: null, name: phrase("이 컴퓨터"), ...value })),
       ...(includeRemote ? this.dependencies.federation.list().filter(canManage) : []).map(async (node): Promise<RoutingComputer | null> => {
         try {
           const reply = await this.dependencies.federation.request(node.id, "/agent-delegations/capacity", "POST", { project }, CAPACITY_TIMEOUT_MS);
           const value = JSON.parse(Buffer.from(reply.body).toString("utf8")) as Partial<RoutingComputer>;
           if (reply.status === 200 && value.machine && Array.isArray(value.providers)) return { id: node.id, name: node.name, machine: value.machine, providers: value.providers, problem: value.problem };
-          unavailable.push({ id: node.id, name: node.name, reason: "WAM 업데이트가 필요합니다" });
+          unavailable.push({ id: node.id, name: node.name, reason: phrase("WAM 업데이트가 필요합니다") });
         } catch (error) {
-          unavailable.push({ id: node.id, name: node.name, reason: error instanceof SyntaxError ? "WAM 업데이트가 필요합니다" : "연결되지 않습니다" });
+          unavailable.push({ id: node.id, name: node.name, reason: error instanceof SyntaxError ? phrase("WAM 업데이트가 필요합니다") : phrase("연결되지 않습니다") });
         }
         return null;
       }),
@@ -218,10 +220,10 @@ export class WorkRouter {
     includeRemote: boolean; computerId?: string; project?: unknown; provider?: Provider; model?: string; effort?: string; account?: string;
     // 맡긴 채팅. 모델을 정하지 않은 코드 검토면 그 채팅의 리뷰 모델을 쓴다(#316).
     chatId?: number;
-    limit?: (computer: RoutingComputer) => string | null; avoid?: Array<{ computerId: string | null; provider: Provider; accountId: number }>;
+    limit?: (computer: RoutingComputer) => Message | null; avoid?: Array<{ computerId: string | null; provider: Provider; accountId: number }>;
   }): Promise<WorkRouteResult> {
     const work = parseWorkRequest(value);
-    if (options.effort && !options.model) throw new Error("추론 강도(effort)는 모델(model)과 함께 지정해야 합니다.");
+    if (options.effort && !options.model) throw new TextError("추론 강도(effort)는 모델(model)과 함께 지정해야 합니다.");
     const [{ computers, unavailable }, benchmarks] = await Promise.all([this.computers(options.includeRemote || Boolean(options.computerId), options.project), this.benchmarks()]);
     for (const computer of computers) computer.problem ??= options.limit?.(computer) ?? null;
     const avoided = new Set((options.avoid ?? []).flatMap((item) => {
@@ -238,31 +240,35 @@ export class WorkRouter {
       const reviewers = chat ?? defaults;
       if (reviewers.length) return { ...this.chooseReviewer(reviewers, targets, base), work };
     }
-    const { choice, problems } = chooseRoute({
+    const { choice, problemTexts } = chooseRoute({
       ...base, computers: targets,
       fixed: { provider: options.provider, model: options.model, account: options.account, ...(options.effort ? { effort: options.effort } : {}) },
     });
-    if (!choice) throw new Error(`조건에 맞는 곳이 없습니다. ${[...unavailable.map((item) => `${item.name}: ${item.reason}`), ...problems].slice(0, 8).join(" / ") || "로그인한 공급자가 없습니다."} 컴퓨터나 모델을 직접 정해 주세요.`);
+    if (!choice) throw new TextError("조건에 맞는 곳이 없습니다. {reasons} 컴퓨터나 모델을 직접 정해 주세요.", { reasons: unavailable.length || problemTexts.length ? joinTexts([...unavailable.map((item) => joinTexts([item.name, item.reason], ": ")), ...problemTexts].slice(0, 8), " / ") : { text: phrase("로그인한 공급자가 없습니다.") } });
     return { ...choice, work };
   }
 
   // 사용자가 정한 리뷰 모델을 순서대로 확인해 쓸 수 있는 첫 번째를 고른다. 정하지 않은 모델로는 바꾸지 않는다.
   private chooseReviewer(reviewers: RoutingRule[], computers: RoutingComputer[], base: Omit<RoutingInput, "computers" | "fixed">): RoutingChoice {
     const limited = this.limitedReviewers();
-    const failed: string[] = [];
+    const failed: Message[] = [];
     for (const [index, reviewer] of reviewers.entries()) {
       const blocked = new Set(limited.filter((item) => item.provider === reviewer.provider && item.model === reviewer.model).flatMap((item) => {
         const account = computers.find((computer) => computer.id === item.computerId)?.providers.find((provider) => provider.provider === item.provider)?.accounts.find((entry) => entry.id === item.accountId);
         return account ? [accountIdentity(item.computerId, item.provider, account)] : [];
       }));
-      const { choice, problems } = chooseRoute({
+      const { choice, problemTexts } = chooseRoute({
         ...base, fixed: reviewer,
         computers: computers.map((computer) => ({ ...computer, providers: computer.providers.map((provider) => ({ ...provider, accounts: provider.accounts.filter((account) => !blocked.has(accountIdentity(computer.id, provider.provider, account))) })) })),
       });
-      if (choice) return { ...choice, reviewer: index + 1, reasons: [`리뷰 모델 ${index + 1}순위`, ...failed, ...choice.reasons.filter((reason) => reason !== FIXED_MODEL_REASON)] };
-      failed.push(`${index + 1}순위 ${reviewer.model}: ${[...(blocked.size ? ["리뷰하다 한도가 끝났습니다"] : []), ...problems].join(", ") || "쓸 수 있는 계정이 없습니다"}`);
+      if (choice) {
+        const reasonTexts = [phrase("리뷰 모델 {number}순위", { number: index + 1 }), ...failed, ...choice.reasonTexts!.filter((reason) => reason !== FIXED_MODEL_REASON)];
+        return { ...choice, reviewer: index + 1, reasons: reasonTexts.map(plainText), reasonTexts };
+      }
+      const why = [...(blocked.size ? [phrase("리뷰하다 한도가 끝났습니다")] : []), ...problemTexts];
+      failed.push(phrase("{number}순위 {model}: {reason}", { number: index + 1, model: reviewer.model!, reason: why.length ? joinTexts(why, ", ") : { text: phrase("쓸 수 있는 계정이 없습니다") } }));
     }
-    throw new Error(`정해 둔 리뷰 모델을 지금 쓸 수 없습니다. ${failed.join(" / ")}. 다른 모델을 임의로 고르지 말고 사용자에게 알려 주세요.`);
+    throw new TextError("정해 둔 리뷰 모델을 지금 쓸 수 없습니다. {items}. 다른 모델을 임의로 고르지 말고 사용자에게 알려 주세요.", { items: joinTexts(failed, " / ") });
   }
 
   // 설정 화면에 보일 현재 기준과, 칸마다 지금 뽑힐 모델.

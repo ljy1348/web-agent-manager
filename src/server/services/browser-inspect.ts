@@ -1,5 +1,6 @@
 import type { CdpConsoleMessage, CdpPage, CdpRequest, CdpResponse } from "./browser-cdp";
 import { withoutQueries, withoutQuery, type BrowserDevice, type BrowserPick, type BrowserProblem, type BrowserViewport } from "../../shared/browser";
+import { TextError } from "../core/text-error";
 
 const MAX_PROBLEMS = 50;
 const MAX_PROBLEM_CHARS = 500;
@@ -15,7 +16,7 @@ const DEVICES: Record<Exclude<BrowserDevice, "fit">, { width: number; height: nu
 
 export function parseDevice(value: unknown): BrowserDevice {
   if (value === "fit" || (typeof value === "string" && Object.hasOwn(DEVICES, value))) return value as BrowserDevice;
-  throw new Error("화면 크기는 fit, phone, tablet, desktop 중 하나입니다.");
+  throw new TextError("화면 크기는 fit, phone, tablet, desktop 중 하나입니다.");
 }
 
 // 고른 기기와 보고 있는 칸으로 페이지에 줄 크기를 정한다.
@@ -120,7 +121,7 @@ export async function pickElement(page: CdpPage, at: { x: number; y: number }): 
     point = { x: point.x - start.x, y: point.y - start.y };
     frame = inner;
   }
-  if (!found) throw new Error("그 자리에서 요소를 찾지 못했습니다. 다른 곳을 눌러 주세요.");
+  if (!found) throw new TextError("그 자리에서 요소를 찾지 못했습니다. 다른 곳을 눌러 주세요.");
   const onScreen = { x: (found.rect.x - view.left) * view.scale, y: (found.rect.y - view.top) * view.scale, width: found.rect.width * view.scale, height: found.rect.height * view.scale };
   const size = await page.evaluate(() => ({ width: document.documentElement.clientWidth, height: window.innerHeight }));
   const left = Math.max(0, found.rect.x - PICK_MARGIN); const top = Math.max(0, found.rect.y - PICK_MARGIN);

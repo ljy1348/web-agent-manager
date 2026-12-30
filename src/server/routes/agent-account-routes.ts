@@ -9,6 +9,7 @@ import type { CliAuthManager } from "../services/cli-auth";
 import type { UsageMonitor } from "../services/usage-monitor";
 import type { SessionManager } from "../services/session-manager";
 import type { AgentAccountSummary, Provider, UsageMonitorScope } from "../../shared/types";
+import { TextError } from "../core/text-error";
 
 const PROVIDERS = new Set<Provider>(providersWith("extraAccounts"));
 const SCOPES = new Set<UsageMonitorScope>(["default", "all"]);
@@ -43,7 +44,7 @@ export function createAgentAccountRouter(
   router.post("/agent-accounts", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const provider = String(request.body?.provider) as Provider;
-      if (!PROVIDERS.has(provider)) throw new Error("지원하지 않는 공급자입니다.");
+      if (!PROVIDERS.has(provider)) throw new TextError("지원하지 않는 공급자입니다.");
       const account = accounts.create(provider, String(request.body?.label ?? ""));
       writeAudit(database, request.authUser!.id, "agent_account.create", "agent_account", account.id, { provider, label: account.label });
       // 전 계정을 조회하는 설정이면 재시작 없이 새 계정도 조회 대상에 넣는다(#119).
@@ -81,7 +82,7 @@ export function createAgentAccountRouter(
   router.put("/agent-accounts/usage-scope", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const scope = String(request.body?.scope) as UsageMonitorScope;
-      if (!SCOPES.has(scope)) throw new Error("지원하지 않는 사용량 조회 범위입니다.");
+      if (!SCOPES.has(scope)) throw new TextError("지원하지 않는 사용량 조회 범위입니다.");
       accounts.setUsageScope(scope);
       // 범위를 넓히면 새 계정의 조회 PTY를 띄우고, 좁히면 빠진 계정의 PTY와 저장된 상태를 정리한다.
       usage.applyScopeChange();

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { CodexAppServerClient, codexAppServerClientVersion } from "./codex-app-server";
+import { TextError } from "../core/text-error";
 
 export { codexAppServerClientVersion } from "./codex-app-server";
 
@@ -145,10 +146,10 @@ export async function readCodexResetCredits(environment: Record<string, string>,
 export async function consumeCodexResetCredit(environment: Record<string, string>, requester?: CodexAppServerRequest, options: CodexResetCreditConsumeOptions = {}): Promise<CodexResetCreditConsumeResult> {
   const request = requester ?? ((method, params) => requestCodexAppServer(environment, method, params, 10_000));
   const selection = selectCodexResetCredit(await request("account/rateLimits/read", {}), options.expiringBefore ? "earliestExpiry" : "first");
-  if (!selection) throw new Error("Codex 초기화권 정보를 확인할 수 없습니다.");
-  if (selection.credits.availableCount < 1) throw new Error("사용 가능한 Codex 초기화권이 없습니다.");
+  if (!selection) throw new TextError("Codex 초기화권 정보를 확인할 수 없습니다.");
+  if (selection.credits.availableCount < 1) throw new TextError("사용 가능한 Codex 초기화권이 없습니다.");
   if (options.expiringBefore && (!selection.creditId || selection.creditExpiresAt === null || selection.creditExpiresAt * 1_000 > options.expiringBefore.getTime())) {
-    throw new Error("곧 만료되는 Codex 초기화권이 없습니다.");
+    throw new TextError("곧 만료되는 Codex 초기화권이 없습니다.");
   }
   const params: Record<string, unknown> = { idempotencyKey: randomUUID() };
   if (selection.creditId) params.creditId = selection.creditId;
@@ -157,6 +158,6 @@ export async function consumeCodexResetCredit(environment: Record<string, string
   const after = parseCodexResetCredits(await request("account/rateLimits/read", {}));
   // 사용 응답만 시간 초과됐더라도 잔여량이 실제 감소했다면 같은 요청의 성공으로 복구한다.
   if (!outcome && after && after.availableCount < selection.credits.availableCount) outcome = "reset";
-  if (!outcome) throw new Error("Codex 초기화권 사용 결과를 확인할 수 없습니다.");
+  if (!outcome) throw new TextError("Codex 초기화권 사용 결과를 확인할 수 없습니다.");
   return { outcome, before: selection.credits, after };
 }

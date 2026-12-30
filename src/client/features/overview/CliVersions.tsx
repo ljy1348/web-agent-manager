@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { useComputerApi } from "../../computer-scope";
 import type { Json } from "../../types";
 import { usageLabels } from "./UsageList";
-import { t } from "../../lib/i18n";
+import { serverLabels, t } from "../../lib/i18n";
 
 // 설치된 CLI 버전과 업데이트. 대시보드와 컴퓨터 관리 화면이 함께 쓴다(#311).
 export function CliVersions({ runtime, providers, admin, refresh }: { runtime: Json | null; providers: Json[]; admin: boolean; refresh(): unknown }): React.ReactElement {
@@ -18,7 +18,7 @@ export function CliVersions({ runtime, providers, admin, refresh }: { runtime: J
       const result = await api(`/providers/${provider}/update`, { method: "POST" });
       await refresh();
       const versions = `${result.previousVersion || t("이전 버전 미상")} → ${result.currentVersion || t("확인 필요")}`;
-      const warnings = (result.warnings || []).length ? `\n\n${t("확인할 항목:")}\n${result.warnings.join("\n")}` : "";
+      const warnings = (result.warnings || []).length ? `\n\n${t("확인할 항목:")}\n${serverLabels(result.warnings).join("\n")}` : "";
       window.alert(`${t("{name} CLI 업데이트를 마쳤습니다.", { name: label })}\n${versions}${warnings}`);
     } catch (error: any) {
       window.alert(error?.message || t("{name} CLI 업데이트에 실패했습니다.", { name: label }));

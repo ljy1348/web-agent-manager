@@ -2,6 +2,7 @@ import { Router } from "express";
 import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import type { Provider } from "../../shared/types";
 import { PromptScheduler, type PromptScheduleInput, type PromptScheduleMode } from "../services/prompt-scheduler";
+import { TextError } from "../core/text-error";
 
 function scheduleInput(body: Record<string, unknown> | undefined): PromptScheduleInput {
   return {
@@ -43,7 +44,7 @@ export function createPromptScheduleRouter(scheduler: PromptScheduler): Router {
 
   router.post("/prompt-schedules/:id/enabled", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
-      if (typeof request.body?.enabled !== "boolean") throw new Error("활성화 여부가 필요합니다.");
+      if (typeof request.body?.enabled !== "boolean") throw new TextError("활성화 여부가 필요합니다.");
       response.json({ schedule: scheduler.setEnabled(Number(request.params.id), request.body.enabled, request.authUser!.id) });
     } catch (error) { next(error); }
   });

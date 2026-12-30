@@ -9,6 +9,8 @@ import type { AppDatabase } from "../core/database";
 import { hasPlainWorktreeRecords, runGitCommand } from "../core/git-command";
 import { realTarget } from "../core/outside-paths";
 import { exactTmuxTarget } from "./tmux-input";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 const runFile = promisify(execFile);
 
@@ -54,7 +56,7 @@ export interface GitWorktreeInfo {
 
 // 저장소의 worktree 기록이 다른 폴더를 가리키면 그 폴더를 지우거나 채울 수 있어 멈춘다.
 async function assertPlainWorktrees(cwd: string): Promise<void> {
-  if (!await hasPlainWorktreeRecords(cwd)) throw new Error("이 폴더의 .git이 다른 저장소를 가리키거나 .git/worktrees에 링크가 있어 작업 폴더를 만들지 않았습니다. 그것을 고친 뒤 다시 시도하세요.");
+  if (!await hasPlainWorktreeRecords(cwd)) throw new TextError("이 폴더의 .git이 다른 저장소를 가리키거나 .git/worktrees에 링크가 있어 작업 폴더를 만들지 않았습니다. 그것을 고친 뒤 다시 시도하세요.");
 }
 
 export interface GitWorkspaceInfo {
@@ -90,7 +92,7 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
     return stdout.trim();
   } catch (error) {
     const detail = error as { stderr?: string; message?: string };
-    throw new Error(detail.stderr?.trim() || detail.message || "Git 명령을 실행하지 못했습니다.");
+    throw new Error(detail.stderr?.trim() || detail.message || phrase("Git 명령을 실행하지 못했습니다."));
   }
 }
 
@@ -98,7 +100,7 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
 export function assertGitBranch(branch: string): string {
   const value = branch.trim();
   if (!/^[A-Za-z0-9._/#@+-]{1,200}$/.test(value) || value.includes("..") || value.includes("@{") || value.startsWith("-") || value.endsWith("/")) {
-    throw new Error("유효하지 않은 브랜치 이름입니다.");
+    throw new TextError("유효하지 않은 브랜치 이름입니다.");
   }
   return value;
 }
@@ -173,7 +175,7 @@ export class GitWorkspaceService {
     if (!chatId) return project.path;
     const chat = this.chat(projectId, chatId);
     if (!chat.worktree_path) return project.path;
-    if (!fs.existsSync(chat.worktree_path)) throw new Error("채팅에 연결된 worktree 경로가 없습니다.");
+    if (!fs.existsSync(chat.worktree_path)) throw new TextError("채팅에 연결된 worktree 경로가 없습니다.");
     return fs.realpathSync(chat.worktree_path);
   }
 
@@ -181,7 +183,7 @@ export class GitWorkspaceService {
     const project = this.project(projectId);
     const chat = this.database.prepare("SELECT provider, preset_version_id, preset_config_json FROM chats WHERE id=? AND project_id=?")
       .get(chatId, projectId) as { provider: string; preset_version_id: string | null; preset_config_json: string | null } | undefined;
-    if (!chat) throw new Error("채팅 작업공간을 찾을 수 없습니다.");
+    if (!chat) throw new TextError("채팅 작업공간을 찾을 수 없습니다.");
     const workspace = this.workspacePath(projectId, chatId);
     let config: Record<string, any> = {};
     try { config = chat.preset_config_json ? JSON.parse(chat.preset_config_json) : {}; } catch { /* 아래 profile issue로 드러낸다. */ }
@@ -217,8 +219,8 @@ export class GitWorkspaceService {
     const target = realTarget(path.resolve(requested));
     const worktrees = await this.listWorktrees(project);
     const match = worktrees.find((item) => item.path === target);
-    if (!match) throw new Error("이 프로젝트의 작업공간이 아닙니다.");
-    if (!fs.existsSync(match.path)) throw new Error("작업공간 경로를 찾을 수 없습니다.");
+    if (!match) throw new TextError("이 프로젝트의 작업공간이 아닙니다.");
+    if (!fs.existsSync(match.path)) throw new TextError("작업공간 경로를 찾을 수 없습니다.");
     return fs.realpathSync(match.path);
   }
 
@@ -280,8 +282,8 @@ export class GitWorkspaceService {
     const mode = input.mode ?? "shared";
     const project = this.project(projectId);
     const chat = chatId ? this.chat(projectId, chatId) : null;
-    if (mode === "worktree" && !chat) throw new Error("전용 worktree를 연결할 채팅이 필요합니다.");
-    if (chat && !["stopped", "error"].includes(chat.status)) throw new Error("터미널을 종료한 뒤 브랜치를 전환하세요.");
+    if (mode === "worktree" && !chat) throw new TextError("전용 worktree를 연결할 채팅이 필요합니다.");
+    if (chat && !["stopped", "error"].includes(chat.status)) throw new TextError("터미널을 종료한 뒤 브랜치를 전환하세요.");
 
     if (mode === "shared") {
       if (chat?.worktree_path) await this.detachWorktree(chat, project, true);
@@ -305,7 +307,7 @@ export class GitWorkspaceService {
       if (fs.existsSync(cwd)) {
         const existing = fs.realpathSync(cwd);
         const current = await this.currentBranch(existing);
-        if (current !== branch) throw new Error("같은 이름의 worktree 폴더가 다른 브랜치를 쓰고 있습니다.");
+        if (current !== branch) throw new TextError("같은 이름의 worktree 폴더가 다른 브랜치를 쓰고 있습니다.");
         this.database.prepare("UPDATE chats SET worktree_path = ?, git_branch = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
           .run(existing, current, chat!.id);
         return this.describe(projectId, chatId);
@@ -335,7 +337,7 @@ export class GitWorkspaceService {
     const project = this.project(projectId);
     const target = this.managedPath(projectId, assertGitBranch(branch));
     if (fs.existsSync(target)) {
-      if (await this.currentBranch(target) !== branch) throw new Error(`작업 폴더가 다른 브랜치를 쓰고 있습니다: ${branch}`);
+      if (await this.currentBranch(target) !== branch) throw new TextError("작업 폴더가 다른 브랜치를 쓰고 있습니다: {branch}", { branch });
       return fs.realpathSync(target);
     }
     // 폴더만 지워진 worktree 기록이 남아 있으면 같은 자리에 다시 만들 수 없다.
@@ -343,7 +345,7 @@ export class GitWorkspaceService {
     await runGit(project.path, ["worktree", "prune"]);
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
     const exists = await this.refExists(project.path, `refs/heads/${branch}`);
-    if (!exists && !startPoint) throw new Error(`작업 브랜치가 없습니다: ${branch}`);
+    if (!exists && !startPoint) throw new TextError("작업 브랜치가 없습니다: {branch}", { branch });
     await runGit(project.path, exists ? ["worktree", "add", target, branch] : ["worktree", "add", "-b", branch, target, startPoint!]);
     const actual = fs.realpathSync(target);
     this.copyLocalInstructions(project.path, actual);
@@ -400,11 +402,11 @@ export class GitWorkspaceService {
   async removeWorktree(projectId: number, requestedPath: string, options: { force?: boolean; detachChats?: boolean } = {}): Promise<{ removed: boolean; detachedChatIds: number[] }> {
     const project = this.project(projectId);
     const target = await this.resolveWorktreePath(projectId, requestedPath);
-    if (target === project.path) throw new Error("프로젝트 기본 checkout은 정리할 수 없습니다.");
+    if (target === project.path) throw new TextError("프로젝트 기본 checkout은 정리할 수 없습니다.");
     const users = this.database.prepare("SELECT id, status FROM chats WHERE worktree_path = ?")
       .all(target) as Array<{ id: number; status: string }>;
     const running = users.filter((chat) => !["stopped", "error"].includes(chat.status));
-    if (running.length) throw new Error(`실행 중인 채팅(${running.map((chat) => `#${chat.id}`).join(", ")})이 있어 정리할 수 없습니다. 먼저 종료해주세요.`);
+    if (running.length) throw new TextError("실행 중인 채팅({chats})이 있어 정리할 수 없습니다. 먼저 종료해주세요.", { chats: running.map((chat) => `#${chat.id}`).join(", ") });
     if (!options.force) await this.assertClean(target);
     const args = ["worktree", "remove", target];
     if (options.force) args.splice(2, 0, "--force");
@@ -440,10 +442,10 @@ export class GitWorkspaceService {
   async attachWorktree(projectId: number, chatId: number, worktreePath: string): Promise<GitWorkspaceInfo> {
     const project = this.project(projectId);
     const chat = this.chat(projectId, chatId);
-    if (!["stopped", "error"].includes(chat.status)) throw new Error("터미널을 종료한 뒤 worktree를 연결하세요.");
+    if (!["stopped", "error"].includes(chat.status)) throw new TextError("터미널을 종료한 뒤 worktree를 연결하세요.");
     const worktrees = await this.listWorktrees(project);
     const wanted = worktrees.find((item) => item.path === realTarget(path.resolve(worktreePath)));
-    if (!wanted) throw new Error("프로젝트에 등록된 worktree가 아닙니다.");
+    if (!wanted) throw new TextError("프로젝트에 등록된 worktree가 아닙니다.");
     // 같은 worktree를 여러 채팅이 함께 쓸 수 있으므로 중복 연결을 막지 않는다.
     const branch = await this.currentBranch(wanted.path);
     this.database.prepare("UPDATE chats SET worktree_path = ?, git_branch = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
@@ -478,7 +480,7 @@ export class GitWorkspaceService {
 
   // 작업 경로에 변경사항이 있으면 브랜치 전환이나 제거를 차단한다.
   private async assertClean(cwd: string): Promise<void> {
-    if (await runGit(cwd, ["status", "--porcelain"])) throw new Error("미커밋 변경사항을 정리한 뒤 작업공간을 전환하세요.");
+    if (await runGit(cwd, ["status", "--porcelain"])) throw new TextError("미커밋 변경사항을 정리한 뒤 작업공간을 전환하세요.");
   }
 
   // 현재 작업 경로에서 로컬·원격 브랜치 전환 또는 새 브랜치 생성을 수행한다.
@@ -564,7 +566,7 @@ export class GitWorkspaceService {
   // 프로젝트 ID를 실제 활성 프로젝트 Git 루트로 해석한다.
   private project(projectId: number): ProjectRow {
     const row = this.database.prepare("SELECT id, path FROM projects WHERE id = ? AND active = 1").get(projectId) as ProjectRow | undefined;
-    if (!row) throw new Error("프로젝트를 찾을 수 없습니다.");
+    if (!row) throw new TextError("프로젝트를 찾을 수 없습니다.");
     return { ...row, path: fs.realpathSync(row.path) };
   }
 
@@ -574,7 +576,7 @@ export class GitWorkspaceService {
       SELECT c.*, p.path AS project_path FROM chats c JOIN projects p ON p.id = c.project_id
       WHERE c.id = ? AND c.project_id = ?
     `).get(chatId, projectId) as ChatWorkspaceRow | undefined;
-    if (!row) throw new Error("채팅을 찾을 수 없습니다.");
+    if (!row) throw new TextError("채팅을 찾을 수 없습니다.");
     return row;
   }
 

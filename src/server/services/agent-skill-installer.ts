@@ -2,6 +2,7 @@ import { type Provider } from "../../shared/providers";
 import fs from "node:fs";
 import path from "node:path";
 import { isInsideRoot } from "../core/security";
+import { TextError } from "../core/text-error";
 
 export const AGENT_SKILL_NAMES = ["web-agent-manager-session-context", "web-agent-manager-delegate", "web-agent-manager-review"] as const;
 // 이름이 바뀌었거나(myagent-*) 기능이 제거된(실험실, #206) 스킬. 이 저장소 원본을 가리키는 링크만 정리한다.
@@ -32,7 +33,7 @@ function installAgentSkills(destinationRoots: string[], rootDir: string): SkillI
   const result: SkillInstallResult = { installed: [], skipped: [], errors: [] };
   try {
     for (const skillName of AGENT_SKILL_NAMES) {
-      if (!fs.statSync(path.join(rootDir, "skills", skillName)).isDirectory()) throw new Error(`${skillName} 원본 스킬을 찾을 수 없습니다.`);
+      if (!fs.statSync(path.join(rootDir, "skills", skillName)).isDirectory()) throw new TextError("{name} 원본 스킬을 찾을 수 없습니다.", { name: skillName });
     }
   } catch (error) {
     result.errors.push(error instanceof Error ? error.message : String(error));
@@ -97,7 +98,7 @@ export function installProjectAgentSkills(projectPath: string, rootDir: string):
   let actualProjectPath: string;
   try {
     actualProjectPath = fs.realpathSync(projectPath);
-    if (!fs.statSync(actualProjectPath).isDirectory()) throw new Error("프로젝트 경로가 디렉터리가 아닙니다.");
+    if (!fs.statSync(actualProjectPath).isDirectory()) throw new TextError("프로젝트 경로가 디렉터리가 아닙니다.");
   } catch (error) {
     return { installed: [], skipped: [], errors: [`${projectPath}: ${error instanceof Error ? error.message : String(error)}`] };
   }

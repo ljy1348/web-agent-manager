@@ -10,6 +10,7 @@ import type { ModelOptionsCollectorContext } from "./model-options-collector";
 import type { CodexResetCreditConsumeOptions, CodexResetCreditConsumeOutcome, CodexResetCreditConsumeResult, CodexResetCredits } from "./codex-rate-limits";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
+import { TextError } from "../core/text-error";
 
 // 1분마다 쓰는 기본 조회. 초기화권 옵션과 CLI User-Agent를 함께 보내기 시작한 뒤 약 2분에 한 번만 통과해(#105)
 // 거절이 없던 예전 요청을 그대로 쓰고, 초기화권까지 보는 조회는 따로 가끔만 보낸다.
@@ -382,14 +383,14 @@ export async function consumeClaudeResetCredit(
   };
   const beforePayload = await readUsage();
   const selection = selectClaudeResetCredit(beforePayload, options.expiringBefore ? "earliestExpiry" : "first");
-  if (!selection) throw new Error("Claude 초기화권 정보를 확인할 수 없습니다.");
-  if (selection.credits.availableCount < 1) throw new Error("사용 가능한 Claude 초기화권이 없습니다.");
+  if (!selection) throw new TextError("Claude 초기화권 정보를 확인할 수 없습니다.");
+  if (selection.credits.availableCount < 1) throw new TextError("사용 가능한 Claude 초기화권이 없습니다.");
   if (options.expiringBefore && (selection.creditExpiresAtMs === null || selection.creditExpiresAtMs > options.expiringBefore.getTime())) {
-    throw new Error("곧 만료되는 Claude 초기화권이 없습니다.");
+    throw new TextError("곧 만료되는 Claude 초기화권이 없습니다.");
   }
-  if (!organizationUuid) throw new Error("Claude OAuth 조직 정보를 확인할 수 없어 초기화권을 사용할 수 없습니다.");
+  if (!organizationUuid) throw new TextError("Claude OAuth 조직 정보를 확인할 수 없어 초기화권을 사용할 수 없습니다.");
   if (selection.source === "cedar_ember" && !selection.grantId) {
-    throw new Error("사용할 Claude 초기화권 ID를 확인할 수 없습니다.");
+    throw new TextError("사용할 Claude 초기화권 ID를 확인할 수 없습니다.");
   }
   // Claude Code의 부여형 초기화권은 조직 경로와 program을 쓰고, 5시간 전용은 기존 요청을 유지한다.
   const isGrant = selection.source === "cedar_ember";
@@ -410,7 +411,7 @@ export async function consumeClaudeResetCredit(
   }
   const after = parseClaudeResetCredits(await readUsage());
   if (!outcome && after && after.availableCount < selection.credits.availableCount) outcome = "reset";
-  if (!outcome) throw new Error("Claude 초기화권 사용 결과를 확인할 수 없습니다.");
+  if (!outcome) throw new TextError("Claude 초기화권 사용 결과를 확인할 수 없습니다.");
   return { outcome, before: selection.credits, after };
 }
 

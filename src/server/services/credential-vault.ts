@@ -4,6 +4,7 @@ import path from "node:path";
 import type { AppDatabase } from "../core/database";
 import type { Provider } from "../../shared/types";
 import { openToOthers, restrictWindowsDirectory } from "../core/owner-only";
+import { TextError } from "../core/text-error";
 
 const KEY_BYTES = 32;
 const LEASE_SECONDS = 30;
@@ -43,7 +44,7 @@ export class CredentialVault {
   }
 
   put(ownerType: "system" | "project", ownerId: string, purpose: string, secretName: string, value: string): string {
-    if (!value) throw new Error("빈 자격증명은 vault에 저장할 수 없습니다.");
+    if (!value) throw new TextError("빈 자격증명은 vault에 저장할 수 없습니다.");
     const existing = this.database.prepare(`SELECT * FROM credential_vault_entries
       WHERE owner_type = ? AND owner_id = ? AND purpose = ? AND secret_name = ?`).get(ownerType, ownerId, purpose, secretName) as VaultRow | undefined;
     const id = existing?.id ?? crypto.randomUUID();
@@ -101,7 +102,7 @@ export class CredentialVault {
         const value = bytes.toString("utf8");
         const previous = environment[row.binding_env_var];
         if (previous !== undefined && previous !== value) {
-          throw new Error(`Codex MCP 환경변수 ${row.binding_env_var}가 같은 프로젝트에서 서로 다른 값을 요구합니다.`);
+          throw new TextError("Codex MCP 환경변수 {name}가 같은 프로젝트에서 서로 다른 값을 요구합니다.", { name: row.binding_env_var });
         }
         environment[row.binding_env_var] = value;
         const leaseId = crypto.randomUUID();
@@ -161,11 +162,11 @@ export class CredentialVault {
       WHERE provider = ? AND project_id = ? AND server_name = ? AND field_kind = ?`).run(provider, projectId, serverName, kind);
     const references: Record<string, string> = {};
     for (const [fieldName, value] of Object.entries(values)) {
-      if (!fieldName.trim() || !value) throw new Error(`${kind} 자격증명 이름과 값은 비어 있을 수 없습니다.`);
-      if (value.includes("\0")) throw new Error("자격증명 값에는 NUL 문자를 넣을 수 없습니다.");
-      if (kind === "env" && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(fieldName)) throw new Error("MCP env 이름은 유효한 환경변수 이름이어야 합니다.");
-      if (kind === "header" && !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(fieldName)) throw new Error("MCP header 이름이 올바르지 않습니다.");
-      if (kind === "header" && /[\r\n]/.test(value)) throw new Error("MCP header 값에는 줄바꿈을 넣을 수 없습니다.");
+      if (!fieldName.trim() || !value) throw new TextError("{kind} 자격증명 이름과 값은 비어 있을 수 없습니다.", { kind });
+      if (value.includes("\0")) throw new TextError("자격증명 값에는 NUL 문자를 넣을 수 없습니다.");
+      if (kind === "env" && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(fieldName)) throw new TextError("MCP env 이름은 유효한 환경변수 이름이어야 합니다.");
+      if (kind === "header" && !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(fieldName)) throw new TextError("MCP header 이름이 올바르지 않습니다.");
+      if (kind === "header" && /[\r\n]/.test(value)) throw new TextError("MCP header 값에는 줄바꿈을 넣을 수 없습니다.");
       const envVar = provider === "codex" && kind === "env"
         ? this.validateCodexEnvName(fieldName)
         : this.scopedEnvVar(provider, projectId, serverName, kind, fieldName);
@@ -182,7 +183,7 @@ export class CredentialVault {
   }
 
   private validateCodexEnvName(value: string): string {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) throw new Error("Codex stdio MCP env 이름은 유효한 환경변수 이름이어야 합니다.");
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) throw new TextError("Codex stdio MCP env 이름은 유효한 환경변수 이름이어야 합니다.");
     return value;
   }
 
@@ -193,7 +194,7 @@ export class CredentialVault {
     for (const row of rows) {
       const bytes = this.decrypt(row);
       try {
-        if (bytes.toString("utf8") !== value) throw new Error(`Codex MCP 환경변수 ${envVar}가 같은 프로젝트에서 서로 다른 값을 요구합니다.`);
+        if (bytes.toString("utf8") !== value) throw new TextError("Codex MCP 환경변수 {name}가 같은 프로젝트에서 서로 다른 값을 요구합니다.", { name: envVar });
       } finally {
         bytes.fill(0);
       }
@@ -207,7 +208,7 @@ export class CredentialVault {
 
   private requireRow(id: string): VaultRow {
     const row = this.database.prepare("SELECT * FROM credential_vault_entries WHERE id = ?").get(id) as VaultRow | undefined;
-    if (!row) throw new Error("vault 자격증명을 찾을 수 없습니다.");
+    if (!row) throw new TextError("vault 자격증명을 찾을 수 없습니다.");
     return row;
   }
 

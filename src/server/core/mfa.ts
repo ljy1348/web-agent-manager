@@ -4,6 +4,7 @@ import path from "node:path";
 import type { AppDatabase } from "./database";
 import { createToken, hashToken, timingSafeEqualString } from "./security";
 import { openToOthers, restrictWindowsDirectory } from "./owner-only";
+import { TextError } from "./text-error";
 
 const TOTP_PERIOD_SECONDS = 30;
 const TOTP_DIGITS = 6;
@@ -27,7 +28,7 @@ function base32Decode(value: string): Buffer {
   let bits = 0; let accumulator = 0; const bytes: number[] = [];
   for (const character of value.toUpperCase().replace(/=+$/, "")) {
     const index = BASE32_ALPHABET.indexOf(character);
-    if (index < 0) throw new Error("TOTP 비밀 형식이 올바르지 않습니다.");
+    if (index < 0) throw new TextError("TOTP 비밀 형식이 올바르지 않습니다.");
     accumulator = (accumulator << 5) | index; bits += 5;
     if (bits >= 8) { bytes.push((accumulator >>> (bits - 8)) & 255); bits -= 8; }
   }
@@ -91,7 +92,7 @@ export class MfaService {
   }
 
   beginSetup(userId: number, username: string): { secret: string; otpauthUri: string; expiresInMinutes: number } {
-    if (this.enabled(userId)) throw new Error("MFA가 이미 활성화되어 있습니다.");
+    if (this.enabled(userId)) throw new TextError("MFA가 이미 활성화되어 있습니다.");
     const secret = base32Encode(crypto.randomBytes(20));
     const encrypted = this.encrypt(userId, secret);
     this.database.transaction(() => {

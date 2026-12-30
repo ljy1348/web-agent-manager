@@ -8,6 +8,7 @@ import { DEFAULT_TRUSTED_NETWORKS, isTrustedNetworkAddress } from "../core/netwo
 import { openToOthers } from "../core/owner-only";
 import type { OpenPort } from "../../shared/host-services";
 import type { SecurityCheckItem, SecurityCheckResult } from "../../shared/system-security";
+import { joinTexts, phrase, plainText, type Message } from "../../shared/i18n";
 
 const runFile = promisify(execFile);
 const LOOPBACK = ["127.0.0.0/8", "::1/128"];
@@ -15,13 +16,13 @@ const LISTED = 12;
 
 // 네트워크로 열려 있으면 위험한 서비스. open은 기본 설정에 비밀번호가 없는 것이다.
 const RISKY_PORTS: Record<number, { name: string; open?: true }> = {
-  21: { name: "FTP" }, 23: { name: "Telnet" }, 445: { name: "윈도우 파일 공유" }, 1433: { name: "SQL Server" }, 2375: { name: "도커 원격 제어", open: true }, 3306: { name: "MySQL" }, 3389: { name: "원격 데스크톱" },
-  5432: { name: "PostgreSQL" }, 5900: { name: "화면 공유(VNC)" }, 6379: { name: "Redis", open: true }, 9200: { name: "Elasticsearch", open: true }, 9229: { name: "Node 디버거", open: true },
+  21: { name: "FTP" }, 23: { name: "Telnet" }, 445: { name: phrase("윈도우 파일 공유") }, 1433: { name: "SQL Server" }, 2375: { name: phrase("도커 원격 제어"), open: true }, 3306: { name: "MySQL" }, 3389: { name: phrase("원격 데스크톱") },
+  5432: { name: "PostgreSQL" }, 5900: { name: phrase("화면 공유(VNC)") }, 6379: { name: "Redis", open: true }, 9200: { name: "Elasticsearch", open: true }, 9229: { name: phrase("Node 디버거"), open: true },
   11211: { name: "Memcached", open: true }, 27017: { name: "MongoDB", open: true }, 33060: { name: "MySQL X" },
 };
 
 // 기본 포트가 아니어도 프로그램 이름으로 알아본다.
-const RISKY_PROGRAMS: Array<[RegExp, { name: string; open?: true }]> = [[/^redis-server/, { name: "Redis", open: true }], [/^memcached/, { name: "Memcached", open: true }], [/^mongod/, { name: "MongoDB", open: true }], [/^(?:mysqld|mariadbd)/, { name: "MySQL" }], [/^postgres/, { name: "PostgreSQL" }], [/^dockerd/, { name: "도커 원격 제어", open: true }], [/^smbd/, { name: "파일 공유" }], [/vnc/i, { name: "화면 공유(VNC)" }]];
+const RISKY_PROGRAMS: Array<[RegExp, { name: string; open?: true }]> = [[/^redis-server/, { name: "Redis", open: true }], [/^memcached/, { name: "Memcached", open: true }], [/^mongod/, { name: "MongoDB", open: true }], [/^(?:mysqld|mariadbd)/, { name: "MySQL" }], [/^postgres/, { name: "PostgreSQL" }], [/^dockerd/, { name: phrase("도커 원격 제어"), open: true }], [/^smbd/, { name: phrase("파일 공유") }], [/vnc/i, { name: phrase("화면 공유(VNC)") }]];
 
 // 네트워크로 열면 위험한 서비스인지 포트 번호와 프로그램 이름으로 본다.
 function riskyService(item: { port: number; process: string | null }): { name: string; open?: true } | undefined {
@@ -139,18 +140,27 @@ export function nftBlocks(rules: string): boolean {
   return [...rules.matchAll(/chain \S+ \{([^}]*hook input[^}]*)\}/g)].some(([, chain]) => /policy drop/.test(chain) && !/^\s*(?:counter packets \d+ bytes \d+ )?accept\s*$/m.test(chain));
 }
 
-const listed = (items: string[]): string => `${items.slice(0, LISTED).join("\n")}${items.length > LISTED ? `\n외 ${items.length - LISTED}개` : ""}`;
+// 화면이 고른 언어로 바꿀 수 있게 값이 낀 글은 틀과 값도 함께 담는다.
+function item({ title, detail, fix, ...rest }: Omit<SecurityCheckItem, "title" | "detail" | "fix"> & { title: Message; detail?: Message; fix?: Message }): SecurityCheckItem {
+  const result: SecurityCheckItem = { ...rest, title: plainText(title) };
+  if (typeof title !== "string") result.titleText = title;
+  if (detail) { result.detail = plainText(detail); if (typeof detail !== "string") result.detailText = detail; }
+  if (fix) { result.fix = plainText(fix); if (typeof fix !== "string") result.fixText = fix; }
+  return result;
+}
+
+const listed = (items: Message[]): Message => joinTexts([...items.slice(0, LISTED), ...(items.length > LISTED ? [phrase("외 {count}개", { count: items.length - LISTED })] : [])], "\n");
 
 // 네트워크에 열린 포트를 위험한 정도로 나눠 알린다.
 export function portItems(sockets: Sockets, ownPort: number, container: boolean): SecurityCheckItem[] {
   const open = [...new Map(sockets.listeners.filter((item) => !isLoopback(item.address)).sort((a, b) => a.port - b.port).map((item) => [item.port, item])).values()];
-  const label = (item: Listener): string => `${item.port}${riskyService(item) ? ` ${riskyService(item)!.name}` : ""}${item.process ? ` · ${item.process}` : ""}${item.port === ownPort ? " · 이 WAM" : ""}`;
-  const note = container ? "\n컨테이너 안에서 본 것이라, 밖에서도 접속되는지는 도커의 포트 설정에 달려 있습니다." : "";
+  const label = (listener: Listener): Message => joinTexts([riskyService(listener) ? joinTexts([String(listener.port), riskyService(listener)!.name]) : String(listener.port), ...(listener.process ? [listener.process] : []), ...(listener.port === ownPort ? [phrase("이 WAM")] : [])], " · ");
+  const note = container ? [phrase("컨테이너 안에서 본 것이라, 밖에서도 접속되는지는 도커의 포트 설정에 달려 있습니다.")] : [];
   const risky = open.filter((item) => riskyService(item) && item.port !== ownPort); const rest = open.filter((item) => !risky.includes(item));
   const items: SecurityCheckItem[] = [];
-  if (risky.length) items.push({ id: "risky-ports", group: "network", level: risky.some((item) => riskyService(item)!.open) ? "danger" : "warn", title: `같은 네트워크에서 접속할 수 있는 위험한 서비스 ${risky.length}개`, detail: listed(risky.map(label)) + note, fix: "쓰지 않으면 끄고, 이 컴퓨터에서만 쓰면 127.0.0.1에서만 접속을 받게 바꾸세요." });
-  else items.push({ id: "risky-ports", group: "network", level: "ok", title: "데이터베이스·원격 제어 포트가 네트워크에 열려 있지 않습니다" });
-  if (rest.length) items.push({ id: "open-ports", group: "network", level: "info", title: `네트워크에 열린 그 밖의 포트 ${rest.length}개`, detail: listed(rest.map(label)) + note, fix: "모르는 프로그램이 있는지 확인하세요." });
+  if (risky.length) items.push(item({ id: "risky-ports", group: "network", level: risky.some((item) => riskyService(item)!.open) ? "danger" : "warn", title: phrase("같은 네트워크에서 접속할 수 있는 위험한 서비스 {count}개", { count: risky.length }), detail: joinTexts([listed(risky.map(label)), ...note], "\n"), fix: phrase("쓰지 않으면 끄고, 이 컴퓨터에서만 쓰면 127.0.0.1에서만 접속을 받게 바꾸세요.") }));
+  else items.push(item({ id: "risky-ports", group: "network", level: "ok", title: phrase("데이터베이스·원격 제어 포트가 네트워크에 열려 있지 않습니다") }));
+  if (rest.length) items.push(item({ id: "open-ports", group: "network", level: "info", title: phrase("네트워크에 열린 그 밖의 포트 {count}개", { count: rest.length }), detail: joinTexts([listed(rest.map(label)), ...note], "\n"), fix: phrase("모르는 프로그램이 있는지 확인하세요.") }));
   return items;
 }
 
@@ -161,8 +171,8 @@ export function connectionItem(sockets: Sockets): SecurityCheckItem {
     if (!ports.has(port) || isLoopback(remote) || !isTrustedNetworkAddress(remote, DEFAULT_TRUSTED_NETWORKS)) continue;
     byRemote.set(remote, (byRemote.get(remote) ?? new Set()).add(port));
   }
-  if (!byRemote.size) return { id: "connections", group: "network", level: "ok", title: "지금 내부망에서 들어와 있는 접속이 없습니다" };
-  return { id: "connections", group: "network", level: "info", title: `지금 내부망의 주소 ${byRemote.size}곳에서 들어와 있습니다`, detail: listed([...byRemote].map(([remote, used]) => `${remote} → ${[...used].sort((a, b) => a - b).join(", ")}번 포트`)), fix: "모르는 주소면 그 기기를 확인하세요. 프록시나 도커의 주소일 수도 있습니다." };
+  if (!byRemote.size) return item({ id: "connections", group: "network", level: "ok", title: phrase("지금 내부망에서 들어와 있는 접속이 없습니다") });
+  return item({ id: "connections", group: "network", level: "info", title: phrase("지금 내부망의 주소 {count}곳에서 들어와 있습니다", { count: byRemote.size }), detail: listed([...byRemote].map(([remote, used]) => phrase("{remote} → {ports}번 포트", { remote, ports: [...used].sort((a, b) => a - b).join(", ") }))), fix: phrase("모르는 주소면 그 기기를 확인하세요. 프록시나 도커의 주소일 수도 있습니다.") });
 }
 
 // SSH 기록에서 내부망 주소가 틀린 로그인 시도를 주소별로 센다.
@@ -173,10 +183,10 @@ export function sshFailureItem(log: string): SecurityCheckItem {
     if (/^Failed .* for invalid user /.test(match[0])) continue;
     if (isTrustedNetworkAddress(plainAddress(match[1]), DEFAULT_TRUSTED_NETWORKS)) counts.set(match[1], (counts.get(match[1]) ?? 0) + 1); else outside += 1;
   }
-  const tail = outside ? `외부 주소에서 온 실패는 ${outside}번입니다.` : ""; const rows = [...counts].sort((a, b) => b[1] - a[1]);
-  if (!rows.length) return { id: "ssh-logins", group: "network", level: "ok", title: "지난 7일 동안 내부망에서 실패한 SSH 로그인이 없습니다", ...(tail ? { detail: tail } : {}) };
-  return { id: "ssh-logins", group: "network", level: rows.some(([, count]) => count >= 5) ? "warn" : "info", title: `지난 7일 동안 내부망에서 SSH 로그인 실패 ${rows.reduce((sum, [, count]) => sum + count, 0)}번`,
-    detail: [listed(rows.map(([ip, count]) => `${ip} · ${count}번`)), tail].filter(Boolean).join("\n"), fix: "본인이 틀린 것이 아니면 그 기기를 확인하고, SSH는 키로만 로그인하게 바꾸세요." };
+  const tail = outside ? [phrase("외부 주소에서 온 실패는 {count}번입니다.", { count: outside })] : []; const rows = [...counts].sort((a, b) => b[1] - a[1]);
+  if (!rows.length) return item({ id: "ssh-logins", group: "network", level: "ok", title: phrase("지난 7일 동안 내부망에서 실패한 SSH 로그인이 없습니다"), detail: tail[0] });
+  return item({ id: "ssh-logins", group: "network", level: rows.some(([, count]) => count >= 5) ? "warn" : "info", title: phrase("지난 7일 동안 내부망에서 SSH 로그인 실패 {count}번", { count: rows.reduce((sum, [, count]) => sum + count, 0) }),
+    detail: joinTexts([listed(rows.map(([ip, count]) => phrase("{address} · {count}번", { address: ip, count }))), ...tail], "\n"), fix: phrase("본인이 틀린 것이 아니면 그 기기를 확인하고, SSH는 키로만 로그인하게 바꾸세요.") });
 }
 
 // 이 WAM에 들어온 로그인 시도 가운데 내부 주소에서 온 실패를 주소별로 센다.
@@ -184,10 +194,10 @@ export function loginItem(database: AppDatabase): SecurityCheckItem {
   const rows = database.prepare(`SELECT COALESCE(json_extract(details, '$.clientIp'), json_extract(details, '$.ip')) AS ip, COUNT(*) AS count, MAX(created_at) AS last FROM audit_logs
     WHERE action IN ('auth.login.failed', 'auth.login.rate_limited', 'auth.one_time_login.failed', 'auth.one_time_login.rate_limited') AND created_at >= datetime('now', '-7 days') AND json_valid(details) GROUP BY 1 ORDER BY 2 DESC`).all() as Array<{ ip: string | null; count: number; last: string }>;
   const inside = rows.filter((row) => row.ip && isTrustedNetworkAddress(row.ip, DEFAULT_TRUSTED_NETWORKS)); const outside = rows.filter((row) => !inside.includes(row)).reduce((sum, row) => sum + row.count, 0);
-  const tail = outside ? `\n외부 주소로 기록된 실패는 ${outside}번입니다. 프록시를 거친 접속은 접속한 쪽이 보낸 주소라 정확하지 않을 수 있습니다.` : "";
-  if (!inside.length) return { id: "logins", group: "network", level: outside ? "info" : "ok", title: "지난 7일 동안 내부망에서 실패한 WAM 로그인이 없습니다", ...(tail ? { detail: tail.trim() } : {}) };
-  return { id: "logins", group: "network", level: inside.some((row) => row.count >= 5) ? "warn" : "info", title: `지난 7일 동안 내부망에서 WAM 로그인 실패 ${inside.reduce((sum, row) => sum + row.count, 0)}번`,
-    detail: listed(inside.map((row) => `${row.ip} · ${row.count}번 · 마지막 ${row.last} UTC`)) + tail, fix: "본인이 틀린 것이 아니면 그 기기를 확인하고 WAM 비밀번호를 바꾸세요." };
+  const tail = outside ? [phrase("외부 주소로 기록된 실패는 {count}번입니다. 프록시를 거친 접속은 접속한 쪽이 보낸 주소라 정확하지 않을 수 있습니다.", { count: outside })] : [];
+  if (!inside.length) return item({ id: "logins", group: "network", level: outside ? "info" : "ok", title: phrase("지난 7일 동안 내부망에서 실패한 WAM 로그인이 없습니다"), detail: tail[0] });
+  return item({ id: "logins", group: "network", level: inside.some((row) => row.count >= 5) ? "warn" : "info", title: phrase("지난 7일 동안 내부망에서 WAM 로그인 실패 {count}번", { count: inside.reduce((sum, row) => sum + row.count, 0) }),
+    detail: joinTexts([listed(inside.map((row) => phrase("{address} · {count}번 · 마지막 {time} UTC", { address: row.ip!, count: row.count, time: row.last }))), ...tail], "\n"), fix: phrase("본인이 틀린 것이 아니면 그 기기를 확인하고 WAM 비밀번호를 바꾸세요.") });
 }
 
 // 내부망이라는 이유만으로 어디까지 할 수 있는지 알린다.
@@ -195,17 +205,17 @@ export function trustItem(database: AppDatabase, config: Pick<AppConfig, "host" 
   // 이 컴퓨터에서만 받아도 공개 주소가 따로 있으면 프록시를 거쳐 밖에서 들어온다.
   const local = (host: string): boolean => host === "localhost" || isLoopback(host); let address = "localhost";
   try { address = new URL(config.publicUrl ?? "http://localhost").hostname; } catch { address = "?"; }
-  if (local(config.host) && local(address)) return { id: "trust", group: "network", level: "ok", title: "WAM은 이 컴퓨터에서만 접속할 수 있습니다" };
+  if (local(config.host) && local(address)) return item({ id: "trust", group: "network", level: "ok", title: phrase("WAM은 이 컴퓨터에서만 접속할 수 있습니다") });
   const { count } = database.prepare("SELECT COUNT(*) AS count FROM users u LEFT JOIN user_mfa m ON m.user_id = u.id AND m.enabled_at IS NOT NULL WHERE u.role = 'admin' AND u.temporary_expires_at IS NULL AND m.user_id IS NULL").get() as { count: number };
-  const wide = !config.trustedNetworks?.length; const range = wide ? "사설 주소 전체(공유기, 회사망, 테일스케일)" : listed(config.trustedNetworks!);
-  if (!wide && !count) return { id: "trust", group: "network", level: "ok", title: "믿는 내부망을 좁혀 두었고 관리자 모두 2단계 인증을 씁니다", detail: range };
-  return { id: "trust", group: "network", level: count ? "warn" : "info", title: count ? `2단계 인증이 없는 관리자 ${count}명은 내부망에서 비밀번호만으로 모든 설정을 바꿀 수 있습니다` : "사설 주소 전체를 내부망으로 믿습니다",
-    detail: `내부망으로 믿는 주소: ${range}`, fix: `${count ? "설정의 2단계 인증을 켜세요. " : ""}${wide ? "WEB_AGENT_MANAGER_TRUSTED_NETWORKS에 실제로 쓰는 주소만 적으면 범위가 좁아집니다." : ""}`.trim() };
+  const wide = !config.trustedNetworks?.length; const range = wide ? phrase("사설 주소 전체(공유기, 회사망, 테일스케일)") : listed(config.trustedNetworks!);
+  if (!wide && !count) return item({ id: "trust", group: "network", level: "ok", title: phrase("믿는 내부망을 좁혀 두었고 관리자 모두 2단계 인증을 씁니다"), detail: range });
+  return item({ id: "trust", group: "network", level: count ? "warn" : "info", title: count ? phrase("2단계 인증이 없는 관리자 {count}명은 내부망에서 비밀번호만으로 모든 설정을 바꿀 수 있습니다", { count }) : phrase("사설 주소 전체를 내부망으로 믿습니다"),
+    detail: phrase("내부망으로 믿는 주소: {range}", { range: typeof range === "string" ? { text: range } : range }), fix: joinTexts([...(count ? [phrase("설정의 2단계 인증을 켜세요.")] : []), ...(wide ? [phrase("WEB_AGENT_MANAGER_TRUSTED_NETWORKS에 실제로 쓰는 주소만 적으면 범위가 좁아집니다.")] : [])]) });
 }
 
 // 비밀이 든 파일을 다른 계정이 읽을 수 있는지 권한만 본다. 내용은 열지 않는다.
 export function secretFileItem(config: Pick<AppConfig, "homeDir" | "dataDir" | "rootDir">, platform = process.platform, passable = (folder: string): boolean => (fs.statSync(folder).mode & 0o011) !== 0): SecurityCheckItem {
-  if (platform === "win32") return { id: "files", group: "computer", level: "unknown", title: "비밀 파일의 권한은 윈도우에서 확인하지 못합니다", fix: "비밀 파일은 사용자 폴더 안에 두세요." };
+  if (platform === "win32") return item({ id: "files", group: "computer", level: "unknown", title: phrase("비밀 파일의 권한은 윈도우에서 확인하지 못합니다"), fix: phrase("비밀 파일은 사용자 폴더 안에 두세요.") });
   const candidates = [path.join(config.rootDir, ".env"),
     ...[".claude/.credentials.json", ".codex/auth.json", ".grok/auth.json", ".gemini/antigravity-cli/antigravity-oauth-token", ".aws/credentials", ".netrc", ".config/gh/hosts.yml"].map((name) => path.join(config.homeDir, name))];
   // 데이터 폴더의 DB와 서명 키는 이름을 하나씩 적지 않고 모양으로 찾아, 새로 생긴 것도 빠지지 않게 한다.
@@ -221,11 +231,11 @@ export function secretFileItem(config: Pick<AppConfig, "homeDir" | "dataDir" | "
     }
   };
   const open = candidates.filter((file) => { try { const stat = fs.statSync(file); return stat.isFile() && openToOthers(stat, platform) && reachable(file); } catch { return false; } });
-  if (!open.length) return { id: "files", group: "computer", level: "ok", title: "비밀 파일을 다른 계정이 읽을 수 없습니다" };
-  return { id: "files", group: "computer", level: "warn", title: `다른 계정이 접근할 수 있는 비밀 파일 ${open.length}개`, detail: listed(open), fix: "파일마다 권한을 600으로 바꾸세요(chmod 600)." };
+  if (!open.length) return item({ id: "files", group: "computer", level: "ok", title: phrase("비밀 파일을 다른 계정이 읽을 수 없습니다") });
+  return item({ id: "files", group: "computer", level: "warn", title: phrase("다른 계정이 접근할 수 있는 비밀 파일 {count}개", { count: open.length }), detail: listed(open), fix: phrase("파일마다 권한을 600으로 바꾸세요(chmod 600).") });
 }
 
-const unknown = (id: string, title: string, fix?: string): SecurityCheckItem => ({ id, group: "computer", level: "unknown", title, ...(fix ? { fix } : {}) });
+const unknown = (id: string, title: string, fix?: string): SecurityCheckItem => (item({ id, group: "computer", level: "unknown", title, fix }));
 
 // WAM이 도는 컴퓨터의 설정을 읽기만 해서 점검한다(#269). 다른 기기에는 접속하지 않고, 확인하지 못한 것은 문제없다고 하지 않는다.
 export class SystemSecurityService {
@@ -241,7 +251,7 @@ export class SystemSecurityService {
   private async collect(): Promise<SecurityCheckResult> {
     const container = this.platform === "linux" && (fs.existsSync("/.dockerenv") || fs.existsSync("/run/.containerenv"));
     const sockets = await this.sockets().catch(() => null);
-    const network = sockets ? [...portItems(sockets, this.config.port, container), connectionItem(sockets)] : [{ ...unknown("risky-ports", "열린 포트를 확인하지 못했습니다"), group: "network" as const }];
+    const network = sockets ? [...portItems(sockets, this.config.port, container), connectionItem(sockets)] : [{ ...unknown("risky-ports", phrase("열린 포트를 확인하지 못했습니다")), group: "network" as const }];
     const items = [...network, loginItem(this.database), trustItem(this.database, this.config), await this.sshLogins(sockets), await this.firewall(container), this.ssh(sockets), await this.updates(), ...this.privileges(container), secretFileItem(this.config, this.platform)];
     return { checkedAt: new Date().toISOString(), platform: this.platform, container, items: items.flatMap((item) => item ?? []) };
   }
@@ -286,24 +296,24 @@ export class SystemSecurityService {
   }
 
   private async firewall(container: boolean): Promise<SecurityCheckItem> {
-    const on = { id: "firewall", group: "computer" as const, level: "ok" as const, title: "방화벽이 켜져 있습니다" };
-    const off = (detail?: string): SecurityCheckItem => ({ id: "firewall", group: "computer", level: "warn", title: "방화벽이 꺼져 있습니다", ...(detail ? { detail } : {}), fix: "운영체제의 방화벽을 켜고 필요한 포트만 허용하세요." });
-    if (container) return unknown("firewall", "컨테이너 안이라 실제 서버의 방화벽은 볼 수 없습니다", "서버에서 직접 확인하세요. 도커가 연 포트는 ufw 규칙을 거치지 않을 수 있습니다.");
+    const on = item({ id: "firewall", group: "computer" as const, level: "ok" as const, title: phrase("방화벽이 켜져 있습니다") });
+    const off = (detail?: Message): SecurityCheckItem => (item({ id: "firewall", group: "computer", level: "warn", title: phrase("방화벽이 꺼져 있습니다"), detail, fix: phrase("운영체제의 방화벽을 켜고 필요한 포트만 허용하세요.") }));
+    if (container) return unknown("firewall", phrase("컨테이너 안이라 실제 서버의 방화벽은 볼 수 없습니다"), phrase("서버에서 직접 확인하세요. 도커가 연 포트는 ufw 규칙을 거치지 않을 수 있습니다."));
     try {
       if (this.platform === "darwin") return /State = [12]/.test(await this.run("/usr/libexec/ApplicationFirewall/socketfilterfw", ["--getglobalstate"])) ? on : off();
       if (this.platform === "win32") {
         const reg = path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "reg.exe"); const closed: string[] = [];
-        for (const [profile, name] of [["DomainProfile", "회사 도메인"], ["StandardProfile", "개인 네트워크"], ["PublicProfile", "공용 네트워크"]]) {
+        for (const [profile, name] of [["DomainProfile", phrase("회사 도메인")], ["StandardProfile", phrase("개인 네트워크")], ["PublicProfile", phrase("공용 네트워크")]]) {
           const value = (await this.run(reg, ["query", `HKLM\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\${profile}`, "/v", "EnableFirewall"])).match(/REG_DWORD\s+0x(\d+)/i)?.[1];
           if (value === undefined) throw new Error("방화벽 값을 찾지 못했습니다.");
           if (Number(value) === 0) closed.push(name);
         }
-        return closed.length ? off(`꺼진 곳: ${closed.join(", ")}`) : on;
+        return closed.length ? off(phrase("꺼진 곳: {names}", { names: joinTexts(closed, ", ") })) : on;
       }
       if (ufwBlocks(await this.run("ufw", ["status", "verbose"]).catch(() => ""))) return on;
       if (/^running/m.test(await this.run("firewall-cmd", ["--state"]).catch(() => "")) && !/^trusted/m.test(await this.run("firewall-cmd", ["--get-default-zone"]).catch(() => "trusted"))) return on;
-      return nftBlocks(await this.run("nft", ["list", "ruleset"])) ? on : off("들어오는 접속을 기본으로 막는 규칙을 찾지 못했습니다.");
-    } catch { return unknown("firewall", "방화벽 상태를 확인하지 못했습니다", "관리자 권한이 필요할 수 있습니다."); }
+      return nftBlocks(await this.run("nft", ["list", "ruleset"])) ? on : off(phrase("들어오는 접속을 기본으로 막는 규칙을 찾지 못했습니다."));
+    } catch { return unknown("firewall", phrase("방화벽 상태를 확인하지 못했습니다"), phrase("관리자 권한이 필요할 수 있습니다.")); }
   }
 
   private sshListener(sockets: Sockets | null): Listener | undefined {
@@ -313,7 +323,7 @@ export class SystemSecurityService {
   // SSH가 네트워크에 열려 있으면 지난 7일의 로그인 실패를 본다. 권한이 없으면 빈 기록이 나오므로 실패가 없다고 하지 않는다.
   private async sshLogins(sockets: Sockets | null): Promise<SecurityCheckItem | null> {
     if (!this.sshListener(sockets)) return null;
-    const missing = { ...unknown("ssh-logins", "SSH 로그인 실패 기록을 확인하지 못했습니다"), group: "network" as const };
+    const missing = { ...unknown("ssh-logins", phrase("SSH 로그인 실패 기록을 확인하지 못했습니다")), group: "network" as const };
     if (this.platform !== "linux") return missing;
     const log = await this.run("journalctl", ["-q", "--no-pager", "-o", "cat", "--since", "-7 days", "-n", "20000", "-t", "sshd", "-t", "sshd-session"]).catch(() => "");
     return log.trim() ? sshFailureItem(log) : missing;
@@ -333,10 +343,10 @@ export class SystemSecurityService {
         return fs.existsSync(folder) ? fs.readdirSync(folder).filter((item) => wanted.test(item)).sort().map((item) => fs.readFileSync(path.join(folder, item), "utf8")) : [];
       };
       const { password, conditional, root: rootLogin } = parseSshd("sshd_config", read);
-      if (!password && conditional) return { id: "ssh", group: "computer", level: "warn", title: "일부 사용자나 주소는 SSH에 비밀번호로 로그인할 수 있습니다", detail: `${listening.port}번 포트`, fix: "sshd_config의 Match 아래에서 PasswordAuthentication yes가 필요한지 확인하세요." };
-      if (!password && rootLogin !== "yes") return { id: "ssh", group: "computer", level: "ok", title: "SSH는 키로만 로그인할 수 있습니다" };
-      return { id: "ssh", group: "computer", level: "warn", title: password ? "SSH에 비밀번호로 로그인할 수 있습니다" : "SSH에 root로 바로 로그인할 수 있습니다", detail: `${listening.port}번 포트${password && rootLogin === "yes" ? ", root도 비밀번호로 로그인할 수 있습니다." : ""}`, fix: "키 로그인이 되는지 먼저 확인한 뒤 PasswordAuthentication no, KbdInteractiveAuthentication no, PermitRootLogin no로 바꾸세요." };
-    } catch { return unknown("ssh", "SSH가 열려 있지만 설정을 읽지 못했습니다"); }
+      if (!password && conditional) return item({ id: "ssh", group: "computer", level: "warn", title: phrase("일부 사용자나 주소는 SSH에 비밀번호로 로그인할 수 있습니다"), detail: phrase("{port}번 포트", { port: listening.port }), fix: phrase("sshd_config의 Match 아래에서 PasswordAuthentication yes가 필요한지 확인하세요.") });
+      if (!password && rootLogin !== "yes") return item({ id: "ssh", group: "computer", level: "ok", title: phrase("SSH는 키로만 로그인할 수 있습니다") });
+      return item({ id: "ssh", group: "computer", level: "warn", title: password ? phrase("SSH에 비밀번호로 로그인할 수 있습니다") : phrase("SSH에 root로 바로 로그인할 수 있습니다"), detail: password && rootLogin === "yes" ? phrase("{port}번 포트, root도 비밀번호로 로그인할 수 있습니다.", { port: listening.port }) : phrase("{port}번 포트", { port: listening.port }), fix: phrase("키 로그인이 되는지 먼저 확인한 뒤 PasswordAuthentication no, KbdInteractiveAuthentication no, PermitRootLogin no로 바꾸세요.") });
+    } catch { return unknown("ssh", phrase("SSH가 열려 있지만 설정을 읽지 못했습니다")); }
   }
 
   private async updates(): Promise<SecurityCheckItem> {
@@ -344,27 +354,27 @@ export class SystemSecurityService {
       if (this.platform === "darwin") {
         const count = Number((await this.run("/usr/bin/defaults", ["read", "/Library/Preferences/com.apple.SoftwareUpdate", "LastUpdatesAvailable"])).trim());
         if (!Number.isInteger(count)) throw new Error("업데이트 수를 읽지 못했습니다.");
-        return count ? { id: "updates", group: "computer", level: "warn", title: `설치하지 않은 macOS 업데이트 ${count}개`, fix: "시스템 설정 → 일반 → 소프트웨어 업데이트에서 설치하세요." } : { id: "updates", group: "computer", level: "ok", title: "밀린 macOS 업데이트가 없습니다" };
+        return count ? item({ id: "updates", group: "computer", level: "warn", title: phrase("설치하지 않은 macOS 업데이트 {count}개", { count }), fix: phrase("시스템 설정 → 일반 → 소프트웨어 업데이트에서 설치하세요.") }) : item({ id: "updates", group: "computer", level: "ok", title: phrase("밀린 macOS 업데이트가 없습니다") });
       }
-      if (this.platform === "win32") return unknown("updates", "윈도우 업데이트는 확인하지 못합니다", "설정 → Windows 업데이트에서 확인하세요.");
+      if (this.platform === "win32") return unknown("updates", phrase("윈도우 업데이트는 확인하지 못합니다"), phrase("설정 → Windows 업데이트에서 확인하세요."));
       const security = (await this.run("apt", ["list", "--upgradable"])).split("\n").filter((line) => /^\S+\/\S*-security/.test(line));
       const age = Math.floor((Date.now() - Math.max(0, ...fs.readdirSync("/var/lib/apt/lists").filter((name) => /_(?:In)?Release$/.test(name)).map((name) => fs.statSync(path.join("/var/lib/apt/lists", name)).mtimeMs))) / 86_400_000);
       const stale = age > 7;
-      if (!security.length) return stale ? unknown("updates", "업데이트 목록이 오래돼 밀린 보안 업데이트를 알 수 없습니다", "sudo apt update를 실행한 뒤 다시 점검하세요.") : { id: "updates", group: "computer", level: "ok", title: "밀린 보안 업데이트가 없습니다" };
-      return { id: "updates", group: "computer", level: "warn", title: `설치하지 않은 보안 업데이트 ${security.length}개`, detail: listed(security.map((line) => line.split("/", 1)[0])) + (stale ? "\n업데이트 목록이 오래돼 실제로는 더 많을 수 있습니다." : ""), fix: "sudo apt update && sudo apt upgrade로 설치하세요. 컨테이너라면 이미지를 새로 만드세요." };
-    } catch { return unknown("updates", "밀린 업데이트를 확인하지 못했습니다"); }
+      if (!security.length) return stale ? unknown("updates", phrase("업데이트 목록이 오래돼 밀린 보안 업데이트를 알 수 없습니다"), phrase("sudo apt update를 실행한 뒤 다시 점검하세요.")) : item({ id: "updates", group: "computer", level: "ok", title: phrase("밀린 보안 업데이트가 없습니다") });
+      return item({ id: "updates", group: "computer", level: "warn", title: phrase("설치하지 않은 보안 업데이트 {count}개", { count: security.length }), detail: joinTexts([listed(security.map((line) => line.split("/", 1)[0])), ...(stale ? [phrase("업데이트 목록이 오래돼 실제로는 더 많을 수 있습니다.")] : [])], "\n"), fix: phrase("sudo apt update && sudo apt upgrade로 설치하세요. 컨테이너라면 이미지를 새로 만드세요.") });
+    } catch { return unknown("updates", phrase("밀린 업데이트를 확인하지 못했습니다")); }
   }
 
   private privileges(container: boolean): SecurityCheckItem[] {
     const items: SecurityCheckItem[] = [];
     if (this.platform !== "win32") items.push(process.getuid?.() === 0
-      ? { id: "root", group: "computer", level: "warn", title: "WAM과 에이전트가 관리자(root) 권한으로 돌고 있습니다", detail: container ? "뚫리면 컨테이너 전체를 바꿀 수 있습니다." : "뚫리면 컴퓨터 전체를 바꿀 수 있습니다.", fix: "일반 계정을 만들어 그 계정으로 실행하세요." }
-      : { id: "root", group: "computer", level: "ok", title: "WAM이 일반 계정으로 돌고 있습니다" });
+      ? item({ id: "root", group: "computer", level: "warn", title: phrase("WAM과 에이전트가 관리자(root) 권한으로 돌고 있습니다"), detail: container ? phrase("뚫리면 컨테이너 전체를 바꿀 수 있습니다.") : phrase("뚫리면 컴퓨터 전체를 바꿀 수 있습니다."), fix: phrase("일반 계정을 만들어 그 계정으로 실행하세요.") })
+      : item({ id: "root", group: "computer", level: "ok", title: phrase("WAM이 일반 계정으로 돌고 있습니다") }));
     try {
       const socket = fs.statSync("/var/run/docker.sock");
-      if (this.platform === "linux" && (container || socket.mode & 0o006)) items.push({ id: "docker", group: "computer", level: "danger", title: container ? "컨테이너 안에서 도커를 조종할 수 있습니다" : "모든 계정이 도커를 조종할 수 있습니다", detail: "도커를 조종하면 서버의 관리자 권한을 가진 것과 같습니다.", fix: container ? "컨테이너에 /var/run/docker.sock을 넘기지 마세요." : "/var/run/docker.sock의 권한을 660으로 되돌리세요." });
+      if (this.platform === "linux" && (container || socket.mode & 0o006)) items.push(item({ id: "docker", group: "computer", level: "danger", title: container ? phrase("컨테이너 안에서 도커를 조종할 수 있습니다") : phrase("모든 계정이 도커를 조종할 수 있습니다"), detail: phrase("도커를 조종하면 서버의 관리자 권한을 가진 것과 같습니다."), fix: container ? phrase("컨테이너에 /var/run/docker.sock을 넘기지 마세요.") : phrase("/var/run/docker.sock의 권한을 660으로 되돌리세요.") }));
       // 도커 그룹에 든 계정도 관리자 권한을 가진 것과 같다. 이미 root면 위에서 알렸다.
-      else if (process.getuid?.() !== 0) { fs.accessSync("/var/run/docker.sock", fs.constants.R_OK | fs.constants.W_OK); items.push({ id: "docker", group: "computer", level: "warn", title: "WAM과 에이전트가 도커를 조종할 수 있습니다", detail: "도커를 조종하면 이 컴퓨터의 관리자 권한을 가진 것과 같습니다.", fix: "도커가 필요 없으면 이 계정을 docker 그룹에서 빼세요." }); }
+      else if (process.getuid?.() !== 0) { fs.accessSync("/var/run/docker.sock", fs.constants.R_OK | fs.constants.W_OK); items.push(item({ id: "docker", group: "computer", level: "warn", title: phrase("WAM과 에이전트가 도커를 조종할 수 있습니다"), detail: phrase("도커를 조종하면 이 컴퓨터의 관리자 권한을 가진 것과 같습니다."), fix: phrase("도커가 필요 없으면 이 계정을 docker 그룹에서 빼세요.") })); }
     } catch { /* 도커가 없거나 조종할 수 없다. */ }
     return items;
   }

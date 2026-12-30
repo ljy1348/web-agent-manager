@@ -5,6 +5,7 @@ import { Agent, request } from "undici";
 import type { AppDatabase } from "../core/database";
 import type { CredentialVault } from "./credential-vault";
 import type { NotificationPresentation, Notifier } from "./notifier";
+import { TextError } from "../core/text-error";
 
 const MAX_URL_LENGTH = 2_048;
 const MAX_SECRET_LENGTH = 1_024;
@@ -65,12 +66,12 @@ export function isPublicWebhookAddress(address: string): boolean {
 }
 
 function validateEndpoint(value: string): URL {
-  if (!value || value.length > MAX_URL_LENGTH || /[\0\r\n]/.test(value)) throw new Error("Webhook endpoint URL이 올바르지 않습니다.");
+  if (!value || value.length > MAX_URL_LENGTH || /[\0\r\n]/.test(value)) throw new TextError("Webhook endpoint URL이 올바르지 않습니다.");
   let parsed: URL;
-  try { parsed = new URL(value); } catch { throw new Error("Webhook endpoint URL이 올바르지 않습니다."); }
-  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.hash) throw new Error("Webhook endpoint는 인증정보·fragment 없는 HTTPS URL이어야 합니다.");
+  try { parsed = new URL(value); } catch { throw new TextError("Webhook endpoint URL이 올바르지 않습니다."); }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.hash) throw new TextError("Webhook endpoint는 인증정보·fragment 없는 HTTPS URL이어야 합니다.");
   const addressHost = parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]") ? parsed.hostname.slice(1, -1) : parsed.hostname;
-  if (!parsed.hostname || parsed.hostname.endsWith(".") || net.isIP(addressHost) && !isPublicWebhookAddress(addressHost)) throw new Error("Webhook endpoint는 공개 네트워크 주소여야 합니다.");
+  if (!parsed.hostname || parsed.hostname.endsWith(".") || net.isIP(addressHost) && !isPublicWebhookAddress(addressHost)) throw new TextError("Webhook endpoint는 공개 네트워크 주소여야 합니다.");
   return parsed;
 }
 
@@ -159,14 +160,14 @@ export class WebhookNotifier implements Notifier {
   }
 
   updateSettings(endpointUrl: string, signingSecret: string, enabled: boolean): ReturnType<WebhookNotifier["settingsForAdmin"]> {
-    if (typeof enabled !== "boolean") throw new Error("Webhook enabled 값은 boolean이어야 합니다.");
+    if (typeof enabled !== "boolean") throw new TextError("Webhook enabled 값은 boolean이어야 합니다.");
     const current = this.row();
     const endpoint = endpointUrl.trim();
     const secret = signingSecret.trim();
     const parsed = endpoint ? validateEndpoint(endpoint) : null;
     const secretBytes = Buffer.byteLength(secret, "utf8");
     if (secret && (secretBytes < 32 || secretBytes > MAX_SECRET_LENGTH || /[\0\r\n]/.test(secret))) {
-      throw new Error("Webhook signing secret은 줄바꿈 없는 32~1024 byte여야 합니다.");
+      throw new TextError("Webhook signing secret은 줄바꿈 없는 32~1024 byte여야 합니다.");
     }
     this.database.transaction(() => {
       const endpointVaultId = parsed
@@ -175,7 +176,7 @@ export class WebhookNotifier implements Notifier {
       const secretVaultId = secret
         ? this.vault.put("system", "webhook", "notification", "signing_secret", secret)
         : current?.signing_secret_vault_id ?? null;
-      if (enabled && (!endpointVaultId || !secretVaultId)) throw new Error("Webhook endpoint와 signing secret을 먼저 설정해야 합니다.");
+      if (enabled && (!endpointVaultId || !secretVaultId)) throw new TextError("Webhook endpoint와 signing secret을 먼저 설정해야 합니다.");
       this.database.prepare(`INSERT INTO webhook_settings(id, endpoint_vault_id, signing_secret_vault_id, endpoint_host, enabled, updated_at)
         VALUES (1, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(id) DO UPDATE SET endpoint_vault_id=excluded.endpoint_vault_id,
@@ -244,8 +245,8 @@ export class WebhookNotifier implements Notifier {
   async sendTest(eventId: string): Promise<void> {
     await this.notify(eventId, "test", "웹 에이전트 관리자 signed webhook 연동 테스트입니다.", { title: "Webhook 테스트" });
     const delivery = this.database.prepare("SELECT status, last_error FROM webhook_deliveries WHERE event_id = ?").get(eventId) as { status: string; last_error: string | null } | undefined;
-    if (!delivery) throw Object.assign(new Error("Webhook이 활성화되어 있지 않습니다."), { statusCode: 409 });
-    if (delivery.status !== "sent") throw Object.assign(new Error(`Webhook 전송 실패 (${delivery.last_error ?? "unknown"})`), { statusCode: 502 });
+    if (!delivery) throw new TextError("Webhook이 활성화되어 있지 않습니다.", {}, 409);
+    if (delivery.status !== "sent") throw new TextError("Webhook 전송 실패 ({error})", { error: delivery.last_error ?? "unknown" }, 502);
   }
 
   private row(): WebhookSettingsRow | undefined {

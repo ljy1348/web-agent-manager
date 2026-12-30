@@ -3,6 +3,7 @@ import path from "node:path";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { assertAllowedPath, canonicalPath, isInsideRoot, safeBasename } from "../core/security";
+import { TextError } from "../core/text-error";
 
 const MAX_FOLDERS = 1_000;
 const MAX_RECENT = 4;
@@ -20,9 +21,9 @@ const samePathKey = (target: string): string => process.platform === "win32" ? t
 // 폴더를 못 읽은 이유를 사용자가 풀 수 있는 말로 바꾼다.
 function readFailure(error: unknown): Error {
   const code = (error as NodeJS.ErrnoException).code;
-  if (code === "ENOENT") return new Error("폴더를 찾을 수 없습니다.");
-  if (code === "ENOTDIR") return new Error("폴더가 아닙니다.");
-  if (code === "EACCES" || code === "EPERM") return new Error("이 폴더를 볼 권한이 없습니다. 그 컴퓨터에서 web-agent-manager의 폴더 접근을 허용했는지 확인해 주세요.");
+  if (code === "ENOENT") return new TextError("폴더를 찾을 수 없습니다.");
+  if (code === "ENOTDIR") return new TextError("폴더가 아닙니다.");
+  if (code === "EACCES" || code === "EPERM") return new TextError("이 폴더를 볼 권한이 없습니다. 그 컴퓨터에서 web-agent-manager의 폴더 접근을 허용했는지 확인해 주세요.");
   return error instanceof Error ? error : new Error(String(error));
 }
 
@@ -53,7 +54,7 @@ export async function listFolders(database: AppDatabase, config: FolderConfig, r
   let current: string;
   let entries: fs.Dirent[];
   try {
-    if (requested && !path.isAbsolute(requested)) throw new Error("절대 경로가 필요합니다.");
+    if (requested && !path.isAbsolute(requested)) throw new TextError("절대 경로가 필요합니다.");
     current = assertAllowedPath(requested || home, config.allowedRoots);
     entries = await fs.promises.readdir(current, { withFileTypes: true });
   } catch (error) {
@@ -78,12 +79,12 @@ export async function listFolders(database: AppDatabase, config: FolderConfig, r
 
 // 고르는 화면에서 새 폴더를 만든다. 같은 이름이 있으면 건드리지 않는다.
 export function createFolder(config: FolderConfig, parent: string, name: string): string {
-  if (!path.isAbsolute(parent)) throw new Error("절대 경로가 필요합니다.");
+  if (!path.isAbsolute(parent)) throw new TextError("절대 경로가 필요합니다.");
   const target = path.join(assertAllowedPath(parent, config.allowedRoots), safeBasename(name));
   try {
     fs.mkdirSync(target);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("같은 이름이 이미 있습니다.");
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new TextError("같은 이름이 이미 있습니다.");
     throw readFailure(error);
   }
   return target;

@@ -10,6 +10,7 @@ import type { GitWorkspaceService } from "../services/git-workspaces";
 import { PROJECT_INSTRUCTION_FILES } from "../core/instruction-files";
 import { disabledProviders } from "../services/provider-preferences";
 import type { Provider } from "../../shared/types";
+import { TextError } from "../core/text-error";
 
 const projectInstructions = PROJECT_INSTRUCTION_FILES;
 
@@ -33,10 +34,10 @@ function globalInstructionFiles(dirs: GlobalInstructionDirs): Record<string, str
 function resolveInstruction(globalInstructions: Record<string, string>, database: AppDatabase, workspaces: GitWorkspaceService | undefined, scope: string, name: string, projectId?: number, chatId?: number | null): string {
   if (scope === "global") {
     const target = globalInstructions[name];
-    if (!target) throw new Error("허용되지 않은 전역 지침 파일입니다.");
+    if (!target) throw new TextError("허용되지 않은 전역 지침 파일입니다.");
     return target;
   }
-  if (!projectInstructions.includes(name) || !projectId) throw new Error("허용되지 않은 프로젝트 지침 파일입니다.");
+  if (!projectInstructions.includes(name) || !projectId) throw new TextError("허용되지 않은 프로젝트 지침 파일입니다.");
   const root = chatWorkspacePath(database, workspaces, projectId, chatId);
   return resolveProjectPath(root, name, fs.existsSync(path.join(root, name)));
 }
@@ -61,7 +62,7 @@ function resolveInstructionPair(globalInstructions: Record<string, string>, data
     // 두 홈이 달라도(예: /root/.claude와 /home/user/.codex) 실제 Codex 지침을 가리키도록 상대 경로를 계산한다.
     return { agentsFile, claudeFile, importPath: path.relative(path.dirname(claudeFile), agentsFile).split(path.sep).join("/") };
   }
-  if (!projectId) throw new Error("프로젝트가 필요합니다.");
+  if (!projectId) throw new TextError("프로젝트가 필요합니다.");
   const root = chatWorkspacePath(database, workspaces, projectId, chatId);
   return {
     agentsFile: resolveProjectPath(root, "AGENTS.md", fs.existsSync(path.join(root, "AGENTS.md"))),
@@ -92,7 +93,7 @@ export function createInstructionRouter(database: AppDatabase, workspaces?: GitW
       const name = String(request.body?.name ?? "");
       const projectId = Number(request.body?.projectId) || undefined;
       const content = typeof request.body?.content === "string" ? request.body.content : "";
-      if (Buffer.byteLength(content) > 512 * 1024) throw new Error("지침 파일은 512KiB를 초과할 수 없습니다.");
+      if (Buffer.byteLength(content) > 512 * 1024) throw new TextError("지침 파일은 512KiB를 초과할 수 없습니다.");
       const target = resolveInstruction(globalInstructions, database, workspaces, scope, name, projectId, Number(request.query.chatId) || null);
       writeFileAtomic(target, content);
       writeAudit(database, request.authUser!.id, "instruction.write", "instruction", `${scope}:${name}`, { projectId, bytes: Buffer.byteLength(content) });

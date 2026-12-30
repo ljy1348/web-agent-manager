@@ -10,6 +10,8 @@ import type { HistorySynchronizer } from "../services/history-sync";
 import type { NativeSubagentService } from "../services/native-subagents";
 import type { WorkRouter } from "../services/work-router";
 import type { ChatRecord } from "../../shared/types";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 // 다른 컴퓨터가 보내는 코드 묶음은 커서, 기본 본문 제한 대신 인증을 마친 뒤 이 경로에서만 크게 읽는다(#170).
 // 코드를 받는 경로는 본문이 커서 인증 뒤에 따로 읽는다.
@@ -53,7 +55,7 @@ export function createAgentDelegationRouter(
     try {
       const projectId = Number(request.params.id);
       const project = database.prepare("SELECT id FROM projects WHERE id = ? AND active = 1").get(projectId);
-      if (!project) throw new Error("프로젝트를 찾을 수 없습니다.");
+      if (!project) throw new TextError("프로젝트를 찾을 수 없습니다.");
       const delegations = listProjectDelegations(database, projectId);
       let nativeWorkingByChatId: Record<number, number> = {};
       if (nativeSubagents) {
@@ -78,7 +80,7 @@ export function createAgentDelegationRouter(
       const chatId = Number(request.params.id);
       const chat = database.prepare("SELECT * FROM chats WHERE id = ?").get(chatId) as ChatRecord | undefined;
       if (!chat) {
-        response.status(404).json({ error: "채팅을 찾을 수 없습니다." });
+        response.status(404).json({ error: phrase("채팅을 찾을 수 없습니다.") });
         return;
       }
       const rawDelegations = listProjectDelegations(database, chat.project_id) as Array<Record<string, unknown>>;
@@ -125,12 +127,12 @@ export function createAgentDelegationRouter(
       const subagentId = String(request.params.subagentId ?? "").trim();
       const chat = database.prepare("SELECT * FROM chats WHERE id = ?").get(chatId) as ChatRecord | undefined;
       if (!chat) {
-        response.status(404).json({ error: "채팅을 찾을 수 없습니다." });
+        response.status(404).json({ error: phrase("채팅을 찾을 수 없습니다.") });
         return;
       }
       const detail = nativeSubagents ? nativeSubagents.readDetail(chat, subagentId) : null;
       if (!detail) {
-        response.status(404).json({ error: "네이티브 서브에이전트 기록을 찾을 수 없습니다." });
+        response.status(404).json({ error: phrase("네이티브 서브에이전트 기록을 찾을 수 없습니다.") });
         return;
       }
       response.json(detail);
@@ -148,7 +150,7 @@ export function createAgentDelegationRouter(
         OR EXISTS (SELECT 1 FROM discussion_participants p JOIN chats c ON c.id = p.chat_id WHERE p.discussion_id = d.id AND c.project_id = viewer.project_id)
       )
     `).get(chatId, discussionId) as { id: string } | undefined;
-    if (!row) throw new Error("토론을 찾을 수 없습니다.");
+    if (!row) throw new TextError("토론을 찾을 수 없습니다.");
     return row.id;
   }
 
@@ -183,7 +185,7 @@ export function createAgentDelegationRouter(
 
   // 메인이 이 컴퓨터에 맡기는 작업(#168). 브라우저 로그인으로는 쓸 수 없고 연결 토큰으로 온 요청만 받는다.
   function requireMain(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
-    if (!request.federationAuthenticated || !bridge.receiveExternal) { response.status(403).json({ error: "연결된 메인 WAM만 쓸 수 있습니다." }); return; }
+    if (!request.federationAuthenticated || !bridge.receiveExternal) { response.status(403).json({ error: phrase("연결된 메인 WAM만 쓸 수 있습니다.") }); return; }
     next();
   }
   // 작업을 맡길 수 있는 컴퓨터와 쓸 수 있는 모델 목록(#168).
@@ -223,27 +225,27 @@ export function createAgentDelegationRouter(
   // 나눠 맡긴 작업의 코드를 컴퓨터끼리 주고받는다(#170).
   for (const action of ["known", "prepare", "changes", "receive"] as const) {
     router.post(`/agent-delegations/workspaces/${action}`, requireAdmin, requireMain, ...(action === "prepare" || action === "receive" ? [workspaceParser] : []), (request, response, next) => {
-      if (!bridge.externalWorkspaces) { response.status(404).json({ error: "이 컴퓨터의 WAM은 나눠 맡긴 작업을 지원하지 않습니다." }); return; }
+      if (!bridge.externalWorkspaces) { response.status(404).json({ error: phrase("이 컴퓨터의 WAM은 나눠 맡긴 작업을 지원하지 않습니다.") }); return; }
       bridge.externalWorkspaces[action](request.body ?? {}).then((result) => response.json(result)).catch(next);
     });
   }
   // 채팅마다 오케스트레이션을 켜고 끈다. 에이전트가 스스로 켤 수 없게 로그인한 웹 요청으로만 받는다(#170).
   router.put("/chats/:id/orchestration", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!bridge.orchestrations) throw new Error("이 서버에서는 작업을 나눠 맡길 수 없습니다.");
-      if (typeof request.body?.enabled !== "boolean") throw new Error("켜거나 끄는 값이 필요합니다.");
+      if (!bridge.orchestrations) throw new TextError("이 서버에서는 작업을 나눠 맡길 수 없습니다.");
+      if (typeof request.body?.enabled !== "boolean") throw new TextError("켜거나 끄는 값이 필요합니다.");
       response.json(bridge.orchestrations.setEnabled(Number(request.params.id), request.body.enabled, request.authUser!.id));
     } catch (error) { next(error); }
   });
   // 나눠 맡긴 작업을 멈추거나 다시 한다.
   router.post("/orchestrations/:id/act", requireAdmin, (request: AuthenticatedRequest, response, next) => {
-    if (!bridge.orchestrations) { response.status(404).json({ error: "나눠 맡긴 작업을 찾을 수 없습니다." }); return; }
+    if (!bridge.orchestrations) { response.status(404).json({ error: phrase("나눠 맡긴 작업을 찾을 수 없습니다.") }); return; }
     bridge.orchestrations.act(String(request.params.id), request.body ?? {}, request.authUser!.id).then((result) => response.json(result)).catch(next);
   });
   // 자식의 질문에 사용자가 화면에서 바로 답한다.
   router.post("/orchestrations/:id/answer", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!bridge.orchestrations?.hasQuestion(String(request.params.id), String(request.body?.questionId))) throw new Error("질문을 찾을 수 없습니다.");
+      if (!bridge.orchestrations?.hasQuestion(String(request.params.id), String(request.body?.questionId))) throw new TextError("질문을 찾을 수 없습니다.");
       bridge.execute({ method: "delegation.answer", params: { questionId: request.body.questionId, answer: request.body.answer } }).then((result) => response.json(result)).catch(next);
     } catch (error) { next(error); }
   });
@@ -259,7 +261,7 @@ export function createAgentDelegationRouter(
   });
   router.get("/agent-delegations/external/:id", requireAdmin, requireMain, (request, response, next) => {
     bridge.externalStatus!(String(request.params.id)).then((result) => {
-      if (result) response.json(result); else response.status(404).json({ error: "작업 전달 기록을 찾을 수 없습니다.", missing: true });
+      if (result) response.json(result); else response.status(404).json({ error: phrase("작업 전달 기록을 찾을 수 없습니다."), missing: true });
     }).catch(next);
   });
   router.post("/agent-delegations/external/:id/answer", requireAdmin, requireMain, (request, response, next) => {

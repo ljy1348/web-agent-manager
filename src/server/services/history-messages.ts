@@ -4,6 +4,7 @@ import Database from "better-sqlite3";
 import { createLogger } from "../core/logger";
 import type { HistoryMessage, HistorySession } from "../providers/provider";
 import { historyReaderFingerprint } from "./history-file-states";
+import { TextError } from "../core/text-error";
 
 const log = createLogger("history-messages");
 // 저장 방식이 바뀌면 올린다.
@@ -133,7 +134,7 @@ export class HistoryMessageStore {
       if (found === undefined) throw new Error("사본에 글이 없습니다.");
       return found;
     });
-    if (text === null) throw new Error("대화를 다시 읽어야 합니다. 잠시 후 다시 시도해주세요.");
+    if (text === null) throw new TextError("대화를 다시 읽어야 합니다. 잠시 후 다시 시도해주세요.");
     return text;
   }
 

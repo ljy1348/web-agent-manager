@@ -17,6 +17,7 @@ import { isReadOnlyChat } from "./project-profile-launch";
 import { maskSecrets } from "./shared-memory";
 import { TerminalScreen } from "./terminal-screen";
 import { exactTmuxTarget, exitTmuxCopyMode, scrollTmuxHistory, sendTmuxKey, sendTmuxText, startTmuxSession } from "./tmux-input";
+import { TextError } from "../core/text-error";
 
 const log = createLogger("chat-shells");
 const DEFAULT_COLS = 120;
@@ -158,11 +159,11 @@ export class ChatShellService {
     const { database, capacity } = this.dependencies;
     this.assertChat(chatId);
     const { workspace } = database.prepare("SELECT COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { workspace: string };
-    if (!fs.existsSync(workspace)) throw new Error("작업 폴더를 찾을 수 없습니다.");
+    if (!fs.existsSync(workspace)) throw new TextError("작업 폴더를 찾을 수 없습니다.");
     const limit = Math.min(32, Math.max(4, Math.floor(capacity().cpuCores * 4)));
     this.forgetEnded();
     const open = this.rows();
-    if (open.length >= limit) throw new Error(`이 컴퓨터에서 동시에 켤 수 있는 터미널은 ${limit}개입니다. 쓰지 않는 터미널을 닫아 주세요.`);
+    if (open.length >= limit) throw new TextError("이 컴퓨터에서 동시에 켤 수 있는 터미널은 {max}개입니다. 쓰지 않는 터미널을 닫아 주세요.", { max: limit });
     const used = new Set(open.filter((row) => row.chat_id === chatId).map((row) => row.number));
     let number = 1;
     while (used.has(number)) number += 1;
@@ -190,7 +191,7 @@ export class ChatShellService {
       const inherited = spawnSync("tmux", ["show-environment", "-g"], { encoding: "utf8" }).stdout ?? "";
       const hidden = serverOnlyVariables([...Object.keys(process.env), ...inherited.split("\n").map((line) => line.split("=")[0])]);
       const started = startTmuxSession(row.tmux_name, { cols: live.cols, rows: live.rows, cwd: workspace, env: { WAM_TERMINAL: String(number) }, command: "env", args: [...hidden.flatMap((name) => ["-u", name]), command, ...args] });
-      if (started.status !== 0 || !this.exists(row)) { this.live.delete(id); throw new Error(`터미널을 열지 못했습니다. ${started.stderr?.trim() ?? ""}`.trim()); }
+      if (started.status !== 0 || !this.exists(row)) { this.live.delete(id); throw started.stderr?.trim() ? new TextError("터미널을 열지 못했습니다. {error}", { error: started.stderr.trim() }) : new TextError("터미널을 열지 못했습니다."); }
       spawnSync("tmux", ["set-option", "-t", exactTmuxTarget(row.tmux_name), "status", "off"], { stdio: "ignore" });
       // 여러 화면이 함께 보면 가장 작은 화면에 맞춰야 어디에서도 잘리지 않는다.
       spawnSync("tmux", ["set-option", "-w", "-t", exactTmuxTarget(row.tmux_name), "window-size", "smallest"], { stdio: "ignore" });
@@ -214,10 +215,10 @@ export class ChatShellService {
   // 사용자의 답을 받는다. 허용하면 그 자리에서 터미널에 넣으므로, 허용과 실행 사이에 상태가 바뀌지 않는다.
   decide(chatId: number, requestId: unknown, decision: unknown, userId: number): ShellState {
     this.assertChat(chatId);
-    if (decision !== "deny" && decision !== "once" && decision !== "always") throw new Error("승인 여부를 확인해 주세요.");
+    if (decision !== "deny" && decision !== "once" && decision !== "always") throw new TextError("승인 여부를 확인해 주세요.");
     if (this.dependencies.computers?.().decide(chatId, requestId, decision, userId)) return this.publish(chatId);
     const request = [...this.requests.values()].find((item) => item.chatId === chatId && item.id === requestId);
-    if (!request || request.state !== "waiting") throw new Error("이미 끝난 승인 요청입니다.");
+    if (!request || request.state !== "waiting") throw new TextError("이미 끝난 승인 요청입니다.");
     writeAudit(this.dependencies.database, userId, "shell.approval", "chat", String(chatId), { number: request.number, decision });
     if (decision === "deny") {
       this.finish(request, { status: "denied", message: "사용자가 거절했습니다. 다른 방법으로 우회하지 말고 사용자에게 물어보세요." });
@@ -225,7 +226,7 @@ export class ChatShellService {
     }
     const { row } = request;
     try {
-      if (!this.row(row.id) || request.expiresAt < Date.now() || this.place(row) !== request.place) throw new Error("요청한 뒤 시간이 지났거나 터미널의 프로그램이나 폴더가 바뀌어 취소했습니다. AI가 다시 요청하면 확인해 주세요.");
+      if (!this.row(row.id) || request.expiresAt < Date.now() || this.place(row) !== request.place) throw new TextError("요청한 뒤 시간이 지났거나 터미널의 프로그램이나 폴더가 바뀌어 취소했습니다. AI가 다시 요청하면 확인해 주세요.");
       this.insert(row, this.liveOf(row), request);
     } catch (error) {
       this.finish(request, { status: "stopped", message: error instanceof Error ? error.message : String(error) });
@@ -444,7 +445,7 @@ export class ChatShellService {
   }
 
   private assertReady(row: ShellRow, live: Live, chatId: number, key: string | null): void {
-    if (!this.exists(row)) throw new Error("터미널이 닫혔습니다.");
+    if (!this.exists(row)) throw new TextError("터미널이 닫혔습니다.");
     if (Date.now() - live.lastUserInputAt < USER_TYPING_MS) throw new Error("사용자가 터미널을 직접 쓰고 있습니다. 끝날 때까지 기다린 뒤 다시 시도하세요.");
     if (this.asksPassword(row)) throw new Error("터미널이 비밀번호를 기다리고 있습니다. 비밀번호는 사용자가 직접 입력해야 합니다.");
     if (live.typing === null || key && live.typing === chatId || key === "Ctrl+C" && live.typing === "unknown") return;
@@ -684,6 +685,6 @@ export class ChatShellService {
   }
 
   private assertChat(chatId: number): void {
-    if (!Number.isInteger(chatId) || !this.dependencies.database.prepare("SELECT 1 FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(chatId)) throw new Error("채팅을 찾을 수 없습니다.");
+    if (!Number.isInteger(chatId) || !this.dependencies.database.prepare("SELECT 1 FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(chatId)) throw new TextError("채팅을 찾을 수 없습니다.");
   }
 }

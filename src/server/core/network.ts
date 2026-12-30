@@ -1,6 +1,7 @@
 import net from "node:net";
 import type { NextFunction, Response } from "express";
 import type { AuthenticatedRequest } from "./auth";
+import { phrase } from "../../shared/i18n";
 import { isVisitSocket } from "../services/main-route";
 import { isTunnelSocket } from "../services/tunnel-uplink";
 
@@ -100,7 +101,7 @@ function isFromMain(request: AuthenticatedRequest): boolean {
 // MFA로 확인해도 풀리지 않는다. 삭제 같은 일반 작업에는 requireTrustedNetworkOrMfa를 쓴다.
 export function requireTrustedNetwork(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
   if (request.trustedNetwork !== true) {
-    response.status(403).json({ error: "이 작업은 내부망이나 인증된 앱 기기에서만 할 수 있습니다.", networkRestricted: true });
+    response.status(403).json({ error: phrase("이 작업은 내부망이나 인증된 앱 기기에서만 할 수 있습니다."), networkRestricted: true });
     return;
   }
   next();
@@ -112,10 +113,10 @@ export function requireTrustedNetworkOrMfa(request: AuthenticatedRequest, respon
   if (request.trustedNetwork === true || request.mfa === "verified") return next();
   // MFA를 켜기 전에 비밀번호만으로 확인한 세션은 코드까지 넣어 다시 확인하면 된다.
   if (request.mfa === "enabled") {
-    response.status(403).json({ error: "외부망에서는 인증 코드로 본인 확인을 다시 해야 합니다.", reauthRequired: true });
+    response.status(403).json({ error: phrase("외부망에서는 인증 코드로 본인 확인을 다시 해야 합니다."), reauthRequired: true });
     return;
   }
-  response.status(403).json({ error: "외부망에서는 2단계 인증(MFA)을 켜야 할 수 있는 작업입니다.", networkRestricted: true, mfaUnlocks: true });
+  response.status(403).json({ error: phrase("외부망에서는 2단계 인증(MFA)을 켜야 할 수 있는 작업입니다."), networkRestricted: true, mfaUnlocks: true });
 }
 
 // 로그인 정보·설정·프로젝트를 받아 이 컴퓨터에 쓰는 API. 연결된 메인이 보낸 것이 아니면 내부망이나 MFA 확인을 요구한다.

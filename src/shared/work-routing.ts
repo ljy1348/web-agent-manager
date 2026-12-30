@@ -1,4 +1,4 @@
-import { phrase } from "./i18n";
+import { joinTexts, phrase, plainText, type Message } from "./i18n";
 import type { Provider, UsageWindow } from "./types";
 
 // 맡길 작업에 맞는 컴퓨터·모델·계정을 고르는 계산(#169). 서버와 설정 화면이 같은 규칙을 쓰도록 부작용 없이 둔다.
@@ -61,11 +61,13 @@ export interface RoutingAccount { id: number; label: string; key: string | null;
 export interface RoutingModel { id: string; cliModel: string; label: string }
 export interface RoutingProvider { provider: Provider; label: string; models: RoutingModel[]; efforts: string[]; accounts: RoutingAccount[] }
 // problem은 이 작업을 맡길 수 없는 이유다. 예: 같은 프로젝트가 없음.
-export interface RoutingComputer { id: string | null; name: string; machine: MachineCapacity; providers: RoutingProvider[]; problem?: string | null }
+export interface RoutingComputer { id: string | null; name: string; machine: MachineCapacity; providers: RoutingProvider[]; problem?: Message | null }
 
 export interface RoutingChoice {
   computerId: string | null; computerName: string; provider: Provider; providerLabel: string;
   accountId: number; accountLabel: string; model: string | null; modelLabel: string; effort: string | null; reasons: string[];
+  // 화면이 고른 언어로 바꿀 수 있는 이유. 옛 기록에는 없다(#280).
+  reasonTexts?: Message[];
   // 사용자가 정한 리뷰 모델로 골랐으면 몇 순위인지
   reviewer?: number;
 }
@@ -251,11 +253,11 @@ function windowHours(id: string): number {
   return /daily|day/.test(id) ? 24 : 168;
 }
 
-export interface QuotaRating { score: number; blocked: string | null; reason: string }
+export interface QuotaRating { score: number; blocked: Message | null; reason: Message }
 
 // 계정 한도를 평가한다. 남은 양이 많고, 초기화 전에 다 못 쓸 만큼 남았을수록 높다.
 export function rateQuota(provider: Provider, cliModel: string | null, account: RoutingAccount, reservePercent: number, now: number): QuotaRating {
-  if (!account.available) return { score: 0, blocked: "로그인이 필요합니다", reason: "" };
+  if (!account.available) return { score: 0, blocked: phrase("로그인이 필요합니다"), reason: "" };
   const windows = relevantWindows(provider, cliModel, account.windows).flatMap((window) => {
     const reset = window.resetAt ? Date.parse(window.resetAt) : NaN;
     const hours = windowHours(window.id.toLowerCase());
@@ -263,25 +265,25 @@ export function rateQuota(provider: Provider, cliModel: string | null, account: 
     const remaining = reset <= now ? 100 : window.remainingPercent ?? (window.usedPercent === null ? null : 100 - window.usedPercent);
     return remaining === null ? [] : [{ label: window.label, hours, remaining, left: reset > now ? (reset - now) / HOUR_MS : hours }];
   });
-  if (!windows.length) return { score: 0.4, blocked: null, reason: "한도 정보 없음" };
+  if (!windows.length) return { score: 0.4, blocked: null, reason: phrase("한도 정보 없음") };
   const empty = windows.find((window) => window.remaining < Math.max(1, reservePercent));
-  if (empty) return { score: 0, blocked: `${empty.label} 한도가 ${Math.round(empty.remaining)}% 남았습니다`, reason: "" };
+  if (empty) return { score: 0, blocked: phrase("{name} 한도가 {percent}% 남았습니다", { name: { text: empty.label }, percent: Math.round(empty.remaining) }), reason: "" };
   const main = windows.reduce((left, right) => right.hours > left.hours ? right : left);
   const timeLeft = Math.min(100, main.left / main.hours * 100);
   const surplus = Math.max(-100, Math.min(100, main.remaining - timeLeft));
-  const left = main.left >= 48 ? `${Math.round(main.left / 24)}일` : `${Math.max(1, Math.round(main.left))}시간`;
-  return { score: 0.4 * main.remaining / 100 + 0.6 * (surplus + 100) / 200, blocked: null, reason: `한도 ${Math.round(main.remaining)}% 남음, ${left} 뒤 초기화` };
+  const left = main.left >= 48 ? phrase("{count}일", { count: Math.round(main.left / 24) }) : phrase("{count}시간", { count: Math.max(1, Math.round(main.left)) });
+  return { score: 0.4 * main.remaining / 100 + 0.6 * (surplus + 100) / 200, blocked: null, reason: phrase("한도 {percent}% 남음, {time} 뒤 초기화", { percent: Math.round(main.remaining), time: left }) };
 }
 
 // 지금 쓸 수 있는 여유로 컴퓨터를 평가한다. 할 수 없는 컴퓨터는 이유를 돌려준다.
-export function rateMachine(machine: MachineCapacity, work: WorkRequest): { score: number; blocked: string | null } {
-  if (work.os && machine.os !== work.os) return { score: 0, blocked: "필요한 운영체제가 아닙니다" };
-  if (work.gpu && !machine.gpu) return { score: 0, blocked: "GPU가 없습니다" };
-  if (work.docker && machine.docker !== "ready") return { score: 0, blocked: machine.docker ? DOCKER_LABELS[machine.docker] : "도커를 쓸 수 있는지 알 수 없습니다. WAM 업데이트가 필요합니다" };
+export function rateMachine(machine: MachineCapacity, work: WorkRequest): { score: number; blocked: Message | null } {
+  if (work.os && machine.os !== work.os) return { score: 0, blocked: phrase("필요한 운영체제가 아닙니다") };
+  if (work.gpu && !machine.gpu) return { score: 0, blocked: phrase("GPU가 없습니다") };
+  if (work.docker && machine.docker !== "ready") return { score: 0, blocked: machine.docker ? DOCKER_LABELS[machine.docker] : phrase("도커를 쓸 수 있는지 알 수 없습니다. WAM 업데이트가 필요합니다") };
   const usage = machine.cpuUsage ?? 0;
-  if (machine.availableMemory < (work.heavy ? 1.5 : 0.6) * GIB) return { score: 0, blocked: "남은 메모리가 부족합니다" };
-  if (machine.diskFree !== null && machine.diskFree < (work.heavy ? 5 : 1) * GIB) return { score: 0, blocked: "남은 디스크가 부족합니다" };
-  if (usage > (work.heavy ? 0.85 : 0.97)) return { score: 0, blocked: "CPU를 거의 다 쓰고 있습니다" };
+  if (machine.availableMemory < (work.heavy ? 1.5 : 0.6) * GIB) return { score: 0, blocked: phrase("남은 메모리가 부족합니다") };
+  if (machine.diskFree !== null && machine.diskFree < (work.heavy ? 5 : 1) * GIB) return { score: 0, blocked: phrase("남은 디스크가 부족합니다") };
+  if (usage > (work.heavy ? 0.85 : 0.97)) return { score: 0, blocked: phrase("CPU를 거의 다 쓰고 있습니다") };
   const cpu = Math.min(1, machine.cpuCores * (1 - usage) / 8);
   const memory = Math.min(1, machine.availableMemory / (16 * GIB));
   // 이미 일하는 채팅은 CPU 순간값에 안 보일 수 있어 따로 뺀다.
@@ -295,7 +297,7 @@ export function taskLimit(machine: MachineCapacity, running: number): number {
 // 빌드·전체 테스트처럼 무거운 작업은 코어 4개마다 하나씩만 함께 한다.
 export function heavyTaskLimit(machine: MachineCapacity): number { return Math.max(1, Math.floor(machine.cpuCores / 4)); }
 
-export const FIXED_MODEL_REASON = "직접 지정한 모델";
+export const FIXED_MODEL_REASON = phrase("직접 지정한 모델");
 
 interface Candidate { computer: RoutingComputer; provider: RoutingProvider; account: RoutingAccount; model: RoutingModel | null; effort: string | null; rating: ModelRating | null; quota: QuotaRating; hardware: number }
 
@@ -339,10 +341,11 @@ export function latestModels(models: RoutingModel[]): RoutingModel[] {
 function sameModel(model: RoutingModel, wanted: string): boolean { return model.id === wanted || model.cliModel === wanted; }
 
 // 컴퓨터·모델·계정을 고른다. 고를 수 없으면 컴퓨터마다 이유를 모아 알린다.
-export function chooseRoute(input: RoutingInput): { choice: RoutingChoice | null; problems: string[] } {
+export function chooseRoute(input: RoutingInput): { choice: RoutingChoice | null; problems: string[]; problemTexts: Message[] } {
   const { work, settings, benchmarks, now } = input;
   const rule = input.fixed?.model || input.fixed?.provider ? undefined : settings.rules[ruleKey(work.kind, work.difficulty)];
-  const problems = new Set<string>();
+  const found = new Map<string, Message>();
+  const problem = (...parts: Message[]): void => { const text = joinTexts(parts, ": "); found.set(plainText(text), text); };
   // 여러 컴퓨터에 같은 계정이 있으면 가장 적게 남은 값으로 맞춘다. 오래된 값이 더 많이 남은 것처럼 보이기 때문이다.
   const accounts = new Map<string, RoutingAccount>();
   const remainingOf = (account: RoutingAccount): number => Math.min(...account.windows.map((window) => window.resetAt && Date.parse(window.resetAt) <= now ? 100 : window.remainingPercent ?? 100), 101);
@@ -352,17 +355,17 @@ export function chooseRoute(input: RoutingInput): { choice: RoutingChoice | null
   }
 
   const collect = (wanted: RoutingInput["fixed"]): Candidate[] => input.computers.flatMap((computer) => {
-    if (computer.problem) { problems.add(`${computer.name}: ${computer.problem}`); return []; }
+    if (computer.problem) { problem(computer.name, computer.problem); return []; }
     const hardware = rateMachine(computer.machine, work);
-    if (hardware.blocked) { problems.add(`${computer.name}: ${hardware.blocked}`); return []; }
+    if (hardware.blocked) { problem(computer.name, hardware.blocked); return []; }
     return computer.providers.filter((provider) => !wanted?.provider || provider.provider === wanted.provider).flatMap((provider) => provider.accounts.filter((account) => !wanted?.account || account.label.toLowerCase() === wanted.account.toLowerCase()).flatMap((account) => {
       const key = accountIdentity(computer.id, provider.provider, account);
       const current = { ...account, windows: accounts.get(key)?.windows ?? account.windows };
       const models: Array<RoutingModel | null> = wanted?.model ? provider.models.filter((model) => sameModel(model, wanted.model!)).slice(0, 1) : provider.models.length ? latestModels(provider.models) : [null];
-      if (wanted?.model && !models.length) problems.add(`${computer.name}: ${wanted.model} 모델이 없습니다`);
+      if (wanted?.model && !models.length) problem(computer.name, phrase("{model} 모델이 없습니다", { model: wanted.model }));
       return models.flatMap((model) => {
         const quota = rateQuota(provider.provider, model?.cliModel ?? null, current, settings.reservePercent, now);
-        if (quota.blocked) { problems.add(`${computer.name} ${provider.label} ${account.label}: ${quota.blocked}`); return []; }
+        if (quota.blocked) { problem(joinTexts([computer.name, provider.label, account.label]), quota.blocked); return []; }
         const assigned = input.assigned?.get(key) ?? 0;
         const efforts = wanted?.effort !== undefined || !model ? [wanted?.effort ?? null] : effortsOf(provider, model, work.difficulty);
         return efforts.map((effort): Candidate => ({ computer, provider, account, model, effort, quota: { ...quota, score: quota.score - 0.08 * assigned }, hardware: hardware.score, rating: model ? rateModel(benchmarks, work.kind, model.cliModel, effort) : null }));
@@ -373,7 +376,8 @@ export function chooseRoute(input: RoutingInput): { choice: RoutingChoice | null
   let candidates = collect(rule ? { ...input.fixed, ...rule } : input.fixed);
   let ruled = Boolean(rule);
   if (rule && !candidates.length) { candidates = collect(input.fixed); ruled = false; }
-  if (!candidates.length) return { choice: null, problems: [...problems] };
+  const problems = [...found.keys()]; const problemTexts = [...found.values()];
+  if (!candidates.length) return { choice: null, problems, problemTexts };
 
   // 무거운 작업은 컴퓨터를 먼저 고르고, 비슷한 컴퓨터끼리만 한도로 견준다.
   let computerReason: string | null = null;
@@ -381,8 +385,8 @@ export function chooseRoute(input: RoutingInput): { choice: RoutingChoice | null
   if (byHardware) {
     const best = Math.max(...candidates.map((item) => item.hardware));
     candidates = candidates.filter((item) => item.hardware >= best - SIMILAR_HARDWARE);
-    computerReason = "지금 여유가 큰 컴퓨터";
-  } else if (new Set(input.computers.map((item) => item.id)).size > 1) computerReason = settings.computer === "quota" ? "설정대로 한도가 넉넉한 곳" : "사양을 타지 않는 작업이라 한도로 고름";
+    computerReason = phrase("지금 여유가 큰 컴퓨터");
+  } else if (new Set(input.computers.map((item) => item.id)).size > 1) computerReason = settings.computer === "quota" ? phrase("설정대로 한도가 넉넉한 곳") : phrase("사양을 타지 않는 작업이라 한도로 고름");
 
   const rated = candidates.filter((item) => item.rating);
   const choosingModel = !ruled && !input.fixed?.model;
@@ -407,17 +411,18 @@ export function chooseRoute(input: RoutingInput): { choice: RoutingChoice | null
       + (item.computer.id === null ? 0.03 : 0) + (byHardware ? 0.1 * item.hardware : 0);
   };
   const chosen = candidates.reduce((left, right) => score(right) > score(left) ? right : left);
-  const kind = WORK_KINDS.find((item) => item.id === work.kind)!.label;
-  const difficulty = DIFFICULTIES.find((item) => item.id === work.difficulty)!.label;
-  const modelReason = ruled ? `설정에서 정한 모델(${kind}·${difficulty})`
+  const kind = { text: WORK_KINDS.find((item) => item.id === work.kind)!.label };
+  const difficulty = { text: DIFFICULTIES.find((item) => item.id === work.difficulty)!.label };
+  const modelReason: Message = ruled ? phrase("설정에서 정한 모델({kind}·{difficulty})", { kind, difficulty })
     : input.fixed?.model ? FIXED_MODEL_REASON
-      : chosen.model ? `${kind}·${difficulty} 벤치마크로 고름${chosen.rating!.coverage < 0.5 ? "(이 종류의 시험 기록이 적어 전반적인 성능으로 판단)" : ""}` : "벤치마크 자료가 없어 기본 모델 사용";
+      : chosen.model ? chosen.rating!.coverage < 0.5 ? phrase("{kind}·{difficulty} 벤치마크로 고름(이 종류의 시험 기록이 적어 전반적인 성능으로 판단)", { kind, difficulty }) : phrase("{kind}·{difficulty} 벤치마크로 고름", { kind, difficulty }) : phrase("벤치마크 자료가 없어 기본 모델 사용");
+  const reasonTexts = [...(computerReason ? [computerReason] : []), modelReason, ...(rule && !ruled ? [phrase("설정한 모델을 지금 쓸 수 없어 자동으로 고름")] : []), chosen.quota.reason];
   return {
     choice: {
       computerId: chosen.computer.id, computerName: chosen.computer.name, provider: chosen.provider.provider, providerLabel: chosen.provider.label,
-      accountId: chosen.account.id, accountLabel: chosen.account.label, model: chosen.model?.id ?? null, modelLabel: chosen.model?.label ?? "기본 모델",
-      effort: chosen.effort ?? null, reasons: [...(computerReason ? [computerReason] : []), modelReason, ...(rule && !ruled ? ["설정한 모델을 지금 쓸 수 없어 자동으로 고름"] : []), chosen.quota.reason],
+      accountId: chosen.account.id, accountLabel: chosen.account.label, model: chosen.model?.id ?? null, modelLabel: chosen.model?.label ?? phrase("기본 모델"),
+      effort: chosen.effort ?? null, reasons: reasonTexts.map(plainText), reasonTexts,
     },
-    problems: [...problems],
+    problems, problemTexts,
   };
 }

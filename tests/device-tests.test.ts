@@ -11,12 +11,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { createDeviceTestRouter } from "../src/server/routes/device-test-routes";
-import { DeviceTestRunner } from "../src/server/services/device-test-runner";
+import { DeviceTestRunner, parseDeviceTestCommands } from "../src/server/services/device-test-runner";
 import { ChatPromptQueueService } from "../src/server/services/chat-prompt-queue";
 import { IdleChatReaper } from "../src/server/services/idle-chat-reaper";
 import { awaitsDeviceTests, DeviceTestService, deviceTestSummary, suggestedCommands } from "../src/server/services/device-tests";
 import { writeSnapshotFile } from "../src/server/services/task-workspaces";
-import { parseDeviceTestCommands, type DeviceTestRun } from "../src/shared/device-tests";
+import type { DeviceTestRun } from "../src/shared/device-tests";
 import { WINDOWS } from "./support/platform";
 
 const node = (script: string): string => `node -e "${script}"`;

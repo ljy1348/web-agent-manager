@@ -3,7 +3,7 @@ import { ExternalLink, RotateCcw, Square } from "lucide-react";
 import { api } from "../api";
 import type { Json } from "../types";
 import { ApprovalCard } from "./ApprovalCard";
-import { t, tLabel } from "../lib/i18n";
+import { serverLabel, serverList, t, tLabel } from "../lib/i18n";
 
 // 나눈 작업 하나의 상태를 배지 문구와 색으로 바꾼다.
 export function orchestrationTaskActivity(task: Json, tasks: Json[], needsApproval = false): { label: string; className: string } {
@@ -73,10 +73,10 @@ export function OrchestrationCard({ item, approvals, decide, onOpenChat, onChang
         const before = (task.dependsOn as string[]).map((key) => tasks.find((other) => other.key === key)?.title ?? key);
         return <li key={task.key}>
           <div className="orchestration-task-head"><strong>{task.title}</strong><span className={`activity-chip ${state.className}`}>{state.label}</span></div>
-          {task.provider && <p title={(task.reasons as string[]).join(", ")}>{t("{computer} · {model} · {account} 계정", { computer: tLabel(task.computer), model: [task.providerLabel, task.model].filter(Boolean).join(" "), account: task.account })}{task.attempt > 1 ? ` · ${t("{number}번째 시도", { number: task.attempt })}` : ""}</p>}
+          {task.provider && <p title={serverList(task.reasons, task.reasonTexts)}>{t("{computer} · {model} · {account} 계정", { computer: tLabel(task.computer), model: [task.providerLabel, tLabel(task.model)].filter(Boolean).join(" "), account: tLabel(task.account) })}{task.attempt > 1 ? ` · ${t("{number}번째 시도", { number: task.attempt })}` : ""}</p>}
           {task.status === "waiting" && before.length > 0 && <p>{t("먼저 할 작업: {tasks}", { tasks: before.join(", ") })}</p>}
-          {task.note && <p>{task.note}</p>}
-          {task.error && <div className="subagent-item-error">{task.error}</div>}
+          {task.note && <p>{serverLabel(task.note, task.messageText)}</p>}
+          {task.error && <div className="subagent-item-error">{serverLabel(task.error, task.messageText)}</div>}
           {task.question && <form className="orchestration-answer" onSubmit={(event) => { event.preventDefault(); void run("answer", { questionId: task.question.id, answer: answers[task.question.id] }); }}>
             <p className="subagent-item-question"><strong>{t("질문")}</strong>{task.question.question}</p>
             <textarea rows={2} aria-label={t("{title} 질문에 답하기", { title: task.title })} placeholder={t("여기서 바로 답할 수 있습니다")} value={answers[task.question.id] ?? ""} onChange={(event) => setAnswers((current) => ({ ...current, [task.question.id]: event.target.value }))} />

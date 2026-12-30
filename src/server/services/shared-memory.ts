@@ -3,6 +3,7 @@ import path from "node:path";
 import type { AuthUser, Provider } from "../../shared/types";
 import { writeAudit } from "../core/audit";
 import type { AppDatabase } from "../core/database";
+import { TextError } from "../core/text-error";
 
 export const MAX_MEMORY_TEXT = 1_000;
 // Grok은 규칙을 실행 인자로만 받는데 tmux가 받는 명령은 16KB까지다(실측). 환경변수와 다른 인자 자리를 남긴다. Claude 훅의 1만 자 한도보다도 작다.
@@ -29,7 +30,6 @@ export function maskSecrets(text: string): string {
   return SECRET_PATTERNS.slice(1).reduce((masked, pattern) => masked.replace(new RegExp(pattern.source, `${pattern.flags}g`), "[가림]"), keys);
 }
 
-const failure = (message: string, statusCode = 400): Error => Object.assign(new Error(message), { statusCode });
 
 // 네 공급자가 함께 따르는 규칙과 결정을 저장한다(#165). 채팅을 시작할 때 공급자마다 맞는 방법으로 넘긴다.
 export class SharedMemoryService {
@@ -112,7 +112,7 @@ export class SharedMemoryService {
 
   private find(id: number): MemoryRow {
     const row = this.database.prepare("SELECT * FROM shared_memories WHERE id = ?").get(id) as MemoryRow | undefined;
-    if (!row) throw failure("저장된 규칙을 찾을 수 없습니다.", 404);
+    if (!row) throw new TextError("저장된 규칙을 찾을 수 없습니다.", {}, 404);
     return row;
   }
 
@@ -124,16 +124,16 @@ export class SharedMemoryService {
 
   private clean(value: unknown): string {
     const text = typeof value === "string" ? value.trim() : "";
-    if (!text) throw failure("규칙을 적어주세요.");
-    if (text.length > MAX_MEMORY_TEXT) throw failure(`규칙 하나는 ${MAX_MEMORY_TEXT.toLocaleString()}자까지 적을 수 있습니다.`);
-    if (containsSecret(text)) throw failure("비밀번호나 토큰으로 보이는 값이 있어 저장하지 않았습니다. 값을 빼고 적어주세요.");
+    if (!text) throw new TextError("규칙을 적어주세요.");
+    if (text.length > MAX_MEMORY_TEXT) throw new TextError("규칙 하나는 {max}자까지 적을 수 있습니다.", { max: MAX_MEMORY_TEXT.toLocaleString() });
+    if (containsSecret(text)) throw new TextError("비밀번호나 토큰으로 보이는 값이 있어 저장하지 않았습니다. 값을 빼고 적어주세요.");
     return text;
   }
 
   private target(scope: unknown, projectId: number | null): number | null {
     if (scope === "all") return null;
-    if (scope !== "project") throw failure("적용 범위가 올바르지 않습니다.");
-    if (projectId === null) throw failure("프로젝트를 먼저 골라주세요.");
+    if (scope !== "project") throw new TextError("적용 범위가 올바르지 않습니다.");
+    if (projectId === null) throw new TextError("프로젝트를 먼저 골라주세요.");
     return projectId;
   }
 
@@ -146,7 +146,7 @@ export class SharedMemoryService {
     // 모든 프로젝트 규칙은 규칙이 가장 많은 프로젝트에도 들어가야 한다.
     const projects = projectId === null ? (this.database.prepare("SELECT DISTINCT project_id FROM shared_memories WHERE project_id IS NOT NULL").pluck().all() as number[]) : [projectId];
     const used = Math.max(this.usedBytes(null, except), ...projects.map((id) => this.usedBytes(id, except)));
-    if (used + Buffer.byteLength(text) + ITEM_OVERHEAD > MAX_MEMORY_BYTES) throw failure("공용 기억이 가득 찼습니다. 안 쓰는 규칙을 지우거나 짧게 줄여주세요.");
+    if (used + Buffer.byteLength(text) + ITEM_OVERHEAD > MAX_MEMORY_BYTES) throw new TextError("공용 기억이 가득 찼습니다. 안 쓰는 규칙을 지우거나 짧게 줄여주세요.");
   }
 
   private view(row: MemoryRow): SharedMemory {

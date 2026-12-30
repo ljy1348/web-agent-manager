@@ -5,6 +5,8 @@ import type { AgentTaskState, PromptCommandReceipt, PromptCommandState } from ".
 import { parseTimestamp } from "./idle-chat-reaper";
 import { PromptDeliveryUnknownError } from "./prompt-delivery";
 import type { NormalizedAgentEvent } from "../../shared/provider-runtime";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 interface PromptCommandRow {
   id: string;
@@ -30,7 +32,7 @@ export class IdempotencyConflictError extends Error {
   readonly statusCode = 409;
 
   constructor() {
-    super("같은 Idempotency-Key가 다른 메시지 요청에 이미 사용되었습니다.");
+    super(phrase("같은 Idempotency-Key가 다른 메시지 요청에 이미 사용되었습니다."));
     this.name = "IdempotencyConflictError";
   }
 }
@@ -172,7 +174,7 @@ export class TaskCommandService {
         return this.receipt(this.getCommand(existing.id), true);
       }
       const chat = this.database.prepare("SELECT project_id, preset_version_id FROM chats WHERE id = ?").get(chatId) as { project_id: number; preset_version_id: string | null } | undefined;
-      if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
+      if (!chat) throw new TextError("채팅을 찾을 수 없습니다.");
       const taskId = crypto.randomUUID();
       const commandId = crypto.randomUUID();
       this.database.prepare(`
@@ -304,7 +306,7 @@ export class TaskCommandService {
 
   getTask(taskId: string, afterSequence = 0): Record<string, unknown> {
     const task = this.database.prepare("SELECT * FROM agent_tasks WHERE id = ?").get(taskId) as Record<string, unknown> | undefined;
-    if (!task) throw new Error("작업을 찾을 수 없습니다.");
+    if (!task) throw new TextError("작업을 찾을 수 없습니다.");
     const commands = this.database.prepare(`
       SELECT id, task_id, chat_id, source, state, content_hash, delivery_content_hash, content_length, replay_count,
         last_error, received_at, updated_at
@@ -320,7 +322,7 @@ export class TaskCommandService {
   reconcile(commandId: string, resolution: "delivered" | "failed", idempotencyKey: string): PromptCommandReceipt {
     return this.database.transaction(() => {
       const command = this.getCommand(commandId);
-      if (!command) throw new Error("프롬프트 명령을 찾을 수 없습니다.");
+      if (!command) throw new TextError("프롬프트 명령을 찾을 수 없습니다.");
       const eventKey = `command:${commandId}:reconcile:${idempotencyKey}`;
       const prior = this.database.prepare(
         "SELECT 1 FROM agent_task_events WHERE task_id = ? AND idempotency_key = ?",
@@ -336,7 +338,7 @@ export class TaskCommandService {
         // ACK 뒤 재시작 또는 늦은 history 증거로 전달은 이미 확정됐지만 event channel만 잃은 경우,
         // 같은 관리 API의 delivered 확인으로 중복 발송 없이 thread를 명시적 재개 가능 상태로 만든다.
         if (resolution !== "delivered" || structuredTransport?.state !== "error") {
-          throw new Error("전달 확인 필요 상태인 명령만 조정할 수 있습니다.");
+          throw new TextError("전달 확인 필요 상태인 명령만 조정할 수 있습니다.");
         }
         this.database.prepare(`UPDATE codex_structured_transports SET
           state='stopped', current_turn_id=NULL, error_code=NULL, updated_at=CURRENT_TIMESTAMP WHERE chat_id=?`)

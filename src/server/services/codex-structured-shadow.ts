@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { AppDatabase } from "../core/database";
+import { TextError } from "../core/text-error";
 import { CodexAppServerClient, CodexAppServerRpcError, codexAppServerClientVersion } from "../providers/codex-app-server";
 import type { AgentAccountService } from "./agent-accounts";
 
@@ -184,12 +185,12 @@ export class CodexStructuredShadowService {
   }
 
   async probeChat(chatId: number): Promise<CodexShadowObservation> {
-    if (!this.enabled) throw Object.assign(new Error("Codex app-server shadow가 비활성화되어 있습니다."), { statusCode: 409 });
+    if (!this.enabled) throw new TextError("Codex app-server shadow가 비활성화되어 있습니다.", {}, 409);
     const chat = this.database.prepare(`
       SELECT id, provider_session_id, account_id, status, busy
       FROM chats WHERE id = ? AND provider = 'codex' AND provider_session_id IS NOT NULL
     `).get(chatId) as ShadowChatRow | undefined;
-    if (!chat) throw Object.assign(new Error("구조화 shadow로 읽을 Codex 세션을 찾을 수 없습니다."), { statusCode: 404 });
+    if (!chat) throw new TextError("구조화 shadow로 읽을 Codex 세션을 찾을 수 없습니다.", {}, 404);
     return this.observe(chat);
   }
 

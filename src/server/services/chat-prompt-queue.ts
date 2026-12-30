@@ -4,6 +4,8 @@ import type { AppDatabase } from "../core/database";
 import { onChatIdle } from "../core/chat-busy";
 import type { RealtimeHub } from "./realtime";
 import { IdempotencyConflictError, requestFingerprint } from "./task-command-service";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 interface QueueRow {
   id: string;
@@ -171,7 +173,7 @@ export class ChatPromptQueueService {
   enqueueIdempotent(chatId: number, rawText: string, user: AuthUser | null, idempotencyKey: string, keepPaused = false): { item: QueuedPromptItem; replayed: boolean } {
     const text = rawText.trim();
     if (!text || text.length > MAX_PROMPT_LENGTH) {
-      throw new Error("메시지는 1자 이상 100,000자 이하여야 합니다.");
+      throw new TextError("메시지는 1자 이상 100,000자 이하여야 합니다.");
     }
     const fingerprint = requestFingerprint(chatId, text, user?.id ?? null);
     const result = this.database.transaction(() => {
@@ -202,7 +204,7 @@ export class ChatPromptQueueService {
   enqueue(chatId: number, rawText: string, user: AuthUser | null): QueuedPromptItem {
     const text = rawText.trim();
     if (!text || text.length > MAX_PROMPT_LENGTH) {
-      throw new Error("메시지는 1자 이상 100,000자 이하여야 합니다.");
+      throw new TextError("메시지는 1자 이상 100,000자 이하여야 합니다.");
     }
     this.resumeAutoDrain(chatId);
     const id = crypto.randomUUID();
@@ -227,20 +229,16 @@ export class ChatPromptQueueService {
   update(chatId: number, entryId: string, rawText: string): QueuedPromptItem {
     const text = rawText.trim();
     if (!text || text.length > MAX_PROMPT_LENGTH) {
-      throw new Error("메시지는 1자 이상 100,000자 이하여야 합니다.");
+      throw new TextError("메시지는 1자 이상 100,000자 이하여야 합니다.");
     }
     const existing = this.database.prepare(
       "SELECT * FROM chat_prompt_queue WHERE id = ? AND chat_id = ?",
     ).get(entryId, chatId) as QueueRow | undefined;
     if (!existing || !["queued", "sending", "failed"].includes(existing.status)) {
-      const error = new Error("대기 중인 요청을 찾을 수 없습니다.") as Error & { statusCode?: number };
-      error.statusCode = 404;
-      throw error;
+      throw new TextError("대기 중인 요청을 찾을 수 없습니다.", {}, 404);
     }
     if (existing.status === "sending") {
-      const error = new Error("이미 전송 중인 요청은 수정할 수 없습니다.") as Error & { statusCode?: number };
-      error.statusCode = 409;
-      throw error;
+      throw new TextError("이미 전송 중인 요청은 수정할 수 없습니다.", {}, 409);
     }
     this.database.prepare(`
       UPDATE chat_prompt_queue SET text = ?, status = 'queued', error = NULL, updated_at = CURRENT_TIMESTAMP
@@ -256,14 +254,10 @@ export class ChatPromptQueueService {
       "SELECT * FROM chat_prompt_queue WHERE id = ? AND chat_id = ?",
     ).get(entryId, chatId) as QueueRow | undefined;
     if (!existing || !["queued", "sending", "failed"].includes(existing.status)) {
-      const error = new Error("대기 중인 요청을 찾을 수 없습니다.") as Error & { statusCode?: number };
-      error.statusCode = 404;
-      throw error;
+      throw new TextError("대기 중인 요청을 찾을 수 없습니다.", {}, 404);
     }
     if (existing.status === "sending") {
-      const error = new Error("이미 전송 중인 요청은 취소할 수 없습니다.") as Error & { statusCode?: number };
-      error.statusCode = 409;
-      throw error;
+      throw new TextError("이미 전송 중인 요청은 취소할 수 없습니다.", {}, 409);
     }
     this.database.prepare(`
       UPDATE chat_prompt_queue SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
@@ -286,14 +280,10 @@ export class ChatPromptQueueService {
         "SELECT * FROM chat_prompt_queue WHERE id = ? AND chat_id = ?",
       ).get(entryId, chatId) as QueueRow | undefined;
       if (!row || !["queued", "sending", "failed"].includes(row.status)) {
-        const error = new Error("대기 중인 요청을 찾을 수 없습니다.") as Error & { statusCode?: number };
-        error.statusCode = 404;
-        throw error;
+        throw new TextError("대기 중인 요청을 찾을 수 없습니다.", {}, 404);
       }
       if (row.status === "sending") {
-        const error = new Error("이미 전송 중인 요청입니다.") as Error & { statusCode?: number };
-        error.statusCode = 409;
-        throw error;
+        throw new TextError("이미 전송 중인 요청입니다.", {}, 409);
       }
       this.database.prepare(
         "UPDATE chat_prompt_queue SET status = 'sending', error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -310,7 +300,7 @@ export class ChatPromptQueueService {
       if (isDeliveryUnknownResult(result)) {
         this.database.prepare(
           "UPDATE chat_prompt_queue SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        ).run("전달 여부를 확정하지 못했습니다. 대화 내역을 확인한 뒤 다시 보내거나 취소하세요.", entryId);
+        ).run(phrase("전달 여부를 확정하지 못했습니다. 대화 내역을 확인한 뒤 다시 보내거나 취소하세요."), entryId);
         return null;
       }
       this.database.prepare(
@@ -319,7 +309,7 @@ export class ChatPromptQueueService {
       dispatched = { id: entryId, text: claimed.text, sentAt };
       return dispatched;
     } catch (error) {
-      const message = error instanceof Error ? error.message : "대기 요청 전송에 실패했습니다.";
+      const message = error instanceof Error ? error.message : phrase("대기 요청 전송에 실패했습니다.");
       const fallbackStatus = claimed.status === "failed" ? "failed" : "queued";
       this.database.prepare(
         "UPDATE chat_prompt_queue SET status = ?, error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -391,7 +381,7 @@ export class ChatPromptQueueService {
       if (isDeliveryUnknownResult(result)) {
         this.database.prepare(
           "UPDATE chat_prompt_queue SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        ).run("전달 여부를 확정하지 못했습니다. 대화 내역을 확인한 뒤 다시 보내거나 취소하세요.", claimed.id);
+        ).run(phrase("전달 여부를 확정하지 못했습니다. 대화 내역을 확인한 뒤 다시 보내거나 취소하세요."), claimed.id);
         return false;
       }
       this.database.prepare(
@@ -400,7 +390,7 @@ export class ChatPromptQueueService {
       dispatched = { id: claimed.id, text: claimed.text, sentAt };
       return true;
     } catch (error) {
-      const message = error instanceof Error ? error.message : "대기 요청 자동 전송에 실패했습니다.";
+      const message = error instanceof Error ? error.message : phrase("대기 요청 자동 전송에 실패했습니다.");
       this.database.prepare(
         "UPDATE chat_prompt_queue SET status = 'queued', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
       ).run(message, claimed.id);

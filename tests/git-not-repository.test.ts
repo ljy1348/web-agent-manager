@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
-import { isNotRepository } from "../src/client/lib/git-repository";
+import { ApiError } from "../src/client/api";
+import { isNotRepository, isUncommittedWorkspace } from "../src/client/lib/git-repository";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
@@ -60,5 +61,13 @@ describe("Git 저장소가 아닌 프로젝트 (#160)", () => {
   it("예전 버전의 컴퓨터가 준 Git 오류 글도 알아본다", () => {
     expect(isNotRepository(new Error("fatal: not a git repository (or any of the parent directories): .git"))).toBe(true);
     for (const other of [null, undefined, {}, { workspaces: [] }, new Error("연결되지 않습니다")]) expect(isNotRepository(other)).toBe(false);
+  });
+
+  it("커밋하지 않은 변경은 번역한 글이 아니라 서버가 보낸 한국어 문장으로 알아본다 (#280)", () => {
+    const original = "미커밋 변경사항을 정리한 뒤 작업공간을 전환하세요.";
+    expect(isUncommittedWorkspace(new ApiError("Commit or discard your changes before switching.", 400, original))).toBe(true);
+    // 원문을 따로 주지 않는 오류도 전처럼 본다.
+    expect(isUncommittedWorkspace(new Error(original))).toBe(true);
+    for (const other of [null, undefined, new Error("연결되지 않습니다"), new ApiError("미커밋", 400, "다른 오류")]) expect(isUncommittedWorkspace(other)).toBe(false);
   });
 });

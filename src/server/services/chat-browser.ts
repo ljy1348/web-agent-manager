@@ -9,7 +9,7 @@ import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 import { createLogger } from "../core/logger";
 import type { ServerCapacity } from "../core/server-capacity";
-import { isLanguage, pickLanguage, type Language } from "../../shared/i18n";
+import { isLanguage, pickLanguage, type Language, phrase, plainText } from "../../shared/i18n";
 import type { BrowserApp, BrowserApproval, BrowserChannel, BrowserDevice, BrowserInput, BrowserPick, BrowserProblem, BrowserState, BrowserViewport } from "../../shared/browser";
 import type { CredentialVault } from "./credential-vault";
 import type { Notifier } from "./notifier";
@@ -20,11 +20,12 @@ import { addressOrSearch, fieldKind, hostOf, includesSite, isInternalPage, isLoc
 import { addEach, countCookies, hasAll, legacyCookies, parseLoginImport, removeExact, replaceCookies, withoutOwnLogin, type Bookmark, type ImportedCookie, type LoginImport } from "./browser-login-import";
 import { DedicatedBrowser } from "./dedicated-browser";
 import { isReadOnlyChat } from "./project-profile-launch";
+import { TextError } from "../core/text-error";
 
 const log = createLogger("browser");
 const SCREEN_CHANGED = "기다리는 동안 화면이 바뀌었습니다. 다시 읽고 시도해 주세요.";
-const LIMITED_NOTICE = "이 서버에 가상 화면(Xvfb)이 없어 자동화 방식으로 켰습니다. 막는 사이트가 있을 수 있습니다.";
-const FALLBACK_NOTICE = "전용 브라우저가 켜지지 않아 설치된 브라우저로 열었습니다. 일부 사이트의 로그인은 예전 상태일 수 있습니다.";
+const LIMITED_NOTICE = phrase("이 서버에 가상 화면(Xvfb)이 없어 자동화 방식으로 켰습니다. 막는 사이트가 있을 수 있습니다.");
+const FALLBACK_NOTICE = phrase("전용 브라우저가 켜지지 않아 설치된 브라우저로 열었습니다. 일부 사이트의 로그인은 예전 상태일 수 있습니다.");
 // 켜지지 않은 전용 브라우저를 다시 시도하기까지. 멈춘 것이면 열 때마다 제한 시간을 다 기다린다.
 const BROKEN_MS = 60 * 60_000;
 // 프로필에서 옮기지 않는 것. 다시 만들어지는 임시 파일, 앞의 브라우저가 건 잠금, WAM의 기록
@@ -64,7 +65,7 @@ interface Look { page: Page; url: string; documents: Map<Frame, number>; inputs:
 interface PendingApproval extends BrowserApproval { signature: string; renewedAt?: number; decision?: "allow" | "deny"; expiresAt: number; look: Look | null; payment: PressInfo | null; settle: Array<() => void> }
 // 전용 브라우저로 켰는지, 설치된 브라우저로 켰는지(#355)
 type BrowserKind = "own" | "installed";
-// 보관함의 쿠키. from은 그 쿠키가 있던 브라우저이고 모든 쿠키가 들어 있다. old는 앞 버전이 만료일 없는 쿠키만 적은 것, null은 기록이 없거나 읽지 못한 것이다.
+// 보관함의 쿠키. from은 그 쿠키가 있던 브라우저이고 모든 쿠키가 들어 있다. old는 앞 버전이 만료일 없는 쿠키만 적었거나 지운 것, null은 읽지 못한 것이다.
 interface SavedCookies { from: BrowserKind | "old" | null; cookies: Awaited<ReturnType<BrowserContext["cookies"]>> }
 // 켠 뒤 넣을 쿠키. session은 끄면 사라지는 것만, missing은 방금 복사한 프로필에 없는 것만, all은 모두 바꾼다.
 interface LoginPlan { saved: SavedCookies; restore: "session" | "missing" | "all" }
@@ -154,7 +155,8 @@ export class ChatBrowserService {
   private readonly lookup: (host: string) => Promise<string[]>;
   private readonly timer: NodeJS.Timeout;
   private closed = false;
-  private broken: { version: string; until: number } | null = null;
+  // 프로젝트마다 켜지지 않은 전용 브라우저
+  private readonly broken = new Map<number, { version: string; until: number }>();
   private readonly importQueues = new Map<number, Promise<unknown>>();
 
   constructor(private readonly dependencies: ChatBrowserDependencies) {
@@ -184,7 +186,7 @@ export class ChatBrowserService {
 
   // 켜져 있는 사용자의 Chrome이나 Edge에 연결한다. 이 프로젝트의 WAM 브라우저를 켜 두었으면 먼저 끈다(#291).
   async attach(chatId: number, channel: unknown, userId: number): Promise<BrowserState> {
-    if (channel !== "chrome" && channel !== "msedge") throw new Error("연결할 수 있는 브라우저는 Chrome과 Edge입니다.");
+    if (channel !== "chrome" && channel !== "msedge") throw new TextError("연결할 수 있는 브라우저는 Chrome과 Edge입니다.");
     const projectId = this.projectOf(chatId);
     await this.starting.get(projectId)?.catch(() => undefined);
     const running = this.sessions.get(projectId);
@@ -209,7 +211,7 @@ export class ChatBrowserService {
     else if (command === "resume") session.paused = false;
     else if (command === "markSignedIn") this.markByUser(session, true);
     else if (command === "unmarkSignedIn") this.markByUser(session, false);
-    else throw new Error("알 수 없는 브라우저 동작입니다.");
+    else throw new TextError("알 수 없는 브라우저 동작입니다.");
     return this.publish(session);
   }
 
@@ -228,8 +230,8 @@ export class ChatBrowserService {
   // 확장 프로그램이 보낸 로그인과 북마크를 이 프로젝트의 브라우저에 넣는다. 꺼져 있으면 암호화해 두었다가 켤 때 넣는다(#290).
   async importLogin(projectId: number, body: unknown): Promise<void> {
     const received = parseLoginImport(withoutOwnLogin(body, this.dependencies.ownUrls));
-    if (!this.dependencies.database.prepare("SELECT 1 FROM projects WHERE id = ? AND active = 1").get(projectId)) throw new Error("프로젝트를 찾을 수 없습니다.");
-    if (received.kind === "site" && (isLocalPage(`https://${received.site}`) || this.dependencies.ownUrls.some((own) => hostOf(own) === received.site))) throw new Error("이 사이트의 로그인은 받을 수 없습니다.");
+    if (!this.dependencies.database.prepare("SELECT 1 FROM projects WHERE id = ? AND active = 1").get(projectId)) throw new TextError("프로젝트를 찾을 수 없습니다.");
+    if (received.kind === "site" && (isLocalPage(`https://${received.site}`) || this.dependencies.ownUrls.some((own) => hostOf(own) === received.site))) throw new TextError("이 사이트의 로그인은 받을 수 없습니다.");
     // 여러 브라우저와 관리자 화면에서 함께 올 수 있어, 프로젝트마다 받은 차례대로 하나씩 넣는다.
     const task = (this.importQueues.get(projectId) ?? Promise.resolve()).catch(() => undefined).then(() => this.applyLogin(projectId, received));
     this.importQueues.set(projectId, task);
@@ -251,8 +253,8 @@ export class ChatBrowserService {
   // 사용자가 화면에서 고른 자리의 요소를 설명과 사진으로 준다. 페이지는 바꾸지 않는다(#292).
   async pick(chatId: number, x: unknown, y: unknown): Promise<BrowserPick> {
     const session = this.require(chatId);
-    if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) throw new Error("고른 자리를 알 수 없습니다.");
-    if (session.dialog) throw new Error("페이지의 확인창에 먼저 답해 주세요.");
+    if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) throw new TextError("고른 자리를 알 수 없습니다.");
+    if (session.dialog) throw new TextError("페이지의 확인창에 먼저 답해 주세요.");
     this.touch(session);
     return pickElement(session.page, { x, y });
   }
@@ -267,7 +269,7 @@ export class ChatBrowserService {
   changeApp(chatId: number, body: unknown, userId: number): Promise<BrowserApp> {
     this.projectOf(chatId);
     const { download, useInstalled } = (body ?? {}) as { download?: unknown; useInstalled?: unknown };
-    if (download !== true && typeof useInstalled !== "boolean") throw new Error("전용 브라우저로 할 일을 확인해 주세요.");
+    if (download !== true && typeof useInstalled !== "boolean") throw new TextError("전용 브라우저로 할 일을 확인해 주세요.");
     if (typeof useInstalled === "boolean") this.app.setUseInstalled(useInstalled);
     if (download === true) this.app.download();
     writeAudit(this.dependencies.database, userId, "browser.app", "chat", String(chatId), { download: download === true, useInstalled });
@@ -299,10 +301,10 @@ export class ChatBrowserService {
   decide(chatId: number, approvalId: unknown, allow: unknown, userId: number): BrowserState {
     const session = this.require(chatId);
     const approval = session.approval;
-    if (!approval || approval.decision || approval.id !== approvalId && !approval.renewedAt) throw new Error("이미 끝난 승인 요청입니다.");
-    if (approval.chatId !== chatId) throw new Error("다른 채팅의 승인 요청입니다. 요청한 채팅을 확인해 주세요.");
-    if (typeof allow !== "boolean") throw new Error("승인 여부를 확인해 주세요.");
-    if (approval.id !== approvalId || allow && approval.renewedAt && Date.now() - approval.renewedAt < RENEWED_HOLD_MS) throw new Error("기다리는 동안 화면이 바뀌어 요청의 내용도 바뀌었습니다. 지금 보이는 내용을 확인하고 다시 눌러 주세요.");
+    if (!approval || approval.decision || approval.id !== approvalId && !approval.renewedAt) throw new TextError("이미 끝난 승인 요청입니다.");
+    if (approval.chatId !== chatId) throw new TextError("다른 채팅의 승인 요청입니다. 요청한 채팅을 확인해 주세요.");
+    if (typeof allow !== "boolean") throw new TextError("승인 여부를 확인해 주세요.");
+    if (approval.id !== approvalId || allow && approval.renewedAt && Date.now() - approval.renewedAt < RENEWED_HOLD_MS) throw new TextError("기다리는 동안 화면이 바뀌어 요청의 내용도 바뀌었습니다. 지금 보이는 내용을 확인하고 다시 눌러 주세요.");
     writeAudit(this.dependencies.database, userId, "browser.approval", "chat", String(approval.chatId), { kind: approval.kind, site: approval.site, allow });
     approval.decision = allow ? "allow" : "deny";
     // 사이트 허용은 allowedSites에만 둔다. 요청에도 남기면 거둔 허용이 되살아난다.
@@ -313,7 +315,7 @@ export class ChatBrowserService {
 
   // 이 채팅의 AI가 브라우저에서 결제까지 묻지 않고 하게 하거나 다시 묻게 한다(#346). 켜면 기다리던 요청도 이어서 한다.
   setAuto(chatId: number, enabled: unknown, userId: number): { enabled: boolean } {
-    if (typeof enabled !== "boolean") throw new Error("허용 여부를 확인해 주세요.");
+    if (typeof enabled !== "boolean") throw new TextError("허용 여부를 확인해 주세요.");
     this.projectOf(chatId);
     this.dependencies.database.prepare("UPDATE chats SET browser_auto = ? WHERE id = ?").run(enabled ? 1 : 0, chatId);
     writeAudit(this.dependencies.database, userId, "chat.browser_auto", "chat", String(chatId), { enabled });
@@ -493,7 +495,7 @@ export class ChatBrowserService {
       // 넣는 것만으로는 돈이 나가지 않으므로, 카드 칸은 채팅과 사이트마다 한 번만 묻는다.
       const allowed = `card ${chatId} ${siteOf(url)}`;
       if (card && !session.allowedSites.has(allowed)) {
-        const waiting = await this.askUser(session, { chatId, kind: "action", lasting: true, site: siteOf(url), summary: "카드 정보 입력" }, "card");
+        const waiting = await this.askUser(session, { chatId, kind: "action", lasting: true, site: siteOf(url), summary: phrase("카드 정보 입력") }, "card");
         if (waiting) return waiting;
         if (!this.isAuto(chatId)) session.allowedSites.add(allowed);
       }
@@ -671,7 +673,8 @@ export class ChatBrowserService {
     if (!await this.mustAsk(session, chatId, url, purpose)) return null;
     const site = siteOf(url);
     const signedIn = isSignedIn(session.sites, site);
-    return this.askUser(session, { chatId, kind: "site", site, summary: purpose === "act" ? `${site}에서 누르고 입력하기` : session.launched.attached ? `쓰던 브라우저에서 ${site} 읽기` : signedIn ? `로그인해 둔 ${site} 읽기` : `내부망의 ${site} 읽기` });
+    const summaryText = purpose === "act" ? phrase("{site}에서 누르고 입력하기", { site }) : session.launched.attached ? phrase("쓰던 브라우저에서 {site} 읽기", { site }) : signedIn ? phrase("로그인해 둔 {site} 읽기", { site }) : phrase("내부망의 {site} 읽기", { site });
+    return this.askUser(session, { chatId, kind: "site", site, summary: plainText(summaryText), summaryText });
   }
 
   // 이 채팅이 그 화면을 쓰기 전에 사용자에게 물어야 하는지 본다.
@@ -766,7 +769,7 @@ export class ChatBrowserService {
       const deadline = Date.now() + ACTION_TIMEOUT_MS; session.askUntil = askUntil;
       while (Date.now() - session.lastUserInputAt < 2_000 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 200));
       if (session.paused || Date.now() - session.lastUserInputAt < 2_000) throw new Error("사용자가 브라우저를 직접 조작하고 있습니다. 끝날 때까지 기다린 뒤 다시 시도하세요.");
-      if (this.sessions.get(session.projectId) !== session) throw new Error("브라우저가 닫혔습니다. 다시 열어 주세요.");
+      if (this.sessions.get(session.projectId) !== session) throw new TextError("브라우저가 닫혔습니다. 다시 열어 주세요.");
       this.touch(session);
       session.agentChatId = chatId;
       this.publish(session);
@@ -796,13 +799,13 @@ export class ChatBrowserService {
 
   private projectOf(chatId: number): number {
     const row = this.dependencies.database.prepare("SELECT project_id AS id FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(chatId) as { id: number } | undefined;
-    if (!row) throw new Error("채팅을 찾을 수 없습니다.");
+    if (!row) throw new TextError("채팅을 찾을 수 없습니다.");
     return row.id;
   }
 
   private require(chatId: number): Session {
     const session = this.sessions.get(this.projectOf(chatId));
-    if (!session) throw new Error("브라우저가 꺼져 있습니다. 먼저 주소를 열어 주세요.");
+    if (!session) throw new TextError("브라우저가 꺼져 있습니다. 먼저 주소를 열어 주세요.");
     return session;
   }
 
@@ -825,21 +828,22 @@ export class ChatBrowserService {
   }
 
   private async start(projectId: number): Promise<Session> {
-    if (this.closed) throw new Error("서버가 종료되는 중입니다.");
+    if (this.closed) throw new TextError("서버가 종료되는 중입니다.");
     const { file, own, fallback } = this.app.choose();
     await this.makeRoom();
     fs.mkdirSync(this.profileDir(projectId), { recursive: true, mode: 0o700 });
     const sites = this.readSites(projectId);
     const launch = (executablePath: string, profile: string): Promise<LaunchedBrowser> => launchBrowser({
       executablePath, profile, env: browserEnv(), language: sites.language ?? defaultBrowserLanguage(), findProgram: this.dependencies.findProgram,
-      onDownload: () => { const session = this.sessions.get(projectId); if (session) { session.notice = "이 브라우저에서는 아직 파일을 내려받을 수 없습니다."; this.publish(session); } },
+      onDownload: () => { const session = this.sessions.get(projectId); if (session) { session.notice = phrase("이 브라우저에서는 아직 파일을 내려받을 수 없습니다."); this.publish(session); } },
     });
     const saved = await this.savedCookies(projectId, sites);
     let launched: LaunchedBrowser | null = null; let kind: BrowserKind = "installed"; let restore: LoginPlan["restore"] = saved.from === "own" ? "all" : "session";
-    if (own && !(fallback && this.broken?.version === own && Date.now() < this.broken.until)) try {
+    const broken = this.broken.get(projectId);
+    if (own && !(fallback && broken?.version === own && Date.now() < broken.until)) try {
       const profile = this.ownProfileDir(projectId); const ready = await this.prepareOwnProfile(projectId, own, saved.from, Boolean(fallback));
       try { launched = await launch(file, profile); } catch (error) {
-        this.broken = { version: own, until: Date.now() + BROKEN_MS };
+        this.broken.set(projectId, { version: own, until: Date.now() + BROKEN_MS });
         // 켜질 때까지 설치된 브라우저로 쓰므로, 방금 복사한 것은 곧 옛것이 된다.
         if (ready.copied) await removeFolder(profile);
         throw error;
@@ -897,7 +901,7 @@ export class ChatBrowserService {
       // 갑자기 꺼져도 다음에 또 옮기며 새 로그인을 지우지 않게, 어느 브라우저의 것인지 바로 적는다.
       await this.saveCookies(session).catch((error) => log.warn("로그인을 저장하지 못했습니다", { projectId, error }));
     }
-    if (this.closed) throw new Error("서버가 종료되는 중입니다.");
+    if (this.closed) throw new TextError("서버가 종료되는 중입니다.");
     this.sessions.set(projectId, session);
     context.on("close", () => this.forget(session));
     launched.onPage((page) => { this.watch(session, page); void this.show(session, page).then(() => this.publish(session)).catch(() => undefined); });
@@ -915,7 +919,7 @@ export class ChatBrowserService {
     const idle = own.filter((session) => !session.viewers.size && session.agentChatId === null && !session.approval).sort((a, b) => a.lastActiveAt - b.lastActiveAt);
     if (own.length < limit && availableMemory >= BROWSER_MEMORY) return;
     if (idle[0]) return this.stop(idle[0]);
-    throw new Error(own.length >= limit ? "이 컴퓨터에서 동시에 켤 수 있는 브라우저를 모두 쓰고 있습니다. 다른 프로젝트의 브라우저를 닫아 주세요." : "메모리가 부족해 브라우저를 켤 수 없습니다.");
+    throw own.length >= limit ? new TextError("이 컴퓨터에서 동시에 켤 수 있는 브라우저를 모두 쓰고 있습니다. 다른 프로젝트의 브라우저를 닫아 주세요.") : new TextError("메모리가 부족해 브라우저를 켤 수 없습니다.");
   }
 
   private watch(session: Session, page: Page): void {
@@ -960,13 +964,13 @@ export class ChatBrowserService {
       const reason = /net::(ERR_\w+)/.exec(String(error))?.[1];
       // 내려받기 주소는 화면이 바뀌지 않은 채 중단된다.
       if (reason === "ERR_ABORTED") return;
-      throw new Error(reason === "ERR_CONNECTION_REFUSED" ? "그 주소에서 응답하는 서버가 없습니다. 개발 서버가 켜져 있는지 확인해 주세요." : reason ? `페이지를 열지 못했습니다(${reason}).` : "페이지가 제시간에 열리지 않았습니다.");
+      throw reason === "ERR_CONNECTION_REFUSED" ? new TextError("그 주소에서 응답하는 서버가 없습니다. 개발 서버가 켜져 있는지 확인해 주세요.") : reason ? new TextError("페이지를 열지 못했습니다({reason}).", { reason }) : new TextError("페이지가 제시간에 열리지 않았습니다.");
     }
   }
 
   private tab(session: Session, index: unknown): Page {
     const page = Number.isInteger(index) ? session.launched.pages()[index as number] : undefined;
-    if (!page) throw new Error("그 탭을 찾을 수 없습니다.");
+    if (!page) throw new TextError("그 탭을 찾을 수 없습니다.");
     return page;
   }
 
@@ -976,7 +980,7 @@ export class ChatBrowserService {
       const url = page.url();
       const title = (await page.title().catch(() => "")).slice(0, 80);
       const hidden = page.url() !== url || await leadsToBlockedPage(url, this.dependencies.ownUrls, this.lookup) || await this.mustAsk(session, chatId, url, "read");
-      return { index, title: (hidden ? "" : title) || siteOf(url) || "새 탭", active: page === session.page };
+      return { index, title: (hidden ? "" : title) || siteOf(url) || phrase("새 탭"), active: page === session.page };
     }));
   }
 
@@ -1162,7 +1166,7 @@ export class ChatBrowserService {
   private markByUser(session: Session, signedIn: boolean): void {
     const url = session.page.url();
     const site = siteOf(url);
-    if (!site || isLocalPage(url)) throw new Error("로그인한 사이트로 표시할 화면이 아닙니다.");
+    if (!site || isLocalPage(url)) throw new TextError("로그인한 사이트로 표시할 화면이 아닙니다.");
     setSignedIn(session.sites, site, signedIn);
     this.writeSites(session);
     if (signedIn) this.askAgain(session, site);
@@ -1184,9 +1188,9 @@ export class ChatBrowserService {
     const site = isLocalPage(url) ? "" : siteOf(url);
     return {
       projectId, running: true, url: url === "about:blank" ? "" : url, site, signedIn: isSignedIn(session.sites, site),
-      tabs: pages.map((page, index) => ({ index, label: siteOf(page.url()) || "새 탭", active: page === session.page })),
+      tabs: pages.map((page, index) => ({ index, label: siteOf(page.url()) || phrase("새 탭"), active: page === session.page })),
       paused: session.paused, agentChatId: session.agentChatId,
-      approval: approval && !approval.decision && approval.expiresAt > Date.now() ? { id: approval.id, chatId: approval.chatId, chatTitle: approval.chatTitle, kind: approval.kind, ...(approval.lasting ? { lasting: true } : {}), site: approval.site, summary: approval.summary } : null,
+      approval: approval && !approval.decision && approval.expiresAt > Date.now() ? { id: approval.id, chatId: approval.chatId, chatTitle: approval.chatTitle, kind: approval.kind, ...(approval.lasting ? { lasting: true } : {}), site: approval.site, summary: approval.summary, summaryText: approval.summaryText } : null,
       dialog: session.dialog ? { type: session.dialog.dialog.type(), message: session.dialog.dialog.message().slice(0, 1_000) } : null,
       notice: session.notice, device: session.device, problems: this.problems.list(session.page).length, attached: session.launched.attached,
     };
@@ -1242,7 +1246,8 @@ export class ChatBrowserService {
   }
 
   private async savedCookies(projectId: number, { cookieCredential: id }: SavedSites): Promise<SavedCookies> {
-    let value: unknown = null;
+    // 이 버전은 열자마자 적으므로, 기록이 없으면 앞 버전으로 되돌린 동안 지운 것이거나 처음 여는 것이다.
+    let value: unknown = id ? null : [];
     if (id && this.dependencies.vault.has(id)) try {
       await this.dependencies.vault.withSecret(id, `browser:${projectId}`, async (text) => { value = JSON.parse(text); });
     } catch (error) { log.warn("저장한 로그인을 읽지 못했습니다", { projectId, error }); }

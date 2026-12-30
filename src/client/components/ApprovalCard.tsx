@@ -3,7 +3,7 @@ import { approvalActions, approvalContent, interactiveQuestionPayload, outsideRe
 import { isWriteInOption } from "../../shared/prompt-input";
 import { MessageBody } from "../lib/attachments";
 import type { Json } from "../types";
-import { t } from "../lib/i18n";
+import { serverLabel, t } from "../lib/i18n";
 
 // 관리자가 아니면 권한 요청을 보기만 한다.
 export const CanAnswerApprovals = createContext(true);
@@ -52,7 +52,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
     };
     return <article className="approval approval-plan">
       <div className="approval-plan-head">
-        <b>{item.provider} · {planReview.title}</b>
+        <b>{item.provider} · {serverLabel(planReview.title)}</b>
         <span className="approval-plan-pill">Plan</span>
       </div>
       <div className="approval-plan-body">
@@ -187,9 +187,9 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
               >
                 <span className="approval-option-title">
                   {question.multiSelect && <span className="approval-option-check" aria-hidden="true">{selected ? "✓" : ""}</span>}
-                  {mode === "terminal_menu" && option.index ? `${option.index}. ` : ""}{option.label}
+                  {mode === "terminal_menu" && option.index ? `${option.index}. ` : ""}{serverLabel(option.label)}
                 </span>
-                {option.description && <span className="approval-option-desc">{option.description}</span>}
+                {option.description && <span className="approval-option-desc">{serverLabel(option.description)}</span>}
               </button>;
             })}
           </div>}
