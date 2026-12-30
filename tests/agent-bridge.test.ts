@@ -532,7 +532,7 @@ describe("로컬 에이전트 브리지", () => {
     }
     // Claude는 턴의 끝을 메시지로, 나머지는 끝난 시각으로 남긴다.
     const messages: Array<Record<string, string>> = [];
-    const child = { messages, turnEndedAt: null as string | null, backgroundTasks: [] as Array<{ id: string; startedAt: string }>, backgroundEndedAt: null as string | null };
+    const child = { messages, turnEndedAt: null as string | null, backgroundTasks: [] as Array<{ id: string; startedAt: string }>, backgroundEndedAt: null as string | null, backgroundCommands: [] as Array<{ id: string; label: string; startedAt: string }> };
     const at = (ago: number): string => new Date(Date.now() - ago).toISOString();
     const say = (content: string, ago: number): void => { messages.push({ id: `a${messages.length}`, role: "assistant", kind: provider === "claude" ? "turn_end" : "text", content, createdAt: at(ago) }); if (provider !== "claude") child.turnEndedAt = at(ago); };
     const bridge = new AgentBridge({
@@ -554,10 +554,12 @@ describe("로컬 에이전트 브리지", () => {
     child.backgroundEndedAt = at(20_000); database.prepare("UPDATE chats SET busy = 1 WHERE id = 2").run();
     await bridge.settleOpenDelegations(); expect(status().completed_at).toBeNull();
     // Grok과 agy는 화면에서 한도를 찾을 5초가 지난 답만 결과로 받는다(#316).
+    // 뒤에서 도는 명령은 기다리지 않고, 이번 작업에서 띄운 것만 결과에 적는다(#351).
+    child.backgroundCommands = [{ id: "dev", label: "npm run dev", startedAt: at(90_000) }, { id: "test", label: "npm test", startedAt: at(20_000) }];
     say("최종: 문제 없습니다.", 6_000); database.prepare("UPDATE chats SET busy = 0 WHERE id = 2").run();
     await bridge.settleOpenDelegations(); expect(status().completed_at).toBeTruthy();
     const { result_json: result } = database.prepare("SELECT result_json FROM delegations WHERE id = ?").get(sent.delegation.id) as { result_json: string };
-    expect(JSON.parse(result).response).toBe("최종: 문제 없습니다.");
+    expect(JSON.parse(result)).toMatchObject({ response: "최종: 문제 없습니다.", stillRunning: ["npm test"] });
     database.close();
   });
 

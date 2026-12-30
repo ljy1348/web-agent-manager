@@ -26,7 +26,7 @@ interface QuestionDependencies {
 
 // 위임 프롬프트 끝에 붙여, 자식이 애매할 때 부모에게 묻는 방법을 알린다.
 export function askParentFooter(delegationId: string, parent: string): string {
-  return `\n\n---\n[WAM 위임 안내] 부모 채팅은 ${parent}입니다. 결과가 달라질 만큼 요구가 애매하면 추측하지 말고 web_agent_manager_ask_parent 도구로 질문하세요(delegationId: ${delegationId}). 질문한 뒤에는 턴을 마치면 되고, 답은 이 채팅에 새 메시지로 옵니다. 도구가 없으면 질문을 최종 답변에 적고 마치세요. 사소한 선택은 직접 정하고 결과에 밝히세요.`;
+  return `\n\n---\n[WAM 위임 안내] 부모 채팅은 ${parent}입니다. 결과가 달라질 만큼 요구가 애매하면 추측하지 말고 web_agent_manager_ask_parent 도구로 질문하세요(delegationId: ${delegationId}). 질문한 뒤에는 턴을 마치면 되고, 답은 이 채팅에 새 메시지로 옵니다. 도구가 없으면 질문을 최종 답변에 적고 마치세요. 사소한 선택은 직접 정하고 결과에 밝히세요. 턴을 마치면 그 글이 최종 결과로 전달되니, 뒤에서 돌린 시험이나 빌드의 결과가 필요하면 끝난 뒤에 답하세요.`;
 }
 
 // 답한 뒤 할 일. 나눠 맡긴 작업은 서버가 결과를 모아 알려 주므로 부모가 기다리지 않게 한다(#170).

@@ -1179,9 +1179,12 @@ export class AgentBridge {
     if (limited === "failed") return this.getDelegation({ delegationId });
     if ((response || failure) && endedAt && limited === "none"
       && !this.waitsForSubagents(chat, session, added[promptIndex].createdAt)) {
+      // 개발 서버처럼 끝나지 않는 명령도 있어 기다리지는 않고, 이번 작업에서 띄운 것이 남았다고 알린다(#351).
+      const running = (session?.backgroundCommands ?? []).filter((command) => Date.parse(command.startedAt) >= Date.parse(added[promptIndex].createdAt)).map((command) => command.label);
       const result = {
         response: response?.content ?? `오류로 끝났습니다. ${failure}`,
         ...(failure ? { turnError: failure } : {}),
+        ...(running.length ? { stillRunning: running, stillRunningNote: "뒤에서 도는 명령이 남은 채 답했습니다. 중간 보고일 수 있으니 targetChatId로 이어서 결과를 물어보세요." } : {}),
         // 도구 출력 전문까지 넣으면 결과가 수십만 자가 돼 MCP 응답 한도를 넘었다(실사용 31만 자). 최종 답변은 response에 그대로 있다.
         messages: resultMessages.slice(-40).map(compactResultMessage),
         chat: { id: chat.id, provider: chat.provider, title: chat.title, status: chat.status, busy: Boolean(chat.busy) },
