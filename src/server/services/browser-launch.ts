@@ -128,6 +128,12 @@ function alive(pid: number): boolean {
   return process.platform === "win32" || !spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).stdout?.trim().startsWith("Z");
 }
 
+// 그 번호가 이 프로필로 켠 크롬인지. 번호는 다른 프로그램이 다시 쓸 수 있어 실행 인자로 확인한다. 윈도우에서는 알 수 없어 false다.
+function usesProfile(pid: number, profile: string): boolean {
+  if (!pid || process.platform === "win32") return false;
+  return ` ${spawnSync("ps", ["-ww", "-o", "args=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).stdout ?? ""}`.includes(` --user-data-dir=${profile} `);
+}
+
 // 크롬에 닫으라고 하고 끝날 때까지 기다린다. 크롬이 멈춰 답하지 않아도 정해진 시간 안에 돌아온다.
 async function askToClose(browser: CdpBrowser, gone: () => boolean | Promise<boolean>): Promise<boolean> {
   const until = Date.now() + CLOSE_TIMEOUT_MS;
@@ -142,13 +148,24 @@ export async function closeLeftover(profile: string): Promise<void> {
   const file = path.join(profile, PORT_FILE);
   let port = 0; let pid = 0; let own: unknown;
   try { const saved = JSON.parse(fs.readFileSync(file, "utf8")); port = Number(saved.port) || 0; pid = Number(saved.pid) || 0; own = saved.url; } catch { return; }
-  const url = port ? await endpoint(port) : null;
+  let url = port ? await endpoint(port) : null;
+  // 서버가 바쁘면 답이 늦을 수 있다. 프로세스가 아직 있으면 몇 번 더 물어본다.
+  for (let tries = 0; port && !url && tries < 3 && alive(pid); tries += 1) { await sleep(300); url = await endpoint(port); }
   // 연결 주소는 켤 때마다 새로 만들어져, 같은 포트를 쓰게 된 다른 크롬과 구분된다. 주소를 적기 전에 서버가 꺼졌으면 프로세스 번호로 본다.
-  if (url && (own ? url === own : alive(pid))) {
-    const browser = await CdpBrowser.connect(url, { timeout: START_TIMEOUT_MS });
+  // 멈춰서 답하지 않는 크롬은 실행할 때 준 프로필 폴더로 알아본다.
+  const stuck = !url && usesProfile(pid, profile);
+  if (stuck || url && (own ? url === own : alive(pid))) {
+    const gone = async (): Promise<boolean> => !await endpoint(port) && !alive(pid);
+    const browser = url ? await CdpBrowser.connect(url, { timeout: START_TIMEOUT_MS }).catch(() => null) : null;
     try {
-      if (!await askToClose(browser, async () => !await endpoint(port) && !alive(pid))) throw new Error("앞서 켠 브라우저가 닫히지 않습니다.");
-    } finally { void browser.close().catch(() => undefined); }
+      let closed = Boolean(browser) && await askToClose(browser!, gone);
+      // WAM이 켠 그 크롬이 틀림없는데 닫히지 않는다. 두면 이 프로필을 다시 쓸 수 없으므로 끝낸다.
+      if (!closed && pid && (usesProfile(pid, profile) || own && await endpoint(port) === own)) {
+        try { process.kill(pid, "SIGKILL"); } catch { /* 그사이 끝났다. */ }
+        for (const until = Date.now() + 2_000; !closed && Date.now() < until;) { closed = await gone(); if (!closed) await sleep(50); }
+      }
+      if (!closed && !await gone()) throw new Error("앞서 켠 브라우저가 닫히지 않아 새로 켜지 않았습니다. 잠시 뒤 다시 열어 주세요.");
+    } finally { void browser?.close().catch(() => undefined); }
   }
   fs.rmSync(file, { force: true });
 }
@@ -250,7 +267,7 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
   const { executablePath, profile, onDownload } = options;
   const { locale, acceptLanguages, envLanguage } = browserLocale(options.language);
   const env: Record<string, string> = { ...options.env, LANGUAGE: envLanguage };
-  await closeLeftover(profile).catch((error) => log.warn("남은 브라우저를 닫지 못했습니다", { error }));
+  await closeLeftover(profile);
   applyProfileLanguage(profile, acceptLanguages);
   let screen: ChildProcess | null = null;
   if (process.platform === "linux") {

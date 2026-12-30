@@ -54,6 +54,12 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       // 자기 상태만 믿고 그리는 편집기. 실제 입력 이벤트가 없으면 바뀐 글을 되돌린다.
       if (request.url === "/editor") return void response.end(`<title>편집기</title><div role="textbox" aria-label="본문" contenteditable style="min-height:40px">옛글</div><input aria-label="잠긴 칸" readonly value="그대로">
         <script>const box = document.querySelector("div"); let state = "옛글"; box.addEventListener("beforeinput", (event) => { event.preventDefault(); state = event.inputType === "insertText" ? event.data : ""; box.textContent = state; }); box.addEventListener("input", () => { box.textContent = state; });</script>`);
+      // 위험한 이름이 고른 요소나 그 바깥에만 있는 항목
+      if (request.url === "/names") return void response.end(`<title>그대로</title><ul><li aria-label="첫 상품" onclick="document.title='결제됨'"><strong>10,000원</strong> <em>결제하기</em></li></ul><div role="option" aria-label="계정 삭제" onclick="document.title='삭제됨'" style="width:40px"><span>X</span></div><div onclick="document.title='송금됨'" title="송금" style="width:60px"><b role="img" aria-label="화살표">→</b></div><button onclick="document.title='넘김'">다음 쪽</button>`);
+      if (request.url === "/label") return void response.end(`<title>칸</title><label for="pw">로그인 키</label><input id="pw" type="password"><label for="tel">연락처</label><input id="tel" oninput="const d = this.value.replace(/\\D/g, ''); this.value = d.slice(0,3) + '-' + d.slice(3,7) + '-' + d.slice(7)">`);
+      // 초점을 놓아주지 않는 알림 창. 안쪽 틀의 칸을 골라도 바깥 창이 초점을 가져간다.
+      if (request.url === "/trap") return void response.end(`<title>창</title><input aria-label="검색어"><iframe src="http://localhost:${port}/deep" style="display:block;width:300px;height:150px"></iframe><div role="dialog"><textarea aria-label="메모">원래 메모</textarea></div><script>const memo = document.querySelector("textarea"); const keep = () => { if (document.activeElement !== memo) memo.focus(); }; document.addEventListener("focusin", keep); window.addEventListener("blur", () => setTimeout(keep)); memo.focus();</script>`);
+      if (request.url === "/text") return void response.end(`<title>글</title><p style="margin:20px;font:20px/30px monospace;width:400px">가나다라마바사아자차카타파하</p>`);
       if (request.url === "/list") return void response.end(`<title>목록</title><button onclick="document.title='첫째'">첫째</button>`);
       if (request.url === "/broken") return void response.end(`<!doctype html><meta name=viewport content="width=device-width"><title>오류</title><style>body{margin:0}@media(max-width:600px){h1{color:red}}</style>
         <main class="cart wide extra"><h1>장바구니</h1><input class=card value="4111 1111" style="display:block;width:200px;height:30px"></main><iframe src="/inner" style="position:absolute;left:50px;top:200px;width:300px;height:200px;border:5px solid"></iframe>
@@ -150,6 +156,49 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await until(() => last().approval?.kind === "action"); expect(JSON.stringify(last().approval)).toContain("결제");
     service.decide(1, last().approval!.id, false, 1); expect(await act).toMatchObject({ status: "denied" });
     expect((await service.agentRead(1, false)).title).toBe("그대로");
+  }, 40_000);
+
+  outside("위험한 이름이 고른 요소나 그 바깥에만 있어도 승인을 받는다 (#342)", async () => {
+    const opened = await service.agentOpen(1, `${external}/names`); const content = String(opened.content); let site = true;
+    for (const [name, risky] of [["첫 상품", "결제하기"], ["계정 삭제", "계정 삭제"], ["화살표", "송금"]]) {
+      const act = service.agentAct(1, { action: "click", ref: ref(content, name) });
+      if (site) { await until(() => last().approval?.kind === "site"); service.decide(1, last().approval!.id, true, 1); site = false; }
+      await until(() => last().approval?.kind === "action"); expect(last().approval!.summary).toContain(risky);
+      service.decide(1, last().approval!.id, false, 1); expect(await act).toMatchObject({ status: "denied" });
+    }
+    // 위험하지 않은 단추는 묻지 않는다.
+    expect((await service.agentAct(1, { action: "click", ref: ref(content, "다음 쪽") })).title).toBe("넘김");
+  }, 60_000);
+
+  outside("이름표를 골라도 비밀번호 칸에는 넣지 않고, 모양만 다른 값은 넣은 것으로 본다 (#342)", async () => {
+    const opened = await service.agentOpen(1, `${external}/label`); const { page } = (service as any).sessions.get(1);
+    const id = async (selector: string): Promise<string> => { const { handle, frame } = await page.locator(selector).resolve(2_000); const { node } = await handle.session.send("DOM.describeNode", { objectId: handle.objectId }); return page.refOf(frame, node.backendNodeId); };
+    const typing = service.agentAct(1, { action: "type", ref: await id("label[for=pw]"), text: "hunter2" }); typing.catch(() => undefined);
+    await until(() => last().approval?.kind === "site"); service.decide(1, last().approval!.id, true, 1);
+    await expect(typing).rejects.toThrow("직접 입력"); expect(await page.inputValue("#pw")).toBe("");
+    for (const text of ["010-1234-5678", "01012345678"]) { await service.agentAct(1, { action: "type", ref: await id("label[for=tel]"), text }); expect(await page.inputValue("#tel")).toBe("010-1234-5678"); }
+    expect(opened).toBeTruthy();
+  }, 60_000);
+
+  it("다른 창이 초점을 가져가면 그 창의 칸을 바꾸지 않는다 (#342)", async () => {
+    await service.agentOpen(1, `${local}/trap`); let content = ""; const { page } = (service as any).sessions.get(1);
+    await vi.waitFor(async () => { content = String((await service.agentRead(1, false)).content); if (!content.includes("카드 번호")) throw new Error(content); }, { timeout: 8_000, interval: 200 });
+    for (const name of ["검색어", "카드 번호"]) {
+      const done = await service.agentAct(1, { action: "type", ref: ref(content, name), text: "hello" }).then(() => "넣음", (error: Error) => error.message);
+      expect(await page.inputValue("textarea")).toBe("원래 메모"); if (name === "검색어") expect(done).toContain("초점을 가져가");
+    }
+  }, 60_000);
+
+  it("사용자가 끌어서 글을 고를 수 있다 (#342)", async () => {
+    await service.open(1, `${local}/text`, 1); await service.view(1, { width: 800, height: 600, scale: 1 }); const session = (service as any).sessions.get(1);
+    for (const [type, x] of [["down", 22], ["move", 60], ["move", 120], ["up", 120]] as const) service.input(1, { kind: "mouse", type, x, y: 35, button: "left", clicks: 1 });
+    await until(() => session.inputPending === 0); expect(String(await session.page.evaluate(() => getSelection()?.toString()))).toContain("가나다");
+  }, 40_000);
+
+  it("끄는 중에 다시 열면 다 끈 뒤 새로 켠다 (#342)", async () => {
+    await service.open(1, `${local}/list`, 1); const before = (service as any).sessions.get(1); const stopping = (service as any).stop(before);
+    await service.open(1, `${local}/text`, 1); await stopping; const after = (service as any).sessions.get(1);
+    expect(after).not.toBe(before); expect(await after.page.title()).toBe("글");
   }, 40_000);
 
   it("에이전트가 누르는 사이 사용자가 마우스를 움직여도 고른 단추를 누른다 (#342)", async () => {

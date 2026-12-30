@@ -135,6 +135,15 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     } finally { await other.close(); }
   }, 60_000);
 
+  it.skipIf(process.platform === "win32" || !hasScreen)("멈춰서 답하지 않는 앞의 크롬은 끝내고 새로 켠다 (#342)", async () => {
+    const stuck = await launch("stuck"); const { pid } = JSON.parse(fs.readFileSync(path.join(root, "stuck", "wam-browser.json"), "utf8")) as { pid: number };
+    process.kill(pid, "SIGSTOP");
+    try {
+      const browser = await launch("stuck");
+      try { await browser.context.pages()[0].goto(url); expect(await browser.context.pages()[0].textContent("a")).toBe("file"); } finally { await browser.close(); }
+    } finally { try { process.kill(pid, "SIGKILL"); } catch { /* 이미 끝났다. */ } await stuck.close(); }
+  }, 60_000);
+
   it("켜지자마자 꺼지면 이유를 알리고 오래 기다리지 않는다", async () => {
     const started = Date.now();
     await expect(launch("broken", { executablePath: process.execPath })).rejects.toThrow(/./);

@@ -65,6 +65,8 @@ interface Session {
   agentChatId: number | null;
   lastActiveAt: number;
   lastUserInputAt: number;
+  // 사용자가 누르고 있는 마우스 단추
+  held?: "left" | "right" | "middle";
   // 화면의 값을 바꿀 수 있는 사용자 조작의 수(#308). 쓰던 브라우저에 연결했으면 그 창에서 직접 한 것도 일어나는 대로 센다(#291).
   userInputs: number;
   // 탭마다 직접 한 조작을 듣는 연결. 따로 도는 안쪽 틀은 저마다 하나씩 있다.
@@ -405,25 +407,24 @@ export class ChatBrowserService {
     const ref = String(params.ref ?? "");
     if (!/^\w{1,40}$/.test(ref)) throw new Error("web_agent_manager_browser_read에서 받은 ref가 필요합니다.");
     const target = page.locator(`aria-ref=${ref}`);
-    const describe = (): Promise<string> => target.evaluate(elementLabel, undefined, { timeout: 2_000 }).catch(() => { throw new Error("그 요소가 화면에 없습니다. 화면을 다시 읽어 주세요."); });
-    await describe();
+    await target.evaluate(() => true, undefined, { timeout: 2_000 }).catch(() => { throw new Error("그 요소가 화면에 없습니다. 화면을 다시 읽어 주세요."); });
     if (action === "click") {
       let label = "";
       if (!local) {
-        // 고른 요소가 아니라 그 자리에서 실제로 눌리는 요소의 이름으로 판단한다.
-        label = await target.evaluateAtPoint(elementLabel, { timeout: ACTION_TIMEOUT_MS });
+        label = await target.readPress(pressLabel, { timeout: ACTION_TIMEOUT_MS });
         const waiting = await this.requireRiskApproval(session, chatId, url, label, `누르기: ${label || "이름 없는 항목"}`);
         if (waiting) return waiting;
         // 승인을 기다리는 동안 페이지가 스스로 바뀌면 다른 것을 누르게 된다.
-        if (await target.evaluateAtPoint(elementLabel, { timeout: ACTION_TIMEOUT_MS }) !== label) throw new Error(SCREEN_CHANGED);
+        if (await target.readPress(pressLabel, { timeout: ACTION_TIMEOUT_MS }) !== label) throw new Error(SCREEN_CHANGED);
       }
-      return perform(() => target.click({ timeout: ACTION_TIMEOUT_MS, ...(local ? {} : { expected: { read: elementLabel, value: label } }) }));
+      return perform(() => target.click({ timeout: ACTION_TIMEOUT_MS, ...(local ? {} : { expected: { read: pressLabel, value: label } }) }));
     }
     if (action === "type") {
       const text = typeof params.text === "string" ? params.text : "";
       if (text.length > 20_000) throw new Error("한 번에 20,000자까지 입력할 수 있습니다.");
-      if (!local && await target.evaluate(isSecretField)) throw new Error("비밀번호와 인증번호는 사용자가 WAM 브라우저에 직접 입력해야 합니다. 사용자에게 요청하세요.");
-      return perform(() => target.fill(text, { timeout: ACTION_TIMEOUT_MS }));
+      return perform(() => target.fill(text, { timeout: ACTION_TIMEOUT_MS, check: async (field) => {
+        if (!local && await field.evaluate(isSecretField)) throw new Error("비밀번호와 인증번호는 사용자가 WAM 브라우저에 직접 입력해야 합니다. 사용자에게 요청하세요.");
+      } }));
     }
     if (action === "select") return perform(() => target.selectOption(String(params.text ?? ""), { timeout: ACTION_TIMEOUT_MS }));
     throw new Error("action은 click, type, select, press, scroll, back, select_tab, set_device, accept_dialog, dismiss_dialog 중 하나입니다.");
@@ -680,6 +681,8 @@ export class ChatBrowserService {
 
   private ensure(projectId: number, channel?: BrowserChannel): Promise<Session> {
     const running = this.sessions.get(projectId);
+    // 끄는 중이면 다 끈 뒤 새로 켠다. 곧 꺼질 브라우저를 돌려주지 않는다.
+    if (running?.stopping) return running.stopping.catch(() => undefined).then(() => this.ensure(projectId, channel));
     if (running) return Promise.resolve(running);
     const waiting = this.starting.get(projectId);
     if (waiting) return waiting;
@@ -897,7 +900,8 @@ export class ChatBrowserService {
     const { page } = session;
     if (session.dialog) return;
     if (input.kind === "mouse") {
-      await page.mouse.move(input.x, input.y);
+      await page.mouse.move(input.x, input.y, session.held);
+      session.held = input.type === "down" ? input.button : input.type === "up" ? undefined : session.held;
       if (input.type === "down") await page.mouse.down(input.x, input.y, { button: input.button, clickCount: input.clicks });
       else if (input.type === "up") await page.mouse.up(input.x, input.y, { button: input.button, clickCount: input.clicks });
     } else if (input.kind === "wheel") {
@@ -1189,12 +1193,31 @@ function signalInputs(name: string): void {
   for (const type of ["pointerdown", "keydown", "input", "change"]) window.addEventListener(type, note, { capture: true, passive: true });
 }
 
-// 페이지 안에서 실행한다. 누르면 무슨 일이 생기는지 알 수 있는 글자를 모은다.
-function elementLabel(element: Element): string {
-  const action = element.closest("button, a, [role=button], [role=link], [role=menuitem], input, label, summary") ?? element;
-  const input = action as HTMLInputElement;
-  const parts = [action.getAttribute("aria-label"), action.textContent, ["submit", "button", "reset"].includes(input.type) ? input.value : "", action.getAttribute("title"), action.querySelector("img")?.alt];
-  return parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim().slice(0, 150);
+// 페이지 안에서 실행한다. 누르면 무슨 일이 생기는지 알 수 있는 글자를 모은다. 누른 신호는 바깥 요소로도 퍼지므로,
+// 눌리는 요소부터 고른 요소와 그 바깥의 누를 수 있는 요소까지 모두 본다. 하나라도 위험한 이름이면 물어야 한다.
+function pressLabel(element: Element, hit: Element): string {
+  const up = (node: Element): Element | null => node.assignedSlot ?? node.parentElement ?? ((node.getRootNode() as ShadowRoot).host ?? null);
+  const pressable = (node: Element): boolean => getComputedStyle(node).cursor === "pointer"
+    || node.matches("a, button, input, label, summary, [onclick], [tabindex]:not([tabindex='-1']), [role=button], [role=link], [role^=menuitem], [role=option], [role=tab], [role=switch], [role=checkbox], [role=radio], [role=treeitem], [role=gridcell]");
+  const chain = new Set<Element>(); const control = hit.closest("label")?.control;
+  let outer = hit;
+  for (const start of [hit, ...(control ? [control] : [])]) {
+    const path: Element[] = [];
+    for (let node: Element | null = start; node && node !== document.body && node !== document.documentElement; node = up(node)) path.push(node);
+    const last = path.reduce((found, node, index) => node === element || pressable(node) ? index : found, 0);
+    for (const node of path.slice(0, last + 1)) chain.add(node);
+    if (start === hit) outer = path[last] ?? hit;
+  }
+  chain.add(element);
+  const nodes = [...chain];
+  const names = (node: Element): Array<string | null | undefined> => {
+    const input = node as HTMLInputElement; const root = node.getRootNode() as Document;
+    return [node.getAttribute("aria-label"), ...(node.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean).map((id) => root.getElementById?.(id)?.textContent), node.getAttribute("title"), node.getAttribute("alt"), ["submit", "button", "reset"].includes(input.type) ? input.value : ""];
+  };
+  const text = (node: Element): string => (node as HTMLElement).innerText ?? node.textContent ?? "";
+  // 사용자에게는 앞부분만 보이므로 눌리는 것에 가까운 이름부터 적는다.
+  const parts = [text(nodes.find(pressable) ?? hit), ...nodes.flatMap(names), text(outer), text(element), ...[...outer.querySelectorAll("[aria-label], [title], [alt]")].flatMap(names)];
+  return [...new Set(parts.map((part) => (part ?? "").replace(/\s+/g, " ").trim()).filter(Boolean))].join(" ").slice(0, 5_000);
 }
 
 // 페이지 안에서 실행한다. Enter를 누르면 보내질 양식의 단추 글자를 읽는다.
