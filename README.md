@@ -169,6 +169,7 @@ WAM은 컴퓨터에서 명령을 실행할 수 있는 도구입니다. 인터넷
 | 에이전트에게 위임하고 토론시키기 | [에이전트 연동](docs/agent-integration.md) |
 | 앞으로 만들 것 보기 | [1.0.0 계획](docs/roadmap-1.0.md) |
 | 코드 고치기 | [개발 구조와 검증](docs/development.md) · [코드 목록](CODETREE.md) |
+| 릴리즈 전에 실제 기기로 확인하기 | [릴리즈 QA 목록](docs/qa.md) |
 
 ## 개발
 
