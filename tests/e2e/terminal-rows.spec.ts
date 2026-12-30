@@ -173,6 +173,9 @@ test("휴대폰에서 36줄이 다 들어가지 않으면 입력창이 있는 �
   await page.setViewportSize({ width: 360, height: 480 });
   await expect.poll(hidden).toBeLessThanOrEqual(1);
   expect((await view(page)).scrollTop).toBeGreaterThan(60);
+  // 키보드를 닫았다가 다시 열어도 마찬가지다.
+  await page.setViewportSize({ width: 360, height: 640 }); await page.waitForTimeout(300); await expect.poll(hidden).toBeLessThanOrEqual(1);
+  await page.setViewportSize({ width: 360, height: 480 }); await page.waitForTimeout(300); await expect.poll(hidden).toBeLessThanOrEqual(1);
   // 손가락으로 위를 보는 동안에는 새 출력이 와도 그 자리에 있다.
   const swipe = (type: string, clientY: number) => page.locator(".terminal-host").dispatchEvent(type, { pointerType: "touch", pointerId: 7, clientX: 180, clientY, bubbles: true, cancelable: true });
   await swipe("pointerdown", 150); await swipe("pointermove", 170); await swipe("pointermove", 200); await swipe("pointerup", 200);

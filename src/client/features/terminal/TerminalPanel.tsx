@@ -219,7 +219,8 @@ export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null
     let followFrame = 0;
     let bottom = 0;
     atBottom.current = true;
-    const noteScroll = (): void => { atBottom.current = hostElement.scrollTop >= bottom - 4; };
+    // 키보드가 닫혀 칸이 커지면 브라우저가 위치를 새 끝으로 줄인다. 그것은 사람이 올린 것이 아니다.
+    const noteScroll = (): void => { atBottom.current = hostElement.scrollTop >= Math.min(bottom, hostElement.scrollHeight - hostElement.clientHeight) - 4; };
     if (!shellRef.current) hostElement.addEventListener("scroll", noteScroll, { passive: true });
     followView.current = () => {
       cancelAnimationFrame(followFrame);
