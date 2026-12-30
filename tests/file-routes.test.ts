@@ -481,11 +481,13 @@ describe("파일 API", () => {
   it("파일과 폴더를 만들고 이름을 바꾸되, 이미 있는 것과 프로젝트 밖은 건드리지 않는다 (#301)", async () => {
     const project = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-entry-"));
     const accounts = path.join(project, "accounts");
+    // 계정 폴더는 링크를 거친 경로로 저장돼 있을 수 있다. 맥의 임시 폴더도 그렇다.
+    const linked = `${project}-link`; fs.symlinkSync(project, linked, "junction");
     for (const folder of ["src", "docs", ".git", "accounts/one", "fake/one"]) fs.mkdirSync(path.join(project, folder), { recursive: true });
     for (const [name, content] of [["src/a.ts", "가"], ["src/b.ts", "나"], [".git/HEAD", "ref"], ["fake/one/settings.json", "{}"]]) fs.writeFileSync(path.join(project, name), content);
     if (process.platform !== "win32") fs.symlinkSync(os.tmpdir(), path.join(project, "link"));
     const audits: string[] = [];
-    const database = { prepare: (sql: string) => ({ get: () => ({ path: project }), all: () => sql.includes("agent_accounts") ? [{ config_dir: path.join(accounts, "one") }] : [], run: (...values: unknown[]) => { audits.push(String(values[1])); return {}; } }) } as unknown as AppDatabase;
+    const database = { prepare: (sql: string) => ({ get: () => ({ path: project }), all: () => sql.includes("agent_accounts") ? [{ config_dir: path.join(linked, "accounts", "one") }] : [], run: (...values: unknown[]) => { audits.push(String(values[1])); return {}; } }) } as unknown as AppDatabase;
     const send = async (base: string, name: string, body: unknown) => (await fetch(`${base}/projects/1/files/${name}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).status;
     const base = await startFileApi(database, true, false);
     const read = (name: string): string => fs.readFileSync(path.join(project, name), "utf8");
@@ -517,7 +519,7 @@ describe("파일 API", () => {
     expect(await send(base, "move", { from: "fake", to: "accounts" })).toBe(403);
     expect(await send(base, "entry", { path: "CLAUDE.md" })).toBe(403);
     expect(audits).toEqual(["file.create", "file.create", "file.move", "file.move"]);
-    fs.rmSync(project, { recursive: true, force: true });
+    fs.unlinkSync(linked); fs.rmSync(project, { recursive: true, force: true });
   });
 
   it("편집하는 사이 바뀐 파일은 덮어쓰지 않고, 그대로인 파일은 내용을 다시 보내지 않는다 (#301)", async () => {

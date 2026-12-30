@@ -56,7 +56,7 @@ describe("알림 전송 (#110)", () => {
   it("호스트 이름 웹훅을 미리 검사한 주소로 보낸다", async () => {
     const hosts: Array<string | undefined> = [];
     const port = await listen((request, response) => { hosts.push(request.headers.host); response.end("ok"); });
-    await expect(defaultPinnedDispatch({ url: `http://hook.example:${port}/`, headers: {}, body: "{}", signal: AbortSignal.timeout(5_000) } as never, { address: "127.0.0.1", family: 4 })).resolves.toEqual({ statusCode: 200 });
+    await expect(defaultPinnedDispatch({ url: `http://hook.example:${port}/`, headers: {}, body: "{}", signal: AbortSignal.timeout(5_000) } as never, { address: "127.0.0.1", family: 4 })).resolves.toMatchObject({ statusCode: 200 });
     expect(hosts).toEqual([`hook.example:${port}`]);
   });
 

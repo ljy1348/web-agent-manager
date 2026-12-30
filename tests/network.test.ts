@@ -13,7 +13,7 @@ import type { AuthenticatedRequest } from "../src/server/core/auth";
 function judge(headers: Record<string, string>, trustProxyConfigured = false, ip = "127.0.0.1", publicUrl?: string, encrypted = false): boolean {
   const middleware = createNetworkCapability(DEFAULT_TRUSTED_NETWORKS, trustProxyConfigured, publicUrl);
   const request = { headers, ip, socket: { remoteAddress: ip, encrypted } } as unknown as AuthenticatedRequest;
-  middleware(request, {} as Response, () => undefined);
+  middleware(request, { setHeader: () => undefined } as unknown as Response, () => undefined);
   return request.trustedNetwork === true;
 }
 
@@ -48,7 +48,7 @@ describe("연결 토큰으로 온 요청의 자격", () => {
     const token = createFederationAgentToken(database, 1);
     const check = (extra: Partial<AuthenticatedRequest>, headers: Record<string, string> = {}) => {
       const request = { originalUrl: "/api/projects", headers: { authorization: `Bearer ${token}`, ...headers }, mfa: "verified", appTrusted: true, trustedNetwork: true, ...extra } as unknown as AuthenticatedRequest;
-      authenticateFederationAgent(database)(request, {} as Response, () => undefined);
+      authenticateFederationAgent(database)(request, { setHeader: () => undefined } as unknown as Response, () => undefined);
       return [request.federationAuthenticated, request.mfa, request.appTrusted, request.trustedNetwork];
     };
     expect(check({ networkOriginTrusted: false })).toEqual([true, undefined, false, false]);
@@ -102,7 +102,7 @@ describe("신뢰 네트워크 판정", () => {
   it("HTTPS 주소만 적고 프록시도 내부망도 지정하지 않으면 Host를 바꿔 보내도 내부망으로 보지 않는다", () => {
     const run = (host: string, ip: string, networks?: string[], publicUrl = "https://wam.example.com", socket: object = {}) => {
       const request = { headers: { host }, ip, socket: { remoteAddress: ip, ...socket } } as unknown as AuthenticatedRequest;
-      createNetworkCapability(networks, false, publicUrl)(request, {} as Response, () => undefined);
+      createNetworkCapability(networks, false, publicUrl)(request, { setHeader: () => undefined } as unknown as Response, () => undefined);
       return [request.trustedNetwork, request.plainHttpAllowed];
     };
     for (const networks of [undefined, []]) for (const host of ["127.0.0.1:14003", "localhost", "192.168.0.31:14003"]) expect(run(host, "127.0.0.1", networks), host).toEqual([false, true]);

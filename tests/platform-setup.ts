@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { ensurePtyHelperExecutable } from "../src/server/core/pty-helper";
 
@@ -11,5 +12,7 @@ if (process.platform === "win32") {
     catch (error) { if (!options?.recursive || !["EBUSY", "EPERM", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error; }
   }) as typeof fs.rmSync;
 }
+// macOS의 임시 폴더는 링크(/var → /private/var)라 만든 경로와 읽은 경로의 글자가 다르다. 링크 경로를 다루는 시험은 스스로 링크를 만든다(#348).
+if (process.platform === "darwin") process.env.TMPDIR = fs.realpathSync(os.tmpdir());
 // 서버를 켤 때와 같이 macOS 터미널 부품에 실행 권한을 준다.
 ensurePtyHelperExecutable(path.resolve("."));

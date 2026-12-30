@@ -5,6 +5,7 @@ import { ZipArchive } from "archiver";
 import type { AppDatabase } from "../core/database";
 import { requestReauthentication, requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import { isAgentControlFile } from "../core/instruction-files";
+import { realTarget } from "../core/outside-paths";
 import { requireTrustedNetworkOrMfa } from "../core/network";
 import { foldFileName, safeBasename } from "../core/security";
 import { writeAudit } from "../core/audit";
@@ -257,7 +258,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
   const mayWrite = (request: AuthenticatedRequest, target: string): boolean => request.recentReauth === true || !isAgentControlFile(target, configFolders());
   // 폴더를 옮기면 그 안에 든 계정 설정 폴더도 함께 바뀌므로, 안쪽에 설정 폴더가 있는 경로도 본인 확인을 요구한다(#301).
   const mayMoveFolder = (request: AuthenticatedRequest, target: string): boolean => request.recentReauth === true
-    || (mayWrite(request, target) && !configFolders().some((folder) => foldFileName(path.resolve(folder)).startsWith(`${foldFileName(target)}${path.sep}`)) && !holdsControlFile(target, configFolders()));
+    || (mayWrite(request, target) && !configFolders().some((folder) => foldFileName(realTarget(path.resolve(folder))).startsWith(`${foldFileName(target)}${path.sep}`)) && !holdsControlFile(target, configFolders()));
   const router = Router();
   // 권한 정책: 파일 목록 조회는 로그인 사용자에게 허용하고, 파일 반출·업로드·압축은 관리자만 허용한다.
   router.get("/projects/:id/files", (request: AuthenticatedRequest, response, next) => {
