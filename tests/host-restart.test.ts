@@ -89,7 +89,7 @@ function world(own: OwnPlace = native) {
     return new Promise((resolve) => waiting.push(resolve));
   };
   const history = { start: () => undefined, stop: () => undefined, clear: () => undefined, list: () => [] };
-  const host = new HostServicesService({ database, history, openPorts: async () => [], container: false, run, manager: serviceManager(run, "linux"), own: async () => own });
+  const host = new HostServicesService({ database, history, openPorts: async () => [], container: false, run, manager: serviceManager(run, "linux"), own: async () => own, settleMs: 0 });
   host.setEnabled(true);
   const last = async (name: string) => { const seen = await host.overview(); return [...seen.docker.items, ...seen.services.items].find((item) => item.name === name)?.restart?.last ?? null; };
   return { host, calls, waiting, state, last };
@@ -114,6 +114,17 @@ describe("등록한 대상만 재시작 (#277)", () => {
     // 새로 누른 것은 새로 실행한다.
     await host.restart(UUIDS[2], "container", "shop", 1, false);
     expect(calls).toHaveLength(2);
+  });
+
+  it("명령은 성공했어도 곧바로 멈추면 재시작했다고 적지 않는다", async () => {
+    const { host, waiting, state, last } = world();
+    await host.allowRestart("container", "shop", true, false);
+    for (const [index, [now, status, expected]] of ([["exited", "Exited (1) 2 seconds ago", "failed"], ["restarting", "Restarting (1) 1 second ago", "unknown"], ["exited", "Exited (0) 2 seconds ago", "unknown"], ["running", "Up 5 seconds", "done"]] as const).entries()) {
+      await host.restart(UUIDS[index], "container", "shop", 1, false);
+      const before = state.ps; state.ps = row("shop", "c", { State: now, Status: status }); waiting[index](result());
+      await expect.poll(async () => (await last("shop"))?.state).toBe(expected);
+      expect((await last("shop"))!.error).toBe(expected === "done" ? "" : status); state.ps = before;
+    }
   });
 
   it("답이 끊기면 성공이나 실패가 아니라 결과 미확인으로 남긴다", async () => {

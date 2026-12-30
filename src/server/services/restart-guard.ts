@@ -15,11 +15,11 @@ export interface OwnPlace {
   containerIds: string[];
 }
 
-const SYSTEM_UNITS = /^(?:docker|containerd|podman|dbus(?:-broker)?|networkmanager|networking|network|dhcpcd|wpa_supplicant|iwd|connman|polkit|firewalld|ufw|nftables|iptables|user@.*|user-runtime-dir@.*|getty@.*|systemd-.*|com\.docker(?:\..*)?|com\.apple\..*|rpcss|rpceptmapper|dcomlaunch|lsm|dhcp|dnscache|nsi|nlasvc|netprofm|wlansvc|netman|bfe|mpssvc|termservice|vmcompute|hns|winmgmt|plugplay|samss)$/i;
+const SYSTEM_UNITS = /^(?:docker|snap\.docker\..*|containerd|podman|dbus(?:-broker)?|networkmanager|networking|network|dhcpcd|wpa_supplicant|iwd|connman|polkit|firewalld|ufw|nftables|iptables|user@.*|user-runtime-dir@.*|getty@.*|systemd-.*|com\.docker(?:\..*)?|com\.apple\..*|rpcss|rpceptmapper|dcomlaunch|lsm|dhcp|dnscache|nsi|nlasvc|netprofm|wlansvc|netman|bfe|mpssvc|termservice|vmcompute|hns|winmgmt|plugplay|samss)$/i;
 const word = (names: string): RegExp => new RegExp(`(?:^|[^a-z0-9])(?:${names})`, "i");
 const WAM = word("(?:web-agent-manager|myagent|wam)(?![a-z0-9])");
 // 바깥에서 들어오는 길을 만드는 프로그램. 멈추면 다시 켤 방법이 없어질 수 있다.
-const TUNNELS = word("cloudflared|tailscale|zerotier|ngrok|wireguard|wg-quick|openvpn|frpc|frps|autossh|rathole|netbird|headscale|nebula|twingate|strongswan|sshd?(?![a-z0-9])");
+const TUNNELS = word("cloudflared|tailscale|zerotier|ngrok|wireguard|wg-(?:quick|easy)|openvpn|frpc|frps|autossh|rathole|netbird|headscale|nebula|twingate|strongswan|sshd?(?![a-z0-9])");
 const PROXIES = word("nginx|caddy|traefik|haproxy|apache2?(?![a-z0-9])|httpd|envoy|swag(?![a-z0-9])");
 
 // 부모를 따라 올라가며 WAM을 띄운 프로그램들을 모은다. 1번은 모두의 부모라 뺀다.

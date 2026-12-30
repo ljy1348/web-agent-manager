@@ -22,12 +22,15 @@ export interface HostServicesDependencies {
   run?: ToolRun;
   manager?: ServiceManager | null;
   now?: () => number;
+  settleMs?: number;
   own?: () => Promise<OwnPlace>;
 }
 
 interface Seen { docker: ToolReport<ContainerEntry>; services: ToolReport<ServiceEntry>; checkedAt: string }
 interface RestartRow extends RestartRecord { kind: TargetKind; name: string }
 const keyOf = (kind: TargetKind, name: string): string => `${kind} ${name}`;
+// 재시작 명령이 끝난 뒤 켜진 채로 있는지 보기까지 기다리는 시간.
+const SETTLE_MS = 5_000;
 const RESTART_COLUMNS = "id, kind, name, state, error, started_at AS startedAt, finished_at AS finishedAt";
 
 // 같은 값을 여럿이 물으면 한 번만 읽고, 잠시 동안은 다시 읽지 않는다.
@@ -154,7 +157,7 @@ export class HostServicesService {
     if (repeated()) return;
     database.prepare("INSERT INTO service_restarts(id, kind, name, state, user_id, started_at) VALUES (?, ?, ?, 'running', ?, ?)").run(id, kind, name, userId, this.time());
     writeAudit(database, userId, "host_services.restart", kind, name, { request: id });
-    void run().catch((error: unknown): RestartOutcome => { log.warn("재시작 결과를 확인하지 못했습니다", { error }); return { state: "unknown", error: "" }; }).then(({ state, error }) => {
+    void run().then((outcome) => outcome.state === "done" ? this.settled(kind, name) : outcome).catch((error: unknown): RestartOutcome => { log.warn("재시작 결과를 확인하지 못했습니다", { error }); return { state: "unknown", error: "" }; }).then(({ state, error }) => {
       this.forget();
       // 결과를 기다리는 사이 서버가 닫혔으면 다음에 켤 때 확인하지 못한 것으로 바꾼다.
       if (!database.open) return;
@@ -162,6 +165,15 @@ export class HostServicesService {
       database.prepare("DELETE FROM service_restarts WHERE state <> 'running' AND rowid <= (SELECT MAX(rowid) FROM service_restarts) - ?").run(KEPT_RESTARTS);
       writeAudit(database, userId, "host_services.restart_result", kind, name, { request: id, state, ...(error ? { error } : {}) });
     });
+  }
+
+  // 도커와 systemd는 프로그램을 띄우기만 해도 성공이라고 답한다. 잠시 뒤에도 돌고 있을 때만 재시작했다고 적는다.
+  private async settled(kind: TargetKind, name: string): Promise<RestartOutcome> {
+    await new Promise((resolve) => { setTimeout(resolve, this.dependencies.settleMs ?? SETTLE_MS).unref(); });
+    const { docker, services } = await this.look();
+    const item = [...docker.items, ...services.items].find((entry) => entry.kind === kind && entry.name === name);
+    if (item?.state === "running") return { state: "done", error: "" };
+    return { state: item?.state === "failed" ? "failed" : "unknown", error: item?.detail ?? "" };
   }
 
   // 지금 있는 대상이고 재시작해도 되는지 새로 읽어 확인하고, 실행할 함수를 준다.
