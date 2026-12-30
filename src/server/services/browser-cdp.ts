@@ -805,7 +805,7 @@ export class CdpPage extends EventEmitter {
     // 크롬 창에서 직접 누르거나 쓴 것은 WAM을 거치지 않으므로 페이지에 묻는다. 바빠서 답이 늦으면 답이 왔을 때 다시 판단한다.
     const asked = this.evaluate(() => navigator.userActivation?.hasBeenActive ?? false); asked.catch(() => undefined);
     const known = document.unused; document.unused = undefined;
-    const [used] = await Promise.all([known ? false : within(asked, USED_WAIT_MS).catch(() => null), this.learnPosted()]);
+    const [used] = await Promise.all([within(asked, USED_WAIT_MS).catch(() => known ? false : null), this.learnPosted()]);
     if (used === null) {
       void asked.then((late) => { if (late) document.touched = true; else document.unused = true; this.emit("stayed"); }, () => undefined);
       return;
