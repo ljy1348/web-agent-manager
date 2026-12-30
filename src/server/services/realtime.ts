@@ -11,6 +11,9 @@ import { hashToken, parseCookies, timingSafeEqualString } from "../core/security
 import type { AuthUser } from "../../shared/types";
 import { withoutProcesses, type SystemSnapshot } from "./system-metrics";
 import type { FederationService } from "./federation";
+import { stunServers, type DirectLinkSettings } from "./direct-links";
+import { PeerScreen, type ScreenSocket } from "./direct-screen";
+import type { DirectTransport } from "./direct-transport";
 import { isTunnelSocket } from "./tunnel-uplink";
 import type { ShellState } from "../../shared/shells";
 import { parseBrowserInput, type BrowserInput, type BrowserState, type BrowserViewport } from "../../shared/browser";
@@ -45,8 +48,11 @@ interface ClientState {
   proxyNodeId?: string;
   // 메인을 거쳐 온 화면이 이 컴퓨터에 있으면 바로 붙는 지름길(#331). 표는 한 번만 쓴다.
   ticket?: { value: string; expiresAt: number };
-  directWaiting?: WebSocket;
-  direct?: WebSocket;
+  directWaiting?: ScreenSocket;
+  direct?: ScreenSocket;
+  // 중계 서비스나 메인을 거쳐 온 화면. 이런 화면만 직접 연결을 시도한다(#367).
+  relayed?: boolean;
+  peer?: string;
   receive?: (raw: RawData, direct: boolean) => void;
 }
 
@@ -72,6 +78,10 @@ const HEARTBEAT_INTERVAL_MS = 25_000;
 const HEARTBEAT_TIMEOUT_MS = HEARTBEAT_INTERVAL_MS * 2 + 5_000;
 const AUTH_REVALIDATE_INTERVAL_MS = 1_000;
 const TICKET_LIFE_MS = 10_000;
+// 휴대폰과 직접 이을 길을 이만큼 찾아보고, 없으면 원래 연결을 쓴다(#367).
+const PEER_OPEN_MS = 20_000;
+// 휴대폰이 받았다고 알리기 전에 보내 둘 양. 많이 쌓으면 화면과 터미널이 그만큼 늦게 따라온다.
+const PEER_WINDOW_BYTES = 256 * 1024;
 // 지름길로 오가는 것은 터미널과 브라우저뿐이다. 나머지는 원래 연결을 쓴다.
 const DIRECT_MESSAGE = /^(?:shell_|terminal_|browser_|(?:un)?subscribe_terminal$)/;
 
@@ -101,7 +111,7 @@ export function isSameOrigin(request: IncomingMessage, publicUrl?: string): bool
 const log = createLogger("realtime");
 
 // 답을 기다리지 않고 이만큼까지 이어 보낸다. 왕복이 긴 회선에서도 끊겨 보이지 않는다(#333).
-const FRAME_WINDOW = 5;
+const FRAME_WINDOW = 8;
 // 답이 사라져도 이 시간이 지나면 다시 보낸다. 느린 회선에서는 답이 1초 넘게 걸리기도 한다.
 const FRAME_ACK_MS = 5_000;
 // 보내지 못한 채 쌓인 양이 이보다 많으면 장면을 더 넣지 않고, 이 간격으로 비었는지 다시 본다.
@@ -148,6 +158,7 @@ export class RealtimeHub {
   private authInputHandler?: (provider: string, data: string, user: AuthUser) => void;
   private authSubscribeHandler?: (provider: string, user: AuthUser) => void;
   private heartbeatTimer?: NodeJS.Timeout;
+  private peers?: { transport: DirectTransport; settings: DirectLinkSettings; stun: string[] };
   private authTimer?: NodeJS.Timeout;
   private readonly heartbeatTimeoutMs: number;
   private readonly idleMinutes: number;
@@ -190,7 +201,7 @@ export class RealtimeHub {
         }
         this.server.handleUpgrade(request, socket, head, (webSocket) => nodeId
           ? this.acceptProxy(webSocket, session, nodeId)
-          : this.accept(webSocket, session));
+          : this.accept(webSocket, session, request.headers["x-forwarded-for"] !== undefined));
       } catch {
         socket.destroy();
       }
@@ -381,7 +392,7 @@ export class RealtimeHub {
   close(): void {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.authTimer) clearInterval(this.authTimer);
-    for (const client of this.clients) { client.socket.terminate(); client.directWaiting?.terminate(); client.direct?.terminate(); }
+    for (const client of this.clients) { client.socket.terminate(); this.stopDirect(client); }
     this.clients.clear();
     this.server.close();
   }
@@ -416,7 +427,12 @@ export class RealtimeHub {
 
   // 권한이 없어진 연결을 끊는다. 주기마다 부르고, 권한을 줄이거나 연결을 해제한 쪽은 바로 부른다.
   sweepAuthorization(): void {
-    for (const client of [...this.clients]) this.isUsable(client, true);
+    const off = [...this.clients].some((client) => client.peer) && !this.peers?.settings.enabled;
+    for (const client of [...this.clients]) {
+      this.isUsable(client, true);
+      // 설정에서 직접 연결을 끄면 이미 이은 것도 닫는다(#367).
+      if (off && client.peer) this.peers?.transport.drop(client.peer, "직접 연결을 껐습니다.");
+    }
   }
 
   // 세션 Cookie로 WebSocket 요청 사용자를 확인한다.
@@ -452,13 +468,13 @@ export class RealtimeHub {
   }
 
   // 새 WebSocket 클라이언트와 메시지 핸들러를 등록한다.
-  private accept(socket: WebSocket, session: AuthenticatedSocketSession): void {
+  private accept(socket: WebSocket, session: AuthenticatedSocketSession, forwarded = false): void {
     const user = session.user;
-    const client: ClientState = { socket, user, terminalChatId: null, authProvider: null, lastSeenAt: Date.now(), sessionExpiresAt: session.expiresAt, temporary: session.temporary, sessionId: session.sessionId, mobileTrustedDeviceId: session.mobileTrustedDeviceId, networkAccessAllowed: session.networkAccessAllowed, lastAuthValidatedAt: Date.now(), lastActivityPersistedAt: Date.now(), serviceTokenId: session.serviceTokenId };
+    const client: ClientState = { socket, relayed: forwarded || Boolean(session.serviceTokenId), user, terminalChatId: null, authProvider: null, lastSeenAt: Date.now(), sessionExpiresAt: session.expiresAt, temporary: session.temporary, sessionId: session.sessionId, mobileTrustedDeviceId: session.mobileTrustedDeviceId, networkAccessAllowed: session.networkAccessAllowed, lastAuthValidatedAt: Date.now(), lastActivityPersistedAt: Date.now(), serviceTokenId: session.serviceTokenId };
     this.clients.add(client);
     // 처리기가 없으면 잘못된 프레임 하나가 처리되지 않은 예외가 된다(#176).
     socket.on("error", () => socket.terminate());
-    socket.on("close", () => { this.clients.delete(client); client.ticket = undefined; client.directWaiting?.terminate(); client.direct?.terminate(); this.releaseTerminal(client); this.releaseBrowser(client); this.releaseShell(client); });
+    socket.on("close", () => { this.clients.delete(client); client.ticket = undefined; this.stopDirect(client); this.releaseTerminal(client); this.releaseBrowser(client); this.releaseShell(client); });
     // 브라우저가 프로토콜 ping에 자동으로 답하는 pong도 생존 신호로 받는다.
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
     client.receive = (raw, direct) => {
@@ -471,7 +487,7 @@ export class RealtimeHub {
       }
       try {
         const message = JSON.parse(raw.toString()) as { type?: string; chatId?: number; provider?: string; data?: string; lines?: number; rows?: number; cols?: number; shellId?: string; idleMs?: number };
-        if (message.type === "direct_request" || message.type === "direct_start") { if (!direct) this.prepareDirect(client, message.type); return; }
+        if (/^direct_/.test(message.type ?? "")) { if (!direct) this.prepareDirect(client, message as { type: string; sdp?: string }); return; }
         // 지름길로 옮긴 뒤 원래 연결로 늦게 온 터미널 요청은 옮기기 전의 것이다.
         if (direct ? !DIRECT_MESSAGE.test(message.type ?? "") : client.direct && DIRECT_MESSAGE.test(message.type ?? "")) return;
         // 클라이언트가 우리 ping에 답한 것. 위에서 이미 생존 시각을 갱신했으므로 더 할 일이 없다.
@@ -564,25 +580,97 @@ export class RealtimeHub {
     socket.on("message", (raw) => client.receive!(raw, false));
   }
 
-  // 터미널과 브라우저의 장면을 보낼 연결
-  private screenSocket(client: ClientState): WebSocket { return client.direct ?? client.socket; }
+  // 휴대폰과 일반 브라우저도 서버와 직접 이을 수 있게 한다(#367).
+  enablePeers(transport: DirectTransport, settings: DirectLinkSettings, stun = stunServers()): void { this.peers = { transport, settings, stun }; }
 
-  // 메인을 거쳐 온 화면에 이 컴퓨터로 바로 붙을 표를 주고, 붙은 뒤에는 그 연결로 옮긴다(#331).
+  // 터미널과 브라우저의 장면을 보낼 연결
+  private screenSocket(client: ClientState): ScreenSocket { return client.direct ?? client.socket; }
+
+  // 화면이 더 빠른 길로 옮기게 돕는다. 이 컴퓨터의 앱이면 바로 붙을 표를 주고(#331), 아니면 WebRTC로 직접 잇는다(#367).
   // 권한은 원래 연결의 것을 그대로 쓰고, 원래 연결이 끊기면 함께 끊긴다.
-  private prepareDirect(client: ClientState, type: string): void {
-    if (!client.serviceTokenId) return;
+  private prepareDirect(client: ClientState, message: { type: string; sdp?: string }): void {
+    const { type } = message;
     if (type === "direct_request") {
-      client.ticket = { value: crypto.randomBytes(32).toString("base64url"), expiresAt: Date.now() + TICKET_LIFE_MS };
-      const { port } = this.httpServer.address() as AddressInfo;
-      client.socket.send(JSON.stringify({ type: "direct_offer", payload: { port, ticket: client.ticket.value } }));
+      const peer = client.relayed && client.user.role === "admin" && !client.temporary && Boolean(this.peers?.settings.enabled);
+      if (!client.serviceTokenId && !peer) return;
+      if (client.serviceTokenId) client.ticket = { value: crypto.randomBytes(32).toString("base64url"), expiresAt: Date.now() + TICKET_LIFE_MS };
+      const port = client.serviceTokenId ? (this.httpServer.address() as AddressInfo).port : 0;
+      client.socket.send(JSON.stringify({ type: "direct_offer", payload: { port, ticket: client.ticket?.value ?? "", peer } }));
       return;
     }
+    if (type === "direct_peer") { void this.startPeer(client); return; }
+    if (type === "direct_answer") {
+      if (client.peer) try { this.peers?.transport.answer(client.peer, message.sdp ?? ""); } catch { this.stopDirect(client); }
+      return;
+    }
+    if (type === "direct_stop") { this.stopDirect(client); return; }
     // 원래 연결로 먼저 보낸 입력이 모두 처리된 뒤에 옮겨야 글자의 순서가 바뀌지 않는다.
-    if (client.directWaiting?.readyState !== WebSocket.OPEN) return;
+    if (type !== "direct_start" || client.directWaiting?.readyState !== WebSocket.OPEN) return;
     client.direct = client.directWaiting;
     client.directWaiting = undefined;
+    this.forgetPace(client);
     client.direct.send(JSON.stringify({ type: "direct_ready" }));
   }
+
+  // 화면과 직접 이을 접속 정보를 만들어 보내고, 이어지면 통로를 하나 연다.
+  private async startPeer(client: ClientState): Promise<void> {
+    if (!this.peers?.settings.enabled || !client.relayed || client.user.role !== "admin" || client.temporary) return;
+    const { transport, stun } = this.peers;
+    this.stopDirect(client);
+    const link = client.peer = crypto.randomUUID();
+    const timer = setTimeout(() => transport.drop(link, "직접 연결할 길을 찾지 못했습니다."), PEER_OPEN_MS);
+    timer.unref();
+    const current = (): boolean => client.peer === link && this.clients.has(client);
+    try {
+      const sdp = await transport.start(link, {
+        opened: (via) => {
+          clearTimeout(timer);
+          if (!current()) return transport.drop(link);
+          transport.openStream(link).then((stream) => {
+            const direct = new PeerScreen(stream);
+            direct.on("close", () => transport.drop(link));
+            if (!current()) { direct.terminate(); return; }
+            log.info("화면과 직접 연결했습니다", { via });
+            this.attachDirect(client, direct);
+            direct.send(JSON.stringify({ type: "direct_open" }));
+          }, () => transport.drop(link));
+        },
+        closed: (reason) => {
+          clearTimeout(timer);
+          if (client.peer !== link) return;
+          log.info("화면이 원래 연결을 씁니다", { reason });
+          this.stopDirect(client);
+          if (client.socket.readyState === WebSocket.OPEN) client.socket.send(JSON.stringify({ type: "direct_gone" }));
+        },
+        stream: (stream) => stream.destroy(),
+      }, stun, undefined, PEER_WINDOW_BYTES);
+      if (current()) client.socket.send(JSON.stringify({ type: "direct_sdp", payload: { sdp, stun } }));
+      else transport.drop(link);
+    } catch (error) { clearTimeout(timer); log.info("화면과 직접 연결하지 못했습니다", { reason: error instanceof Error ? error.message : String(error) }); }
+  }
+
+  // 옮길 연결을 받아 둔다. 화면이 옮기겠다고 할 때까지는 원래 연결을 쓴다.
+  private attachDirect(client: ClientState, direct: ScreenSocket & { on(event: "message", listener: (raw: RawData) => void): unknown; on(event: "close", listener: () => void): unknown }): void {
+    client.directWaiting?.terminate();
+    client.directWaiting = direct;
+    direct.on("message", (raw) => { if (client.direct === direct) client.receive!(raw, true); });
+    direct.on("close", () => {
+      if (client.directWaiting === direct) client.directWaiting = undefined;
+      if (client.direct === direct) { client.direct = undefined; this.forgetPace(client); }
+    });
+  }
+
+  // 직접 연결을 모두 닫고 원래 연결로 돌아간다.
+  private stopDirect(client: ClientState): void {
+    const { peer, direct, directWaiting } = client;
+    client.peer = client.direct = client.directWaiting = undefined;
+    direct?.terminate(); directWaiting?.terminate();
+    if (direct) this.forgetPace(client);
+    if (peer) this.peers?.transport.drop(peer);
+  }
+
+  // 길이 바뀌면 앞의 길에서 잰 속도와 답을 버린다.
+  private forgetPace(client: ClientState): void { clearTimeout(client.frames?.retry); client.frames = undefined; }
 
   // 같은 컴퓨터의 앱이 표를 들고 직접 붙는다. 쿠키를 쓰지 않으므로 다른 사이트가 대신 붙을 수 없다.
   private acceptDirect(request: IncomingMessage, socket: Duplex, head: Buffer): void {
@@ -593,14 +681,8 @@ export class RealtimeHub {
     client.ticket = undefined;
     this.server.handleUpgrade(request, socket, head, (direct) => {
       if (!this.clients.has(client)) { direct.terminate(); return; }
-      client.directWaiting?.terminate();
-      client.directWaiting = direct;
       direct.on("error", () => direct.terminate());
-      direct.on("message", (raw) => { if (client.direct === direct) client.receive!(raw, true); });
-      direct.on("close", () => {
-        if (client.directWaiting === direct) client.directWaiting = undefined;
-        if (client.direct === direct) client.direct = undefined;
-      });
+      this.attachDirect(client, direct);
     });
   }
 

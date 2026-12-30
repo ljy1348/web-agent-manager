@@ -1,16 +1,22 @@
 import { useEffect, useMemo, useState } from "react";
+import { canPeer, PeerSocket } from "./peer-socket";
 
-// 앱에서 메인을 보는데 채팅이 이 컴퓨터에 있으면, 터미널과 브라우저는 메인을 거치지 않고 이 컴퓨터의 WAM에 바로 붙는다(#331).
-// 메인 쪽 연결로 일회용 표를 받아 붙고, 안 되면 원래 연결을 그대로 쓴다.
+// 터미널과 브라우저의 장면은 메인 주소를 거치지 않는 더 빠른 길이 있으면 그쪽으로 옮긴다. 안 되면 원래 연결을 그대로 쓴다.
+// 앱에서 메인을 보는데 채팅이 이 컴퓨터에 있으면 일회용 표로 이 컴퓨터의 WAM에 바로 붙고(#331), 그 밖에는 WebRTC로 서버와 직접 잇는다(#367).
 // 화면의 요청(보기, 떠나기, 입력, 장면 확인)은 모두 sendScreen 하나로 보내야 옮기는 동안에도 순서가 지켜진다.
 const SETUP_TIMEOUT_MS = 5_000;
+const PEER_TIMEOUT_MS = 20_000;
+// 잘 쓰던 직접 연결이 끊기면 이만큼 쉬었다가 다시 찾는다.
+const PEER_RETRY_MS = 5_000;
+// 보는 화면이 없으면 이만큼 뒤에 닫는다. 휴대폰이 쓰지 않는 연결을 붙들고 있지 않게 한다.
+const PEER_IDLE_MS = 30_000;
 
-interface Shortcut { socket: WebSocket | null; held: string[] | null; listeners: Set<() => void> }
+interface Shortcut { socket: WebSocket | null; held: string[] | null; listeners: Set<() => void>; stop(): void; idle?: number }
 const shortcuts = new WeakMap<WebSocket, Shortcut>();
 
-// 앱이 다른 컴퓨터의 채팅을 메인을 거쳐 보고 있을 때만 시도한다. 일반 브라우저는 이 컴퓨터로 붙을 때 따로 허락을 묻는다.
+// 앱이 다른 컴퓨터의 채팅을 메인을 거쳐 보고 있거나 WebRTC를 쓸 수 있을 때만 시도한다.
 function eligible(socket: WebSocket): boolean {
-  return "webAgentManagerDesktop" in window && new URL(socket.url).searchParams.has("node");
+  return canPeer() || ("webAgentManagerDesktop" in window && new URL(socket.url).searchParams.has("node"));
 }
 
 // 표를 줄 곳이 이 앱이 켠 WAM인지 확인한다. 다른 컴퓨터의 포트를 다른 프로그램이 쓰고 있을 수 있다.
@@ -20,8 +26,15 @@ async function isOwnServer(port: number): Promise<boolean> {
 }
 
 function start(main: WebSocket): Shortcut {
-  const shortcut: Shortcut = { socket: null, held: null, listeners: new Set() };
+  const shortcut: Shortcut = { socket: null, held: null, listeners: new Set(), stop: () => undefined };
+  seek(main, shortcut);
+  return shortcut;
+}
+
+// 더 빠른 길을 한 번 찾아 옮긴다.
+function seek(main: WebSocket, shortcut: Shortcut): void {
   let direct: WebSocket | null = null;
+  let peer: PeerSocket | null = null;
   let over = false;
   // 옮긴 뒤 모아 둔 요청을 보내고, 화면이 새 길에서 다시 그리게 한다.
   const move = (target: WebSocket | null): void => {
@@ -38,31 +51,51 @@ function start(main: WebSocket): Shortcut {
     clearTimeout(timer);
     main.removeEventListener("message", offered);
     main.removeEventListener("close", stop);
+    const used = Boolean(shortcut.socket);
     direct?.close();
+    peer?.close();
+    // 서버가 끊긴 것을 알기 전에도 원래 연결로 보낸 요청을 받게, 먼저 알린다.
+    if (peer && main.readyState === WebSocket.OPEN) main.send(JSON.stringify({ type: "direct_stop" }));
     move(null);
+    if (peer && used) window.setTimeout(() => { if (main.readyState === WebSocket.OPEN && shortcuts.get(main) === shortcut) seek(main, shortcut); }, PEER_RETRY_MS);
   };
-  const timer = window.setTimeout(stop, SETUP_TIMEOUT_MS);
-  const offered = async (event: MessageEvent): Promise<void> => {
-    if (typeof event.data !== "string" || !event.data.startsWith('{"type":"direct_offer"')) return;
-    main.removeEventListener("message", offered);
-    const { payload } = JSON.parse(event.data) as { payload: { port: number; ticket: string } };
-    const port = Number(payload.port);
-    if (!await isOwnServer(port)) { stop(); return; }
-    if (over) return;
-    direct = new WebSocket(`ws://127.0.0.1:${port}/ws/direct?ticket=${encodeURIComponent(payload.ticket)}`);
-    direct.addEventListener("close", stop);
-    // 여기부터 옮겨질 때까지의 입력은 모아 두었다가 새 길로 보낸다. 먼저 보낸 입력을 앞지르지 않게 한다.
-    direct.addEventListener("open", () => { shortcut.held = []; main.send(JSON.stringify({ type: "direct_start" })); });
-    direct.addEventListener("message", (ready) => {
-      if (shortcut.socket || ready.data !== '{"type":"direct_ready"}') return;
+  shortcut.stop = stop;
+  let timer = window.setTimeout(stop, SETUP_TIMEOUT_MS);
+  // 새 길이 열리면 옮긴다. 여기부터 옮겨질 때까지의 입력은 모아 두었다가 새 길로 보낸다. 먼저 보낸 입력을 앞지르지 않게 한다.
+  const use = (target: WebSocket): void => {
+    direct = target;
+    target.addEventListener("close", stop);
+    target.addEventListener("open", () => { if (over) return; shortcut.held = []; main.send(JSON.stringify({ type: "direct_start" })); });
+    target.addEventListener("message", (ready) => {
+      if (over || shortcut.socket || ready.data !== '{"type":"direct_ready"}') return;
       clearTimeout(timer);
-      move(direct);
+      move(target);
     });
+  };
+  const offered = async (event: MessageEvent): Promise<void> => {
+    if (typeof event.data !== "string" || !event.data.startsWith('{"type":"direct_')) return;
+    const { type, payload } = JSON.parse(event.data) as { type: string; payload: { port: number; ticket: string; peer?: boolean; sdp: string; stun: string[] } };
+    if (type === "direct_gone") { if (peer) stop(); return; }
+    if (type === "direct_offer") {
+      const port = Number(payload.port);
+      if (await isOwnServer(port)) { if (!over) use(new WebSocket(`ws://127.0.0.1:${port}/ws/direct?ticket=${encodeURIComponent(payload.ticket)}`)); return; }
+      if (over) return;
+      if (!payload.peer || !canPeer()) { stop(); return; }
+      clearTimeout(timer);
+      timer = window.setTimeout(stop, PEER_TIMEOUT_MS);
+      main.send(JSON.stringify({ type: "direct_peer" }));
+    } else if (type === "direct_sdp" && !peer && !over) {
+      try {
+        peer = new PeerSocket(payload.stun);
+        use(peer as unknown as WebSocket);
+        const sdp = await peer.answer(payload.sdp);
+        if (!over) main.send(JSON.stringify({ type: "direct_answer", sdp }));
+      } catch { stop(); }
+    }
   };
   main.addEventListener("message", offered);
   main.addEventListener("close", stop);
   main.send(JSON.stringify({ type: "direct_request" }));
-  return shortcut;
 }
 
 // 길이 바뀔 때마다 알려 준다. 처음 부를 때 지름길을 찾기 시작한다.
@@ -71,11 +104,17 @@ export function watchLink(main: WebSocket, listener: () => void): () => void {
   const watch = (): void => {
     const shortcut = shortcuts.get(main) ?? start(main);
     shortcuts.set(main, shortcut);
+    clearTimeout(shortcut.idle);
     shortcut.listeners.add(listener);
     if (shortcut.socket) listener();
   };
   if (main.readyState === WebSocket.OPEN) watch(); else main.addEventListener("open", watch, { once: true });
-  return () => { main.removeEventListener("open", watch); shortcuts.get(main)?.listeners.delete(listener); };
+  return () => {
+    main.removeEventListener("open", watch);
+    const shortcut = shortcuts.get(main);
+    if (!shortcut?.listeners.delete(listener) || shortcut.listeners.size) return;
+    shortcut.idle = window.setTimeout(() => { shortcuts.delete(main); shortcut.stop(); }, PEER_IDLE_MS);
+  };
 }
 
 // 장면을 받을 연결

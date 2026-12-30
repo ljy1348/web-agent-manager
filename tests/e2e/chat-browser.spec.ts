@@ -1,4 +1,15 @@
+import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { WebSocket as NodeWebSocket } from "ws";
+import { createWebSession } from "../../src/server/core/auth";
+import type { AppConfig } from "../../src/server/core/config";
+import { openDatabase } from "../../src/server/core/database";
+import { DirectTransport } from "../../src/server/services/direct-transport";
+import { RealtimeHub } from "../../src/server/services/realtime";
 
 // 채팅 옆 브라우저(#288, #289): 배치, 입력 전달, 승인 안내, 휴대폰의 뒤로가기를 가짜 장면으로 확인한다.
 type Json = Record<string, any>;
@@ -13,11 +24,13 @@ const PROBLEMS = [
 ];
 const PICK = { url: "http://localhost:3000/orders", selector: "main.orders > section.summary > button.primary.large:nth-of-type(2)", html: '<button class="primary large"></button>', text: "주문 확정하기", rect: { x: 40, y: 90, width: 160, height: 44 }, image: SHOT };
 
-async function open(page: Page, width: number, height: number, state: Json = IDLE) {
+// relay를 주면 가짜 장면 대신 그쪽이 실시간 연결을 맡는다.
+async function open(page: Page, width: number, height: number, state: Json = IDLE, relay?: (socket: WebSocketRoute) => void) {
   const log = { sent: [] as Json[], posts: [] as Array<{ path: string; body: Json }>, socket: null as WebSocketRoute | null, state, imported: { sites: [], bookmarks: [] } as Json, app: undefined as Json | undefined, appDelay: 0 };
   const push = (next: Json): void => { log.state = next; log.socket?.send(JSON.stringify({ type: "browser_state", payload: next })); };
   await page.setViewportSize({ width, height });
   await page.routeWebSocket("**/ws**", (socket) => {
+    if (relay) { relay(socket); return; }
     log.socket = socket;
     socket.onMessage((text) => {
       const message = JSON.parse(String(text)) as Json;
@@ -342,4 +355,50 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
   log.app = { ...NO_APP, version: "158.0.0.1" }; await page.reload(); await toggle(page).click();
   await panel.getByRole("button", { name: "업데이트 (202MB)" }).waitFor(); await shot("5-update"); await panel.getByRole("button", { name: "업데이트 (202MB)" }).click();
   await expect(panel.getByText("전용 브라우저를 받는 중… 45/202MB")).toBeVisible();
+});
+
+// 실제 서버와 실제 크롬의 WebRTC로 잇는다. 원래 연결에는 이동통신과 중계 서비스를 거친 만큼의 왕복(0.3초)을 넣는다(#367).
+test("휴대폰 화면이 서버와 직접 이어지면 장면과 입력이 먼 길을 돌지 않는다", async ({ page }) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-peer-e2e-")); const database = openDatabase({ dataDir: root } as AppConfig);
+  database.exec("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')");
+  const server = http.createServer(); const hub = new RealtimeHub(server, database); const transport = new DirectTransport(process.cwd());
+  hub.enablePeers(transport, { enabled: true } as never, []);
+  let views = 0; const show = (): void => { hub.browserFrame(new Set([1]), { data: SHOT, width: 384, height: 700 }); };
+  hub.setBrowserHandlers({ view: () => { views += 1; show(); }, unview: () => undefined, frameSeen: () => undefined, input: () => show() });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { token } = createWebSession(database, { sessionTtlHours: 1 } as unknown as AppConfig, 1)!;
+  const main: string[] = []; const later = (run: () => void): void => { setTimeout(run, 150); };
+  try {
+    await open(page, 384, 800, RUNNING, (route) => {
+      const upstream = new NodeWebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`, { headers: { Cookie: `web_agent_manager_session=${token}`, "x-forwarded-for": "203.0.113.5" } });
+      const ready = new Promise<void>((resolve) => upstream.once("open", () => resolve()));
+      const note = (way: string, text: string): void => { main.push(`${way} ${(JSON.parse(text) as Json).type}`); };
+      upstream.on("message", (raw) => { note("받음", raw.toString()); later(() => route.send(raw.toString())); });
+      route.onMessage((text) => { note("보냄", String(text)); later(() => { void ready.then(() => upstream.send(String(text))); }); });
+      route.onClose(() => upstream.terminate());
+    });
+    await page.getByRole("button", { name: "브라우저", exact: true }).click();
+    const screen = page.getByAltText("브라우저 화면");
+    await expect(screen).toBeVisible();
+    const client = (): any => [...(hub as any).clients][0];
+    // 서버가 옮겼고, 화면이 새 길에서 다시 보기를 요청했다.
+    await expect.poll(() => Boolean(client()?.direct) && views >= 2, { timeout: 15_000 }).toBe(true);
+    // 누른 뒤 새 장면을 봤다는 답까지 걸린 시간. 원래 길이면 왕복 두 번이라 0.6초가 넘는다.
+    main.length = 0; const frames = (): any => client().frames;
+    const box = (await screen.boundingBox())!; const waits: number[] = [];
+    for (let turn = 0; turn < 5; turn += 1) {
+      const next = frames()?.next ?? 1; const from = Date.now();
+      await page.mouse.click(box.x + 40, box.y + 60 + turn * 10);
+      await expect.poll(() => (frames()?.next ?? 1) > next && !frames().sent.length, { intervals: [5] }).toBe(true);
+      waits.push(Date.now() - from);
+    }
+    console.log(`직접 연결로 누른 뒤 장면을 볼 때까지 ${waits.join(", ")}ms`);
+    expect(Math.min(...waits)).toBeLessThan(250);
+    expect(main.filter((item) => item.includes("browser_"))).toEqual([]);
+    // 직접 연결이 끊겨도 화면은 원래 길로 계속 움직인다.
+    client().direct.terminate();
+    await expect.poll(() => main.filter((item) => item === "보냄 browser_view").length, { timeout: 10_000 }).toBeGreaterThan(0);
+    await page.mouse.click(box.x + 40, box.y + 60);
+    await expect.poll(() => main.includes("보냄 browser_input"), { timeout: 10_000 }).toBe(true);
+  } finally { hub.close(); transport.close(); server.close(); database.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });

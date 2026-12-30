@@ -40,14 +40,14 @@ export class DirectTransport {
 
   constructor(private readonly rootDir: string) {}
 
-  // 연결을 시작하고 상대에게 보낼 접속 정보를 돌려준다. offer가 있으면 받은 쪽이다.
-  async start(link: string, handlers: DirectLinkHandlers, stun: string[], offer?: string): Promise<string> {
+  // 연결을 시작하고 상대에게 보낼 접속 정보를 돌려준다. offer가 있으면 받은 쪽이다. window는 답을 기다리지 않고 보낼 양이다.
+  async start(link: string, handlers: DirectLinkHandlers, stun: string[], offer?: string, window?: number): Promise<string> {
     if (offer !== undefined && (offer.length > MAX_SDP || !offer.startsWith("v=0"))) throw new Error("접속 정보 형식이 올바르지 않습니다.");
     await this.ready();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.drop(link, "접속 정보를 만들지 못했습니다."), LOCAL_TIMEOUT_MS);
       this.links.set(link, { ...handlers, role: offer === undefined ? "main" : "pc", openings: [], local: { resolve: (sdp) => { clearTimeout(timer); resolve(sdp); }, reject: (error) => { clearTimeout(timer); reject(error); } } });
-      this.send({ type: "start", link, role: offer === undefined ? "main" : "pc", stun, ...(offer === undefined ? {} : { sdp: offer }) });
+      this.send({ type: "start", link, role: offer === undefined ? "main" : "pc", stun, window, ...(offer === undefined ? {} : { sdp: offer }) });
     });
   }
 

@@ -5,7 +5,7 @@ import ndc, { type DataChannel, type PeerConnection } from "node-datachannel";
 // 여기로는 서버가 이미 암호화한 내용만 지나가며, 열쇠는 서버에만 있다.
 export type DirectCommand =
   | { type: "listen"; path: string; secret: string }
-  | { type: "start"; link: string; role: "main" | "pc"; stun: string[]; sdp?: string }
+  | { type: "start"; link: string; role: "main" | "pc"; stun: string[]; sdp?: string; window?: number }
   | { type: "remote"; link: string; sdp: string }
   | { type: "channel"; link: string }
   | { type: "close"; link: string };
@@ -16,7 +16,7 @@ export type DirectEvent =
   | { type: "refused"; link: string }
   | { type: "closed"; link: string; reason: string };
 
-interface Link { peer: PeerConnection; role: "main" | "pc"; channels: Set<DataChannel>; heartbeat?: NodeJS.Timeout; heardAt: number }
+interface Link { peer: PeerConnection; role: "main" | "pc"; channels: Set<DataChannel>; heartbeat?: NodeJS.Timeout; heardAt: number; window: number }
 
 const CHUNK_BYTES = 64 * 1024;
 // 상대가 처리했다고 알리지 않은 양이 이만큼 쌓이면 멈춘다. 받는 쪽이 느려도 메모리가 불어나지 않는다.
@@ -75,7 +75,7 @@ function bridge(id: string, link: Link, channel: DataChannel, up: boolean): void
   socket.on("data", (chunk: Buffer) => {
     for (let at = 0; at < chunk.length; at += CHUNK_BYTES) send(chunk.subarray(at, at + CHUNK_BYTES));
     sent += chunk.length;
-    if (sent - acknowledged >= WINDOW_BYTES) socket.pause();
+    if (sent - acknowledged >= link.window) socket.pause();
   });
   socket.on("drain", () => { acknowledge(); finish(); });
   socket.on("end", () => { localEnded = true; send("E"); finish(); });
@@ -89,7 +89,7 @@ function bridge(id: string, link: Link, channel: DataChannel, up: boolean): void
       if (socket.writableLength > WINDOW_BYTES * 2) return close();
       socket.write(bytes); taken += bytes.length; acknowledge();
     } else if (message === "E") { remoteEnded = true; if (!localEnded) socket.end(); finish(); }
-    else if (/^\d{1,12}$/.test(message)) { acknowledged += Number(message); if (sent - acknowledged < WINDOW_BYTES) socket.resume(); finish(); }
+    else if (/^\d{1,12}$/.test(message)) { acknowledged += Number(message); if (sent - acknowledged < link.window) socket.resume(); finish(); }
   });
   channel.onClosed(close);
   channel.onError(close);
@@ -114,7 +114,7 @@ function watch(id: string, link: Link, channel: DataChannel): void {
 function start(command: Extract<DirectCommand, { type: "start" }>): void {
   const { link: id, role, stun, sdp } = command;
   const peer = new ndc.PeerConnection(role, { iceServers: stun, maxMessageSize: CHUNK_BYTES * 2 });
-  const link: Link = { peer, role, channels: new Set(), heardAt: 0 };
+  const link: Link = { peer, role, channels: new Set(), heardAt: 0, window: command.window ?? WINDOW_BYTES };
   links.set(id, link);
   let answered = false;
   // 주소를 모두 모은 뒤 한 번에 보낸다. 일부 서버가 답하지 않아도 모은 것까지로 진행한다.
