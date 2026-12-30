@@ -1311,7 +1311,7 @@ function App(): React.ReactElement {
     if (isStillSelected()) {
       clearCatchUp();
       // 이전에 위로 스크롤해둔 채였더라도, 사용자가 직접 보낸 메시지는 항상 맨 아래로 따라가 보여준다.
-      chatScrollStateRef.current.userScrolled = false;
+      Object.assign(chatScrollStateRef.current, { userScrolled: false, followSent: true });
       setPromptSuggestion(null);
     }
     if (isStillSelected()) setMessages((current: Json[]) => {
@@ -1432,7 +1432,7 @@ function App(): React.ReactElement {
       if (Array.isArray(data.queuedPrompts)) setQueuedPrompts(data.queuedPrompts);
       if (data.cliQueue) setCliQueue(data.cliQueue);
       if (data.dispatched?.id && typeof data.dispatched?.text === "string") {
-        chatScrollStateRef.current.userScrolled = false;
+        Object.assign(chatScrollStateRef.current, { userScrolled: false, followSent: true });
         appendDispatchedQueueMessage(chatId, String(data.dispatched.id), data.dispatched.text, typeof data.dispatched.sentAt === "string" ? data.dispatched.sentAt : undefined);
       }
     }

@@ -16,6 +16,8 @@ export interface ChatActivity {
 
 export interface ChatScrollState {
   userScrolled: boolean;
+  // 방금 글을 보냈다. 글을 고르는 중이었어도 맨 아래로 따라간다(#374).
+  followSent?: boolean;
   prevChatId: number | null;
   scrollTop: number;
   // 다른 화면에 다녀와도 같은 자리로 돌아가도록 잰 메시지 높이를 보관한다(#136).

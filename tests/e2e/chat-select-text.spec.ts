@@ -7,7 +7,7 @@ const text = (index: number, lines = 3): Record<string, unknown> => ({
 });
 
 async function open(page: Page) {
-  const state = { all: Array.from({ length: 60 }, (_, index) => text(index)), socket: undefined as WebSocketRoute | undefined };
+  const state = { all: Array.from({ length: 60 }, (_, index) => text(index)), socket: undefined as WebSocketRoute | undefined, busy: 1 };
   await page.routeWebSocket("**/ws", (socket) => { state.socket = socket; });
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
@@ -16,7 +16,8 @@ async function open(page: Page) {
       "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin" }, csrfToken: "ui-test" },
       "/api/providers": { providers: [{ id: "claude", label: "Claude", usageWindowId: "five_hour", supportsPermissionMode: true }] },
       "/api/projects": { projects: [{ id: 1, name: "shop-web", path: "/workspace/shop-web" }] },
-      "/api/chats": { chats: [{ id: 1, project_id: 1, provider: "claude", status: "running", title: "긴 대화", busy: 1 }] },
+      "/api/chats": { chats: [{ id: 1, project_id: 1, provider: "claude", status: "running", title: "긴 대화", busy: state.busy }, { id: 2, project_id: 1, provider: "claude", status: "running", title: "다른 대화", busy: 0 }] },
+      "/api/chats/2/messages": { messages: Array.from({ length: 40 }, (_, index) => ({ ...text(index), id: `n${index}`, content: `[다른 ${index}] ${"다른 대화의 글입니다. ".repeat(12)}` })), hasMore: false, queuedPrompts: [] },
       "/api/projects/1/session-backups": { backups: [] }, "/api/projects/1/agent-delegations": { delegations: [] },
       "/api/models/claude": { options: { provider: "claude", models: [], efforts: [] } }, "/api/approvals": { approvals: [] },
       "/api/usage": { usage: [] }, "/api/system": { latest: null }, "/api/runtime": {}, "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false },
@@ -29,7 +30,9 @@ async function open(page: Page) {
   const push = async (message: Record<string, unknown>): Promise<void> => {
     state.all = [...state.all.filter((item) => item.id !== message.id), message]; state.socket!.send(JSON.stringify({ type: "history_updated", payload: { chatId: 1 } })); await page.waitForTimeout(500);
   };
-  return { push };
+  // 턴이 끝났다고 알린다.
+  const finish = async (): Promise<void> => { state.busy = 0; state.socket!.send(JSON.stringify({ type: "chat_busy", payload: { chatId: 1, busy: false } })); state.socket!.send(JSON.stringify({ type: "history_updated", payload: { chatId: 1 } })); await page.waitForTimeout(500); };
+  return { push, finish };
 }
 
 // 글자가 화면의 어디에 있는지 읽는다.
@@ -75,3 +78,24 @@ for (const viewport of [{ name: "mobile", width: 384, height: 720 }, { name: "de
     await page.mouse.up();
   });
 }
+
+test("입력창을 쓰다가 글을 눌러도 화면이 멈춰 있고, 고르는 중에 턴이 끝나도 풀면 다시 따라간다 (#374)", async ({ page }) => {
+  const { push, finish } = await open(page); const list = page.locator(".conversation .messages");
+  await page.locator(".conversation textarea, .composer textarea, textarea").first().click();
+  const from = await place(page, "[59-1]"); await page.mouse.move(from.x + 4, from.y + 8); await page.mouse.down(); await page.waitForTimeout(600);
+  await push(text(59, 14)); expect(Math.abs((await place(page, "[59-1]")).y - from.y)).toBeLessThanOrEqual(1);
+  await page.mouse.move(from.x + 200, from.y + 8, { steps: 4 }); await page.mouse.up(); await finish(); expect(Math.abs((await place(page, "[59-1]")).y - from.y)).toBeLessThanOrEqual(1);
+  await page.mouse.click(from.x + 300, from.y + 8); await expect.poll(() => list.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeLessThanOrEqual(2);
+  await push(text(61, 6)); await expect(page.getByText("[61-5]")).toBeInViewport();
+});
+
+test("글을 골라 둔 채 위아래로 옮기거나 채팅을 바꿔도 화면이 튀지 않는다 (#374)", async ({ page }) => {
+  await open(page); const list = page.locator(".conversation .messages"); const top = (): Promise<number> => list.evaluate((element) => element.scrollTop);
+  const pick = async (label: string): Promise<void> => { const at = await place(page, label); await page.mouse.move(at.x + 4, at.y + 8); await page.mouse.down(); await page.mouse.move(at.x + 200, at.y + 8, { steps: 4 }); await page.mouse.up(); };
+  await pick("[59-1]"); await list.evaluate((element) => { element.scrollTop = 0; }); await page.waitForTimeout(600); expect(await top()).toBeLessThanOrEqual(1); await expect(page.getByText("[0-0]")).toBeInViewport();
+  await page.mouse.click(5, 5); await pick("[1-1]"); await list.evaluate((element) => { element.scrollTop = element.scrollHeight; }); await page.waitForTimeout(600); await expect(page.getByText("[59-2]")).toBeInViewport();
+  // 숨은 글자가 대화 상자 밖으로 나가면 글을 찾을 때 화면 전체가 밀려 올라간다.
+  expect(await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("body *")].filter((element) => element.querySelector(".messages") && element.scrollHeight > element.clientHeight + 1).map((element) => element.className))).toEqual([]);
+  await pick("[59-1]"); await page.getByText("다른 대화", { exact: true }).first().click(); await expect(page.getByText("[다른 39]")).toBeInViewport(); await page.waitForTimeout(600);
+  await list.hover(); for (let step = 0; step < 6; step += 1) { const before = await top(); await page.mouse.wheel(0, -300); await page.waitForTimeout(150); expect(Math.abs(before - 300 - await top())).toBeLessThanOrEqual(3); }
+});

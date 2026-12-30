@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowUp, Bot, Ellipsis, FolderOpen, Globe, Menu, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, Plus, Search, Square, SquareTerminal } from "lucide-react";
 import { api, resolveApiUrl, uploadFile } from "../../api";
 import { CHAT_SUBAGENT_BADGE_POLL_MS, mergeWorkingSubagentCounts, SubagentManager, workingSubagentCountsBySourceChat } from "../../components/SubagentManager";
@@ -815,6 +815,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     return null;
   }, [busy, visibleMessages]);
   const textHold = useTextHold(scrollParent);
+  const listScrollTop = useRef(-1);
   const rowVirtualizer = useVirtualizer({
     count: visibleMessages.length,
     getScrollElement: () => scrollParent.current,
@@ -827,11 +828,16 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     scrollEndThreshold: textHold.holding ? -1 : 1,
     rangeExtractor: (range) => textHold.withHeldRows(range, visibleMessages.map((item: Json) => String(item.id))),
     observeElementOffset: observeScrollOffset,
+    // 목록이 스스로 옮긴 자리를 적어, 사람이 굴린 것과 구별한다.
+    scrollToFn: (offset, options, instance) => { elementScroll(offset, options, instance); listScrollTop.current = scrollParent.current?.scrollTop ?? -1; },
     initialMeasurementsCache: scrollState.prevChatId === (selectedChat?.id ?? null) ? scrollState.measurements : undefined,
   });
-  rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = textHold.holding ? (row) => {
-    const held = textHold.heldRow(); return held !== null && row.index < visibleMessages.findIndex((item: Json) => String(item.id) === held);
-  } : undefined;
+  // 잡고 있는 줄이 보이면, 그 위의 줄이 늘거나 줄어도 그 줄이 제자리에 있게 맞춘다. 보이지 않으면 평소대로 맞춘다.
+  const heldIndex = textHold.holding ? textHold.heldRows().map((key) => visibleMessages.findIndex((item: Json) => String(item.id) === key)).find((index) => {
+    const row = rowVirtualizer.measurementsCache[index]; const top = rowVirtualizer.scrollOffset ?? 0;
+    return row && row.end > top && row.start < top + (rowVirtualizer.scrollRect?.height ?? 0);
+  }) : undefined;
+  rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = heldIndex === undefined ? undefined : (row) => row.index < heldIndex;
   useEffect(() => () => { scrollState.measurements = rowVirtualizer.measurementsCache; }, [rowVirtualizer]);
   // 목록 높이가 화면에 반영된 뒤에 재야 하므로 그릴 때마다 확인한다.
   useLayoutEffect(() => fixUnreachableOffset(rowVirtualizer));
@@ -857,6 +863,8 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     // 뒤에 더 있는 과거 구간의 끝은 대화의 끝이 아니므로 따라 내려가지 않는다(#162).
     const nearBottom = remaining < 24 && !hasNewerMessages;
     wasNearBottomRef.current = nearBottom;
+    // 글을 고르는 동안 목록이 자리를 맞춘 것은 사람이 위로 올린 것이 아니다(#374).
+    if (textHold.isHolding() && Math.abs(element.scrollTop - listScrollTop.current) < 1) return;
     if (programmaticScrollRef.current <= 0) {
       // 하단까지 내려온 사용자는 다시 최신 응답 추적 상태로 전환한다. 예전에는 실제 스크롤 이벤트가
       // 한 번이라도 발생하면 영구히 true가 되어, 답변을 기다리며 맨 아래에 있어도 새 응답을 따라가지 않았다.
@@ -930,10 +938,18 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   // 맨 아래로 맞춘다. 전체 높이를 넘기면 브라우저가 실제 최대치(scrollHeight - clientHeight)로 줄여, 그 시점에
   // 알려진 끝까지 정확히 이동한다.
   function settleToBottom(): void {
-    settleTo(() => textHold.isHolding() ? null : rowVirtualizer.getTotalSize());
+    settleTo(() => {
+      // 글을 고르는 중이면 미뤄 두고, 놓은 뒤에 이어서 한다(#374).
+      if (textHold.isHolding()) { missedBottomRef.current = true; return null; }
+      return rowVirtualizer.getTotalSize();
+    });
   }
-  // 고른 글을 놓으면 그사이 밀린 만큼 다시 따라간다. 위로 올려 읽던 중이면 그대로 둔다.
-  useEffect(() => { if (!textHold.holding && !scrollState.userScrolled && scrollParent.current) settleToBottom(); }, [textHold.holding]);
+  // 고르는 동안 미룬 것이 있을 때만 내려간다. 도구 줄을 펼치느라 누른 것 때문에 읽던 자리가 밀리지 않는다.
+  const missedBottomRef = useRef(false);
+  useEffect(() => {
+    if (textHold.holding || !missedBottomRef.current) return;
+    missedBottomRef.current = false; if (!scrollState.userScrolled && scrollParent.current) settleToBottom();
+  }, [textHold.holding]);
   // 모바일(삼성 인터넷 등)에서 스크롤 중 브라우저 주소창이 접히거나 나타나면, 채팅 화면이 쓰는
   // 100dvh(동적 뷰포트 높이) 컨테이너 자체의 실제 픽셀 높이가 바뀐다. 이미 "맨 아래"로 스크롤해둔
   // 상태였다면 스크롤 위치(scrollTop)는 그대로인데 컨테이너만 커져서, 그 차이만큼 아래쪽에 빈 여백이
@@ -958,6 +974,9 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     }
     const chatChanged = prevChatId.current !== (selectedChat?.id ?? null);
     if (chatChanged) scrollState.userScrolled = false;
+    // 채팅을 바꾸거나 글을 보냈으면 고른 글보다 그것이 먼저다. 그 밖에는 고른 줄이 지워졌는지만 다시 본다.
+    if (chatChanged || scrollState.followSent) textHold.release(); else textHold.check();
+    scrollState.followSent = false;
     if (chatChanged || wasNearBottomRef.current || !scrollState.userScrolled) {
       settleToBottom();
     }
@@ -1029,7 +1048,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   }
   // 최신 대화로 돌아가 다시 새 답변을 따라간다.
   function goToLatest(): void {
-    void Promise.resolve(returnToLatestMessages()).then(() => { scrollState.userScrolled = false; wasNearBottomRef.current = true; settleToBottom(); })
+    void Promise.resolve(returnToLatestMessages()).then(() => { textHold.release(); scrollState.userScrolled = false; wasNearBottomRef.current = true; settleToBottom(); })
       .catch((error: any) => setSessionActionStatus(error?.message || t("최신 대화를 불러오지 못했습니다.")));
   }
   // 불러오는 중에 또 부르지 않게 막는다. 실패했거나 더 나온 것이 없으면 잠시 쉬었다가 다시 시도하게 한다.
