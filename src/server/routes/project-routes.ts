@@ -256,7 +256,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
         WHERE c.origin = 'user' AND p.active = 1 AND c.delete_requested_at IS NULL
           AND (c.status IN ('starting', 'running', 'resuming', 'stopping') OR c.busy = 1 OR c.external_busy = 1 OR c.external_done_at >= ? OR r.chat_id IS NOT NULL
-            OR (c.status = 'error' AND datetime(c.updated_at) >= datetime(?)))
+            OR (c.status = 'error' AND ${chatRecentAt("c")} >= ?))
         ORDER BY recent_at DESC
       `).all(recently, recently) as Array<Record<string, unknown>>;
       response.json({ chats: listed(active) });

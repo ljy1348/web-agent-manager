@@ -239,9 +239,9 @@ describe("전체 프로젝트 실행 중 채팅 목록(#100)", () => {
     const waiting = add(otherProjectId, "stopped", "리밋 대기");
     database.prepare("INSERT INTO rate_limit_waits(chat_id, provider) VALUES (?, 'claude')").run(waiting);
     add(projectId, "stopped", "종료");
-    // 방금 오류로 꺼진 채팅은 찾을 수 있게 보이고, 오래된 오류는 빠진다(#365).
+    // 방금 오류로 꺼진 채팅은 찾을 수 있게 보이고, 오래된 오류는 브랜치를 바꿔 방금 고친 것으로 적혀도 빠진다(#365).
     const failed = add(otherProjectId, "error", "방금 오류"); const old = add(projectId, "error", "지난 오류");
-    database.prepare("UPDATE chats SET updated_at = datetime('now', '-2 days') WHERE id = ?").run(old);
+    database.prepare("UPDATE chats SET created_at = datetime('now', '-3 days'), conversation_at = datetime('now', '-2 days'), updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(old);
     add(projectId, "running", "위임 자식", 0, "delegation");
     add(inactiveProjectId, "running", "정리한 프로젝트 채팅");
 
