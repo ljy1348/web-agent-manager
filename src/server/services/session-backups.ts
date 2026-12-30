@@ -14,6 +14,8 @@ import { backupCompanions, canResumeSession, restoreCompanions, sessionCompanion
 import { tokenUsageSnapshotForChat, type TokenUsageLedger, type TokenUsageSnapshot } from "./token-usage-ledger";
 import type { AgentAccountService } from "./agent-accounts";
 import { createLogger } from "../core/logger";
+import { restMs } from "../core/startup-progress";
+import { historyReaderFingerprint } from "./history-file-states";
 
 const log = createLogger("session-backups");
 
@@ -291,6 +293,7 @@ export class SessionBackupService {
     const id = assertBackupId(backupId);
     const metadata = this.requireMetadata(id);
     fs.rmSync(this.backupDir(id), { recursive: true, force: true });
+    this.database.prepare("DELETE FROM backup_usage_files WHERE backup_id = ?").run(id);
     writeAudit(this.database, userId, "chat.backup_delete", "chat", metadata.originalChatId, { backupId: id, provider: metadata.provider });
   }
 
@@ -466,9 +469,11 @@ export class SessionBackupService {
   }
 
   // 남아 있는 모든 백업 JSONL을 읽어 과거 삭제 채팅의 토큰 이벤트를 원장에 역수집한다.
-  backfillTokenUsage(): number {
+  // 이미 합친 백업은 파일·읽는 방법·계정 이름 등이 그대로면 다시 읽지 않고, 읽은 뒤에는 다른 요청에 차례를 넘긴다(#205).
+  async backfillTokenUsage(): Promise<number> {
     if (!this.tokenUsage || !fs.existsSync(this.root)) return 0;
     let recorded = 0;
+    const reader = historyReaderFingerprint();
     for (const entry of fs.readdirSync(this.root, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       try {
@@ -477,8 +482,6 @@ export class SessionBackupService {
         if (!metadata || metadata.auto) continue;
         const file = path.join(this.backupDir(entry.name), "session.jsonl");
         if (!fs.existsSync(file)) continue;
-        const session = this.getAdapter(metadata.provider).parseHistoryFile(file);
-        if (!session) continue;
         const currentChat = this.database.prepare("SELECT id FROM chats WHERE provider = ? AND provider_session_id = ?")
           .get(metadata.provider, metadata.providerSessionId) as { id: number } | undefined;
         const currentSnapshot = currentChat ? tokenUsageSnapshotForChat(this.database, currentChat.id) : null;
@@ -498,7 +501,18 @@ export class SessionBackupService {
           model: metadata.model,
           chatDeleted: true,
         };
-        recorded += this.tokenUsage.recordSession(session, snapshot);
+        const stat = fs.statSync(file);
+        const signature = [reader, stat.size, stat.mtimeMs, JSON.stringify(snapshot)].join(":");
+        const known = this.database.prepare("SELECT signature FROM backup_usage_files WHERE backup_id = ?").get(entry.name) as { signature: string } | undefined;
+        if (known?.signature === signature) continue;
+        const startedAt = performance.now();
+        const session = this.getAdapter(metadata.provider).parseHistoryFile(file);
+        if (session) recorded += this.tokenUsage.recordSession(session, snapshot);
+        this.database.prepare("INSERT INTO backup_usage_files(backup_id, signature) VALUES (?, ?) ON CONFLICT(backup_id) DO UPDATE SET signature = excluded.signature").run(entry.name, signature);
+        const rest = restMs(performance.now() - startedAt);
+        await new Promise((resolve) => setTimeout(resolve, rest).unref());
+        // 쉬는 사이에 서버가 꺼졌으면 멈춘다.
+        if (!this.database.open) return recorded;
       } catch {
         // 손상되거나 지원하지 않는 예전 백업 하나 때문에 서버 시작 전체가 실패하지 않게 건너뛴다.
       }

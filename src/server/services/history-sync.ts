@@ -24,6 +24,7 @@ import type { TaskCommandService } from "./task-command-service";
 import { canonicalPath, isInsideRoot, stripWindowsVerbatimPrefix } from "../core/security";
 import { PROVIDER_LABELS } from "../core/provider-labels";
 import { normalizePrompt, promptsMatch } from "../core/prompt-match";
+import { restMs } from "../core/startup-progress";
 import { INTERRUPTED_BY_USER } from "./verification-tasks";
 
 // 세션 저장소 아래의 JSONL 파일을 재귀적으로 찾는다. Task 도구로 뜬 서브에이전트 기록
@@ -131,7 +132,6 @@ const EMPTY_SETTLED_MS = 10 * 60_000;
 const BUSY_QUIET_MS = 30_000;
 // 서버를 켠 뒤 남은 기록을 읽을 때, 한 번에 이만큼만 읽고 다른 요청에 차례를 넘긴다.
 const STARTUP_SLICE_MS = 40;
-const STARTUP_PAUSE_MS = 15;
 // 다른 앱에서 이 시간 안에 쓴 대화는 2초마다 확인한다.
 const EXTERNAL_WATCH_MS = 60 * 60_000;
 
@@ -314,7 +314,7 @@ export class HistorySynchronizer {
     });
     // 열려 있는 채팅은 방금 읽었으므로 굳은 표시를 찾느라 다시 읽지 않는다.
     this.finishSyncCycle(false, false);
-    this.startupTimer = setTimeout(() => this.continueStartup(), STARTUP_PAUSE_MS);
+    this.startupTimer = setTimeout(() => this.continueStartup(), restMs(0));
     this.startupTimer.unref();
   }
 
@@ -351,7 +351,7 @@ export class HistorySynchronizer {
       if (Date.now() >= until || performance.now() - startedAt >= STARTUP_SLICE_MS) break;
     }
     if (this.startupFiles.size) {
-      this.startupTimer = setTimeout(() => this.continueStartup(), STARTUP_PAUSE_MS);
+      this.startupTimer = setTimeout(() => this.continueStartup(), restMs(performance.now() - startedAt));
       this.startupTimer.unref();
       return;
     }

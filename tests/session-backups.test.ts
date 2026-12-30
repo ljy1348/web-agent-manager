@@ -108,6 +108,9 @@ function writeClaudeHistory(historyRoot: string, cwd: string): string {
   return file;
 }
 
+// 백업이 저장되는 폴더.
+const root = (service: SessionBackupService): string => (service as unknown as { root: string }).root;
+
 // 채팅 DB 레코드를 생성한다.
 function insertChat(database: AppDatabase, projectId: number, provider: Provider, historyFile: string, sessionId: string): number {
   const result = database.prepare(`
@@ -118,7 +121,7 @@ function insertChat(database: AppDatabase, projectId: number, provider: Provider
 }
 
 describe("세션 백업/삭제/복원", () => {
-  it("Codex JSONL 세션을 백업하고 삭제한 뒤 복원한다", () => {
+  it("Codex JSONL 세션을 백업하고 삭제한 뒤 복원한다", async () => {
     const { database, projectPath, historyRoot, historyCache, service, tokenUsage, projectId, adapter } = prepareService("codex");
     const historyFile = writeCodexHistory(historyRoot, projectPath);
     const chatId = insertChat(database, projectId, "codex", historyFile, "codex-session-1");
@@ -134,7 +137,7 @@ describe("세션 백업/삭제/복원", () => {
     expect(deletedUsage.rows[0]).toMatchObject({ label: "codex 세션", totalTokens: 120, deleted: true });
     // 기능 도입 전 삭제를 흉내 내 원장을 비운 뒤에도 남아 있는 백업에서 다시 수집해야 한다.
     database.prepare("DELETE FROM token_usage_events").run();
-    expect(service.backfillTokenUsage()).toBe(1);
+    expect(await service.backfillTokenUsage()).toBe(1);
     const backfilledUsage = tokenUsage.aggregate({ groupBy: "chat", days: null, timezoneOffsetMinutes: 540 }) as any;
     expect(backfilledUsage.rows[0]).toMatchObject({ label: "codex 세션", totalTokens: 120, deleted: true });
 
@@ -145,7 +148,7 @@ describe("세션 백업/삭제/복원", () => {
     expect(restoredSession?.messages.map((message) => message.content)).toContain("코덱스 백업 테스트");
   });
 
-  it("이름을 바꾼 계정의 삭제된 채팅 기록은 백업에 적힌 예전 이름으로 되돌아가지 않는다 (#134)", () => {
+  it("이름을 바꾼 계정의 삭제된 채팅 기록은 백업에 적힌 예전 이름으로 되돌아가지 않는다 (#134)", async () => {
     const { database, projectPath, historyRoot, service, projectId } = prepareService("codex");
     const account = database.prepare("SELECT id FROM agent_accounts WHERE provider = 'codex' AND is_default = 1").get() as { id: number };
     database.prepare("UPDATE agent_accounts SET label = '예전 이름' WHERE id = ?").run(account.id);
@@ -156,8 +159,23 @@ describe("세션 백업/삭제/복원", () => {
     const labels = () => database.prepare("SELECT DISTINCT account_label FROM token_usage_events").all();
     expect(labels()).toEqual([{ account_label: "예전 이름" }]);
     database.prepare("UPDATE agent_accounts SET label = '새 이름' WHERE id = ?").run(account.id);
-    expect(service.backfillTokenUsage()).toBe(1);
+    expect(await service.backfillTokenUsage()).toBe(1);
     expect(labels()).toEqual([{ account_label: "새 이름" }]);
+  });
+
+  it("이미 합친 백업은 서버를 다시 켜도 읽지 않고, 내용이 바뀌면 다시 읽는다 (#205)", async () => {
+    const { database, projectPath, historyRoot, service, projectId, adapter } = prepareService("codex");
+    const chatId = insertChat(database, projectId, "codex", writeCodexHistory(historyRoot, projectPath), "codex-session-1");
+    const backup = service.backupChat(chatId, 1);
+    service.deleteChat(chatId, 1);
+    let reads = 0; const parse = adapter.parseHistoryFile.bind(adapter);
+    adapter.parseHistoryFile = (file) => { reads += 1; return parse(file); };
+    expect([await service.backfillTokenUsage(), await service.backfillTokenUsage(), reads]).toEqual([1, 0, 1]);
+    const file = path.join(root(service), backup.id, "session.jsonl"); const later = new Date(Date.now() + 60_000);
+    fs.utimesSync(file, later, later);
+    expect([await service.backfillTokenUsage(), reads]).toEqual([1, 2]);
+    service.deleteBackup(backup.id, 1);
+    expect(database.prepare("SELECT COUNT(*) AS count FROM backup_usage_files").get()).toEqual({ count: 0 });
   });
 
   it("프로젝트 없는 채팅은 복원한 뒤에도 전용 폴더에서 이어진다 (#104)", () => {

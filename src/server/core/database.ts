@@ -859,6 +859,12 @@ CREATE TABLE IF NOT EXISTS subagent_usage_files (
   signature TEXT NOT NULL
 );
 
+-- 토큰 사용량을 이미 합친 세션 백업. 서버를 켤 때마다 모든 백업을 다시 읽지 않는 데 쓴다(#205).
+CREATE TABLE IF NOT EXISTS backup_usage_files (
+  backup_id TEXT PRIMARY KEY,
+  signature TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS context_snapshots (
   id TEXT PRIMARY KEY,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
