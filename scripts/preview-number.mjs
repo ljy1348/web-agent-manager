@@ -3,19 +3,19 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPOSITORY = "ljy1348/web-agent-manager";
-const STEP = { mac: 1, windows: 2 };
+// 만드는 곳마다 3으로 나눈 나머지를 달리 쓴다. 서로의 진행 상황을 몰라도 번호가 겹치지 않는다.
+const SLOT = { mac: 1, windows: 2 };
 
 // 공개된 미리보기 가운데 가장 높은 번호. 없으면 0이다.
 export function highestPreview(tags) {
   return Math.max(0, ...tags.map((tag) => Number(/-preview\.(\d+)$/.exec(tag)?.[1] ?? 0)));
 }
 
-// 다음 미리보기 번호를 정한다. 사용자 컴퓨터와 GitHub 양쪽에서 만들므로 이미 공개한 번호보다 커야 한다(#328).
-// GitHub에서 만들 때는 실행 번호를 쓰되, 이미 지나갔거나 곧 겹칠 번호면 앞지른다. 맥과 윈도우를 함께 시작해도 겹치지 않게 간격을 달리한다.
+// 다음 미리보기 번호를 정한다. 사용자 컴퓨터와 GitHub 양쪽에서 만들므로 이미 공개한 번호와 GitHub 실행 번호보다 커야 한다(#328, #380).
 export function nextPreviewNumber({ tags, latestRun, ownRun = null, platform }) {
-  const highest = highestPreview(tags);
-  if (ownRun !== null) return ownRun > highest + 2 ? ownRun : highest + (STEP[platform] ?? 3);
-  return Math.max(highest, latestRun) + (STEP[platform] ?? 3);
+  const slot = ownRun === null ? SLOT[platform] ?? 0 : 0;
+  const next = Math.max(highestPreview(tags), ownRun ?? latestRun) + 1;
+  return next + (slot - next % 3 + 3) % 3;
 }
 
 // GitHub CLI로 공개된 태그와 마지막 실행 번호를 읽는다.

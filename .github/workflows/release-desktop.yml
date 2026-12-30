@@ -8,12 +8,13 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: 빌드할 플랫폼(mac은 Apple Silicon만, all은 Intel 포함)
+        description: 빌드할 플랫폼(mac은 Apple Silicon만, all은 Intel 포함, 맥을 따로 만들 때는 windows-linux)
         type: choice
         default: all
         options:
           - all
           - windows
+          - windows-linux
           - mac
       publish:
         description: 미리보기로 공개해 미리보기 앱의 업데이트 버튼에 보이기
@@ -65,7 +66,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.platform == 'windows' && '["windows-latest"]' || inputs.platform == 'mac' && '["macos-latest"]' || '["windows-latest", "macos-latest"]') }}
+        os: ${{ fromJSON(startsWith(inputs.platform, 'windows') && '["windows-latest"]' || inputs.platform == 'mac' && '["macos-latest"]' || '["windows-latest", "macos-latest"]') }}
         part: [unit 1/2, unit 2/2, screen 1/2, screen 2/2]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -109,7 +110,7 @@ jobs:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON(inputs.platform == 'windows' && '[{"os": "windows-latest", "platform": "win", "builder_args": "--win"}]' || inputs.platform == 'mac' && '[{"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"}]' || '[
+          ${{ fromJSON(inputs.platform == 'windows' && '[{"os": "windows-latest", "platform": "win", "builder_args": "--win"}]' || inputs.platform == 'windows-linux' && '[{"os": "ubuntu-latest", "platform": "linux", "builder_args": "--linux"}, {"os": "windows-latest", "platform": "win", "builder_args": "--win"}]' || inputs.platform == 'mac' && '[{"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"}]' || '[
             {"os": "ubuntu-latest", "platform": "linux", "builder_args": "--linux"},
             {"os": "macos-15-intel", "platform": "mac-x64", "builder_args": "--mac --x64"},
             {"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"},
@@ -284,7 +285,7 @@ jobs:
           gh release create "$tag" "${assets[@]}" --prerelease --latest=false --target "$GITHUB_SHA" --title "web-agent-manager $tag$PLATFORM_LABEL" --notes "정식으로 나오기 전의 미리보기입니다. 미리보기 앱은 업데이트 버튼으로 받을 수 있습니다."
         env:
           PREVIEW_NUMBER: ${{ needs.verify.outputs.preview }}
-          PLATFORM_LABEL: ${{ inputs.platform == 'windows' && ' (Windows)' || inputs.platform == 'mac' && ' (Mac)' || '' }}
+          PLATFORM_LABEL: ${{ inputs.platform == 'windows' && ' (Windows)' || inputs.platform == 'windows-linux' && ' (Windows·Linux)' || inputs.platform == 'mac' && ' (Mac)' || '' }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
       - name: GitHub Release 생성 또는 설치 파일 갱신
