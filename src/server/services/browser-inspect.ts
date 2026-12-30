@@ -19,8 +19,12 @@ export function parseDevice(value: unknown): BrowserDevice {
   throw new TextError("화면 크기는 fit, phone, tablet, desktop 중 하나입니다.");
 }
 
+// 휴대폰에서 보고 있으면 정해 둔 크기로 줄여 보이지 않고 그 칸을 꽉 채운다(#370).
+const PHONE_WIDTH_MAX = 480;
+
 // 고른 기기와 보고 있는 칸으로 페이지에 줄 크기를 정한다.
 export function pageSize(device: BrowserDevice, viewport: BrowserViewport): BrowserViewport & { mobile: boolean } {
+  if (device === "phone" && viewport.width <= PHONE_WIDTH_MAX) return { ...viewport, mobile: true };
   return device === "fit" ? { ...viewport, mobile: false } : { ...DEVICES[device], scale: viewport.scale };
 }
 

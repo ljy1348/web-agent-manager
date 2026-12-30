@@ -1022,9 +1022,14 @@ export class ChatBrowserService {
 
   // 휴대폰이나 태블릿 크기로 바꾼다. 배치가 달라지므로 앞서 읽은 화면으로는 조작하지 못하게 한다(#292).
   private async resize(session: Session, device: BrowserDevice): Promise<void> {
+    const kindOf = (value: BrowserDevice): "phone" | "tablet" | null => value === "phone" || value === "tablet" ? value : null;
+    const kind = kindOf(device); const changed = kind !== kindOf(session.device); const { page } = session;
     session.device = device;
     session.userInputs += 1;
+    if (changed) await this.untilDialog(session, session.context.setMobile(page, kind));
     await this.cast(session);
+    // 휴대폰용 페이지를 따로 두는 사이트는 다시 열어야 그것을 준다(#370). 개발 중인 화면은 채우던 내용이 사라지지 않게 크기만 바꾼다.
+    if (changed && !session.dialog && !isLocalPage(page.url())) await this.untilDialog(session, page.reopen({ timeout: NAVIGATION_TIMEOUT_MS }).catch(() => undefined));
     this.publish(session);
   }
 

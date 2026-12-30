@@ -746,6 +746,23 @@ export class CdpPage extends EventEmitter {
     await this.syncRuntimeMode(this.url());
   }
 
+  // 사이트에 알릴 브라우저 표기를 바꾼다. null이면 원래 표기로 되돌린다. 다음에 여는 페이지부터 쓰인다.
+  async setUserAgent(override: Record<string, unknown> | null): Promise<void> {
+    this.cleanUAOverride = override;
+    await Promise.all([this.mainSession, ...this.extraSessions.values()].map((session) => session.send("Emulation.setUserAgentOverride", override ?? { userAgent: "" }).catch(() => undefined)));
+  }
+
+  // 지금 주소를 처음부터 다시 연다. 새로고침과 달리 폼으로 보낸 내용을 다시 보내지 않는다.
+  async reopen(options: { timeout: number }): Promise<void> {
+    // 크롬은 페이지를 연 주소에서 # 뒤를 빼고 알리므로 페이지에 묻는다.
+    const url = await this.evaluate(() => location.href).catch(() => this.url());
+    if (!/^https?:/.test(url)) return;
+    // #이 붙은 주소는 그 자리로 옮기기만 하고 새로 열지 않으므로, 떼고 연 뒤 다시 붙인다.
+    const base = url.split("#")[0];
+    await this.goto(base, options);
+    if (url !== base && this.url() === base) await this.goto(url, { ...options, waitUntil: "commit" });
+  }
+
   // 로컬 개발 페이지에서만 Runtime.enable을 켜 오류를 수집하고, 외부 사이트에서는 꺼서 봇 탐지를 피한다.
   private async syncRuntimeMode(url: string): Promise<void> {
     const want = isLocalPage(url);
@@ -1261,6 +1278,8 @@ export class CdpContext extends EventEmitter {
   private readonly pendingTargets = new Map<string, Promise<CdpPage | null>>();
   private closed = false;
   cleanUAOverride: Record<string, unknown> | null = null;
+  // 휴대폰·태블릿으로 보는 동안 쓰는 표기. 새 탭도 이것을 따른다(#370).
+  private mobileUA: Record<string, unknown> | null = null;
 
   constructor(
     private readonly cdpBrowser: CdpBrowser,
@@ -1274,6 +1293,12 @@ export class CdpContext extends EventEmitter {
   pages(): CdpPage[] { return [...this.pageList]; }
   pageByTargetId(targetId: string): CdpPage | null { return this.pagesByTarget.get(targetId) ?? null; }
 
+  // 휴대폰용 페이지를 따로 두는 사이트가 그것을 주도록 모바일 브라우저로 알리거나, 원래대로 되돌린다(#370).
+  async setMobile(page: CdpPage, kind: "phone" | "tablet" | null): Promise<void> {
+    this.mobileUA = kind && mobileUserAgent(await readIdentity(page), kind);
+    await Promise.all(this.pages().map((item) => item.setUserAgent(this.mobileUA ?? this.cleanUAOverride)));
+  }
+
   // 기존 또는 새로 생성된 페이지 타깃을 CdpPage로 attach한다.
   async attachTarget(target: TargetInfo, emitPageEvent: boolean): Promise<CdpPage | null> {
     if (this.pagesByTarget.has(target.targetId)) return this.pagesByTarget.get(target.targetId)!;
@@ -1284,7 +1309,7 @@ export class CdpContext extends EventEmitter {
         const { sessionId } = await this.connection.send<{ sessionId: string }>("Target.attachToTarget", { targetId: target.targetId, flatten: true });
         const session = new CdpSession(this.connection, sessionId, true);
         const page = new CdpPage(this, this.connection, target, session);
-        await page.init(this.cleanUAOverride);
+        await page.init(this.mobileUA ?? this.cleanUAOverride);
         this.pageList.push(page);
         this.pagesByTarget.set(target.targetId, page);
         if (emitPageEvent) this.emit("page", page);
@@ -1449,11 +1474,11 @@ export class CdpBrowser extends EventEmitter {
   }
 }
 
-// HeadlessChrome 표기가 있을 때 실제 Chrome Client Hints 메타데이터를 유지한 채 UA만 정리한다.
-export async function applyCleanUserAgent(context: CdpContext): Promise<void> {
-  const page = context.pages()[0];
-  if (!page) return;
-  const probe = await page.evaluate(async () => {
+interface Identity { ua: string; platform: string; languages: string[]; ch: Record<string, unknown> | null }
+
+// 페이지가 보는 브라우저 표기를 읽는다.
+async function readIdentity(page: CdpPage): Promise<Identity | null> {
+  return await page.evaluate(async () => {
     const ua = navigator.userAgent;
     let ch: Record<string, unknown> | null = null;
     const uaData = (navigator as Navigator & { userAgentData?: { getHighEntropyValues(hints: string[]): Promise<Record<string, unknown>> } }).userAgentData;
@@ -1462,16 +1487,41 @@ export async function applyCleanUserAgent(context: CdpContext): Promise<void> {
     }
     return { ua, platform: navigator.platform, languages: [...navigator.languages], ch };
   }).catch(() => null);
+}
+
+function mapBrands(list: unknown): Array<{ brand: string; version: string }> {
+  return Array.isArray(list)
+    ? list.map((item: { brand?: string; version?: string }) => ({
+        brand: item.brand === "HeadlessChrome" ? "Google Chrome" : String(item.brand ?? ""),
+        version: String(item.version ?? ""),
+      }))
+    : [];
+}
+
+// 같은 버전의 안드로이드 크롬 표기를 만든다. 태블릿에는 Mobile이 붙지 않는다.
+function mobileUserAgent(identity: Identity | null, kind: "phone" | "tablet"): Record<string, unknown> {
+  const version = identity?.ua.match(/Chrome\/(\d+)/)?.[1] ?? "140"; const mobile = kind === "phone"; const ch = identity?.ch;
+  return {
+    userAgent: `Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version}.0.0.0 ${mobile ? "Mobile " : ""}Safari/537.36`,
+    acceptLanguage: (identity?.languages.length ? identity.languages : ["ko-KR", "ko", "en-US", "en"]).join(","),
+    platform: "Linux armv81",
+    // 보안 연결이 아닌 페이지에서는 상표를 읽지 못한다. 그때는 크롬으로 알린다.
+    userAgentMetadata: {
+      brands: ch ? mapBrands(ch.brands) : [{ brand: "Chromium", version }, { brand: "Google Chrome", version }],
+      ...(ch ? { fullVersionList: mapBrands(ch.fullVersionList) } : {}),
+      platform: "Android", platformVersion: "10.0.0", architecture: "", model: "", mobile, bitness: "", wow64: false,
+    },
+  };
+}
+
+// HeadlessChrome 표기가 있을 때 실제 Chrome Client Hints 메타데이터를 유지한 채 UA만 정리한다.
+export async function applyCleanUserAgent(context: CdpContext): Promise<void> {
+  const page = context.pages()[0];
+  if (!page) return;
+  const probe = await readIdentity(page);
   if (!probe || !probe.ua.includes("Headless")) return;
 
   const cleanUA = probe.ua.replace(/HeadlessChrome\//g, "Chrome/");
-  const mapBrands = (list: unknown): Array<{ brand: string; version: string }> =>
-    Array.isArray(list)
-      ? list.map((item: { brand?: string; version?: string }) => ({
-          brand: item.brand === "HeadlessChrome" ? "Google Chrome" : String(item.brand ?? ""),
-          version: String(item.version ?? ""),
-        }))
-      : [];
   const ch = probe.ch;
   const override: Record<string, unknown> = {
     userAgent: cleanUA,
