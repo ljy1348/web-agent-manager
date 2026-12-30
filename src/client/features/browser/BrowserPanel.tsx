@@ -84,9 +84,14 @@ const touchKind = (): "phone" | "tablet" | null => !touchScreen() ? null : (phon
 // 주소는 사이트 이름부터 보이게 줄인다. 안전하지 않은 http는 그대로 드러낸다(#364).
 const shortAddress = (url: string): string => url.replace(/^https:\/\/(www\.)?/, "").replace(/^([^/?#]+)\/$/, "$1");
 
-const hostOf = (url?: string): string => { try { return new URL(url ?? "").host; } catch { return ""; } };
 
 // 원격 브라우저의 장면을 그리고 누르기·스크롤·글자를 보낸다. onPick이 있으면 누른 자리를 페이지에 보내지 않고 고른 자리로 알린다(#292).
+// 이 기기에서 페이지를 직접 그려 볼지(#376). 메뉴에서 켠 기기에서만 쓴다.
+// TODO: 세 번째 리뷰의 필수 지적(입력의 순서, 끊긴 동안 쓴 글, 다시 받은 그림)을 고치면 처음부터 켜고 메뉴의 "(시험 중)"을 뺀다.
+const FAST_KEY = "wam-browser-fast";
+const readFast = (): boolean => { try { return window.localStorage.getItem(FAST_KEY) === "1"; } catch { return false; } };
+const saveFast = (on: boolean): void => { try { if (on) window.localStorage.setItem(FAST_KEY, "1"); else window.localStorage.removeItem(FAST_KEY); } catch { /* 저장하지 못해도 이번 화면에서는 바뀐다. */ } };
+
 // direct면 원격 페이지를 이 기기에서 직접 그린다(#376). 고를 때와 고른 자리를 보일 때는 자리가 정확한 장면을 쓴다.
 function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direct, onPick, marked }: { chatId: number; socket: WebSocket | null; typing: boolean; onTyping: (open: boolean) => void; renewing: boolean; direct: boolean; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
   const link = useScreenLink(main);
@@ -358,8 +363,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   const [showProblems, setShowProblems] = useState(false);
   const [waiting, setWaiting] = useState("");
   const [importing, setImporting] = useState(false);
-  // 직접 그리면 이상하게 보여 사용자가 원래 화면으로 바꾼 사이트(#376)
-  const [plain, setPlain] = useState<string | null>(null);
+  const [fast, setFast] = useState(readFast);
   const [bookmarks, setBookmarks] = useState<Array<{ title: string; url: string }>>([]);
   const running = Boolean(state?.running);
   const { app, known, change } = useBrowserApp(chatId);
@@ -405,7 +409,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   const command = (name: string, tab?: number): Promise<void> => run("command", { command: name, tab });
   // 쓰던 브라우저에 연결한다. 그 브라우저에서 사용자가 허용할 때까지 기다린다(#291).
   const attach = (channel: "chrome" | "msedge"): void => { setWaiting(channel === "chrome" ? "Chrome" : "Edge"); void run("attach", { channel }).finally(() => setWaiting("")); };
-  const host = hostOf(state?.url); const direct = canMirror() && plain !== host;
+  const direct = canMirror() && fast;
   const attached = state?.attached ? { chrome: "Chrome", msedge: "Edge" }[state.attached] : "";
   // 표시한 결과는 그 사이트를 보는 동안만 알린다.
   const mark = (): void => { const { site, signedIn } = state!; void command(signedIn ? "unmarkSignedIn" : "markSignedIn").then(() => setMarked(site)); };
@@ -420,7 +424,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
       {running && <button type="button" className="icon-button" aria-label={t("직접 조작")} title={state!.paused ? t("AI가 다시 쓸 수 있게 하기") : t("AI의 조작을 멈추고 직접 쓰기")} aria-pressed={state!.paused} onClick={() => void command(state!.paused ? "resume" : "pause")}><Hand size={17} aria-hidden="true" /></button>}
       <ActionMenu label={t("브라우저 메뉴")} trigger={<Ellipsis size={18} aria-hidden="true" />}>
         {running && state!.device && <BrowserSizeSelect mine={touchKind()} byAgent={Boolean(state!.deviceByAgent)} device={state!.device} onDevice={(device) => void run("command", { command: "device", device })} />}
-        {running && canMirror() && <button type="button" onClick={() => setPlain(direct ? host : null)}>{direct ? t("원래 화면으로 보기") : t("빠른 화면으로 보기")}</button>}
+        {running && canMirror() && <button type="button" onClick={() => { saveFast(!direct); setFast(!direct); }}>{direct ? t("원래 화면으로 보기") : t("빠른 화면으로 보기 (시험 중)")}</button>}
         {running && !attached && state!.site && <button type="button" onClick={mark}>{state!.signedIn ? t("로그인한 사이트 표시 지우기") : t("로그인한 사이트로 표시")}</button>}
         <button type="button" onClick={() => setImporting(true)}>{t("쓰던 브라우저에서 가져오기")}</button>
         {!attached && <><button type="button" disabled={busy} onClick={() => attach("chrome")}>{t("쓰던 {name}에 연결", { name: "Chrome" })}</button><button type="button" disabled={busy} onClick={() => attach("msedge")}>{t("쓰던 {name}에 연결", { name: "Edge" })}</button></>}

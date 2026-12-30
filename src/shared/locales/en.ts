@@ -1978,7 +1978,7 @@ export default {
   "빌드·전체 테스트처럼 무거운 작업": "Heavy work such as builds or full tests",
   "빌드와 자동 테스트가 통과한다": "The build and automated tests pass",
   "빠르게": "Quick",
-  "빠른 화면으로 보기": "Show fast view",
+  "빠른 화면으로 보기 (시험 중)": "Show fast view (experimental)",
   "빼기": "Remove",
   "사본을 만드는 동안 코드가 계속 바뀌어 멈췄습니다. 작업이 끝난 뒤 다시 눌러주세요.": "It stopped because the code kept changing while a copy was being made. Press again after the work finishes.",
   "사설 주소 전체(공유기, 회사망, 테일스케일)": "all private addresses (router, office network, Tailscale)",

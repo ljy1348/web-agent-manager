@@ -144,7 +144,7 @@ test("거의 다 캔버스인 페이지는 장면으로 보이고, 사용자도 
     const frames = (): number => stage.received.filter((item) => item.type === "browser_frame").length; const before = frames(); await stage.remote().evaluate("void (result.textContent = '바뀜')"); await expect(view.locator("#result")).toHaveText("바뀜"); await page.waitForTimeout(400); expect(frames()).toBe(before);
     const menu = page.getByRole("button", { name: "브라우저 메뉴" }); await menu.click(); await page.getByRole("button", { name: "원래 화면으로 보기" }).click();
     await expect(picture).toBeVisible(); await expect.poll(frames).toBeGreaterThan(before); expect(stage.casting()).toBe(true);
-    await menu.click(); await page.getByRole("button", { name: "빠른 화면으로 보기" }).click(); await expect(view.locator("#more")).toBeVisible();
+    await menu.click(); await page.getByRole("button", { name: "빠른 화면으로 보기 (시험 중)" }).click(); await expect(view.locator("#more")).toBeVisible();
   } finally { await stage.close(); }
 });
 

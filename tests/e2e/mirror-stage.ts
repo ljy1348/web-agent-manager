@@ -44,6 +44,7 @@ export async function startStage(delay = 0, outside = "", rate = Infinity) {
   const inner: string[] = [];
   // 채팅 화면을 열고 브라우저 칸을 펼친다. url이 비어 있으면 이미 켜 둔 브라우저를 함께 본다.
   const open = async (page: Page, url: string, device?: "phone"): Promise<void> => {
+    await page.addInitScript({ content: "try { localStorage.setItem('wam-browser-fast', '1'); } catch { /* 틀 안 */ }" });
     await page.routeWebSocket("**/ws**", (route) => {
       const upstream = new NodeWebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { Cookie: `web_agent_manager_session=${token}` } });
       const ready = new Promise<void>((resolve) => upstream.once("open", () => resolve()));
