@@ -2,7 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import type { AppConfig } from "../src/server/core/config";
+import { openDatabase } from "../src/server/core/database";
 import { GrokAdapter } from "../src/server/providers/grok";
+import { buildAssignmentTranscript } from "../src/server/services/assignment-transcript";
 
 // 실제 grok 1.0.5 세션 디렉터리와 같은 구조를 만든다.
 // (`<기록루트>/<URL인코딩 cwd>/<세션UUID>/{chat_history.jsonl,summary.json,events.jsonl,updates.jsonl}`)
@@ -286,6 +289,17 @@ describe("GrokAdapter 기록 파싱", () => {
       outputTokens: 1984, reasoningOutputTokens: 1256, totalTokens: 170079,
     });
     expect(adapter.parseHistoryFile(updates)!.messages.at(-1)?.tokenUsage?.totalTokens).toBe(170079);
+  });
+
+  it("질문에는 실제로 보낸 때를, 답에는 앞선 질문의 때를 적고, 과제 전의 대화를 제출물에 넣지 않는다 (#359)", () => {
+    const ask = (index: number | undefined, text: string): object[] => [{ type: "user", content: [{ type: "text", text: `<user_query>\n${text}\n</user_query>` }], prompt_index: index }, { type: "assistant", content: `${text}의 답` }];
+    const sent = (promptIndex: number, at: string, exact = true): object => ({ timestamp: Date.parse(at) / 1_000, params: { update: { sessionUpdate: "user_message_chunk", content: {}, _meta: { promptIndex } }, ...(exact ? { _meta: { agentTimestampMs: Date.parse(at) } } : {}) } });
+    const { chatHistory } = writeSession([...ask(0, "사적인 이야기"), ...ask(undefined, "끼어든 말"), ...ask(2, "과제 질문"), ...ask(3, "방금 보낸 말")], { updates: [sent(0, "2026-08-18T04:00:00.000Z"), sent(2, "2026-08-18T06:00:00.000Z", false)] });
+    const before = Date.now(); const { messages } = new GrokAdapter().parseHistoryFile(chatHistory)!;
+    expect(messages.slice(0, 6).map((message) => message.createdAt)).toEqual([..."0000"].map(() => "2026-08-18T04:00:00.000Z").concat(["2026-08-18T06:00:00.000Z", "2026-08-18T06:00:00.000Z"]));
+    expect(Date.parse(messages[6].createdAt)).toBeGreaterThanOrEqual(before);
+    const database = openDatabase({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), "grok-db-")) } as AppConfig);
+    try { const text = buildAssignmentTranscript(database, { id: 1 }, "Grok", messages, "2026-08-18T05:59:00.000Z")!; expect(text).toContain("과제 질문의 답"); expect(text).not.toContain("사적인"); } finally { database.close(); }
   });
 
   it("updates.jsonl이 없거나 turn_completed가 없으면 토큰을 붙이지 않는다", () => {

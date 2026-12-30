@@ -876,7 +876,7 @@ export class AgentBridge {
     while (index >= 0 && !(messages[index].role === "user" && Date.parse(messages[index].createdAt) >= from && deliveredPromptMatches(messages[index].content, prompt.trim()))) index -= 1;
     if (index < 0) return null;
     const after = messages.slice(index + 1);
-    // 메시지의 시각과 견주지 않는다. Grok은 기록을 읽은 때라 끝난 때보다 늘 늦다.
+    // 메시지의 시각과 견주지 않는다. Grok의 답에는 앞선 질문의 시각이 들어 있고, 시각을 읽지 못하면 기록을 읽은 때가 들어간다.
     return turnOutcome(sinceInterrupt(after).rest, Boolean(session?.turnEndedAt && Date.parse(session.turnEndedAt) >= Date.parse(since)), Boolean(session?.limitNotice || interruptedAt(after, session)));
   }
 

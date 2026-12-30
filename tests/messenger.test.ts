@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { requiresRecentReauthentication } from "../src/server/core/auth";
 import { openDatabase } from "../src/server/core/database";
+import { GrokAdapter } from "../src/server/providers/grok";
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { MessengerService, parseMessengerRequest } from "../src/server/services/messenger";
 import { splitText } from "../src/server/services/messenger-connection";
@@ -291,6 +292,22 @@ describe("Slack에서 일 시키기", () => {
     database.prepare("UPDATE chats SET busy = 0 WHERE id = ?").run(chatId);
     await service.notify("completed:9", "task_completed", "", { push: { title: "", body: "", chatId } });
     expect(fake.sent().slice(1).map((item) => item.body.text)).toEqual(["메신저 답"]);
+  });
+
+  it("Grok의 옛 대화에 같은 글이 있어도 이번 답만 올린다 (#359)", async () => {
+    const { fake, prompts, database, service, histories } = await setup("slack");
+    fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME1", user: "UALLOW1", text: "계속해줘", ts: slackTs() }); await until(() => fake.sent().length === 1);
+    const { chatId } = prompts[0]; const folder = fs.mkdtempSync(path.join(os.tmpdir(), "wam-grok-")); cleanups.push(() => fs.rmSync(folder, { recursive: true, force: true }));
+    const write = (name: string, rows: object[]): void => fs.writeFileSync(path.join(folder, name), rows.map((row) => JSON.stringify(row)).join("\n"));
+    const turn = (index: number, answer: string): object[] => [{ type: "user", content: [{ type: "text", text: "<user_query>\n계속해줘\n</user_query>" }], prompt_index: index }, { type: "assistant", content: answer }];
+    const sentAt = (index: number, at: number): object => ({ timestamp: Math.floor(at / 1_000), params: { update: { sessionUpdate: "user_message_chunk", _meta: { promptIndex: index } }, _meta: { agentTimestampMs: at } } });
+    write("summary.json", [{ info: { id: "g1", cwd: "/tmp" }, created_at: new Date(Date.now() - 9 * 3_600_000).toISOString() }]);
+    write("chat_history.jsonl", [...turn(0, "옛 답"), ...turn(1, "이번 답")]); write("updates.jsonl", [sentAt(0, Date.now() - 8 * 3_600_000), sentAt(1, Date.now())]);
+    const session = new GrokAdapter().parseHistoryFile(path.join(folder, "chat_history.jsonl"))!;
+    histories.set(`h${chatId}`, { messages: session.messages, turnEndedAt: new Date().toISOString() });
+    database.prepare("UPDATE chats SET busy = 0 WHERE id = ?").run(chatId);
+    await service.notify("completed:9", "task_completed", "", { push: { title: "", body: "", chatId } });
+    expect(fake.sent().slice(1).map((item) => item.body.text)).toEqual(["이번 답"]);
   });
 
   it("올리지 못한 권한 요청은 끝나기 전까지 다시 올리고, 올린 것은 되풀이하지 않는다", async () => {
