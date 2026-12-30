@@ -79,8 +79,8 @@ interface Session {
   listeners: WeakMap<Page, Map<Frame, Promise<CDPSession | null>>>;
   // 채팅마다 마지막으로 읽은 화면. 읽은 뒤 사용자가 고친 화면은 다시 읽어야 조작한다(#308).
   readAt: Map<number, Look>;
-  // 마우스를 올리면 사라지는 위험한 이름. 단추마다 올렸을 때의 첫 이름(said)과 함께 적는다. 첫 이름은 어디를 누르든, 키로 누르든 같다. 마우스가 이미 올라가 있으면 다시 볼 수 없다.
-  hoverNames: Map<string, { said: string; risky: string[] }>;
+  // 단추마다, 마우스가 올라가 있지 않을 때 마지막으로 본 위험한 이름. 올리면 글이 바뀌는 단추는 마우스가 올라간 뒤에는 이름을 알 수 없다.
+  restNames: Map<string, string[]>;
   // 틀마다 문서를 연 횟수. 같은 주소를 다시 열어도 다른 화면으로 본다(#308).
   loads: WeakMap<Frame, number>;
   loginUntil: number;
@@ -434,6 +434,8 @@ export class ChatBrowserService {
       const numbered = async (info: PressInfo): Promise<PressInfo> => ({ ...info, id: String(await target.nodeId()) });
       const read = async (): Promise<PressInfo> => numbered(await target.readPress(readPressInfo, { timeout: ACTION_TIMEOUT_MS, still: true }));
       return this.approve(session, chatId, url, "누르기", {
+        // 화면을 옮기면 단추가 멈춰 있는 마우스 밑으로 들어갈 수 있어, 그 전에 읽는다.
+        early: async () => numbered(await target.evaluate(readPressInfo as (element: Element) => PressInfo)),
         arrive: async () => numbered(await target.readPress(readPressInfo, { timeout: ACTION_TIMEOUT_MS })), read,
         // 답을 기다리는 동안에는 사용자가 보는 화면도 옮기지 않는다.
         peek: async () => { const info = await target.peekPress(readPressInfo); return info && numbered(info); },
@@ -610,13 +612,15 @@ export class ChatBrowserService {
   // 위험한 것이면 사용자에게 묻고 누른다. same은 지금 화면이 허용한 그대로인지, ready는 마우스를 올린 뒤 누르기 바로 앞에서도 그런지 본다.
   // 무엇이 눌리는지는 마우스를 올린 화면(arrive)에서, 허용한 그대로인지는 마우스를 옮기지 않은 화면(read, peek)에서 읽는다.
   // 마우스를 일부러 치우지는 않는다. 떠나면 닫히는 메뉴나 처음으로 돌아가는 단추가 있다.
-  private async approve(session: Session, chatId: number, url: string, verb: string, { arrive, read, peek }: { arrive: () => Promise<PressInfo>; read: () => Promise<PressInfo>; peek: () => Promise<PressInfo | null> }, press: (same: (now: PressInfo) => boolean, ready: (now: PressInfo) => boolean) => Promise<AgentBrowserResult>): Promise<AgentBrowserResult> {
-    const resting = await read(); const info = await arrive();
-    // 올리면 글이 바뀌는 단추가 있어 앞뒤를 모두 본다. 앞서 본 이름은 올렸을 때의 이름이 그때와 같을 때만 쓴다. 다르면 다른 일을 하는 단추가 된 것이다.
-    const before = resting.names.filter(isRiskyLabel);
-    if (before.some((name) => !info.names.includes(name))) session.hoverNames.set(info.id, { said: info.names[0] ?? "", risky: before });
-    // 글 칸에서 누르는 Enter는 제출 단추까지 여럿을 함께 본다.
-    for (const id of info.id.split(" ")) { const seen = session.hoverNames.get(id); if (seen && info.names.includes(seen.said)) before.push(...seen.risky); }
+  private async approve(session: Session, chatId: number, url: string, verb: string, { early, arrive, read, peek }: { early?: () => Promise<PressInfo>; arrive: () => Promise<PressInfo>; read: () => Promise<PressInfo>; peek: () => Promise<PressInfo | null> }, press: (same: (now: PressInfo) => boolean, ready: (now: PressInfo) => boolean) => Promise<AgentBrowserResult>): Promise<AgentBrowserResult> {
+    const note = (seen: PressInfo): PressInfo => {
+      for (const { id, names, hovered } of seen.each ?? [seen]) if (!hovered) session.restNames.set(id, names.filter(isRiskyLabel));
+      return seen;
+    };
+    if (early) note(await early());
+    const resting = note(await read()); const info = note(await arrive());
+    // 올리면 글이 바뀌는 단추가 있어, 올리지 않았을 때의 이름도 함께 본다.
+    const before = (info.each ?? [info]).flatMap((item) => session.restNames.get(item.id) ?? []);
     if (!before.length && !needsApproval(info)) return press((now) => now.id === info.id && !needsApproval(now), (now) => !needsApproval(now));
     // 마우스를 올리면 달라지는 자리. 올리기 바로 앞뒤만 견줘, 그 뒤에 목록이 밀린 것과 섞이지 않게 한다.
     const hover = new Set(changes(resting, info).values()); const names = [...before, ...info.names];
@@ -810,7 +814,7 @@ export class ChatBrowserService {
     const { context } = launched;
     const session: Session = {
       projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit",
-      frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, askUntil: 0, userInputs: 0, hoverNames: new Map(), listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
+      frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, askUntil: 0, userInputs: 0, restNames: new Map(), listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: launched.limited ? LIMITED_NOTICE : null, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
     if (!launched.attached) try { await this.restoreCookies(session); } catch (error) { log.warn("저장한 로그인을 되살리지 못했습니다", { projectId, error }); }
@@ -1285,7 +1289,7 @@ function signalInputs(name: string): void {
 // 눌리는 것에 대해 읽은 값. 서로 다른 질문의 답이므로 하나로 합치지 않는다.
 interface PressInfo {
   // 위험한지: 누른 신호가 가는 것들의 이름. 하나씩 따로 본다. nameless는 눌리는 단추 자체에 이름이 없다는 뜻이다.
-  names: string[]; nameless: boolean;
+  names: string[]; nameless: boolean; hovered: boolean; each?: PressInfo[];
   // 같은 것인지: id는 고른 요소의 번호, around는 단추와 이름표와 둘레의 글을 자리마다 적은 것이다. #은 이름, !는 그림이다.
   // 단추가 속한 항목의 경계는 화면마다 달라 정확히 알 수 없으므로, 짐작하지 않고 넓게 적는다. at은 단추의 자리다.
   id: string; around: Record<string, string>; at: string;
@@ -1469,7 +1473,8 @@ function pressInfo(element: Element, hit: Element = element, secret: (node: Elem
   let label = nameless ? "이름 없는 항목" : "";
   for (const part of parts) if (!label.includes(part)) label += ` ${part}`;
   return {
-    names: parts, nameless, id: "", around, at,
+    // 태그 이름을 붙이지 않으면 doctype이 없는 페이지에서는 링크에만 맞는다.
+    names: parts, nameless, hovered: main.matches(`${CSS.escape(main.localName)}:hover`), id: "", around, at,
     label: label.trim().slice(0, 90) + (nearby && !label.includes(nearby) ? ` (${nearby.slice(0, 95)})` : ""),
   };
 }
@@ -1499,7 +1504,7 @@ async function readKeyTarget(page: Page, key: string, wake = true): Promise<Pres
   // 창에 초점이 없으면 키가 닿는 순간 초점이 옮겨 갈 수 있다.
   if (wake) await page.wake();
   const focused = await page.focused();
-  if (!focused) return { names: [], nameless: false, id: "본문", around: {}, at: "", label: "본문" };
+  if (!focused) return { names: [], nameless: false, hovered: false, id: "본문", around: {}, at: "", label: "본문" };
   try {
     const kind = await focused.evaluate(focusKind); const all: PressInfo[] = [];
     for (let target: ElementHandle | null; all.length < 20 && (target = await focused.find(keyTarget, all.length));) {
@@ -1508,9 +1513,9 @@ async function readKeyTarget(page: Page, key: string, wake = true): Promise<Pres
     if (!all.length) throw new Error(SCREEN_CHANGED);
     const [own, ...targets] = all; const id = all.map((item) => item.id).join(" ");
     // 글 칸의 Space는 글자를 넣을 뿐이다.
-    if (key === "Space" && (kind === "line" || kind === "text")) return { names: [], nameless: false, id, around: {}, at: "", label: "글 입력" };
+    if (key === "Space" && (kind === "line" || kind === "text")) return { names: [], nameless: false, hovered: false, id, around: {}, at: "", label: "글 입력" };
     // 한 줄 칸의 이름은 무엇을 적는지일 뿐, 실행되는 것은 고른 항목이나 제출 단추다.
     const used = targets.length && kind === "line" ? targets : all;
-    return { names: used.flatMap((item) => item.names), nameless: targets.length ? targets.some((item) => item.nameless) : own.nameless || kind === "group", id, at: `${all.indexOf(used[0])}${used[0].at}`, around: Object.fromEntries(all.flatMap((item, index) => Object.entries(item.around).map(([at, value]) => [`${index}${at}`, value]))), label: used.map((item) => item.label).join(", ") };
+    return { names: used.flatMap((item) => item.names), hovered: false, each: used, nameless: targets.length ? targets.some((item) => item.nameless) : own.nameless || kind === "group", id, at: `${all.indexOf(used[0])}${used[0].at}`, around: Object.fromEntries(all.flatMap((item, index) => Object.entries(item.around).map(([at, value]) => [`${index}${at}`, value]))), label: used.map((item) => item.label).join(", ") };
   } finally { await focused.dispose(); }
 }

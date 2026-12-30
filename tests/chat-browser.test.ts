@@ -114,6 +114,9 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
         slides: `<style>section{display:none} section.on{display:block}</style><section class="on">운동화 10,000원</section><section>노트북 2,000,000원</section><button class="x">구매하기</button>`,
         fades: `<style>section{opacity:0} section.on{opacity:1}</style><section class="on">운동화 10,000원</section><section>노트북 2,000,000원</section><button class="x">구매하기</button>`,
         cssarrow: `<style>.x:hover .a,.x:not(:hover) .b{display:none}</style><h1>운동화</h1><button class="x" style="width:100px"><span class="a">구매하기</span><span class="b">→</span></button>`,
+        goods: `<style>.x:hover .a,.x:not(:hover) .b{display:none} section{height:600px}</style>${[1, 2, 3, 4].map((n) => `<section><h2>상품 ${n}</h2><button class="x" id="go${n}" style="width:120px"><span class="a">구매하기</span><span class="b">→</span></button></section>`).join("")}`,
+        slowarrow: `<h1>운동화</h1><button class="x" style="width:100px" onmouseenter="setTimeout(() => { this.textContent='→'; }, 300)" onmouseleave="this.textContent='구매하기'">구매하기</button>`,
+        priced: `<h1>운동화</h1><select id="size" aria-label="크기" onchange="price.textContent = this.value"><option value="89,000원">250</option><option value="92,000원">260</option></select><style>.x:hover .a,.x:not(:hover) .b{display:none}</style><button class="x" style="width:100px"><span class="a">구매하기</span><span class="b" id="price">89,000원</span></button>`,
         form: `<style>.x:hover .a,.x:not(:hover) .b{display:none}</style><form onsubmit="document.title='눌림'; return false"><input id="memo" aria-label="메모"><button class="x" type="button" style="width:100px"><span class="a">구매하기</span><span class="b">→</span></button></form>`,
         named: `<h1>운동화</h1><button class="x" style="width:100px;height:30px" onmouseenter="this.textContent='확대'" onmouseleave="this.innerHTML='<svg width=9 height=9></svg>'"><svg width="9" height="9"></svg></button>`,
         images: `<style>img{display:none} img.on{display:block}</style><section class="on"><img class="on" alt="운동화 10,000원"></section><section><img alt="노트북 2,000,000원"></section><button class="x">구매하기</button>`,
@@ -448,7 +451,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
 
   outside("마우스가 올라가 있어 위험한 이름이 보이지 않아도, 거절하거나 허용해 쓴 뒤에는 다시 묻는다 (#342)", async () => {
     let site = true;
-    for (const scene of ["arrow", "cssarrow"]) {
+    for (const scene of ["arrow", "cssarrow", "slowarrow"]) {
       const { page, act } = await askOn(scene, site); site = false; // 카드가 뜬 것을 본 뒤에 답한다.
       const again = async (yes: boolean, press = false): Promise<any> => {
         const asked = service.agentAct(1, press ? { action: "press", key: "Enter" } : { action: "click", ref: await refAt(page, ".x") }).then((result: any) => result.title ?? result.status, (error: Error) => error.message);
@@ -464,6 +467,17 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       const enter = service.agentAct(1, { action: "press", key: "Enter" }); await until(() => last().approval?.kind === "action"); expect(await approve(false)).toContain("구매"); expect(await enter).toMatchObject({ status: "denied" }); expect(await page.title()).toBe("그대로"); }
     // 올리면 이름이 나오는 아이콘은 무엇인지 알 수 있으므로 묻지 않는다.
     await service.agentOpen(1, `${external}/scene/named`); const { page } = (service as any).sessions.get(1); expect((await service.agentAct(1, { action: "click", ref: await refAt(page, ".x") })).title).toBe("눌림");
+  }, 60_000);
+
+  outside("화면을 옮겨 단추가 마우스 밑으로 들어오거나, 올렸을 때의 글이 달라져도 묻는다 (#342)", async () => {
+    await service.agentOpen(1, `${external}/scene/goods`); let { page } = (service as any).sessions.get(1); await page.mouse.move(60, 300); let site = true;
+    for (const n of [1, 2, 3, 4]) {
+      const act = service.agentAct(1, { action: "click", ref: await refAt(page, `#go${n}`) }).then((result: any) => result.title ?? result.status); if (site) await allow("site"); site = false;
+      await until(() => last().approval?.kind === "action"); expect(await approve(false)).toMatch(new RegExp(`구매.*상품 ${n}`)); expect(await act).toBe("denied");
+    }
+    let act: Promise<any>; ({ page, act } = await askOn("priced", false)); await approve(false); expect(await act).toBe("denied");
+    await service.agentRead(1, false); await service.agentAct(1, { action: "select", ref: await refAt(page, "#size"), text: "92,000원" });
+    act = service.agentAct(1, { action: "click", ref: await refAt(page, ".x") }).then((result: any) => result.title ?? result.status); await until(() => last().approval?.kind === "action"); expect(await approve(false)).toMatch(/구매.*92,000원/); expect(await act).toBe("denied");
   }, 60_000);
 
   outside("숫자를 모두 그려 두고 하나만 보이는 시계 옆에서도 한 번 허용하면 누른다 (#342)", async () => {
