@@ -3,14 +3,15 @@ import type { MirrorBatch, MirrorElement, MirrorNode, MirrorState } from "../../
 // 화면이 알려 준 자리. rect는 여러 줄로 꺾인 요소의 몇 번째 네모인지, fx·fy는 그 안의 비율이다.
 export interface MirrorSpot { node: number; rect: number; fx: number; fy: number }
 export interface MirrorRecorder {
-  full(): string;
+  // 지금 모습 전체. catchUp이면 이미 보고 있는 화면에 줄 밀린 것(없으면 null)을 앞에 함께 준다.
+  full(catchUp: boolean): [late: string | null, whole: string];
   next(wait: number): Promise<string | null>;
   poke(): void;
-  missing(): Array<[number, string]>;
-  given(id: number, text: string | null): void;
+  missing(): string[];
+  given(url: string, text: string | null): void;
   locate(spot: MirrorSpot, reach: boolean): { x: number; y: number; top: number } | null;
   report(node: number): void;
-  edit(node: number, start: number, end: number, text: string, value: string): { text: string } | null;
+  edit(node: number, start: number, end: number, text: string, value: string, enter: boolean): { text: string } | null;
   edited(node: number, edit: number): void;
   choose(node: number, value: string | number[]): boolean;
   // 이 구멍들 가운데 보이는 것을 모두 담는 자리(보이는 화면의 좌표)와, 구멍마다 그 자리의 왼쪽 위까지의 거리
@@ -18,16 +19,17 @@ export interface MirrorRecorder {
   // 페이지가 실제로 굴러간 위치를 준다.
   scroll(node: number, x: number, y: number, anchor: [number, number] | null): number;
   read(url: string): Promise<string | null>;
+  load(url: string): Promise<void>;
   stop(): void;
 }
 
 // 페이지를 읽어 바뀐 것을 모으는 기록기(#376). 페이지의 스크립트와 나뉜 곳(isolated world)에서 돌아 페이지가 알아채거나 바꿀 수 없다.
 // 이 함수는 글로 바꿔 페이지에 보내므로 바깥의 값을 쓰지 않는다.
-export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLimit: number; gap: number }): void {
+export function installRecorder({ mark, blank, nodeLimit, gap }: { mark: string; blank: string; nodeLimit: number; gap: number }): void {
   const home = globalThis as unknown as { __wamMirror?: MirrorRecorder };
   home.__wamMirror?.stop();
   const ELEMENT = 1; const TEXT = 3; const SVG = "http://www.w3.org/2000/svg"; const MATH = "http://www.w3.org/1998/Math/MathML";
-  const TICK_MS = 400; const DATA_LIMIT = 60_000; const USED_MS = 1_500; const IDLE_GAP_MS = 120; const MOVED_MS = 1_500;
+  const TICK_MS = 400; const DATA_LIMIT = 60_000; const USED_MS = 1_500; const IDLE_GAP_MS = 120; const MOVED_MS = 1_500; const COVERED_GAP_MS = 1_000; const SWEEP_MS = 1; const HOLD_MS = 5_000;
   const HOLES = new Set(["canvas", "video", "audio", "iframe", "frame", "embed", "object"]);
   // 보이지 않지만 순서를 세는 스타일(:nth-child)이 어긋나지 않게 자리만 남긴다.
   const BLANK = new Set(["script", "noscript", "template", "meta", "base", "title", "link", "source", "track", "param"]);
@@ -39,9 +41,9 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
   const ids = new WeakMap<Node, number>(); const nodes = new Map<number, Node>(); let lastId = 0;
   // 화면이 가지고 있는 것
   const sent = new Set<number>(); let fresh = new Set<number>();
-  const roots = new Set<Document | ShadowRoot>(); const holes = new Set<Element>(); const fields = new Set<Element>(); const undefinedOnes = new Set<Element>(); const images = new WeakSet<Element>();
+  const roots = new Set<Document | ShadowRoot>(); const holes = new Set<Element>(); const fields = new Set<Element>(); const customs = new Set<Element>(); const waitingOnes = new WeakSet<Element>(); const blanks = new WeakSet<Element>(); const images = new WeakSet<Element>();
   const dirtyKids = new Set<Node>(); const dirtyTexts = new Set<Node>(); const dirtyAttrs = new Map<Element, Set<string>>(); const dirtyStates = new Set<Element>();
-  const removed = new Set<Node>(); const newRoots = new Set<Document | ShadowRoot>(); let usedAt = -Infinity; let force = false; let stopped = false; let wake: (() => void) | null = null; let lastSent = 0; let lastTick = 0;
+  const removed = new Set<Node>(); const newHosts = new Set<Element>(); const newRoots = new Set<Document | ShadowRoot>(); let usedAt = -Infinity; let force = false; let stopped = false; let wake: (() => void) | null = null; let lastSent = 0; let lastTick = 0;
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
 
   const wakeUp = (): void => { force = true; wake?.(); };
@@ -62,7 +64,7 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
   // 스타일의 주소를 바꾸고, 보는 기기가 아니라 원격 브라우저의 기준으로 정해지는 것을 고정한다.
   const cssText = (text: string, base: string): string => {
     let out = text;
-    if (out.includes("url(")) out = out.replace(/url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)"']*))\s*\)/g, (whole, a?: string, b?: string, c?: string) => {
+    if (/url\(/i.test(out)) out = out.replace(/url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)"']*))\s*\)/gi, (whole, a?: string, b?: string, c?: string) => {
       const address = (a ?? b ?? c ?? "").replace(/\\([^\da-fA-F\n])/g, "$1").trim();
       if (!address || address.startsWith("#")) return whole;
       const found = asset(address, base); return found ? `url("${found.replace(/"/g, "%22")}")` : "url(\"data:,\")";
@@ -74,58 +76,94 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
   };
 
   // ── 스타일시트 ──
-  interface Sheet { id: number; count: number; first?: CSSRule; last?: CSSRule; blocked?: string; users: number; text: string }
-  let lastSheet = 0; const sheets = new WeakMap<CSSStyleSheet, Sheet>(); const byText = new Map<string, Sheet>(); const blocked = new Map<number, Sheet>(); const asked = new Map<number, Sheet>(); const texts = new Map<number, string>();
-  let newSheets = new Map<number, [number, string, string[]?]>();
+  // 규칙마다 글을 들고 있다가 바뀐 구간만 보낸다. 내용이 같은 스타일시트(그림자마다 되풀이되는 것)는 한 권(book)을 함께 쓴다.
+  interface Book { id: number; texts: string[]; users: number; key: string; sent: boolean }
+  // changed는 제자리에서 바뀐 규칙, stale이면 모두 다시 읽어야 한다.
+  interface Held { book: Book; rules: CSSRule[]; whole: boolean; stale: boolean; changed: Set<CSSRule> }
+  let lastBook = 0; const books = new Map<number, Book>(); const byText = new Map<string, Book>(); const sheets = new WeakMap<CSSStyleSheet, Held>();
+  let newSheets: NonNullable<MirrorBatch["sheets"]> = [];
   const rulesOf = (sheet: CSSStyleSheet): CSSRuleList | null => { try { return sheet.cssRules; } catch { return null; } };
+  // 다른 사이트의 스타일은 규칙을 읽을 수 없어 서버가 받아 온 글을 쓴다. 아직 없으면 청해 두고, 오면 그것을 쓰는 스타일시트를 다시 읽는다.
+  const outsides = new Map<string, string | null>(); const wanted = new Set<string>(); const readers = new Map<string, Set<CSSStyleSheet>>(); let reading: CSSStyleSheet | null = null; const nested: string[] = [];
+  const outside = (url: string): string => {
+    if (!/^https?:/.test(url) || nested.includes(url) || nested.length > 5) return "";
+    if (reading) { const list = readers.get(url) ?? new Set(); list.add(reading); readers.set(url, list); }
+    if (!outsides.has(url)) { wanted.add(url); return ""; }
+    nested.push(url); try { return sourceText(outsides.get(url) ?? "", url); } finally { nested.pop(); }
+  };
+  // 불러온 스타일시트(@import)는 화면에서 쓸 수 없어 그 자리에 펼친다.
+  const imported = (body: string, layer: string | null | undefined, supports: string | null | undefined, media: string, base: string): string => {
+    let out = body; if (!out) return "";
+    if (media.trim()) out = `@media ${cssText(media, base)} {\n${out}\n}`;
+    if (supports) out = `@supports (${supports}) {\n${out}\n}`;
+    return layer === null || layer === undefined ? out : `@layer ${layer} {\n${out}\n}`;
+  };
   const ruleText = (rule: CSSRule, base: string): string => {
     if (!(rule instanceof CSSImportRule)) return cssText(rule.cssText, base);
-    const inner = rule.styleSheet && rulesOf(rule.styleSheet); if (!inner) return "";
-    const body = [...inner].map((item) => ruleText(item, rule.styleSheet!.href ?? base)).join("\n"); const media = rule.media.mediaText;
-    return media ? `@media ${cssText(media, base)} {\n${body}\n}` : body;
+    const inner = rule.styleSheet; const rules = inner && rulesOf(inner); let from = base; try { from = inner?.href ?? new URL(rule.href, base).href; } catch { return ""; }
+    return imported(rules ? [...rules].map((item) => ruleText(item, from)).join("\n") : outside(from), rule.layerName, rule.supportsText, rule.media.mediaText, base);
   };
+  const sourceText = (text: string, base: string): string => cssText(!/@import/i.test(text) ? text : text.replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/@import\s*(?:url\(\s*)?(?:"([^"]*)"|'([^']*)'|([^)"'\s;]+))\s*\)?([^;]*);/gi, (_all, a?: string, b?: string, c?: string, rest = "") => {
+      const [, layer, name, supports, media] = /^\s*(?:(layer)(?:\(([^)]*)\))?(?=\s|$))?\s*(?:supports\((.*?)\)(?=\s|$))?\s*(.*)$/is.exec(rest)!;
+      try { return imported(outside(new URL(a ?? b ?? c ?? "", base).href), layer ? name ?? "" : null, supports, media, base); } catch { return ""; }
+    }), base);
   // 크롬은 var()가 든 줄임 속성 뒤에 낱개 속성이 오면 규칙을 글로 바꿀 때 값을 비운다. 그런 스타일시트는 원래 글을 쓴다.
   const broken = (text: string): boolean => /[;{]\s*(?!--)[\w-]+:\s*;/.test(text);
-  const sourceText = (text: string, base: string): string => cssText(text.replace(/@import[^;]+;/g, ""), base);
   const baseOf = (sheet: CSSStyleSheet): string => sheet.href ?? document.baseURI;
-  // 이 스타일시트의 번호. 처음 보거나 바뀌었으면 글을 함께 보낸다.
+  const send = (book: Book, at: number, drop: number, rules: string[]): void => { book.sent = true; newSheets.push([book.id, at, drop, rules]); };
+  // 규칙을 글로 바꾼다. 그대로인 규칙은 앞서 바꾼 글을 쓴다. whole이면 규칙마다가 아니라 통째로 한 글이다.
+  const read = (sheet: CSSStyleSheet, rules: CSSRule[] | null, held?: Held): { texts: string[]; whole: boolean } => {
+    reading = sheet;
+    try {
+      if (!rules) return { texts: sheet.href ? [outside(sheet.href)] : [], whole: true };
+      const base = baseOf(sheet); const before = held && !held.stale && !held.whole ? new Map(held.rules.map((rule, at) => [rule, held.book.texts[at]])) : null; held?.changed.forEach((rule) => before?.delete(rule)); let lost = false;
+      const texts = rules.map((rule) => { const kept = before?.get(rule); if (kept !== undefined) return kept; const text = ruleText(rule, base); lost ||= broken(text); return text; });
+      const source = !lost ? "" : sheet.ownerNode?.textContent ? sourceText(sheet.ownerNode.textContent, base) : sheet.href ? outside(sheet.href) : "";
+      return source ? { texts: [source], whole: true } : { texts, whole: false };
+    } finally { reading = null; }
+  };
+  // 이 스타일시트의 번호. 처음 보거나 바뀌었으면 바뀐 규칙을 함께 보낸다.
   const sheetId = (sheet: CSSStyleSheet): number => {
-    const rules = rulesOf(sheet); const before = sheets.get(sheet);
-    if (!rules) {
-      if (before) return before.id;
-      const made: Sheet = { id: lastSheet += 1, count: 0, blocked: sheet.href ?? "", users: 1, text: "" }; sheets.set(sheet, made);
-      texts.set(made.id, ""); newSheets.set(made.id, [made.id, ""]); if (made.blocked) blocked.set(made.id, made);
-      return made.id;
+    const list = rulesOf(sheet); const held = sheets.get(sheet);
+    if (held && !held.stale && !held.changed.size && (!list || held.rules.length === list.length && held.rules[0] === list[0] && held.rules[list.length - 1] === list[list.length - 1])) { if (!held.book.sent) send(held.book, 0, 1e9, held.book.texts); return held.book.id; }
+    const rules = list && [...list]; const { texts, whole } = read(sheet, rules, held); const now = { rules: rules ?? [], whole, stale: false, changed: new Set<CSSRule>() };
+    if (held && held.book.users === 1) {
+      const { book } = held; const before = book.texts; let from = 0; let tail = 0;
+      while (from < before.length && from < texts.length && before[from] === texts[from]) from += 1;
+      while (tail < before.length - from && tail < texts.length - from && before[before.length - 1 - tail] === texts[texts.length - 1 - tail]) tail += 1;
+      const drop = before.length - from - tail; const added = texts.slice(from, texts.length - tail); byText.delete(book.key); book.texts = texts;
+      if (!book.sent) send(book, 0, 1e9, texts); else if (drop || added.length) send(book, from, drop, added);
+      sheets.set(sheet, { book, ...now }); return book.id;
     }
-    if (before && before.count === rules.length && before.first === rules[0] && before.last === rules[rules.length - 1]) return before.id;
-    const base = baseOf(sheet);
-    // 뒤에 덧붙이기만 했으면 그것만 보낸다.
-    if (before && before.users === 1 && before.count > 0 && before.count < rules.length && before.first === rules[0] && before.last === rules[before.count - 1]) {
-      const added = [...rules].slice(before.count).map((rule) => ruleText(rule, base));
-      texts.set(before.id, `${texts.get(before.id) ?? ""}\n${added.join("\n")}`); byText.delete(before.text);
-      const waiting = newSheets.get(before.id);
-      newSheets.set(before.id, waiting && !waiting[2] ? [before.id, texts.get(before.id)!] : [before.id, "", [...(waiting?.[2] ?? []), ...added]]);
-      Object.assign(before, { count: rules.length, last: rules[rules.length - 1] }); return before.id;
-    }
-    let text = [...rules].map((rule) => ruleText(rule, base)).join("\n"); const lost = broken(text);
-    if (lost && sheet.ownerNode?.textContent) text = sourceText(sheet.ownerNode.textContent, base);
-    const same = byText.get(text);
-    const seen = { count: rules.length, first: rules[0], last: rules[rules.length - 1] };
-    if (same && text.length > 200) { same.users += 1; sheets.set(sheet, { ...same, ...seen, users: 2 }); return same.id; }
-    const made: Sheet = { id: lastSheet += 1, users: 1, text, ...seen }; sheets.set(sheet, made); byText.set(text, made); texts.set(made.id, text); newSheets.set(made.id, [made.id, text]);
-    if (lost && sheet.href) { made.blocked = sheet.href; blocked.set(made.id, made); }
-    return made.id;
+    if (held) held.book.users -= 1;
+    const key = texts.join("\n"); const same = key.length > 200 ? byText.get(key) : undefined;
+    const book: Book = same ?? { id: lastBook += 1, texts, users: 0, key, sent: false }; book.users += 1; if (!same) { books.set(book.id, book); byText.set(key, book); }
+    if (!book.sent) send(book, 0, 1e9, texts);
+    sheets.set(sheet, { book, ...now }); return book.id;
   };
   const cssOf = (el: Element): number => { const { sheet } = el as HTMLStyleElement; return sheet && !sheet.disabled ? sheetId(sheet) : 0; };
   const styled = new Map<Element, number>(); const adopted = new Map<Document | ShadowRoot, string>(); let newAdopted = new Map<number, number[]>();
   const rootId = (root: Document | ShadowRoot): number => root === document ? 0 : idOf(root);
+  // 지금 쓰는 스타일시트와, 규칙을 견주던 자리
+  let live: CSSStyleSheet[] = []; let sweepSheet = 0; let sweepRule = 0;
   const checkAdopted = (root: Document | ShadowRoot): void => {
-    const list = (root.adoptedStyleSheets ?? []).filter((sheet) => !sheet.disabled).map(sheetId); const key = list.join();
+    const list = (root.adoptedStyleSheets ?? []).filter((sheet) => !sheet.disabled).map((sheet) => { live.push(sheet); return sheetId(sheet); }); const key = list.join();
     if (key !== (adopted.get(root) ?? "")) { adopted.set(root, key); newAdopted.set(rootId(root), list); }
   };
+  // 규칙을 제자리에서 고치거나 가운데를 바꾼 것은 신호도 없고 개수도 같다. 전체를 훑지 않고 살필 때마다 1ms만큼씩 돌아가며 견준다.
+  const sweep = (): void => {
+    const end = performance.now() + SWEEP_MS;
+    for (let passed = 0; passed < live.length && performance.now() < end;) {
+      const sheet = live[sweepSheet % live.length]; const held = sheets.get(sheet); const list = held && rulesOf(sheet); const base = baseOf(sheet); const stop = Math.min(sweepRule + 20, held?.rules.length ?? 0);
+      if (held && list) for (; sweepRule < stop; sweepRule += 1) if (list[sweepRule] !== held.rules[sweepRule] || !held.whole && ruleText(held.rules[sweepRule], base) !== held.book.texts[sweepRule]) held.changed.add(held.rules[sweepRule]);
+      if (!held || !list || sweepRule >= held.rules.length) { sweepSheet = (sweepSheet + 1) % live.length; sweepRule = 0; passed += 1; }
+    }
+  };
   const checkSheets = (): void => {
-    for (const [el, id] of styled) { if (!el.isConnected) { styled.delete(el); continue; } const now = cssOf(el); if (now !== id) { styled.set(el, now); dirtyStates.add(el); } }
-    roots.forEach(checkAdopted);
+    live = [];
+    for (const [el, id] of styled) { if (!el.isConnected) { styled.delete(el); continue; } const { sheet } = el as HTMLStyleElement; if (sheet && !sheet.disabled) live.push(sheet); const now = cssOf(el); if (now !== id) { styled.set(el, now); dirtyStates.add(el); } }
+    roots.forEach(checkAdopted); sweep();
   };
 
   // ── 요소 ──
@@ -142,13 +180,13 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
     if (lower === "background") return asset(value, document.baseURI);
     if (lower === "data" && tag === "object") return undefined;
     if (lower === "value" && tag === "input" && (el as HTMLInputElement).type === "password") return undefined;
-    if (lower === "style" || lower === "media") return cssText(value, document.baseURI);
+    if (lower === "style" || lower === "media" || /url\(/i.test(value)) return cssText(value, document.baseURI);
     return value;
   };
   const attributes = (el: Element): Record<string, string> => {
     const out: Record<string, string> = {};
     for (const { name, value } of el.attributes) { const text = attribute(el, name, value); if (text !== undefined) out[name] = text; }
-    if (el.localName.includes("-") && !el.matches(":defined")) { undefinedOnes.add(el); out["wam-undefined"] = ""; }
+    if (el.localName.includes("-") && !el.matches(":defined")) { waitingOnes.add(el); out["wam-undefined"] = ""; }
     return out;
   };
   const density = (img: HTMLImageElement, url: string): number => {
@@ -164,13 +202,21 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
     const style = getComputedStyle(el); const box = el.getBoundingClientRect(); const wide = el.offsetWidth ?? box.width; const tall = el.offsetHeight ?? box.height;
     return `${HOLE_STYLE.map((name) => `${name}:${style.getPropertyValue(name)}!important`).join(";")};box-sizing:border-box!important;padding:0!important;border:0!important;min-width:0!important;max-width:none!important;min-height:0!important;max-height:none!important;width:${wide}px!important;height:${tall}px!important`;
   };
+  // 비밀번호 칸에서 화면이 마지막으로 만든 값과, 다른 까닭으로 바뀐 횟수. 값은 이 안에만 둔다.
+  const secrets = new WeakMap<Element, { value: string; turn: number }>(); let writing: { el: Element; until: number } | null = null;
+  const secretTurn = (input: HTMLInputElement): number => {
+    const held = secrets.get(input); if (!held) { secrets.set(input, { value: input.value, turn: 0 }); return 0; }
+    // 화면이 보낸 글을 넣는 중이면 아직 견주지 않는다.
+    if (held.value !== input.value && !(writing?.el === input && performance.now() < writing.until)) { held.value = input.value; held.turn += 1; }
+    return held.turn;
+  };
   const edits = new WeakMap<Element, number>(); const lastState = new WeakMap<Element, string>();
   const fieldState = (el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): MirrorState => {
     if (el.localName === "select") return { selected: [...(el as HTMLSelectElement).options].flatMap((item, at) => item.selected ? [at] : []) };
     const input = el as HTMLInputElement; const edit = edits.get(el) ?? 0;
     if (input.type === "checkbox" || input.type === "radio") return { checked: input.checked, ...(input.indeterminate ? { mixed: true } : {}) };
-    // 비밀번호는 값도 길이도 보내지 않는다.
-    if (input.type === "password") return { secret: true, edit };
+    // 비밀번호는 값도 길이도 보내지 않는다. 사이트가 비웠거나 스스로 채운 것은 바뀌었다는 것만 알린다.
+    if (input.type === "password") return { secret: secretTurn(input), edit };
     return input.type === "file" || input.type === "image" ? {} : { value: input.value, edit };
   };
   // 속성으로 나타나지 않는 것. withScroll은 처음 보낼 때만 읽는다.
@@ -205,9 +251,10 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
     const tag = el.localName; const isSvg = el.namespaceURI === SVG; const sheet = tag === "style" || tag === "link" && /\bstylesheet\b/i.test(el.getAttribute("rel") ?? "");
     if (BLANK.has(tag) && !isSvg && !sheet) {
       if (el.parentNode === document.head) return null;
-      const id = idOf(el); sent.add(id); fresh.add(id); return { id, tag: "script" };
+      const id = idOf(el); sent.add(id); fresh.add(id); blanks.add(el); return { id, tag: blank };
     }
     if (tag === "script") return null;
+    blanks.delete(el); if (tag.includes("-")) customs.add(el);
     if (nodes.size > nodeLimit) throw new Error("too many nodes");
     const id = idOf(el); sent.add(id); fresh.add(id); const attrs = attributes(el);
     if (HOLES.has(tag) && !isSvg) holes.add(el); if (isField(el)) fields.add(el);
@@ -216,21 +263,21 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
     if (isSvg) out.space = "svg"; else if (el.namespaceURI === MATH) out.space = "math";
     if (Object.keys(attrs).length) out.attrs = attrs;
     if (kids.length) out.kids = kids; if (Object.keys(state).length) out.state = state;
-    const { shadowRoot } = el;
-    if (shadowRoot) { observe(shadowRoot); const rootNumber = idOf(shadowRoot); sent.add(rootNumber); out.shadow = { id: rootNumber, kids: kidsOf(shadowRoot) }; }
+    if (el.shadowRoot) out.shadow = shadowOf(el.shadowRoot);
     return out;
   };
+  const shadowOf = (root: ShadowRoot): NonNullable<MirrorElement["shadow"]> => { observe(root); const id = idOf(root); sent.add(id); fresh.add(id); return { id, kids: kidsOf(root) }; };
 
   // ── 바뀌는 것 지켜보기 ──
-  const observer = new MutationObserver((records) => {
+  const noted = (records: MutationRecord[]): void => {
     for (const { type, target, attributeName, removedNodes } of records) {
       if (type === "childList") { dirtyKids.add(target); for (const node of removedNodes) removed.add(node); if ((target as Element).localName === "style") dirtyStates.add(target as Element); }
       else if (type === "characterData") { dirtyTexts.add(target); if (target.parentElement?.localName === "style") dirtyStates.add(target.parentElement); }
       else if ((target as Element).localName === "link" && attributeName === "rel" && target.parentNode) { sent.delete(ids.get(target) ?? 0); dirtyKids.add(target.parentNode); }
       else { const el = target as Element; const names = dirtyAttrs.get(el) ?? new Set<string>(); names.add(attributeName!); dirtyAttrs.set(el, names); }
     }
-    wake?.();
-  });
+  };
+  const observer = new MutationObserver((records) => { noted(records); wake?.(); });
   // 우리가 굴린 자리. 그 때문에 난 신호는 화면에 돌려보내지 않는다.
   const placed = new Map<Node, [number, number]>(); const scrolled = new Set<Element | Document>();
   const turns = new WeakMap<Element, number>(); const turn = (el: Element): void => { turns.set(el, (turns.get(el) ?? 0) + 1); };
@@ -251,6 +298,7 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
     roots.add(root); newRoots.add(root); observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true });
     for (const name of HEARD) root.addEventListener(name, heard, { capture: true, passive: true });
   };
+  const unobserve = (root: Document | ShadowRoot): void => { roots.delete(root); newRoots.delete(root); adopted.delete(root); for (const name of HEARD) root.removeEventListener(name, heard, { capture: true }); };
   observe(document);
 
   // ── 모아 보내기 ──
@@ -279,7 +327,7 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
     requestAnimationFrame(() => {
       sampling = false;
       for (const el of list.slice(0, 3)) {
-        const before = looks.get(el); if (before?.blind) continue;
+        const before = looks.get(el); const { width, height } = el as HTMLCanvasElement; if (before?.blind || !width || !height) continue;
         const now = print(el); if (now === null) { looks.set(el, { print: "", blind: true, changedAt: -Infinity }); continue; }
         if (!before) looks.set(el, { print: now, blind: false, changedAt: -Infinity }); else if (before.print !== now) { before.print = now; before.changedAt = performance.now(); }
       }
@@ -295,7 +343,13 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
     const view = window.visualViewport; const size: [number, number, number, number] = [document.compatMode === "BackCompat" ? document.body?.clientWidth || innerWidth : document.documentElement.clientWidth || innerWidth, innerHeight, view?.scale ?? 1, innerWidth];
     if (size.join() !== sizeKey) { sizeKey = size.join(); extra.size = size; }
     for (const el of fields) { if (!el.isConnected) fields.delete(el); else if (JSON.stringify(fieldState(el as HTMLInputElement)) !== lastState.get(el)) dirtyStates.add(el); }
-    for (const el of undefinedOnes) if (!el.isConnected || el.matches(":defined")) { undefinedOnes.delete(el); if (known(el)) { const names = dirtyAttrs.get(el) ?? new Set<string>(); names.add("wam-undefined"); dirtyAttrs.set(el, names); if (el.shadowRoot) dirtyKids.add(el); } }
+    // 늦게 등록된 웹 컴포넌트는 이미 보낸 요소에 그림자를 붙인다. 신호가 없어 그림자가 없던 것만 살핀다.
+    for (const el of customs) {
+      if (!el.isConnected || !waitingOnes.has(el) && el.shadowRoot && known(el.shadowRoot)) { customs.delete(el); continue; }
+      if (!known(el)) continue;
+      if (el.shadowRoot && !known(el.shadowRoot)) newHosts.add(el);
+      if (waitingOnes.has(el) && el.matches(":defined")) { waitingOnes.delete(el); const names = dirtyAttrs.get(el) ?? new Set<string>(); names.add("wam-undefined"); dirtyAttrs.set(el, names); }
+    }
     const height = document.scrollingElement?.scrollHeight ?? 0; const rolls = height > innerHeight * 1.5;
     let covered = false; const places: NonNullable<MirrorBatch["holes"]> = []; let count = 0; const shownBoards: Element[] = [];
     for (const el of holes) {
@@ -318,26 +372,31 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
     const focus = focusOf(); if (focus.join() !== focusKey) { focusKey = focus.join(); extra.focus = focus; }
   };
   const take = (batch: MirrorBatch): string => {
-    if (newSheets.size) batch.sheets = [...newSheets.values()];
+    if (newSheets.length) batch.sheets = newSheets;
     if (newAdopted.size) batch.adopted = [...newAdopted];
     if (newAssets.length) batch.assets = newAssets;
     Object.assign(batch, extra);
-    newSheets = new Map(); newAdopted = new Map(); newAssets = []; extra = {}; fresh = new Set(); force = false; lastSent = performance.now();
+    newSheets = []; newAdopted = new Map(); newAssets = []; extra = {}; fresh = new Set(); force = false; lastSent = performance.now();
     return JSON.stringify(batch);
   };
-  const dirty = (): boolean => Boolean(dirtyKids.size || dirtyTexts.size || dirtyAttrs.size || dirtyStates.size || scrolled.size || newSheets.size || newAdopted.size || Object.keys(extra).length);
+  const dirty = (): boolean => Boolean(dirtyKids.size || dirtyTexts.size || dirtyAttrs.size || dirtyStates.size || scrolled.size || newHosts.size || newSheets.length || newAdopted.size || Object.keys(extra).length);
   const collect = (): string => {
     // 문서를 통째로 다시 썼으면 처음부터 보낸다.
-    if (!known(document.documentElement)) return full();
+    if (!known(document.documentElement)) return whole();
     const batch: MirrorBatch = {}; const kids: NonNullable<MirrorBatch["kids"]> = []; const written: NonNullable<MirrorBatch["texts"]> = []; const attrs: NonNullable<MirrorBatch["attrs"]> = []; const states: NonNullable<MirrorBatch["states"]> = [];
+    // 요소가 바뀌면서 그림자가 붙었을 수도 있다.
+    for (const el of [...dirtyKids, ...dirtyAttrs.keys()]) if ((el as Element).shadowRoot && !known((el as Element).shadowRoot!)) newHosts.add(el as Element);
+    const shadows: NonNullable<MirrorBatch["shadows"]> = [];
+    for (const el of newHosts) if (known(el) && el.isConnected && !fresh.has(ids.get(el)!) && !blanks.has(el) && !known(el.shadowRoot!)) shadows.push([ids.get(el)!, shadowOf(el.shadowRoot!)]);
+    newHosts.clear();
     for (const parent of dirtyKids) {
       if (!known(parent) || !parent.isConnected || fresh.has(ids.get(parent)!) || parent.nodeType === ELEMENT && opaque(parent as Element)) continue;
       kids.push([ids.get(parent)!, kidsOf(parent)]);
     }
     for (const [el, names] of dirtyAttrs) {
-      if (!known(el) || !el.isConnected || fresh.has(ids.get(el)!) || BLANK.has(el.localName) && el.localName !== "link") continue;
+      if (!known(el) || !el.isConnected || fresh.has(ids.get(el)!) || blanks.has(el)) continue;
       const out: Record<string, string | null> = {};
-      for (const name of names) { const value = name === "wam-undefined" ? null : el.getAttribute(name); out[name] = value === null ? null : attribute(el, name, value) ?? null; }
+      for (const name of names) { const value = el.getAttribute(name); out[name] = value === null ? null : attribute(el, name, value) ?? null; }
       attrs.push([ids.get(el)!, out]);
       // 속성이 바뀌면 함께 바뀌는 상태
       if (el.localName === "img" || el.localName === "dialog" || names.has("popover") || isField(el)) dirtyStates.add(el);
@@ -349,27 +408,33 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
     dirtyKids.clear(); dirtyTexts.clear(); dirtyAttrs.clear(); dirtyStates.clear(); scrolled.clear(); removed.clear();
     // 새로 보낸 그림자 뿌리의 스타일도 이번에 함께 보낸다.
     newRoots.forEach(checkAdopted); newRoots.clear();
-    if (kids.length) batch.kids = kids; if (written.length) batch.texts = written; if (attrs.length) batch.attrs = attrs; if (states.length) batch.states = states;
+    if (shadows.length) batch.shadows = shadows; if (kids.length) batch.kids = kids; if (written.length) batch.texts = written; if (attrs.length) batch.attrs = attrs; if (states.length) batch.states = states;
     return take(batch);
   };
   // 빠진 요소와 그 안의 것을 잊는다. 페이지 전체를 훑지 않고 빠진 것만 따라간다.
   const forget = (node: Node): void => {
     const id = ids.get(node); if (id !== undefined) { nodes.delete(id); sent.delete(id); }
-    if (node instanceof ShadowRoot) { roots.delete(node); newRoots.delete(node); adopted.delete(node); }
+    if (node instanceof ShadowRoot) unobserve(node);
     const inner = (node as Element).shadowRoot; if (inner) forget(inner);
     for (let child = node.firstChild; child; child = child.nextSibling) forget(child);
   };
   // 지금 모습 전체. 번호는 그대로라 이미 보고 있는 화면은 이어서 쓴다.
-  const full = (): string => {
+  const whole = (): string => {
     sent.clear(); fresh = new Set(); for (const el of [...holes, ...fields]) if (!el.isConnected) { holes.delete(el); fields.delete(el); }
-    dirtyKids.clear(); dirtyTexts.clear(); dirtyAttrs.clear(); dirtyStates.clear(); scrolled.clear(); removed.clear(); adopted.clear(); styled.clear();
+    dirtyKids.clear(); dirtyTexts.clear(); dirtyAttrs.clear(); dirtyStates.clear(); scrolled.clear(); removed.clear(); newHosts.clear(); adopted.clear(); styled.clear();
     const root = elementOf(document.documentElement)!;
     for (const [id, node] of nodes) if (!node.isConnected) nodes.delete(id);
     sizeKey = focusKey = holeKey = ""; tall = 0; tick();
-    newSheets = new Map(); const used = new Set([...styled.values(), ...[...adopted.values()].flatMap((list) => list.split(",").map(Number))]);
-    for (const id of used) if (texts.has(id)) newSheets.set(id, [id, texts.get(id)!]);
+    // 지금 쓰는 스타일만 싣는다. 나머지는 다시 쓰일 때 통째로 보낸다.
+    const used = new Set([...styled.values(), ...[...adopted.values()].flatMap((list) => list.split(",").map(Number))]); newSheets = [];
+    for (const [id, book] of books) if (used.has(id)) send(book, 0, 1e9, book.texts); else book.sent = false;
     newAssets = [...assets].map(([url, number]) => [number, url]); extra.off = off;
     return take({ full: root, quirks: document.compatMode === "BackCompat", scroll: [scrollX, scrollY] });
+  };
+  // 이미 보고 있는 화면이 밀린 것을 잃지 않게, 그것부터 모은 뒤 전체를 읽는다. 한 번에 이어서 하므로 그사이 페이지가 바뀌지 않는다.
+  const full = (catchUp: boolean): [string | null, string] => {
+    noted(observer.takeRecords()); if (catchUp) tick();
+    return [catchUp && dirty() ? collect() : null, whole()];
   };
 
   // ── 화면에서 온 조작 ──
@@ -378,6 +443,8 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
   const holds = (el: Element, hit: Element | null): boolean => { for (let at: Node | null = hit; at; at = at.parentNode ?? (at as ShadowRoot).host ?? null) if (at === el) return true; return false; };
   const write = (el: HTMLInputElement | HTMLTextAreaElement, value: string): void => { Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, value); };
   const notify = (el: Element): void => { for (const name of ["input", "change"]) el.dispatchEvent(new Event(name, { bubbles: true, composed: name === "input" })); };
+
+  const kept: object[] = []; const keep = (made: object): void => { kept.push(made); if (kept.length > 50) kept.shift(); };
 
   home.__wamMirror = {
     full, poke: wakeUp,
@@ -391,15 +458,14 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
         if (now >= end) return null;
         await new Promise<void>((resolve) => { const timer = setTimeout(resolve, Math.max(10, Math.min(TICK_MS, end - now))); wake = () => { clearTimeout(timer); resolve(); }; }); wake = null;
       }
-      // 손대지 않는데 저절로 바뀌는 것(움직이는 광고)은 드문드문 모아 보낸다.
-      const rest = lastSent + (performance.now() - usedAt < USED_MS ? gap : IDLE_GAP_MS) - performance.now(); if (rest > 0) await new Promise((resolve) => setTimeout(resolve, rest));
+      // 손대지 않는데 저절로 바뀌는 것(움직이는 광고)은 드문드문 모아 보낸다. 장면으로 보이는 동안(cover)에는 더 드물게 보낸다.
+      const rest = lastSent + (off === "cover" ? COVERED_GAP_MS : performance.now() - usedAt < USED_MS ? gap : IDLE_GAP_MS) - performance.now(); if (rest > 0) await new Promise((resolve) => setTimeout(resolve, rest));
       return collect();
     },
-    missing: () => { const out = [...blocked].map(([id, sheet]): [number, string] => { asked.set(id, sheet); return [id, sheet.blocked!]; }); blocked.clear(); return out; },
-    // 다른 사이트의 스타일시트는 규칙을 읽을 수 없어, 서버가 받아 온 글을 쓴다.
-    given(id, text) {
-      const sheet = asked.get(id); asked.delete(id); if (!sheet || text === null) return;
-      const out = sourceText(text, sheet.blocked!); texts.set(id, out); newSheets.set(id, [id, out]); wake?.();
+    missing: () => { const out = [...wanted]; wanted.clear(); return out; },
+    given(url, text) {
+      outsides.set(url, text); for (const sheet of readers.get(url) ?? []) { const held = sheets.get(sheet); if (held) held.stale = true; }
+      readers.delete(url); lastTick = 0; wakeUp();
     },
     locate({ node, rect, fx, fy }, reach) {
       usedAt = performance.now();
@@ -427,22 +493,33 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
       return { x: x - (view?.offsetLeft ?? 0), y: y - (view?.offsetTop ?? 0), width: Math.ceil(Math.max(...spots.map((spot) => spot.right))) - x, height: Math.ceil(Math.max(...spots.map((spot) => spot.bottom))) - y, holes: spots.map(({ id, box }) => [id, x - box.left, y - box.top]) };
     },
     // 화면이 먼저 바꿔 보인 켜짐·고름을 실제 값으로 맞춘다.
-    report(node) { const el = elementAt(node); if (!el) return; const field = isField(el) ? el : el.closest("label")?.control; if (field) { dirtyStates.add(field); wakeUp(); } },
-    // 고칠 곳을 골라 두고 넣을 글을 준다. 값이 화면이 알던 것과 다르면 전체를 바꾼다.
-    edit(node, start, end, text, value) {
+    report(node) { const el = elementAt(node); if (!el) return; const field = isField(el) ? el : el.closest("label")?.control; if (!field) return;
+      dirtyStates.add(field); wakeUp();
+      // 라디오는 화면이 같은 묶음의 다른 것을 저절로 껐으므로 묶음을 모두 맞춘다.
+      const { type, name, form } = field as HTMLInputElement; if (type === "radio" && name) for (const other of fields) if ((other as HTMLInputElement).type === "radio" && (other as HTMLInputElement).name === name && (other as HTMLInputElement).form === form) dirtyStates.add(other);
+    },
+    // 고칠 곳을 골라 두고 넣을 글을 준다. 값이 화면이 알던 것과 다르면 전체를 바꾼다. enter면 글 대신 Enter를 누를 자리만 잡는다.
+    edit(node, start, end, text, value, enter) {
       usedAt = performance.now();
       const el = elementAt(node) as HTMLInputElement | null; if (!el || !isField(el) || el.readOnly || el.disabled) return null;
-      if (active() !== el) el.focus({ preventScroll: true });
-      if (el.value === value) return null;
-      const before = el.value; const fits = before.slice(0, start) + text + before.slice(end) === value;
-      if (fits && !NO_CARET.has(el.type)) { el.setSelectionRange(start, end); return { text }; }
+      writing = { el, until: performance.now() + HOLD_MS }; if (active() !== el) el.focus({ preventScroll: true });
+      const before = el.value; if (before === value) return null;
+      const fits = before.slice(0, start) + text + before.slice(end) === value;
+      // 보낸 뒤 사이트가 비운 칸(채팅)에 이어서 쓴 것이면 새로 쓴 것만 넣는다.
+      const emptied = !before && start > 0 && start === end;
+      if ((fits || emptied) && !NO_CARET.has(el.type)) { el.setSelectionRange(emptied ? 0 : start, emptied ? 0 : end); return { text }; }
+      if (enter) return { text };
       el.select(); return { text: value };
     },
     // 여기까지 넣었다고 적는다. 화면은 자기가 보낸 것이 모두 들어간 뒤의 값만 받아들인다.
-    edited(node, edit) { const el = elementAt(node); if (el && isField(el)) { edits.set(el, edit); dirtyStates.add(el); wakeUp(); } },
+    edited(node, edit) {
+      writing = null; const el = elementAt(node); if (!el || !isField(el)) return;
+      const held = secrets.get(el); if (held) held.value = el.value;
+      edits.set(el, edit); dirtyStates.add(el); wakeUp();
+    },
     choose(node, value) {
       usedAt = performance.now();
-      const el = elementAt(node); if (!el || !isField(el) || el.disabled) return false;
+      const el = elementAt(node); if (!el || !isField(el) || el.disabled || (el as HTMLInputElement).readOnly) return false;
       el.focus({ preventScroll: true });
       if (el.localName === "select") { const wanted = new Set(value as number[]); [...(el as HTMLSelectElement).options].forEach((item, at) => { item.selected = wanted.has(at); }); } else write(el as HTMLInputElement, String(value));
       notify(el); dirtyStates.add(el); wakeUp(); return true;
@@ -451,8 +528,8 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
       usedAt = performance.now();
       const el = node ? elementAt(node) : null; if (node && !el) return scrollY;
       const target: Node = el ?? document; if (el) el.scrollTo({ left: x, top: y, behavior: "instant" }); else window.scrollTo({ left: x, top: y, behavior: "instant" });
-      // 글꼴이 달라 높이가 어긋나면, 화면에 보이던 요소가 같은 자리에 오게 맞춘다.
-      const seen = !el && anchor ? elementAt(anchor[0]) : null; const apart = seen ? seen.getBoundingClientRect().top - anchor![1] : 0;
+      // 글꼴이 달라 높이가 어긋나면, 화면에 보이던 요소가 같은 자리에 오게 맞춘다. 맨 위로 올린 것은 그대로 맨 위에 둔다.
+      const seen = !el && anchor && y > 0 ? elementAt(anchor[0]) : null; const apart = seen ? seen.getBoundingClientRect().top - anchor![1] : 0;
       if (seen && Math.abs(apart) > 2 && Math.abs(apart) < innerHeight * 3 && !isFixed(seen)) window.scrollBy({ top: apart, behavior: "instant" });
       placed.set(target, el ? [el.scrollLeft, el.scrollTop] : [scrollX, scrollY]); lastTick = 0; wake?.(); return scrollY;
     },
@@ -460,6 +537,13 @@ export function installRecorder({ mark, nodeLimit, gap }: { mark: string; nodeLi
       const blob = await fetch(url).then((reply) => reply.blob()).catch(() => null); if (!blob || blob.size > 20_000_000) return null;
       return new Promise((resolve) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).replace(/^[^,]*,/, "")); reader.onerror = () => resolve(null); reader.readAsDataURL(blob); });
     },
-    stop() { stopped = true; observer.disconnect(); for (const root of roots) for (const name of HEARD) root.removeEventListener(name, heard, { capture: true }); wake?.(); delete home.__wamMirror; },
+    // 페이지가 아직 받지 않은 그림이나 글꼴을 이 페이지의 규칙대로 받는다. 서버가 꺼내 갈 때까지 들고 있는다.
+    async load(url) {
+      const image = async (): Promise<void> => { const made = new Image(); keep(made); await new Promise<void>((resolve, reject) => { made.onload = () => resolve(); made.onerror = () => reject(new Error("image")); made.src = url; }); };
+      const font = async (): Promise<void> => { const made = new FontFace("wam", `url(${JSON.stringify(url)})`); keep(made); await made.load(); };
+      const ways = /\.(?:woff2?|ttf|otf)(?:[?#]|$)/i.test(url) ? [font, image] : [image, font];
+      await Promise.race([ways[0]().catch(ways[1]).catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 15_000); })]);
+    },
+    stop() { stopped = true; observer.disconnect(); roots.forEach(unobserve); wake?.(); delete home.__wamMirror; },
   };
 }

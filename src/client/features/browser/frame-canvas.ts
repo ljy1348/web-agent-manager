@@ -74,6 +74,9 @@ export class FrameCanvas {
     context.restore();
   }
 
+  // 그려 둔 것을 지운다. 풀고 있던 옛 장면도 그리지 않는다.
+  clear(): void { this.close(); this.canvas.getContext("2d")?.clearRect(0, 0, this.canvas.width, this.canvas.height); }
+
   close(): void { this.newest += 1; this.shown = this.newest; this.bitmap?.close(); this.bitmap = null; }
 
   // 아직 오지 않은 부분에 칠할 색. 새로 드러나는 가장자리(edge, 높이의 비율)의 색을 이어 쓴다.

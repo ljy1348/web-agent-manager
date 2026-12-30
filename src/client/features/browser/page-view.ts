@@ -44,10 +44,12 @@ export class PageView {
   private queue: Promise<void> = Promise.resolve();
   private closed = false;
   private lastId = 0;
+  // 나누어 오는 묶음의 앞부분
+  private parts = "";
   private size: [number, number, number, number] = [0, 0, 1, 0];
   private holes: NonNullable<MirrorBatch["holes"]> = [];
   private scene: Scene | null = null; private sceneUrl = "";
-  private tall = 0; private off: MirrorBatch["off"] = ""; private wrong = ""; private visible = false;
+  private tall = 0; private off: MirrorBatch["off"] = ""; private wrong = ""; private quit = false; private visible = false;
   private asked: { nodes: number[]; at: number; page: string } | null = null; private shotUrls: string[] = []; private touchedHole: Hole | null = null; private movingUntil = -Infinity; private focused = 0;
   private want: FrameWant = "all"; private neededAt = -Infinity;
   private readonly watch: number;
@@ -55,6 +57,9 @@ export class PageView {
   // 손짓, 스크롤, 초점을 마지막으로 바꾼 때
   private usedAt = -Infinity; private rolledAt = -Infinity; private focusedAt = -Infinity;
   private touching = false;
+  // 마우스로 누르고 있는 곳. 틀 밖에서 떼면 부모 문서가 받는다.
+  private held: { target: Node; x: number; y: number; button: Button } | null = null;
+  private readonly letGo = (): void => { const { held } = this; if (held) { this.held = null; this.point("up", held.target, held.x, held.y, held.button, this.down.count); } };
   private readonly placed = new Map<Node, [number, number]>();
   private readonly rolling = new Map<Node, { timer: number; again: boolean }>();
   private touch: { x: number; y: number; at: number; target: Element; moves: number; drag: boolean } | null = null;
@@ -62,29 +67,40 @@ export class PageView {
   private skip: Element | null = null; private entered = -Infinity;
   // 칸마다 원격이 알고 있는 값과, 아직 들어갔다는 답이 없는 고침
   private readonly known = new WeakMap<Field, string>(); private readonly pending = new WeakMap<Field, { edit: number; at: number }>();
-  private readonly typed = new Set<HTMLInputElement | HTMLTextAreaElement>(); private typing = 0; private lastEdit = 0; private composing = false;
+  private readonly typed = new Set<HTMLInputElement | HTMLTextAreaElement>(); private typing = 0; private composing = false;
+  // 비밀번호 칸마다 원격에서 다른 까닭으로 바뀐 횟수. 달라지면 이 화면의 값은 맞지 않는 것이다.
+  private readonly secrets = new WeakMap<Field, number>(); private shifted = false;
 
-  constructor(private readonly options: Options) { this.watch = window.setInterval(() => this.look(), WATCH_MS); }
+  constructor(private readonly options: Options) { this.watch = window.setInterval(() => this.look(), WATCH_MS); window.addEventListener("pointerup", this.letGo); }
 
   close(): void {
+    this.letGo(); window.removeEventListener("pointerup", this.letGo);
     this.closed = true; window.clearInterval(this.watch); window.clearTimeout(this.typing);
+    this.leave(); this.shown = null; if (this.sceneUrl) URL.revokeObjectURL(this.sceneUrl);
+  }
+
+  // 보이던 문서와, 그 문서에 걸어 둔 것을 치운다.
+  private leave(): void {
     for (const { timer } of this.rolling.values()) window.clearTimeout(timer);
-    this.shown?.close(); this.shown = null; if (this.sceneUrl) URL.revokeObjectURL(this.sceneUrl); this.shotUrls.forEach((url) => URL.revokeObjectURL(url));
+    this.rolling.clear(); this.shown?.close(); this.shotUrls.forEach((url) => URL.revokeObjectURL(url)); this.shotUrls = [];
+    this.holes = []; this.asked = null; this.touchedHole = null; this.focused = 0; this.held = null; this.touch = null;
   }
 
   // 쓰는 칸이 있는지. 휴대폰 자판이 올라와 화면이 줄어도 원격 페이지의 크기는 그대로 둔다.
   get writing(): boolean { return document.activeElement === this.shown?.frame && isTyped(this.active()); }
 
   // 처음부터 다시 달라고 한다.
-  restart(): void { this.lastId = 0; this.options.send({ type: "browser_mirror", on: true }); }
+  restart(): void { this.lastId = 0; this.parts = ""; this.quit = false; this.options.send({ type: "browser_mirror", on: true }); }
 
   receive(payload: MirrorPayload): void { this.queue = this.queue.then(() => this.take(payload)).catch(() => undefined); }
 
   private async take(payload: MirrorPayload): Promise<void> {
     if (this.closed) return;
-    const batch = "z" in payload ? JSON.parse(await unzip(payload.z)) as MirrorBatch : payload.batch;
+    if ("z" in payload && payload.more) { this.parts += payload.z; return; }
+    const parts = this.parts; this.parts = "";
+    const batch = "z" in payload ? JSON.parse(await unzip(parts + payload.z)) as MirrorBatch : payload.batch;
     this.options.send({ type: "browser_mirror_ack", id: payload.id });
-    if (this.closed) return;
+    if (this.closed || this.quit) return;
     // 옮겨 그리지 못한다는 알림에는 그릴 것이 없다.
     if (batch.off === "failed") { this.lastId = payload.id; this.off = "failed"; this.show(); return; }
     // 다시 달라고 하기 전에 보낸 것이거나 중간이 빠졌다.
@@ -95,7 +111,7 @@ export class PageView {
     } catch (error) {
       if (this.closed) return;
       console.warn("[web-agent-manager:browser] mirror failed", error);
-      if (error instanceof LostNode && !batch.full) this.restart(); else { this.wrong = payload.page; this.show(); }
+      if (error instanceof LostNode && !batch.full) this.restart(); else this.giveUp(payload.page);
     }
   }
 
@@ -103,12 +119,11 @@ export class PageView {
   private async replace(batch: MirrorBatch, page: string): Promise<void> {
     const before = this.shown; const same = before?.page === page;
     const at: [number, number] = same ? [before.frame.contentWindow!.scrollX, before.frame.contentWindow!.scrollY] : batch.scroll ?? [0, 0];
-    this.placed.clear(); this.holes = []; this.asked = null; this.touchedHole = null; this.focused = 0;
-    if (batch.size) this.resize(batch.size);
+    this.placed.clear(); if (batch.size) this.resize(batch.size);
     const next = await PageDocument.open(this.options.host, this.options.title, batch, page, this.options.assetUrl, (field, state) => this.fill(field, state), (target, spot) => this.place(target, spot));
     if (this.closed) { next.close(); return; }
-    this.shown = next; before?.close();
-    if (!this.listen(next)) throw new Error("no events from a scriptless frame");
+    this.leave(); this.shown = next;
+    if (!this.listen(next)) { this.leave(); this.shown = null; throw new Error("no events from a scriptless frame"); }
     next.frame.classList.remove("waiting"); this.fit();
     if (this.wrong !== page) this.wrong = "";
     this.checkAt = performance.now() + CHECK_MS; this.mismatched = 0;
@@ -126,8 +141,11 @@ export class PageView {
     this.show(); this.look();
   }
 
+  // 이 문서는 옮겨 그리지 못한다. 다른 문서로 넘어갈 때까지 서버도 읽지 않게 한다.
+  private giveUp(page: string): void { this.wrong = page; this.quit = true; this.options.send({ type: "browser_mirror", on: false }); this.show(); }
+
   private show(): void {
-    const visible = Boolean(this.shown) && !this.off && this.wrong !== this.shown?.page;
+    const visible = Boolean(this.shown) && !this.off && !this.quit && this.wrong !== this.shown?.page;
     if (visible !== this.visible) { this.visible = visible; this.options.onShow(visible); }
   }
 
@@ -170,7 +188,11 @@ export class PageView {
   typedInside(): void { if (this.focused) this.stir(this.shown?.holeOf(this.focused)); }
 
   // 새 장면이 왔다. 구멍이 없으면 쓰지 않는다.
-  frame(blob: Blob, frame: Scene["frame"]): void { this.scene = { blob, frame }; this.fillHoles(); }
+  frame(blob: Blob, frame: Scene["frame"]): void {
+    // 옮겨 그리지 못하던 문서에서 벗어났으면 다시 해 본다.
+    if (this.quit && frame.page && frame.page !== this.wrong) this.restart();
+    this.scene = { blob, frame }; this.fillHoles();
+  }
 
   // 가진 장면에서 구멍을 채운다. 멈춘 페이지는 새 장면이 오지 않으므로, 구멍의 자리를 받았을 때도 부른다.
   private fillHoles(): void {
@@ -201,7 +223,7 @@ export class PageView {
         this.checkAt = now + CHECK_MS; const mine = shown.document.scrollingElement?.scrollHeight ?? 0;
         // 늦게 오는 스타일이 있을 수 있어 두 번 이어서 다를 때만 원래 화면으로 돌아간다.
         this.mismatched = Math.abs(mine - this.tall) > this.tall * TALL_GAP ? this.mismatched + 1 : 0;
-        if (this.mismatched > 2) { console.warn("[web-agent-manager:browser] mirror height differs", { mine, tall: this.tall }); this.wrong = shown.page; this.show(); want = "all"; }
+        if (this.mismatched > 2) { console.warn("[web-agent-manager:browser] mirror height differs", { mine, tall: this.tall }); this.giveUp(shown.page); want = "all"; }
       }
     }
     // 장면을 켜고 끄는 데 시간이 든다. 광고를 지나칠 때마다 껐다 켜지 않게, 줄이는 것은 한동안 이어질 때만 알린다.
@@ -221,7 +243,7 @@ export class PageView {
     if (mine && Math.abs(mine[0] - x) < 2 && Math.abs(mine[1] - y) < 2) return;
     this.placed.delete(target);
     // 배치가 바뀌어 저절로 밀린 것은 원격에 알리지 않는다.
-    if (!this.touching && now - this.usedAt > RECENT_MS && now - this.rolledAt > GLIDE_MS) return;
+    if (!this.touching && !this.held && now - this.usedAt > RECENT_MS && now - this.rolledAt > GLIDE_MS) return;
     this.rolledAt = now;
     const waiting = this.rolling.get(target); if (waiting) { waiting.again = true; return; }
     this.report(target);
@@ -278,16 +300,18 @@ export class PageView {
       if (isPicker(target)) return;
       const again = Date.now() - this.down.at < 400 && Math.hypot(event.clientX - this.down.x, event.clientY - this.down.y) < 6;
       this.down = { at: Date.now(), x: event.clientX, y: event.clientY, count: again ? this.down.count + 1 : 1 };
-      this.point("down", target, event.clientX, event.clientY, buttonOf(event), this.down.count);
+      this.held = { target, x: event.clientX, y: event.clientY, button: buttonOf(event) }; this.point("down", target, event.clientX, event.clientY, buttonOf(event), this.down.count);
     });
     on("pointermove", (event) => {
       if (event.pointerType === "touch") { this.dragTouch(event); return; }
+      // 창 밖에서 떼어 뗀 것을 듣지 못했다.
+      if (!event.buttons) this.letGo(); else if (this.held) Object.assign(this.held, { target: targetOf(event), x: event.clientX, y: event.clientY });
       if (Date.now() - this.movedAt < MOVE_GAP_MS) return;
       this.movedAt = Date.now(); this.point("move", targetOf(event), event.clientX, event.clientY, "left", 1, event.buttons & 1 ? "left" : event.buttons & 2 ? "right" : event.buttons & 4 ? "middle" : undefined);
     });
     on("pointerup", (event) => {
       used(); const { touch } = this; this.touch = null;
-      if (event.pointerType !== "touch") { if (!isPicker(targetOf(event))) this.point("up", targetOf(event), event.clientX, event.clientY, buttonOf(event), this.down.count); return; }
+      if (event.pointerType !== "touch") { this.held = null; if (!isPicker(targetOf(event))) this.point("up", targetOf(event), event.clientX, event.clientY, buttonOf(event), this.down.count); return; }
       if (touch?.drag) this.point("up", touch.target, event.clientX, event.clientY);
     });
     // 브라우저가 스크롤을 시작했다. 끌던 것이면 뗀 것으로 알린다.
@@ -295,10 +319,14 @@ export class PageView {
     on("click", (event) => this.clicked(event), false);
     on("focusin", () => { this.focusedAt = performance.now(); });
     on("keydown", (event) => this.pressed(event), false);
-    on("beforeinput", (event) => { if (event.inputType === "insertLineBreak" && isField(targetOf(event)) && performance.now() - this.entered > 200) { event.preventDefault(); this.key("Enter"); } }, false);
+    on("beforeinput", (event) => {
+      const field = targetOf(event); if (event.inputType !== "insertLineBreak" || !isField(field)) return;
+      // 여러 줄 칸의 줄바꿈은 이 기기에서 바로 넣고, 그 앞에 쓴 글을 먼저 보낸다.
+      if (field.localName === "textarea") this.flush(); else if (performance.now() - this.entered > 200) { event.preventDefault(); this.key("Enter"); }
+    }, false);
     on("compositionstart", () => { this.composing = true; });
     on("compositionend", (event) => { this.composing = false; this.write(targetOf(event)); });
-    on("input", (event) => { used(); const field = targetOf(event); if (isPicker(field)) { if (field.localName === "input" && (field as HTMLInputElement).type === "range") this.choose(field); } else this.write(field); });
+    on("input", (event) => { used(); const field = targetOf(event); if (isPicker(field)) { if (field.localName === "input" && (field as HTMLInputElement).type === "range") this.choose(field); } else if ((event as InputEvent).inputType === "insertLineBreak" && this.active() === field) { this.change(field as HTMLTextAreaElement, this.shifted ? "shift" : "plain"); this.shifted = false; } else this.write(field); });
     on("change", (event) => { const field = targetOf(event); if (isPicker(field)) this.choose(field); });
     return true;
   }
@@ -335,7 +363,11 @@ export class PageView {
     this.usedAt = performance.now(); if (event.isComposing || event.keyCode === 229) return;
     const field = this.active(); const command = event.ctrlKey || event.metaKey; const forward = (): void => { event.preventDefault(); this.key(event.key, event); };
     if (isTyped(field)) {
-      if (event.key === "Enter") { this.entered = performance.now(); forward(); }
+      // 여러 줄 칸에서는 브라우저가 줄을 바꾼 뒤 그 자리에서 Enter를 누른 것으로 보낸다. 원격의 커서는 이 화면의 커서를 모른다.
+      if (event.key === "Enter" && field.localName === "textarea" && !command && !event.altKey) this.shifted = event.shiftKey;
+      // 빈 비밀번호 칸을 지우면 원격에 채워져 있던 것을 지운다.
+      else if (field.type === "password" && !field.value && (event.key === "Backspace" || event.key === "Delete")) { event.preventDefault(); this.known.set(field, ""); this.change(field, undefined, true); }
+      else if (event.key === "Enter") { this.entered = performance.now(); forward(); }
       else if (event.key === "Tab" || event.key === "Escape" || field.localName === "input" && (event.key === "ArrowUp" || event.key === "ArrowDown")) forward();
       return;
     }
@@ -353,15 +385,18 @@ export class PageView {
   // 바뀐 부분만 보낸다. 누르거나 다른 키를 보내기 전에도 불러 순서를 지킨다.
   private flush(): void {
     window.clearTimeout(this.typing); this.typing = 0; const fields = [...this.typed]; this.typed.clear();
-    for (const field of fields) {
-      const { shown } = this; const node = shown?.idOf(field); const { value } = field; const before = this.known.get(field) ?? "";
-      if (!shown || !node || value === before) continue;
-      let start = 0; while (start < before.length && start < value.length && before[start] === value[start]) start += 1;
-      let end = 0; while (end < before.length - start && end < value.length - start && before[before.length - 1 - end] === value[value.length - 1 - end]) end += 1;
-      const edit = this.lastEdit = Math.max(this.lastEdit + 1, Date.now());
-      this.known.set(field, value); this.pending.set(field, { edit, at: performance.now() });
-      this.input({ kind: "edit", page: shown.page, node, start, end: before.length - end, text: value.slice(start, value.length - end), value, edit });
-    }
+    for (const field of fields) this.change(field);
+  }
+  // 칸 하나에서 바뀐 부분을 보낸다. enter면 그 자리에서 Enter를 누른 것이고, always면 바뀐 것이 없어도 이 화면의 값으로 맞춘다.
+  private change(field: HTMLInputElement | HTMLTextAreaElement, enter?: "plain" | "shift", always = false): void {
+    const { shown } = this; const node = shown?.idOf(field); const { value } = field; const before = this.known.get(field) ?? "";
+    if (!shown || !node || value === before && !always) return;
+    let start = 0; while (start < before.length && start < value.length && before[start] === value[start]) start += 1;
+    let end = 0; while (end < before.length - start && end < value.length - start && before[before.length - 1 - end] === value[value.length - 1 - end]) end += 1;
+    // 보는 기기마다 시계가 달라 시간으로 만들지 않는다. 답은 같은 번호인지만 본다.
+    const edit = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
+    this.known.set(field, value); this.pending.set(field, { edit, at: performance.now() });
+    this.input({ kind: "edit", page: shown.page, node, start, end: before.length - end, text: value.slice(start, value.length - end), value, edit, ...(enter ? { enter } : {}) });
   }
   private choose(field: Field): void {
     const { shown } = this; const node = shown?.idOf(field); if (!shown || !node) return;
@@ -373,13 +408,17 @@ export class PageView {
     if (state.checked !== undefined) { const box = field as HTMLInputElement; box.checked = state.checked; box.indeterminate = Boolean(state.mixed); }
     if (state.selected) { const chosen = new Set(state.selected); [...(field as HTMLSelectElement).options].forEach((item, at) => { item.selected = chosen.has(at); }); }
     const waiting = this.pending.get(field);
-    if (state.edit !== undefined && waiting && (state.edit >= waiting.edit || performance.now() - waiting.at > EDIT_LOST_MS)) this.pending.delete(field);
+    if (state.edit !== undefined && waiting && (state.edit === waiting.edit || performance.now() - waiting.at > EDIT_LOST_MS)) this.pending.delete(field);
+    if (state.secret !== undefined && !this.pending.has(field) && !this.typed.has(field as HTMLInputElement)) {
+      // 사이트가 비웠거나 스스로 채웠다. 무엇으로 바뀌었는지는 모르므로 비워 두고, 다음에 쓰는 것으로 통째로 바꾼다.
+      const turn = this.secrets.get(field); this.secrets.set(field, state.secret); if (turn !== undefined && turn !== state.secret) { field.value = ""; this.known.set(field, ""); }
+    }
     if (state.value === undefined || this.pending.has(field) || this.typed.has(field as HTMLInputElement) || this.composing && this.active() === field) return;
     this.known.set(field, state.value); if (field.value === state.value) return;
     const focused = this.active() === field && isTyped(field); const text = field as HTMLInputElement; let caret: number | null = null; try { caret = text.selectionStart; } catch { /* 자리를 알려 주지 않는 칸이다. */ }
-    const atEnd = caret === null || caret === text.value.length;
-    field.value = state.value;
-    if (focused && !atEnd) try { text.setSelectionRange(caret, caret); } catch { /* 자리를 정할 수 없는 칸이다. */ }
+    // 커서 앞이 바뀌었으면 끝에서부터 센 자리를, 뒤가 바뀌었으면 앞에서부터 센 자리를 지킨다.
+    const old = text.value; field.value = state.value; let same = 0; while (same < old.length && old[same] === state.value[same]) same += 1;
+    if (focused && caret !== null) { const to = same < caret || same === caret && caret === old.length ? Math.max(0, state.value.length - (old.length - caret)) : caret; try { text.setSelectionRange(to, to); } catch { /* 자리를 정할 수 없는 칸이다. */ } }
   }
 
   // 원격의 초점을 따라간다. 이 화면을 쓰는 중일 때만 옮겨, 채팅에 쓰던 글을 끊지 않는다.

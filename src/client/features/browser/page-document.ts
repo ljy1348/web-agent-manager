@@ -1,5 +1,6 @@
-import { ASSET_PATTERN, type MirrorBatch, type MirrorShot, type MirrorElement, type MirrorNode, type MirrorState } from "../../../shared/browser-mirror";
+import { ASSET_PATTERN, BLANK_TAG, type MirrorBatch, type MirrorShot, type MirrorElement, type MirrorNode, type MirrorState } from "../../../shared/browser-mirror";
 import { HoleShot } from "./hole-shot";
+import { pagePolicy, safeAttribute, safeTag } from "./page-safety";
 
 const SVG = "http://www.w3.org/2000/svg"; const MATH = "http://www.w3.org/1998/Math/MathML"; const XLINK = "http://www.w3.org/1999/xlink";
 // 그림을 미리 받을 거리
@@ -27,8 +28,9 @@ export class PageDocument {
   // 옮겨 그릴 수 없는 곳과, 그 안에 보일 그림. moving이면 계속 바뀌어 장면을 받고, 아니면 한 장만 받는다.
   readonly holes = new Map<Element, Hole>();
   private readonly assets = new Map<number, string>();
-  private readonly sheets = new Map<number, string>();
-  private readonly users = new Map<number, Set<Element>>();
+  // 스타일시트의 규칙들과, 그것을 쓰는 요소
+  private readonly sheets = new Map<number, string[]>();
+  private readonly worn = new Map<Element, number>();
   private readonly shared = new Map<number, CSSStyleSheet>();
   private readonly adopted = new Map<number, number[]>();
   private readonly images = new WeakMap<Element, { key: string; load: () => void; real: boolean }>();
@@ -46,7 +48,7 @@ export class PageDocument {
   // 빈 틀을 만들고 첫 모습을 그린다.
   static async open(host: HTMLElement, title: string, batch: MirrorBatch, page: string, assetUrl: (name: string) => string, onField: (field: Field, state: MirrorState) => void, onScroll: (target: Element, at: [number, number]) => void): Promise<PageDocument> {
     const frame = document.createElement("iframe");
-    // 스크립트, 폼, 새 창, 바깥 이동을 모두 막는다. 부모가 내용을 넣을 수 있게 같은 출처로만 둔다.
+    // 스크립트, 폼, 새 창, 바깥 이동을 모두 막는다. 그림과 글꼴도 이 채팅의 자원 주소에서만 받게 한다. 부모가 내용을 넣을 수 있게 같은 출처로만 둔다.
     frame.setAttribute("sandbox", "allow-same-origin"); frame.title = title; frame.className = "browser-page waiting";
     // 옛 방식으로 그리는 문서(문서 형식 선언이 없는 것)는 빈 틀이 이미 그 방식이다.
     if (!batch.quirks) frame.srcdoc = "<!doctype html>";
@@ -54,8 +56,11 @@ export class PageDocument {
     host.append(frame); await loaded;
     const made = frame.contentDocument; if (!made) throw new Error("no document");
     const self = new PageDocument(frame, made, page, assetUrl, onField, onScroll);
-    const base = self.sheet(BASE_CSS); if (base) made.adoptedStyleSheets = [base];
-    self.apply(batch); return self;
+    try {
+      const policy = made.createElement("meta"); policy.httpEquiv = "Content-Security-Policy"; policy.content = pagePolicy(assetUrl("")); made.head.append(policy);
+      const base = self.sheet(BASE_CSS); if (base) made.adoptedStyleSheets = [base];
+      self.apply(batch); return self;
+    } catch (error) { self.close(); throw error; }
   }
 
   idOf(node: Node): number | undefined { return this.ids.get(node); }
@@ -64,8 +69,9 @@ export class PageDocument {
 
   apply(batch: MirrorBatch): void {
     for (const [number, name] of batch.assets ?? []) this.assets.set(number, this.assetUrl(name));
-    for (const [id, text, added] of batch.sheets ?? []) this.style(id, text, added);
+    for (const [id, at, drop, rules] of batch.sheets ?? []) this.style(id, at, drop, rules);
     if (batch.full) this.root(batch.full);
+    for (const [host, shadow] of batch.shadows ?? []) this.shade(this.node(host) as Element, shadow);
     for (const [id, kids] of batch.kids ?? []) this.arrange(this.node(id), kids.map((kid) => this.build(kid)));
     for (const [id, text] of batch.texts ?? []) this.node(id).nodeValue = text;
     for (const [id, attrs] of batch.attrs ?? []) { const el = this.node(id) as Element; for (const [name, value] of Object.entries(attrs)) this.attribute(el, name, value); }
@@ -93,16 +99,26 @@ export class PageDocument {
     if (typeof node === "number") return this.node(node);
     if (Array.isArray(node)) { const text = this.document.createTextNode(node[1]); this.keep(node[0], text); return text; }
     const { id, tag, space, attrs, kids, shadow, state } = node; let el: Element;
-    try { el = state?.hole ? this.document.createElement("span") : space ? this.document.createElementNS(space === "svg" ? SVG : MATH, tag) : this.document.createElement(tag); } catch { el = this.document.createElement("span"); }
+    const safe = safeTag(this.document, tag, space) && tag !== BLANK_TAG;
+    try { el = !safe && !state?.hole ? this.blank() : state?.hole ? this.document.createElement("span") : space ? this.document.createElementNS(space === "svg" ? SVG : MATH, tag) : this.document.createElement(tag); } catch { el = this.document.createElement("span"); }
     this.keep(id, el);
     if (state?.hole) this.holes.set(el, { kind: state.hole[0], picture: this.picture(el), moving: false, turn: 0, shot: new HoleShot() });
-    for (const [name, value] of Object.entries(attrs ?? {})) this.attribute(el, name, value);
+    if (safe || state?.hole) for (const [name, value] of Object.entries(attrs ?? {})) this.attribute(el, name, value);
     // WAM의 로그인 정보가 원격 사이트의 칸에 저절로 채워지지 않게 한다.
     if (isTyped(el)) { el.setAttribute("autocomplete", el.type === "password" ? "new-password" : "off"); el.setAttribute("data-1p-ignore", ""); el.setAttribute("data-lpignore", "true"); }
     if (kids) el.append(...kids.map((kid) => this.build(kid)));
-    if (shadow) { try { const root = el.attachShadow({ mode: "open" }); this.keep(shadow.id, root); root.append(...shadow.kids.map((kid) => this.build(kid))); this.adopt(shadow.id); } catch { /* 그림자를 붙일 수 없는 요소다. */ } }
+    if (shadow) this.shade(el, shadow);
     if (state) this.state(el, state);
     return el;
+  }
+
+  // 보이지 않는 자리. 순서를 세는 스타일만 맞춘다. 그리지 않기로 한 태그도 이것으로 바꾼다.
+  private blank(): Element { const el = this.document.createElement(BLANK_TAG); el.style.setProperty("display", "none", "important"); return el; }
+
+  // 요소에 그림자를 붙인다. 붙일 수 없는 요소면 보이지 않는 조각에 담아, 뒤에 오는 번호를 잃지 않게 한다.
+  private shade(el: Element, { id, kids }: NonNullable<MirrorElement["shadow"]>): void {
+    let root: ParentNode & Node; try { root = el.shadowRoot ?? el.attachShadow({ mode: "open" }); } catch { root = this.document.createDocumentFragment(); }
+    this.keep(id, root); root.replaceChildren(...kids.map((kid) => this.build(kid))); this.adopt(id);
   }
 
   // 자식을 받은 순서대로 맞춘다. 그대로 있는 것은 건드리지 않아 스크롤과 움직임이 이어진다.
@@ -117,7 +133,8 @@ export class PageDocument {
   private forget(): void {
     const drop = (node: Node): void => {
       const id = this.ids.get(node); if (id !== undefined && this.nodes.get(id) === node) this.nodes.delete(id);
-      if (isElement(node)) { this.holes.delete(node); if (node.shadowRoot) drop(node.shadowRoot); }
+      if (id !== undefined) this.adopted.delete(id);
+      if (isElement(node)) { this.holes.delete(node); this.worn.delete(node); if (node.shadowRoot) drop(node.shadowRoot); }
       node.childNodes.forEach(drop);
     };
     for (const node of this.removed) if (!node.isConnected) drop(node);
@@ -127,11 +144,12 @@ export class PageDocument {
   private resolve(text: string): string { return text.includes("wam-asset:") ? text.replace(ASSET_PATTERN, (_mark, number: string) => this.assets.get(Number(number)) ?? "data:,") : text; }
 
   private attribute(el: Element, name: string, value: string | null): void {
-    if (name === "contenteditable" || name === "autocomplete" || this.holes.has(el) && /^(?:style|width|height)$/.test(name)) return;
+    if (el.localName === BLANK_TAG || name === "contenteditable" || name === "autocomplete" || this.holes.has(el) && /^(?:style|width|height)$/.test(name)) return;
     try {
-      if (value === null) el.removeAttribute(name);
-      else if (name.startsWith("xlink:")) el.setAttributeNS(XLINK, name, this.resolve(value));
-      else el.setAttribute(name, this.resolve(value));
+      const text = value === null ? null : this.resolve(value);
+      if (text === null || !safeAttribute(el, name, text, this.assetUrl(""))) el.removeAttribute(name);
+      else if (name.startsWith("xlink:")) el.setAttributeNS(XLINK, name, text);
+      else el.setAttribute(name, text);
     } catch { /* HTML에서는 쓸 수 있지만 여기서는 만들 수 없는 이름이다. */ }
   }
 
@@ -154,22 +172,18 @@ export class PageDocument {
 
   // ── 스타일 ──
   private sheet(text: string): CSSStyleSheet | null { try { const made = new (this.document.defaultView as unknown as typeof globalThis).CSSStyleSheet(); made.replaceSync(text); return made; } catch { return null; } }
-  private style(id: number, text: string, added?: string[]): void {
-    const rules = added?.map((rule) => this.resolve(rule)); const next = rules ? `${this.sheets.get(id) ?? ""}\n${rules.join("\n")}` : this.resolve(text);
-    this.sheets.set(id, next);
-    const insert = (sheet: CSSStyleSheet | null | undefined): void => { for (const rule of rules ?? []) if (rule) try { sheet?.insertRule(rule, sheet.cssRules.length); } catch { /* 이 브라우저가 모르는 규칙이다. */ } };
-    for (const el of this.users.get(id) ?? []) if (rules) insert((el as HTMLStyleElement).sheet); else el.textContent = next;
-    if (rules) insert(this.shared.get(id)); else try { this.shared.get(id)?.replaceSync(next); } catch { /* 받을 수 없으면 앞의 것을 둔다. */ }
+  private css(id: number): string { return this.sheets.get(id)?.join("\n") ?? ""; }
+  // 바뀐 규칙만 받아 글을 고치고, 그것을 쓰는 곳에 다시 입힌다.
+  private style(id: number, at: number, drop: number, rules: string[]): void {
+    const before = this.sheets.get(id) ?? []; this.sheets.set(id, [...before.slice(0, at), ...rules.map((rule) => this.resolve(rule)), ...before.slice(at + drop)]);
+    const text = this.css(id); for (const [el, worn] of this.worn) if (worn === id) el.textContent = text;
+    try { this.shared.get(id)?.replaceSync(text); } catch { /* 받을 수 없으면 앞의 것을 둔다. */ }
   }
-  private wear(el: Element, id: number): void {
-    for (const users of this.users.values()) users.delete(el);
-    if (id) { const users = this.users.get(id) ?? new Set(); users.add(el); this.users.set(id, users); }
-    el.textContent = id ? this.sheets.get(id) ?? "" : "";
-  }
+  private wear(el: Element, id: number): void { this.worn.set(el, id); el.textContent = this.css(id); }
   private adopt(rootId: number): void {
     const root = rootId ? this.nodes.get(rootId) as ShadowRoot | undefined : this.document; const list = this.adopted.get(rootId);
-    if (!root || !list) return;
-    const sheets = list.flatMap((id) => { const made = this.shared.get(id) ?? this.sheet(this.sheets.get(id) ?? ""); if (made) this.shared.set(id, made); return made ? [made] : []; });
+    if (!root || !list || !("adoptedStyleSheets" in root)) return;
+    const sheets = list.flatMap((id) => { const made = this.shared.get(id) ?? this.sheet(this.css(id)); if (made) this.shared.set(id, made); return made ? [made] : []; });
     root.adoptedStyleSheets = rootId ? sheets : [...this.document.adoptedStyleSheets.slice(0, 1), ...sheets];
   }
 

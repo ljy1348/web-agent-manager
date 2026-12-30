@@ -4,11 +4,13 @@
 // 그림과 글꼴의 주소 자리에 적는 표시. 뒤의 번호를 화면이 WAM의 주소로 바꾼다. 원래 주소는 화면에 보내지 않는다.
 export const ASSET_MARK = "wam-asset:";
 export const ASSET_PATTERN = /wam-asset:(\d+)/g;
+// 보이지 않는 요소(스크립트, 메타)의 자리. 순서를 세는 스타일이 어긋나지 않게 자리만 남긴다.
+export const BLANK_TAG = "wam-blank";
 
 // 속성으로 나타나지 않는 요소의 상태
 export interface MirrorState {
-  // 입력칸의 값, 여기까지 반영한 고침의 번호, 켜짐, 고른 항목. 비밀번호 칸이면 값 대신 secret만 보낸다.
-  value?: string; edit?: number; secret?: true;
+  // 입력칸의 값, 여기까지 반영한 고침의 번호, 켜짐, 고른 항목. 비밀번호 칸이면 값도 길이도 보내지 않고, 화면이 쓴 것이 아닌 다른 까닭으로 값이 바뀐 횟수(secret)만 보낸다.
+  value?: string; edit?: number; secret?: number;
   checked?: boolean; mixed?: boolean; selected?: number[];
   // 안쪽 칸이 굴러간 위치
   scroll?: [number, number];
@@ -32,9 +34,12 @@ export interface MirrorBatch {
   full?: MirrorElement; quirks?: boolean;
   // 문서의 폭과 보이는 높이, 화면에 줄여 보이는 배율, 스크롤 막대까지 더한 폭
   size?: [width: number, height: number, zoom: number, outer: number];
-  sheets?: Array<[id: number, text: string, added?: string[]]>;
+  // 스타일시트의 at번째 규칙부터 drop개를 빼고 rules를 넣는다.
+  sheets?: Array<[id: number, at: number, drop: number, rules: string[]]>;
   // 문서(0)나 그림자 뿌리마다 덧붙인 스타일시트
   adopted?: Array<[root: number, sheets: number[]]>;
+  // 이미 보낸 요소에 나중에 붙은 그림자
+  shadows?: Array<[host: number, shadow: { id: number; kids: MirrorNode[] }]>;
   kids?: Array<[parent: number, kids: MirrorNode[]]>;
   texts?: Array<[id: number, text: string]>;
   attrs?: Array<[id: number, attrs: Record<string, string | null>]>;
@@ -55,5 +60,5 @@ export interface MirrorBatch {
 // 구멍만 잘라 찍은 한 장. holes는 구멍마다 그림의 왼쪽 위가 구멍의 왼쪽 위에서 떨어진 거리이고, 찍지 못했으면 비어 있다. data가 null이면 앞서 보낸 것과 같다.
 export interface MirrorShot { page: string; data: string | null; width: number; height: number; holes: Array<[id: number, x: number, y: number]> }
 
-// 화면이 받는 묶음. id는 1씩 늘고, 건너뛰었으면 처음부터 다시 받아야 한다. z는 압축한 묶음이다.
-export type MirrorPayload = { id: number; page: string } & ({ z: string } | { batch: MirrorBatch });
+// 화면이 받는 묶음. id는 1씩 늘고, 건너뛰었으면 처음부터 다시 받아야 한다. z는 압축한 묶음이고, 길면 같은 id로 나누어 온다. more면 뒤가 더 있다.
+export type MirrorPayload = { id: number; page: string } & ({ z: string; more?: true } | { batch: MirrorBatch });

@@ -85,8 +85,8 @@ export interface BrowserState {
 export type MirrorInput =
   // rect는 여러 줄로 꺾인 요소의 몇 번째 네모인지, fx와 fy는 그 네모 안의 비율이다. tap은 손가락으로 한 번 누른 것이다.
   | { kind: "node"; type: "move" | "down" | "up" | "tap"; page: string; node: number; rect: number; fx: number; fy: number; button: "left" | "right" | "middle"; clicks: number; held?: "left" | "right" | "middle" }
-  // 입력칸의 start부터 end까지를 text로 바꿔 value가 되게 한다. edit는 이 고침이 들어간 뒤의 값을 알아볼 번호다.
-  | { kind: "edit"; page: string; node: number; start: number; end: number; text: string; value: string; edit: number }
+  // 입력칸의 start부터 end까지를 text로 바꿔 value가 되게 한다. edit는 이 고침이 들어간 뒤의 값을 알아볼, 기기마다 겹치지 않는 번호다. enter면 글 대신 그 자리에서 Enter를 누른다.
+  | { kind: "edit"; page: string; node: number; start: number; end: number; text: string; value: string; edit: number; enter?: "plain" | "shift" }
   // 목록에서 고른 순서나, 날짜처럼 이 기기의 고르는 창에서 정한 값
   | { kind: "choose"; page: string; node: number; value: string | number[] }
   // 굴러간 위치. node가 0이면 문서이고, anchor는 화면에 보이던 요소와 그 위쪽 자리다.
@@ -145,7 +145,7 @@ function parseMirrorInput(input: Record<string, unknown>, number: (name: string,
   }
   if (input.kind === "edit") {
     const start = count("start"); const end = count("end"); const edit = count("edit"); const { text, value } = input;
-    return start === null || end === null || edit === null || end < start || typeof text !== "string" || typeof value !== "string" || text.length > MAX_FIELD || value.length > MAX_FIELD ? null : { kind: "edit", page, node, start, end, text, value, edit };
+    return start === null || end === null || edit === null || end < start || typeof text !== "string" || typeof value !== "string" || text.length > MAX_FIELD || value.length > MAX_FIELD ? null : { kind: "edit", page, node, start, end, text, value, edit, ...(input.enter === "plain" || input.enter === "shift" ? { enter: input.enter } : {}) };
   }
   if (input.kind === "choose") {
     const { value } = input;

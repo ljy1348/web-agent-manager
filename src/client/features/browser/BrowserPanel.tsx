@@ -176,6 +176,9 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
   // 직접 그리는 동안에는 옮겨 그릴 수 없는 곳이 보일 때만 장면을 받는다. 옛 서버는 이 요청을 모르고 계속 보낸다.
   const wanted = mirrored ? want : "all";
   useEffect(() => send({ type: "browser_frames", want: wanted }), [chatId, link, wanted]);
+  // 장면을 받지 않던 동안의 그림은 지금 화면이 아니다. 새 장면이 올 때까지 지우고, 그 위를 눌러도 보내지 않는다.
+  const was = useRef(wanted);
+  useLayoutEffect(() => { if (was.current === "none" && wanted === "all") { frameRef.current = null; early.current = null; canvas.current?.clear(); } was.current = wanted; }, [wanted]);
   useLayoutEffect(() => view.current?.fit(), [mirrored, frame]);
   useEffect(() => () => send({ type: "browser_leave" }), [chatId, main]);
 

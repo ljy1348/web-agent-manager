@@ -18,6 +18,7 @@ import { isTunnelSocket } from "./tunnel-uplink";
 import type { ShellState } from "../../shared/shells";
 import type { TestAccessService, TestScope } from "./test-access";
 import type { MirrorBody } from "./page-mirror";
+import { mirrorParts, mirrorRoom, MirrorViewer, type MirrorAudience } from "./mirror-viewer";
 import type { MirrorShot } from "../../shared/browser-mirror";
 import { parseBrowserInput, type BrowserInput, type BrowserScroll, type BrowserState, type BrowserViewport } from "../../shared/browser";
 
@@ -35,8 +36,8 @@ interface ClientState {
   // 이 화면이 보고 있는 브라우저의 채팅(#288)
   browserChatId?: number | null;
   frames?: ViewerFrames;
-  // 페이지를 직접 그리는 화면이 받은 것(#376). lost면 답이 끊겨 처음부터 다시 받아야 한다.
-  mirror?: { next: number; sent: Array<{ id: number; at: number }>; full: boolean; lost: boolean };
+  // 페이지를 직접 그리는 화면이 어디까지 받았는지(#376)
+  mirror?: MirrorViewer;
   // 장면을 얼마나 원하는지. 직접 그리는 동안에는 옮겨 그릴 수 없는 곳이 보일 때만 받는다.
   wants?: "all" | "none";
   // 이 화면이 보고 있는 채팅 옆 터미널(#313)
@@ -148,10 +149,6 @@ const FRAME_BASE_MS = 15_000;
 const FRAME_ROUND = 5;
 // 화면이 움직이는 동안 이 간격으로, 실제 회선에서 장면이 얼마나 갔는지 로그에 남긴다.
 const FRAME_NOTE_MS = 10_000;
-// 다른 사이트의 틀만 보일 때 장면을 보내는 간격
-// 직접 그리는 화면에 답 없이 이어 보낼 묶음의 수와, 답이 끊겼다고 볼 시간
-const MIRROR_WINDOW = 8;
-const MIRROR_ACK_MS = 5_000;
 // still은 화면이 멎은 뒤에 보내는 선명한 장면이다. 앞의 장면이 모두 간 뒤에만 보내 움직임을 막지 않는다.
 // scrollY는 이 장면에서 page 문서가 굴러간 위치다. 화면이 새 장면을 기다리지 않고 먼저 밀 때 쓴다(#369).
 export interface BrowserFrame { data: string; width: number; height: number; still?: boolean; scrollY?: number; page?: string }
@@ -164,8 +161,8 @@ export interface BrowserHandlers {
   // 페이지를 직접 그리기 시작·끝, 보낸 것을 받았다는 답, 장면을 다시 받기(#376)
   mirror(chatId: number, on: boolean): void;
   mirrorSeen(chatId: number): void;
-  // 이 구멍들을 한 장 찍어 달라는 요청. blank면 화면에 보일 그림이 아직 없다.
-  shot(chatId: number, page: string, nodes: number[], blank: boolean): void;
+  // 이 구멍들을 한 장 찍어 달라는 요청. 찍은 것은 청한 화면에만 답한다.
+  shot(chatId: number, page: string, nodes: number[], answer: (shot: MirrorShot) => void): void;
   // fresh면 이 화면이 장면을 새로 받기 시작한 것이고, 아니면 장면을 받는 화면이 줄어든 것이다.
   reframe(chatId: number, fresh: boolean): void;
 }
@@ -375,50 +372,32 @@ export class RealtimeHub {
     }
   }
 
+  // 이 브라우저를 직접 그리는 화면들
+  private mirrorViewers(chatIds: ReadonlySet<number>): MirrorViewer[] {
+    return [...this.clients].flatMap((client) => client.mirror && client.browserChatId && chatIds.has(client.browserChatId) && this.isUsable(client) ? [client.mirror] : []);
+  }
+
   // 직접 그리는 화면에 바뀐 것을 보낸다(#376). 번호는 화면마다 따로 매겨, 건너뛴 화면이 스스로 알아차리게 한다.
-  browserMirror(chatIds: ReadonlySet<number>, body: MirrorBody, full: boolean): void {
-    const text = JSON.stringify(body).slice(1);
-    for (const client of [...this.clients]) {
-      const { mirror } = client;
-      if (!mirror || !client.browserChatId || !chatIds.has(client.browserChatId) || mirror.lost || mirror.full && !full || !this.isUsable(client)) continue;
-      mirror.full = false;
-      const id = mirror.next++; mirror.sent.push({ id, at: Date.now() });
-      this.screenSocket(client).send(`{"type":"browser_mirror","payload":{"chatId":${client.browserChatId},"id":${id},${text}}`);
-    }
+  browserMirror(chatIds: ReadonlySet<number>, body: MirrorBody, audience: MirrorAudience): void {
+    const parts = mirrorParts(body); for (const viewer of this.mirrorViewers(chatIds)) viewer.send(parts, audience);
   }
 
-  // 구멍을 찍은 한 장을 직접 그리는 화면에 보낸다(#376).
-  browserShot(chatId: number, shot: MirrorShot): void {
-    for (const client of [...this.clients]) if (client.mirror && client.browserChatId === chatId && this.isUsable(client)) this.screenSocket(client).send(JSON.stringify({ type: "browser_shot", payload: { chatId, ...shot } }));
-  }
-
-  // 직접 그리는 화면이 모두 더 받을 수 있는지. 답이 끊긴 화면은 빼고 센다.
-  mirrorRoom(chatIds: ReadonlySet<number>): boolean {
-    let room = false;
-    for (const client of this.clients) {
-      const { mirror } = client;
-      if (!mirror || mirror.lost || !client.browserChatId || !chatIds.has(client.browserChatId)) continue;
-      const waiting = this.screenSocket(client).bufferedAmount;
-      if (mirror.sent[0] && Date.now() - mirror.sent[0].at > MIRROR_ACK_MS && !waiting) { mirror.lost = true; continue; }
-      if (mirror.sent.length >= MIRROR_WINDOW || waiting > FRAME_BUFFER_BYTES) return false;
-      room = true;
-    }
-    return room;
-  }
+  // 직접 그리는 화면이 다음 묶음을 받을 수 있는지. 느리거나 끊긴 화면은 떼어 놓고 센다.
+  mirrorRoom(chatIds: ReadonlySet<number>): boolean { return mirrorRoom(this.mirrorViewers(chatIds)); }
 
   // 직접 그리기를 켜고 끄는 것과 받았다는 답을 처리한다.
   private handleMirrorMessage(client: ClientState, chatId: number, message: Record<string, unknown>): void {
     if (message.type === "browser_mirror") {
-      client.mirror = message.on === true ? { next: 1, sent: [], full: true, lost: false } : undefined;
+      client.mirror = message.on === true ? new MirrorViewer(chatId, (text) => this.screenSocket(client).send(text), () => this.screenSocket(client).bufferedAmount) : undefined;
       if (client.mirror || ![...this.clients].some((other) => other.browserChatId === chatId && other.mirror)) this.browserHandlers?.mirror(chatId, Boolean(client.mirror));
     }
     if (message.type === "browser_mirror_ack" && client.mirror) {
-      const { mirror } = client; mirror.sent = mirror.sent.filter(({ id }) => id > Number(message.id));
-      // 앱을 뒤로 보냈다가 돌아온 화면이다. 빠진 것이 있으므로 처음부터 준다.
-      if (mirror.lost) { client.mirror = { ...mirror, sent: [], full: true, lost: false }; this.browserHandlers?.mirror(chatId, true); } else this.browserHandlers?.mirrorSeen(chatId);
+      // 느리거나 앱을 뒤로 보내 떼어 놓았던 화면이 돌아왔다. 그 화면에만 처음부터 준다.
+      if (client.mirror.seen(Number(message.id))) this.browserHandlers?.mirror(chatId, true); else this.browserHandlers?.mirrorSeen(chatId);
     }
     if (message.type === "browser_shot" && client.mirror && typeof message.page === "string" && Array.isArray(message.nodes)) {
-      const nodes = message.nodes.filter((node) => Number.isInteger(node)).slice(0, 20); if (nodes.length) this.browserHandlers?.shot(chatId, message.page, nodes, message.blank === true);
+      const nodes = message.nodes.filter((node) => Number.isInteger(node)).slice(0, 20); const { mirror } = client;
+      if (nodes.length) this.browserHandlers?.shot(chatId, message.page, nodes, (shot) => { if (this.clients.has(client) && client.mirror === mirror && this.isUsable(client)) mirror.shot(shot, message.blank === true); });
     }
     if (message.type === "browser_frames" && (message.want === "all" || message.want === "none")) {
       const before = client.wants ?? "all"; client.wants = message.want;
