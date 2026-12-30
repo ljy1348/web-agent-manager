@@ -6,7 +6,8 @@ import { ZipArchive } from "archiver";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { extractLargeZip } from "../src/server/core/unzip";
 import { DedicatedBrowser, prepareBraveProfile, type DedicatedBrowserOptions } from "../src/server/services/dedicated-browser";
-import { plainText } from "../src/shared/i18n";
+import { plainText, translate } from "../src/shared/i18n";
+import en from "../src/shared/locales/en";
 
 const URL_ROOT = "https://github.com/brave/brave-browser/releases/download";
 const chromiumOf = (version: string): string => `${Number.parseInt(version, 10)}.0.8000.1`;
@@ -96,9 +97,17 @@ describe("전용 브라우저 (#355)", () => {
   it("조회 한도에 걸리면 이유를 알리고, 앞서 확인한 버전은 다시 묻지 않고 받는다", async () => {
     const limited = create({ fetcher: async () => new Response("{}", { status: 403 }) }); limited.download(); await done(limited);
     expect(plainText((await limited.status()).error!)).toContain("조회 한도");
+    const { text, values } = (await limited.status()).error!; expect(translate(en, "en", text, values)).toMatch(/^[\x20-\x7e’]+$/);
     const fetcher = official("159.1.101.2", await zip({ brave: "브라우저" })); const app = create({ fetcher });
     await app.status(); app.download(); await done(app);
     expect((await app.status()).version).toBe("159.1.101.2"); expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith("/latest"))).toHaveLength(1);
+  });
+
+  it("확인한 뒤 파일이 바뀌어 받지 못했으면, 다시 받을 때 새로 확인한다", async () => {
+    const [before, after] = await Promise.all(["앞", "뒤"].map((text) => zip({ brave: text }))); const old = official("159.1.101.2", before); const now = official("159.1.101.2", after);
+    let changed = false; const app = create({ fetcher: (url, init) => !changed || !String(url).endsWith("/latest") && !String(url).endsWith(".zip") ? old(url) : now(url) });
+    await app.status(); changed = true; app.download(); await done(app); expect((await app.status()).version).toBeNull();
+    app.download(); await done(app); expect((await app.status()).version).toBe("159.1.101.2");
   });
 
   it("새 프로필은 있던 설정을 지키며 보호된 영상을 켜고 통계를 끈다", () => {
