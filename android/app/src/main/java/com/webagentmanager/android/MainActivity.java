@@ -54,12 +54,13 @@ public final class MainActivity extends Activity {
     private FloatingSettingsController settingsController;
     private PendingDownload pendingDownload;
     private boolean passedInitialResume;
-    // 기기 인증과 푸시 등록은 따로 성공하고 따로 실패한다. pageSync는 화면을 새로 열 때 함께 하는 나머지 일이다(#379).
+    // 기기 인증과 푸시 등록은 따로 성공하고 따로 실패한다(#379).
     private final SyncSchedule trustSync = new SyncSchedule();
     private final SyncSchedule pushSync = new SyncSchedule();
-    private final SyncSchedule pageSync = new SyncSchedule();
+    // 새 문서를 열었거나 로그인이 바뀐 뒤 나머지 일을 아직 하지 않았는지. 마지막으로 했을 때의 쿠키로 안다.
+    private String pageCookies = "";
     private final Handler syncTimer = new Handler(Looper.getMainLooper());
-    private final SyncSchedule.Done pushDone = ok -> finishSync(pushSync, ok);
+    private SyncSchedule.Done pushDone;
     private boolean inForeground;
 
     // WebView와 서버 설정 버튼을 만들고 저장된 서버를 연다.
@@ -199,7 +200,7 @@ public final class MainActivity extends Activity {
                 super.onPageStarted(view, url, favicon);
                 trustSync.reset();
                 pushSync.reset();
-                pageSync.reset();
+                pageCookies = "";
             }
 
             // 로그인 뒤 쿠키가 생기면 앱 기기 인증·위젯·FCM 등록을 재시도한다.
@@ -207,9 +208,9 @@ public final class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 if (!ServerConfig.isInsideServer(ServerConfig.getBaseUrl(MainActivity.this), url)) return;
-                long now = SystemClock.elapsedRealtime();
-                if (pageSync.start(CookieManager.getInstance().getCookie(url), now)) {
-                    pageSync.finish(true, now);
+                String cookies = String.valueOf(CookieManager.getInstance().getCookie(url));
+                if (!cookies.equals(pageCookies)) {
+                    pageCookies = cookies;
                     CookieManager.getInstance().flush();
                     UsageWidgetProvider.requestRefresh(MainActivity.this);
                     CrashReporter.flush(MainActivity.this);
@@ -246,7 +247,8 @@ public final class MainActivity extends Activity {
         if (url == null || !ServerConfig.isInsideServer(ServerConfig.getBaseUrl(this), url)) return;
         String cookies = CookieManager.getInstance().getCookie(url);
         long now = SystemClock.elapsedRealtime();
-        if (trustSync.start(cookies, now)) AppTrustManager.sync(this, new AppTrustManager.SyncListener() {
+        int trust = trustSync.start(cookies, now);
+        if (trust != 0) AppTrustManager.sync(this, new AppTrustManager.SyncListener() {
             // 새로 로그인했으면 화면을 다시 연다. 뒤늦게 신뢰만 더해진 것이면 쓰던 글이 사라지지 않게 그대로 둔다.
             @Override
             public void applied(boolean signedIn) {
@@ -254,16 +256,20 @@ public final class MainActivity extends Activity {
             }
 
             @Override
-            public void finished(boolean ok) { finishSync(trustSync, ok); }
+            public void finished(boolean ok) { finishSync(trustSync, trust, ok); }
         });
-        if (pushSync.start(cookies, now)) PushRegistration.sync(this, pushDone);
+        int push = pushSync.start(cookies, now);
+        if (push != 0) {
+            pushDone = ok -> finishSync(pushSync, push, ok);
+            PushRegistration.sync(this, pushDone);
+        }
         planSync();
     }
 
     // 등록 하나의 결과를 적고, 실패했으면 다시 할 때를 잡는다.
-    private void finishSync(SyncSchedule schedule, boolean ok) {
+    private void finishSync(SyncSchedule schedule, int attempt, boolean ok) {
         runOnUiThread(() -> {
-            schedule.finish(ok, SystemClock.elapsedRealtime());
+            schedule.finish(attempt, ok, SystemClock.elapsedRealtime());
             planSync();
         });
     }
@@ -493,6 +499,8 @@ public final class MainActivity extends Activity {
         // 첫 onResume은 최초 표시라 훅이 아직 없거나 방금 연 소켓을 즉시 교체할 수 있어 건너뛴다.
         if (!passedInitialResume) {
             passedInitialResume = true;
+            // 화면이 뜨기 전에 실패한 등록이 있으면 다시 할 때를 잡는다.
+            planSync();
             return;
         }
         webView.evaluateJavascript(FOREGROUND_RESUME_SCRIPT, null);

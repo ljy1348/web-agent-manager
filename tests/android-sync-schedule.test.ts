@@ -13,8 +13,8 @@ function run(steps: string[]): string[] {
   try {
     const driver = path.join(directory, "Driver.java");
     fs.writeFileSync(driver, `package com.webagentmanager.android;
-class Driver { public static void main(String[] steps) { SyncSchedule s = new SyncSchedule(); for (String step : steps) { String[] p = step.split(" "); long now = Long.parseLong(p[1]) * 1000;
-  switch (p[0]) { case "start": System.out.println(s.start(p[2], now)); break; case "ok": s.finish(true, now); break; case "fail": s.finish(false, now); break; case "reset": s.reset(); break; default: System.out.println((s.unfinished() ? "again " : "rest ") + s.dueIn(now) / 1000); } } } }`);
+class Driver { public static void main(String[] steps) { SyncSchedule s = new SyncSchedule(); int last = 0; for (String step : steps) { String[] p = step.split(" "); long now = Long.parseLong(p[1]) * 1000;
+  switch (p[0]) { case "start": { int got = s.start(p[2], now); if (got != 0) last = got; System.out.println(got != 0); break; } case "ok": s.finish(last, true, now); break; case "fail": s.finish(last, false, now); break; case "late-ok": s.finish(last - 1, true, now); break; case "reset": s.reset(); break; default: System.out.println((s.unfinished() ? "again " : "rest ") + s.dueIn(now) / 1000); } } } }`);
     execFileSync("javac", ["-encoding", "UTF-8", "-d", directory, path.resolve(folder, "SyncSchedule.java"), driver]);
     return execFileSync("java", ["-cp", directory, "com.webagentmanager.android.Driver", ...steps], { encoding: "utf8" }).trim().split(/\r?\n/);
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
@@ -38,12 +38,19 @@ describe.skipIf(!hasJava)("안드로이드 기기 등록을 다시 할 때 (#379
   }, 30_000);
 });
 
+describe.skipIf(!hasJava)("앞선 시도의 늦은 답 (#379)", () => {
+  it("다시 시작한 시도가 실패한 뒤 앞선 시도의 성공이 와도 다시 한다", () => {
+    expect(run(["start 0 a", "reset 1", "start 1 b", "fail 2", "late-ok 3", "look 3", "start 17 b"])).toEqual(["true", "true", "again 14", "true"]);
+  }, 30_000);
+});
+
 describe("안드로이드 기기 등록의 연결 (#379)", () => {
   const read = (name: string): string => fs.readFileSync(path.resolve(folder, name), "utf8");
   it("인증과 푸시를 따로 기억하고, 화면으로 돌아왔을 때와 실패한 뒤에 다시 본다", () => {
     const main = read("MainActivity.java");
-    expect(main).toMatch(/if \(trustSync\.start\(cookies, now\)\) AppTrustManager\.sync/); expect(main).toMatch(/if \(pushSync\.start\(cookies, now\)\) PushRegistration\.sync/);
-    expect(main).toMatch(/evaluateJavascript\(FOREGROUND_RESUME_SCRIPT, null\);\s+syncDevice\(\);/); expect(main).toMatch(/schedule\.finish\(ok, [^;]+;\s+planSync\(\);/);
+    expect(main).toMatch(/int trust = trustSync\.start\(cookies, now\);\s+if \(trust != 0\) AppTrustManager\.sync/); expect(main).toMatch(/int push = pushSync\.start\(cookies, now\);\s+if \(push != 0\)/);
+    expect(main).toMatch(/passedInitialResume = true;[^}]*planSync\(\);\s+return;/);
+    expect(main).toMatch(/evaluateJavascript\(FOREGROUND_RESUME_SCRIPT, null\);\s+syncDevice\(\);/); expect(main).toMatch(/schedule\.finish\(attempt, ok, [^;]+;\s+planSync\(\);/);
   });
   it("로그인하지 않은 것과 서버에 닿지 못한 것을 나눈다", () => {
     expect(read("AuthenticatedApiClient.java")).toContain("if (response.status == 401) throw new SignedOutException();");

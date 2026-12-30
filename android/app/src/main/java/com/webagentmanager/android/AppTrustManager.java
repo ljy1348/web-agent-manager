@@ -40,6 +40,8 @@ public final class AppTrustManager {
             try {
                 applyTrust(appContext, listener);
                 ok = true;
+            } catch (AuthenticatedApiClient.RefusedException refused) {
+                ok = true;
             } catch (Exception ignored) {
                 // 일시적인 네트워크·서버 실패는 부른 쪽이 간격을 두고 다시 시도한다.
             }
@@ -154,7 +156,7 @@ public final class AppTrustManager {
         JSONObject challengeBody = new JSONObject();
         challengeBody.put("deviceId", deviceId);
         AuthenticatedApiClient.Response challengeResponse = AuthenticatedApiClient.request(session, "/api/mobile/trust/challenge", "POST", challengeBody);
-        if (challengeResponse.status != 200) throw new IllegalStateException(errorMessage(challengeResponse, "앱 인증 challenge를 받지 못했습니다."));
+        if (challengeResponse.status != 200) throw refusal(challengeResponse, "앱 인증 challenge를 받지 못했습니다.");
         String challenge = challengeResponse.json().optString("challenge", "");
         // 다른 용도의 서명문(여러 줄)을 challenge로 속여 받아 가지 못하게, 임의 토큰 형식만 서명한다(#176).
         if (!challenge.matches("[A-Za-z0-9_-]{32,128}")) throw new IllegalStateException("앱 인증 challenge 형식이 올바르지 않습니다.");
@@ -166,7 +168,7 @@ public final class AppTrustManager {
         String origin = ServerConfig.origin(ServerConfig.getBaseUrl(context));
         activationBody.put("signature", signChallenge("wam-device-activate-v1\n" + origin + "\n" + challenge));
         AuthenticatedApiClient.Response activated = AuthenticatedApiClient.request(session, "/api/mobile/trust/activate", "POST", activationBody);
-        if (activated.status != 200) throw new IllegalStateException(errorMessage(activated, "앱 기기 서명 인증에 실패했습니다."));
+        if (activated.status != 200) throw refusal(activated, "앱 기기 서명 인증에 실패했습니다.");
     }
 
     // 주소별 로그인 쿠키가 없으면 등록 기기 서명으로 새 origin의 신뢰 세션을 발급받는다.
@@ -300,8 +302,14 @@ public final class AppTrustManager {
         JSONObject body = new JSONObject();
         body.put("publicKey", Base64.encodeToString(keyPair.getPublic().getEncoded(), Base64.NO_WRAP));
         AuthenticatedApiClient.Response response = AuthenticatedApiClient.request(session, "/api/mobile/trust/resolve", "POST", body);
-        if (response.status != 200) throw new IllegalStateException(errorMessage(response, "등록된 앱 기기를 확인하지 못했습니다."));
+        if (response.status != 200) throw refusal(response, "등록된 앱 기기를 확인하지 못했습니다.");
         return response.json();
+    }
+
+    // 허락하지 않은 것과 잠깐의 오류를 나눈다.
+    private static IllegalStateException refusal(AuthenticatedApiClient.Response response, String fallback) {
+        String message = errorMessage(response, fallback);
+        return response.status == 403 ? new AuthenticatedApiClient.RefusedException(message) : new IllegalStateException(message);
     }
 
     // 서버 오류 JSON에서 사용자에게 표시할 짧은 메시지만 꺼낸다.

@@ -27,6 +27,11 @@ final class AuthenticatedApiClient {
         SignedOutException() { super("앱 로그인이 필요합니다."); }
     }
 
+    // 로그인했지만 서버가 허락하지 않은 것. 다시 물어도 같으므로 로그인이 바뀔 때까지 기다린다(#379).
+    static final class RefusedException extends IllegalStateException {
+        RefusedException(String message) { super(message); }
+    }
+
     // 현재 WebView 로그인 세션의 서버 주소·쿠키·CSRF 값을 확인한다.
     static Session current(Context context) throws Exception {
         return current(context, ServerConfig.getBaseUrl(context));

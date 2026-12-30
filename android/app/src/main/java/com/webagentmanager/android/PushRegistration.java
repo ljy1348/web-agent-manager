@@ -44,7 +44,7 @@ public final class PushRegistration {
         FirebaseMessaging.getInstance().register().addOnCompleteListener(task -> {
             boolean requested = task.isSuccessful();
             if (!requested) Log.w(TAG, "FCM 설치 ID 등록 요청 실패", task.getException());
-            EXECUTOR.execute(() -> report(registerPending(appContext) && requested));
+            EXECUTOR.execute(() -> { boolean ok = registerPending(appContext) && requested; if (listener == done) done.done(ok); });
         });
     }
 
@@ -85,6 +85,8 @@ public final class PushRegistration {
             body.put("token", token);
             body.put("label", Build.MANUFACTURER + " " + Build.MODEL);
             AuthenticatedApiClient.Response registration = AuthenticatedApiClient.request(session, "/api/mobile/push-token", "POST", body);
+            // 권한이 없는 계정이면 다시 해도 같으므로 로그인이 바뀔 때까지 기다린다. 번호는 남겨 둔다.
+            if (registration.status == 403) return true;
             if (registration.status != 204) return false;
             ServerConfig.preferences(context).edit()
                     .remove("pending_fcm_token")
