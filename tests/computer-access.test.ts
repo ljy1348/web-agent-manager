@@ -22,8 +22,9 @@ const windows = process.platform === "win32"; const hasTmux = spawnSync("tmux", 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); setTerminalBackend("tmux"); });
 
+// 윈도우의 임시 폴더는 짧은 이름(RUNNER~1)일 수 있어, 셸이 보여 주는 긴 이름으로 맞춘다.
 function folder(): { root: string; config: AppConfig; database: ReturnType<typeof openDatabase> } {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wam-access-"))); fs.mkdirSync(path.join(root, "작업 폴더"));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "wam-access-"))); fs.mkdirSync(path.join(root, "작업 폴더"));
   const config = { rootDir: root, homeDir: root, dataDir: root } as AppConfig; const database = openDatabase(config);
   database.exec("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')");
   database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'a', ?)").run(path.join(root, "작업 폴더"));
