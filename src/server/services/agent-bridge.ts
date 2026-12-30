@@ -171,6 +171,9 @@ function lastTurnEnd(session: HistorySession | null): string | null {
   return [...session?.messages ?? []].reverse().find((message) => message.kind === "turn_end")?.createdAt ?? session?.turnEndedAt ?? null;
 }
 
+// 사용자가 자식을 멈추는 것은 방향을 고쳐 주려는 때가 많다. 이어서 시킬 시간을 준 뒤에 실패로 정한다(#339).
+const INTERRUPTED_HOLD_MS = 10 * 60_000;
+
 export class AgentBridge {
   private readonly adapterById: Map<Provider, ProviderAdapter>;
   // 전달 직전 세션의 턴 종료 시각. 이후 값이 바뀌어야 이번 위임 턴이 끝난 것이다.
@@ -857,7 +860,8 @@ export class AgentBridge {
     let index = messages.length - 1;
     while (index >= 0 && !(messages[index].role === "user" && Date.parse(messages[index].createdAt) >= from && deliveredPromptMatches(messages[index].content, prompt.trim()))) index -= 1;
     if (index < 0) return null;
-    return turnOutcome(messages.slice(index + 1), Boolean(session?.turnEndedAt && Date.parse(session.turnEndedAt) >= Date.parse(messages[index].createdAt)), Boolean(session?.limitNotice || session?.turnInterrupted));
+    const after = messages.slice(index + 1);
+    return turnOutcome(after, Boolean(session?.turnEndedAt && Date.parse(session.turnEndedAt) >= Date.parse(messages[index].createdAt)), Boolean(session?.limitNotice || interruptedAt(after, session)));
   }
 
   // 맡긴 작업, 다른 컴퓨터의 시험, 뒤에서 도는 서브 에이전트가 남아 있으면 아직 끝난 것이 아니다.
@@ -1190,7 +1194,7 @@ export class AgentBridge {
     }
     // 턴이 응답도 오류 메시지도 없이 끝났으면(중단 등) 유예 뒤 실패로 확정해 무한 대기를 막는다(#339).
     if (!response && !failure && endedAt && limited === "none" && !chat.busy
-      && Date.now() - Date.parse(endedAt) >= 5_000
+      && Date.now() - Date.parse(endedAt) >= (interrupted ? INTERRUPTED_HOLD_MS : 5_000)
       && !this.waitsForSubagents(chat, session, added[promptIndex].createdAt)) {
       this.dependencies.database.prepare(`
         UPDATE delegations SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?

@@ -24,6 +24,7 @@ import type { TaskCommandService } from "./task-command-service";
 import { canonicalPath, isInsideRoot, stripWindowsVerbatimPrefix } from "../core/security";
 import { PROVIDER_LABELS } from "../core/provider-labels";
 import { normalizePrompt, promptsMatch } from "../core/prompt-match";
+import { INTERRUPTED_BY_USER } from "./verification-tasks";
 
 // 세션 저장소 아래의 JSONL 파일을 재귀적으로 찾는다. Task 도구로 뜬 서브에이전트 기록
 // (`<세션ID>/subagents/agent-*.jsonl`)은 내부 레코드에 자기 고유 ID 없이 부모 세션의 sessionId를
@@ -133,7 +134,6 @@ const STARTUP_SLICE_MS = 40;
 const STARTUP_PAUSE_MS = 15;
 // 다른 앱에서 이 시간 안에 쓴 대화는 2초마다 확인한다.
 const EXTERNAL_WATCH_MS = 60 * 60_000;
-const INTERRUPTED_BY_USER = /^\s*\[Request interrupted by user/;
 
 const PUSH_EXCERPT_LENGTH = 120;
 // 응답 본문이 아닌 중간 기록(도구 호출·결과, 진행 설명 등)은 알림 미리보기에서 뺀다.

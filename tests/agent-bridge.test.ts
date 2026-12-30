@@ -1243,6 +1243,26 @@ describe("로컬 에이전트 브리지", () => {
     }
   });
 
+  it("멈춘 자식에게 이어서 시키면 새 답을 돌려주고, 목표 반복도 멈춘 턴의 진행 글을 쓰지 않는다 (#339)", async () => {
+    const now = (offset: number): string => new Date(Date.now() + offset).toISOString();
+    const dataDir = createRoot("wam-bridge-redirect-data-"); const database = createDatabase(dataDir); const messages: unknown[] = [];
+    database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(createRoot("wam-bridge-redirect-project-"));
+    for (const id of [1, 2]) database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file, busy) VALUES (?, 1, 'claude', ?, 'running', '작업', ?, 0)").run(id, `t${id}`, `${id}.jsonl`);
+    const bridge = new AgentBridge({
+      database, adapters: [{ id: "claude", displayLabel: "Claude" }] as unknown as ProviderAdapter[], historyCache: { get: () => ({ messages }) } as unknown as HistoryCache, socketPath: path.join(dataDir, "a.sock"),
+      sessions: { start: () => undefined, sendPrompt: async (_chatId: number, text: string) => { messages.push({ id: "u", role: "user", kind: "text", content: text, createdAt: now(-60_000) }); return text; } } as never,
+    });
+    await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "확인하세요.", idempotencyKey: "redirect" } });
+    // 서브 에이전트를 돌린 첫 턴은 끝났고, 결과를 정리하던 턴을 멈췄다.
+    messages.push({ id: "e", role: "assistant", kind: "turn_end", content: "", createdAt: now(-50_000) }, { id: "p", role: "assistant", kind: "text", content: "먼저 훑어보겠습니다.", createdAt: now(-40_000) }, { id: "x", role: "user", kind: "text", content: "[Request interrupted by user]", createdAt: now(-30_000) });
+    expect((bridge as any).finishedTurn(2, "확인하세요.", now(-60_000))).toBeNull();
+    expect(await bridge.settleOpenDelegations()).toBe(0);
+    messages.push({ id: "u2", role: "user", kind: "text", content: "다른 파일을 보세요.", createdAt: now(-20_000) }, { id: "a", role: "assistant", kind: "text", content: "문제없습니다.", createdAt: now(-10_000) }, { id: "e2", role: "assistant", kind: "turn_end", content: "", createdAt: now(-10_000) });
+    expect(await bridge.settleOpenDelegations()).toBe(1);
+    expect(JSON.parse((database.prepare("SELECT result_json FROM delegations").get() as { result_json: string }).result_json).response).toBe("문제없습니다.");
+    database.close();
+  });
+
   it("Windows ConPTY 붙여넣기에서 줄바꿈이 유실된 장문 첨부 안내문도 위임 완료를 확정한다 (#340)", async () => {
     const dataDir = createRoot("wam-bridge-newline-loss-data-"); const database = createDatabase(dataDir);
     database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(createRoot("wam-bridge-newline-loss-project-"));
