@@ -94,7 +94,7 @@ export function createInstructionRouter(database: AppDatabase, workspaces?: GitW
       const projectId = Number(request.body?.projectId) || undefined;
       const content = typeof request.body?.content === "string" ? request.body.content : "";
       if (Buffer.byteLength(content) > 512 * 1024) throw new TextError("지침 파일은 512KiB를 초과할 수 없습니다.");
-      const target = resolveInstruction(globalInstructions, database, workspaces, scope, name, projectId, Number(request.query.chatId) || null);
+      const target = resolveInstruction(globalInstructions, database, workspaces, scope, name, projectId, Number(request.body?.chatId) || null);
       writeFileAtomic(target, content);
       writeAudit(database, request.authUser!.id, "instruction.write", "instruction", `${scope}:${name}`, { projectId, bytes: Buffer.byteLength(content) });
       response.json({ saved: true });
