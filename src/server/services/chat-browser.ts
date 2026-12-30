@@ -18,7 +18,7 @@ import { attachBrowser, browserEnv, closeLeftover, launchBrowser, type LaunchedB
 import { isSharedDomain, siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
 import { addressOrSearch, fieldKind, hostOf, includesSite, isInternalPage, isLocalPage, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, paymentWords, readPayment, samePayment, siteOf, type PressText } from "./browser-rules";
 import { addEach, countCookies, hasAll, legacyCookies, parseLoginImport, removeExact, replaceCookies, withoutOwnLogin, type Bookmark, type ImportedCookie, type LoginImport } from "./browser-login-import";
-import { DedicatedBrowser } from "./dedicated-browser";
+import { DedicatedBrowser, prepareBraveProfile } from "./dedicated-browser";
 import { isReadOnlyChat } from "./project-profile-launch";
 import { TextError } from "../core/text-error";
 import { writeFileAtomic } from "../routes/helpers";
@@ -878,7 +878,7 @@ export class ChatBrowserService {
       log.warn("쓰던 프로필을 복사하지 못해 쿠키만 옮깁니다", { projectId, error });
       await removeFolder(part); fs.mkdirSync(part, { mode: 0o700 });
     }
-    await removeFolder(profile); fs.renameSync(part, profile);
+    prepareBraveProfile(part); await removeFolder(profile); fs.renameSync(part, profile);
     return { restore: copied && from !== "own" ? "missing" : "all", copied: true };
   }
 
@@ -1053,11 +1053,14 @@ export class ChatBrowserService {
 
   // 개발자도구 에뮬레이션 없이 실제 Chrome 창 크기만 조정해 뷰포트 너비·높이를 맞춘다. keepPlace면 창을 옮기지 않는다.
   private async resizeWindowToViewport(page: Page, cdp: CDPSession, width: number, height: number, keepPlace: boolean): Promise<void> {
-    const measure = () => page.evaluate(() => ({
-      dx: Math.max(0, window.outerWidth - window.innerWidth), dy: Math.max(0, window.outerHeight - window.innerHeight),
-      width: window.innerWidth, height: window.innerHeight,
-    })).catch(() => ({ dx: 0, dy: 88, width: 0, height: 0 }));
     const { windowId } = await cdp.send<{ windowId: number }>("Browser.getWindowForTarget");
+    // 창의 바깥 크기는 페이지에 묻지 않는다. Brave는 페이지에 가짜 값을 준다(#355).
+    const measure = async (): Promise<{ dx: number; dy: number; width: number; height: number }> => {
+      const inner = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })).catch(() => null);
+      const { bounds } = await cdp.send<{ bounds: { width?: number; height?: number } }>("Browser.getWindowBounds", { windowId });
+      if (!inner || !bounds.width || !bounds.height) return { dx: 0, dy: 88, width: 0, height: 0 };
+      return { dx: Math.max(0, bounds.width - inner.width), dy: Math.max(0, bounds.height - inner.height), ...inner };
+    };
     let now = await measure();
     // 윈도우에서 화면 밖에 둔 창은 크기를 처음 바꿀 때 테두리 두께가 달라져, 바뀐 크기를 보고 한 번 더 맞춘다(#355).
     for (let tries = keepPlace ? 2 : 1; tries > 0 && !(keepPlace && now.width === width && now.height === height); tries -= 1) {

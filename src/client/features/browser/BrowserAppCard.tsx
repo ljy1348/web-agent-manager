@@ -39,7 +39,7 @@ function Progress({ app }: { app: BrowserApp }): React.ReactElement {
 export function BrowserAppCard({ app, onDownload, onSkip }: { app: BrowserApp; onDownload: () => void; onSkip: () => void }): React.ReactElement {
   return <div className="browser-empty browser-app"><Download size={28} aria-hidden="true" />
     <b>{t("전용 브라우저가 필요합니다")}</b>
-    <p>{t("쓰던 크롬과 섞이지 않게 WAM만 쓰는 브라우저를 따로 받습니다. 이 채팅이 도는 컴퓨터에 한 번만 받으면 됩니다.")}</p>
+    <p>{t("쓰던 크롬과 섞이지 않게 WAM만 쓰는 브라우저(Brave)를 따로 받습니다. 이 채팅이 도는 컴퓨터에 한 번만 받으면 됩니다. 보호된 영상을 보는 데 필요한 구글 부품(Widevine)도 함께 받습니다.")}</p>
     {app.job ? <Progress app={app} /> : <button type="button" className="primary" onClick={onDownload}>{app.available ? t("받기 ({size}MB)", { size: megabytes(app.available.bytes) }) : t("받기")}</button>}
     {app.hasInstalled && <button type="button" onClick={onSkip}>{t("이번에는 설치된 크롬으로 열기")}</button>}
   </div>;

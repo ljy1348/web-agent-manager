@@ -49,6 +49,18 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     expect(fs.existsSync(path.join(root, "plain", "wam-browser.json"))).toBe(false);
   }, 60_000);
 
+  it("지난번 탭을 되살리도록 정해져 있어도 새 탭 하나로 시작한다 (#355)", async () => {
+    const first = await launch("again"); await first.pages()[0].goto(url); await first.close();
+    // Brave는 처음부터 이렇게 정해져 있다.
+    const file = path.join(root, "again", "Default", "Preferences"); const prefs = JSON.parse(fs.readFileSync(file, "utf8"));
+    fs.writeFileSync(file, JSON.stringify({ ...prefs, session: { ...prefs.session, restore_on_startup: 1 } }));
+    const again = await launch("again");
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(again.context.pages().map((page) => page.url())).not.toContain(`${url}/`); expect(again.context.pages()).toHaveLength(1);
+    } finally { await again.close(); }
+  }, 60_000);
+
   it.runIf(process.platform === "linux" && hasScreen)("창을 가상 화면에 꼭 맞춘다 (#342)", async () => {
     const browser = await launch("window");
     try {

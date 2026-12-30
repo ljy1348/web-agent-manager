@@ -471,6 +471,13 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await vi.waitFor(async () => { const real = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })); expect({ width: frames.at(-1)?.width, height: (frames.at(-1) as any)?.height }).toEqual(real); }, { timeout: 8_000 });
   }, 40_000);
 
+  it("페이지가 창의 바깥 크기를 다르게 알려도 보는 칸의 크기에 맞춘다 (#355)", async () => {
+    await service.open(1, `${local}/grid`, 1); const { page } = (service as any).sessions.get(1);
+    await page.evaluate(() => { for (const [name, inner] of [["outerWidth", "innerWidth"], ["outerHeight", "innerHeight"]]) Object.defineProperty(window, name, { get: () => (window as any)[inner] + 3 }); });
+    await service.view(1, { width: 700, height: 500, scale: 1 });
+    await vi.waitFor(async () => expect(await page.evaluate(() => [window.innerWidth, window.innerHeight])).toEqual([700, 500]), { timeout: 8_000 });
+  }, 40_000);
+
   it("같은 문서 안에서 옮긴 뒤에도 뒤로 간다 (#342)", async () => {
     await service.agentOpen(1, `${local}/list`); const { page } = (service as any).sessions.get(1);
     await page.evaluate(() => { history.pushState({}, "", "/list?b"); }); await until(() => page.url().endsWith("?b")); await service.agentRead(1, false);

@@ -2396,7 +2396,7 @@ export default {
   "쓰던 버전대의 패치만 설치해도 되고, 새 버전으로 올려도 됩니다.": "You can install just the patch for your version line or move up to a newer version.",
   "쓰던 브라우저에서 {site} 읽기": "Read {site} in the browser you were using",
   "쓰던 브라우저에서 가져오기": "Import from your browser",
-  "쓰던 크롬과 섞이지 않게 WAM만 쓰는 브라우저를 따로 받습니다. 이 채팅이 도는 컴퓨터에 한 번만 받으면 됩니다.": "WAM downloads its own browser so it stays separate from the Chrome you use. You only need to do this once on the computer this chat runs on.",
+  "쓰던 크롬과 섞이지 않게 WAM만 쓰는 브라우저(Brave)를 따로 받습니다. 이 채팅이 도는 컴퓨터에 한 번만 받으면 됩니다. 보호된 영상을 보는 데 필요한 구글 부품(Widevine)도 함께 받습니다.": "WAM downloads its own browser (Brave) so it does not mix with your Chrome. You only need to download it once on the computer running this chat. It also downloads the Google component (Widevine) needed to play protected video.",
   "쓰면 안 됨": "Not allowed",
   "쓰지 않으면 끄고, 이 컴퓨터에서만 쓰면 127.0.0.1에서만 접속을 받게 바꾸세요.": "Turn it off if you do not use it. If only this computer needs it, accept connections only on 127.0.0.1.",
   "쓰지 않으면서 문맥을 차지하는 스킬을 찾습니다.": "Find unused skills that take up context.",

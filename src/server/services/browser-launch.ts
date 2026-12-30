@@ -333,6 +333,8 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
       // 처음 창은 늘 앞에 뜬다. 창 없이 켠 뒤 연결해서 연다.
       quiet ? "--no-startup-window" : "about:blank",
     ];
+    // Brave는 크롬과 달리 지난번 탭을 되살리는 것이 기본이라, 새로 연 탭 대신 옛 탭을 다루게 된다. 로그인은 여기에 없다(#355).
+    fs.rmSync(path.join(profile, "Default", "Sessions"), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     chrome = startProgram(options, `wam-browser-${port}`, env, executablePath, args);
     let restarted = false;
     const remember = (url?: string): void => fs.writeFileSync(path.join(profile, PORT_FILE), JSON.stringify({ port, pid: chrome?.pid, url }), { mode: 0o600 });

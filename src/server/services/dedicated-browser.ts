@@ -12,15 +12,16 @@ import { findBrowserExecutable } from "./browser-rules";
 import { probeBrowser } from "./browser-launch";
 
 const log = createLogger("browser");
-// 구글이 자동화용으로 공개하는 Chrome for Testing. 앱 식별자가 달라 사용자의 크롬과 섞이지 않는다(#355).
-const CATALOG_URL = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
-const FILE_ROOT = "https://storage.googleapis.com/chrome-for-testing-public/";
-const PLATFORMS: Record<string, { name: string; file: string }> = {
-  "darwin-arm64": { name: "mac-arm64", file: "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" },
-  "darwin-x64": { name: "mac-x64", file: "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" },
-  "win32-x64": { name: "win64", file: "chrome.exe" },
-  "linux-x64": { name: "linux64", file: "chrome" },
-  "linux-arm64": { name: "linux-arm64", file: "chrome" },
+// 전용 브라우저로 쓰는 Brave의 공식 배포(#355). 구글의 Chrome for Testing은 쿠팡이 자주 막고 보호된 영상을 틀지 못했다.
+const CATALOG_URL = "https://api.github.com/repos/brave/brave-browser/releases/latest";
+const FILE_ROOT = "https://github.com/brave/brave-browser/releases/download/";
+// name은 받을 파일, file은 푼 폴더 안의 실행 파일
+const PLATFORMS: Record<string, { name: (version: string) => string; file: string }> = {
+  "darwin-arm64": { name: (version) => `brave-v${version}-darwin-arm64.zip`, file: "Brave Browser.app/Contents/MacOS/Brave Browser" },
+  "darwin-x64": { name: (version) => `brave-v${version}-darwin-x64.zip`, file: "Brave Browser.app/Contents/MacOS/Brave Browser" },
+  "win32-x64": { name: (version) => `brave-v${version}-win32-x64.zip`, file: "brave.exe" },
+  "linux-x64": { name: (version) => `brave-browser-${version}-linux-amd64.zip`, file: "brave" },
+  "linux-arm64": { name: (version) => `brave-browser-${version}-linux-arm64.zip`, file: "brave" },
 };
 const VERSION = /^\d+(?:\.\d+){3}$/;
 const CHECK_MS = 24 * 60 * 60_000;
@@ -31,7 +32,7 @@ const STALL_MS = 60_000;
 // 받은 파일과 푼 파일이 함께 있을 자리. 푼 크기는 받은 크기의 두 배쯤이다.
 const DISK_TIMES = 3.5;
 
-interface Release { version: string; url: string; bytes: number }
+interface Release { version: string; chromium: string; url: string; bytes: number; sha256: string }
 export interface DedicatedBrowserOptions {
   dataDir: string;
   // 쓰는 중인 브라우저가 있으면 옛 버전을 지우지 않는다.
@@ -43,10 +44,17 @@ export interface DedicatedBrowserOptions {
 
 const newer = (a: string, b: string): number => a.localeCompare(b, "en", { numeric: true });
 
+// 새 프로필에서 보호된 영상에 필요한 구글 부품(Widevine)을 받게 하고, 사용 통계는 보내지 않게 한다. Brave는 창의 안내에서 묻는데 WAM 화면에는 그 안내가 보이지 않는다.
+export function prepareBraveProfile(profile: string): void {
+  const file = path.join(profile, "Local State"); let state: { brave?: object } = {};
+  try { state = JSON.parse(fs.readFileSync(file, "utf8")); } catch { /* 처음 만드는 프로필이다. */ }
+  fs.writeFileSync(file, JSON.stringify({ ...state, brave: { ...state.brave, widevine_opted_in: true, p3a: { enabled: false, notice_acknowledged: true }, stats: { reporting_enabled: false } } }), { mode: 0o600 });
+}
+
 // WAM 브라우저로 쓸 프로그램을 고르고, 전용 브라우저를 사용자가 시킬 때만 받아 둔다(#355).
 export class DedicatedBrowser {
   private readonly root: string;
-  private readonly platform: { name: string; file: string } | undefined;
+  private readonly platform: (typeof PLATFORMS)[string] | undefined;
   private release: Release | null = null;
   // 새 버전을 확인하는 일과 다음에 확인할 때
   private check: { next: number; done: Promise<void> } | null = null;
@@ -121,41 +129,39 @@ export class DedicatedBrowser {
   // 고른 뒤 그 브라우저를 지웠으면 따르지 않는다. 화면에서 되돌릴 수 없게 된다.
   private useInstalled(): boolean { return fs.existsSync(path.join(this.root, "use-installed")) && Boolean(this.installed()); }
   private entries(): string[] { try { return fs.readdirSync(this.root); } catch { return []; } }
-  private fileOf(version: string): string { return path.join(this.root, version, `chrome-${this.platform!.name}`, ...this.platform!.file.split("/")); }
+  private fileOf(version: string): string { return path.join(this.root, version, ...this.platform!.file.split("/")); }
   private versions(): string[] { return this.platform ? this.entries().filter((name) => VERSION.test(name) && fs.existsSync(this.fileOf(name))).sort(newer) : []; }
 
-  // 공식 목록에서 지금의 안정판을 찾는다. 공식 주소가 아니면 쓰지 않는다.
+  // 공식 배포에서 지금의 정식판을 찾는다. 공식 주소가 아니거나 해시가 없으면 쓰지 않는다. 시험판이 정식판으로 표시될 때도 있어 이름을 함께 본다.
   private async findRelease(): Promise<Release> {
-    const fetcher = this.options.fetcher ?? fetch;
-    const { name } = this.platform!;
-    const reply = await fetcher(CATALOG_URL, { redirect: "error", signal: AbortSignal.timeout(15_000) });
+    const reply = await (this.options.fetcher ?? fetch)(CATALOG_URL, { redirect: "error", headers: { accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(15_000) });
     if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
-    const stable = (await reply.json() as { channels?: { Stable?: { version?: unknown; downloads?: { chrome?: Array<{ platform: string; url: string }> } } } }).channels?.Stable;
-    const version = String(stable?.version); const url = `${FILE_ROOT}${version}/${name}/chrome-${name}.zip`;
-    if (!VERSION.test(version) || stable?.downloads?.chrome?.find((item) => item.platform === name)?.url !== url) throw new TextError("공식 목록에서 이 컴퓨터에 맞는 파일을 찾지 못했습니다.");
-    const head = await fetcher(url, { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(15_000) });
-    const bytes = Number(head.headers.get("content-length"));
-    if (!head.ok || !bytes) throw new Error(`HTTP ${head.status}`);
-    this.release = { version, url, bytes };
+    const latest = await reply.json() as { name?: unknown; assets?: Array<{ name: string; size: number; digest?: string | null; browser_download_url: string }> };
+    const [, brave, chromium] = /^Release v(\d+\.\d+\.\d+) \(Chromium (\d+(?:\.\d+){3})\)/.exec(String(latest.name)) ?? [];
+    const name = brave && this.platform!.name(brave); const asset = latest.assets?.find((item) => item.name === name);
+    const sha256 = /^sha256:([0-9a-f]{64})$/.exec(asset?.digest ?? "")?.[1];
+    if (!asset || !sha256 || !(asset.size > 0) || asset.browser_download_url !== `${FILE_ROOT}v${brave}/${name}`) throw new TextError("공식 목록에서 이 컴퓨터에 맞는 파일을 찾지 못했습니다.");
+    // Brave가 프로필에 적는 버전과 같은 모양(크로뮴의 앞자리와 Brave의 버전)이라 프로필의 버전과 견줄 수 있다.
+    this.release = { version: `${Number.parseInt(chromium, 10)}.${brave}`, chromium, url: asset.browser_download_url, bytes: asset.size, sha256 };
     return this.release;
   }
 
   // 받고, 풀고, 한 번 켜서 버전을 확인한 뒤에만 쓸 수 있는 자리로 옮긴다.
   private async install(): Promise<void> {
     if (!this.platform || this.fixed()) throw new TextError("이 컴퓨터에서는 전용 브라우저를 쓸 수 없습니다.");
-    const { version, url, bytes } = await this.findRelease();
+    const { version, chromium, url, bytes, sha256 } = await this.findRelease();
     fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
     for (const name of this.entries()) if (name.startsWith(".")) fs.rmSync(path.join(this.root, name), { recursive: true, force: true, maxRetries: 3 });
     const { bavail, bsize } = fs.statfsSync(this.root);
     if ((this.options.freeBytes?.() ?? bavail * bsize) < bytes * DISK_TIMES) throw new TextError("디스크에 {size}MB가 비어 있어야 전용 브라우저를 받을 수 있습니다.", { size: Math.ceil(bytes * DISK_TIMES / 1e6) });
-    const place = path.join(this.root, `.new-${process.pid}`); const zip = path.join(place, "chrome.zip");
+    const place = path.join(this.root, `.new-${process.pid}`); const zip = path.join(place, "browser.zip");
     fs.mkdirSync(place, { mode: 0o700 });
     try {
-      await this.fetchTo(url, zip, bytes);
+      await this.fetchTo(url, zip, bytes, sha256);
       this.job!.checking = true;
       await extractLargeZip(zip, path.join(place, "out"));
-      const ran = await (this.options.probe ?? probeBrowser)(path.join(place, "out", `chrome-${this.platform.name}`, ...this.platform.file.split("/")));
-      if (ran !== version) throw new TextError("받은 브라우저의 버전이 공식 목록과 다릅니다({version}).", { version: ran });
+      const ran = await (this.options.probe ?? probeBrowser)(path.join(place, "out", ...this.platform.file.split("/")));
+      if (ran !== chromium) throw new TextError("받은 브라우저의 버전이 공식 목록과 다릅니다({version}).", { version: ran });
       // 윈도우는 방금 끈 프로그램의 파일을 잠시 잡고 있다.
       for (let tries = 0; ; tries += 1) {
         try { if (!this.versions().includes(version)) fs.renameSync(path.join(place, "out"), path.join(this.root, version)); break; } catch (error) { if (tries >= 20) throw error; await new Promise((resolve) => { setTimeout(resolve, 250); }); }
@@ -165,13 +171,13 @@ export class DedicatedBrowser {
     this.prune();
   }
 
-  // 받으면서 진행 상황을 세고, 크기와 서버가 알려 준 MD5가 맞는지 본다. 공식 목록에는 해시가 없다.
-  private async fetchTo(url: string, target: string, bytes: number): Promise<void> {
+  // 받으면서 진행 상황을 세고, 크기와 공식 배포에 적힌 해시가 맞는지 본다. 파일은 다른 주소로 넘겨받는다.
+  private async fetchTo(url: string, target: string, bytes: number, sha256: string): Promise<void> {
     const stall = new AbortController(); let timer = setTimeout(() => stall.abort(), STALL_MS);
     try {
-      const reply = await (this.options.fetcher ?? fetch)(url, { redirect: "error", signal: stall.signal });
+      const reply = await (this.options.fetcher ?? fetch)(url, { signal: stall.signal });
       if (!reply.ok || !reply.body) throw new Error(`HTTP ${reply.status}`);
-      const hash = crypto.createHash("md5"); const { job } = this;
+      const hash = crypto.createHash("sha256"); const { job } = this;
       await pipeline(Readable.fromWeb(reply.body as never), async function* (source: AsyncIterable<Buffer>) {
         for await (const chunk of source) {
           clearTimeout(timer); timer = setTimeout(() => stall.abort(), STALL_MS);
@@ -180,8 +186,7 @@ export class DedicatedBrowser {
           yield chunk;
         }
       }, fs.createWriteStream(target, { mode: 0o600 }));
-      const expected = /md5=([\w+/=]+)/.exec(reply.headers.get("x-goog-hash") ?? "")?.[1];
-      if (job!.received !== bytes || expected && hash.digest("base64") !== expected) throw new TextError("받은 파일이 온전하지 않습니다. 다시 받아 주세요.");
+      if (job!.received !== bytes || hash.digest("hex") !== sha256) throw new TextError("받은 파일이 온전하지 않습니다. 다시 받아 주세요.");
     } catch (error) { throw stall.signal.aborted ? new TextError("내려받기가 멈췄습니다. 다시 받아 주세요.") : error; } finally { clearTimeout(timer); }
   }
 }
