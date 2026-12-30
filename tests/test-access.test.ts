@@ -27,7 +27,7 @@ async function setup() {
   database.prepare("INSERT INTO projects(name, path) VALUES ('비밀', '/secret')").run(); database.prepare("INSERT INTO chats(project_id, provider, tmux_name, title) VALUES (1, 'claude', 'other', '남의 채팅')").run();
   const hub = new RealtimeHub(server, database); const discarded: number[] = []; const alarms: string[] = []; const viewed: number[] = [];
   const access = new TestAccessService({ database, config, disconnect: () => hub.sweepAuthorization(), discard: async (id) => { discarded.push(id); }, notify: (_key, text) => alarms.push(text) });
-  hub.setTestAccess(access); hub.setBrowserHandlers({ view: (id) => viewed.push(id), unview: () => undefined, frameSeen: () => undefined, input: () => undefined });
+  hub.setTestAccess(access); hub.setBrowserHandlers({ view: (id) => viewed.push(id), unview: () => undefined, frameSeen: () => undefined, input: () => undefined, mirror: () => undefined, mirrorSeen: () => undefined, shot: () => undefined, reframe: () => undefined });
   app.use(express.json()); app.use(createSessionLoader(database)); app.use(access.guard); app.use("/api/auth", createAuthRouter(database, config)); app.use("/api", createTestAccessEnterRouter(access)); app.use("/api", requireAuth, requireCsrf);
   const who = (request: AuthenticatedRequest, response: express.Response): void => { response.json({ role: request.authUser!.role }); };
   app.get(["/api/chats", "/api/projects", "/api/providers/capabilities"], who);
@@ -68,6 +68,9 @@ describe("실기기 시험 접속 (#371)", () => {
     // 사용자의 목록에는 나오지 않아, 사용자가 시험용 프로젝트에 일을 만들 수 없다.
     expect(database.prepare("SELECT id FROM projects WHERE active = 1").all()).toEqual([{ id: 1 }]); expect(database.prepare("SELECT id FROM chats WHERE origin = 'user'").all()).toEqual([{ id: 1 }]);
     expect((await call("POST", `/api/chats/${chatId}/browser/open`, { url: "https://example.com" })).status).toBe(200);
+    // 직접 그린 화면의 그림은 시험용 채팅의 것만 받는다(#376). 이 시험의 서버에는 그 주소가 없어 거르는 곳만 본다.
+    expect((await call("GET", `/api/chats/${chatId}/browser/asset/abc_-1`)).status).not.toBe(403);
+    for (const url of ["/api/chats/1/browser/asset/abc", `/api/chats/${chatId}/browser/asset/a/b`, `/api/chats/${chatId}/browser/asset/%2e%2e`]) expect((await call("GET", url)).status, url).toBe(403);
     // 화면이 처음 기다리는 정보는 사용자의 것 대신 빈 답을 준다.
     expect(await (await call("GET", "/api/usage")).json()).toEqual({ usage: [] }); expect(await (await call("GET", "/api/system")).json()).toEqual({ latest: null });
     for (const [method, url, body] of [["GET", "/api/chats/1"], ["GET", "/API/chats/1"], ["GET", "/api/computers"], ["GET", "/api/system/"], ["POST", "/api/chats/1/browser/open", { url: "https://example.com" }], ["POST", `/api/chats/${chatId}/start`, {}], ["POST", `/api/chats/${chatId}/browser/attach`, {}], ["POST", `/api/chats/${chatId}/browser/approval`, {}],

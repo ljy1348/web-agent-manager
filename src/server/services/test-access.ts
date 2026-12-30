@@ -299,5 +299,7 @@ function answers({ chatId, projectId }: TestScope): Record<string, unknown> {
 // 시험 계정이 부를 수 있는 주소. 실행, 설정, 파일, 승인, 다른 채팅은 넣지 않는다.
 function allowed(call: string, chatId: number): boolean {
   const browser = `/api/chats/${chatId}/browser`;
+  // 직접 그린 화면이 쓰는 그림과 글꼴(#376)
+  if (call.startsWith(`GET ${browser}/asset/`) && /^[\w-]+$/.test(call.slice(`GET ${browser}/asset/`.length))) return true;
   return ["GET /api/auth/me", `GET ${browser}`, `GET ${browser}/problems`, `GET ${browser}/app`, ...["open", "command", "pick", "dialog", "close"].map((name) => `POST ${browser}/${name}`)].includes(call);
 }

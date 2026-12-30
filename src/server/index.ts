@@ -388,6 +388,7 @@ async function main(): Promise<void> {
     unview: (chatId) => chatBrowser.unview(chatId),
     frameSeen: (chatId) => chatBrowser.frameSeen(chatId),
     input: (chatId, input) => chatBrowser.input(chatId, input),
+    mirror: (chatId, on) => chatBrowser.mirror(chatId, on), mirrorSeen: (chatId) => chatBrowser.mirrorSeen(chatId), shot: (chatId, page, nodes, blank) => chatBrowser.shot(chatId, page, nodes, blank), reframe: (chatId, fresh) => chatBrowser.reframe(chatId, fresh),
   });
   // 실제 기기에서 화면을 시험하는 한 번뿐인 계정(#371)
   const testAccess: TestAccessService = new TestAccessService({

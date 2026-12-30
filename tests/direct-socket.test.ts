@@ -112,7 +112,7 @@ describe("여러 화면이 함께 보는 브라우저 (#333)", () => {
     const database = openDatabase({ dataDir: root } as AppConfig);
     database.exec("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')");
     const server = http.createServer(); const hub = new RealtimeHub(server, database);
-    const seen = vi.fn(); const viewed = vi.fn(); hub.setBrowserHandlers({ view: viewed, unview: () => undefined, frameSeen: seen, input: () => undefined });
+    const seen = vi.fn(); const viewed = vi.fn(); hub.setBrowserHandlers({ view: viewed, unview: () => undefined, frameSeen: seen, input: () => undefined, mirror: () => undefined, mirrorSeen: () => undefined, shot: () => undefined, reframe: () => undefined });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { token } = createWebSession(database, { sessionTtlHours: 1 } as unknown as AppConfig, 1)!;
     const view = async (chatId: number) => {

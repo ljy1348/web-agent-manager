@@ -1,12 +1,12 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Ellipsis, Globe, Hand, Plus, RotateCw, X } from "lucide-react";
 import type { BrowserInput, BrowserPick, BrowserScroll, BrowserState } from "../../../shared/browser";
-import type { MirrorPayload } from "../../../shared/browser-mirror";
+import type { MirrorPayload, MirrorShot } from "../../../shared/browser-mirror";
 import { api, resolveApiUrl } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { sendScreen, useScreenLink } from "../../lib/direct-socket";
 import { FrameCanvas } from "./frame-canvas";
-import { canMirror, PageView } from "./page-view";
+import { canMirror, PageView, type FrameWant } from "./page-view";
 import { Glide, ScrollFollow } from "./scroll-follow";
 import { language, serverLabel, t } from "../../lib/i18n";
 import { BrowserAppCard, BrowserAppStatus, needsBrowserApp, useBrowserApp } from "./BrowserAppCard";
@@ -109,7 +109,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
   const pages = useRef<HTMLDivElement>(null);
   const view = useRef<PageView | null>(null);
   const [ready, setReady] = useState(false);
-  const [want, setWant] = useState<"all" | "slow" | "none">("all");
+  const [want, setWant] = useState<FrameWant>("all");
   const mirrored = direct && ready && !onPick && !marked;
   // 편집기나 안쪽 틀에 글을 쓰려고 저절로 연 입력칸인지
   const opened = useRef(false);
@@ -117,7 +117,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
   const [hidden, setHidden] = useState(false);
   const coarse = touchScreen();
   const send: Send = (value) => sendScreen(main, { ...value, chatId });
-  const input = (value: BrowserInput): void => send({ type: "browser_input", input: value });
+  const input = (value: BrowserInput): void => { send({ type: "browser_input", input: value }); view.current?.typedInside(); };
   const key = (name: string, modifiers: string[] = []): void => input({ kind: "key", key: name, modifiers });
 
   useEffect(() => {
@@ -158,6 +158,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
         if (payload.chatId === chatId) page?.receive(payload);
         return;
       }
+      if (event.data.startsWith('{"type":"browser_shot"')) { const { payload } = JSON.parse(event.data) as { payload: MirrorShot & { chatId: number } }; if (payload.chatId === chatId) page?.shot(payload); return; }
       if (!event.data.startsWith('{"type":"browser_frame"')) return;
       const { payload } = JSON.parse(event.data) as { payload: Frame & { chatId: number; id?: number } };
       if (payload.chatId !== chatId) return;

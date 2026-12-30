@@ -14,6 +14,14 @@ export function createBrowserRouter(browser: ChatBrowserService): Router {
   };
   const guards = [requireAdmin, requireNonTemporarySession];
   router.get("/chats/:id/browser", ...guards, handle((chatId) => browser.state(chatId)));
+  // 직접 그린 화면이 쓰는 그림과 글꼴(#376). 이름은 이 브라우저가 연 페이지의 것만 있다.
+  router.get("/chats/:id/browser/asset/:name", ...guards, async (request, response, next) => {
+    try {
+      const asset = await browser.mirrorAsset(Number(request.params.id), String(request.params.name));
+      if (!asset) { response.status(404).end(); return; }
+      response.set({ "Content-Type": asset.type, "Cache-Control": "private, max-age=86400, immutable", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'" }).send(asset.data);
+    } catch (error) { next(error); }
+  });
   router.post("/chats/:id/browser/open", ...guards, handle((chatId, request) => browser.open(chatId, request.body?.url, request.authUser!.id, request.body?.language, request.body?.device)));
   router.post("/chats/:id/browser/attach", ...guards, handle((chatId, request) => browser.attach(chatId, request.body?.channel, request.authUser!.id)));
   router.post("/chats/:id/browser/command", ...guards, handle((chatId, request) => browser.command(chatId, request.body?.command, request.body?.tab, request.body?.device)));

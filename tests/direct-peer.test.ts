@@ -29,7 +29,7 @@ describe("휴대폰·일반 브라우저와 서버의 직접 연결 (#367)", () 
     const hub = new RealtimeHub(server, database); cleanup.push(() => hub.close());
     const transport = new DirectTransport(process.cwd()); cleanup.push(() => transport.close());
     const settings = { enabled }; hub.enablePeers(transport, settings as never, []);
-    const seen = vi.fn(); const input = vi.fn(); hub.setBrowserHandlers({ view: () => undefined, unview: () => undefined, frameSeen: seen, input });
+    const seen = vi.fn(); const input = vi.fn(); hub.setBrowserHandlers({ view: () => undefined, unview: () => undefined, frameSeen: seen, input, mirror: () => undefined, mirrorSeen: () => undefined, shot: () => undefined, reframe: () => undefined });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { token } = createWebSession(database, { sessionTtlHours: 1 } as unknown as AppConfig, 1)!;
     const socket = new NodeWebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`, { headers: { Cookie: `web_agent_manager_session=${token}`, ...(forwarded ? { "x-forwarded-for": "203.0.113.5" } : {}) } });

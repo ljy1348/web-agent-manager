@@ -1,9 +1,9 @@
-import type { MirrorBatch, MirrorPayload, MirrorState } from "../../../shared/browser-mirror";
+import type { MirrorBatch, MirrorPayload, MirrorShot, MirrorState } from "../../../shared/browser-mirror";
 import type { BrowserInput, MirrorInput } from "../../../shared/browser";
-import { isElement, isField, isPicker, isTyped, LostNode, PageDocument, type Field } from "./page-document";
+import { isElement, isField, isPicker, isTyped, LostNode, PageDocument, type Field, type Hole } from "./page-document";
 
 type Button = "left" | "right" | "middle";
-export type FrameWant = "all" | "slow" | "none";
+export type FrameWant = "all" | "none";
 interface Scene { blob: Blob; url?: string; frame: { width: number; height: number; scrollY?: number; page?: string } }
 interface Options {
   host: HTMLElement;
@@ -23,6 +23,9 @@ interface Options {
 const EDIT_GAP_MS = 30; const SCROLL_GAP_MS = 100; const MOVE_GAP_MS = 50; const WATCH_MS = 250;
 // 사용자의 손짓에서 이어진 것으로 볼 시간
 const RECENT_MS = 3_000; const GLIDE_MS = 400; const EDIT_LOST_MS = 5_000;
+const REST_MS = 1_000;
+// 굴리기가 멎은 뒤에 찍고, 답이 없으면 다시 청한다. 만진 캔버스(지도)는 잠깐 바로 이어 받는다.
+const SETTLE_MS = 300; const SHOT_LOST_MS = 5_000; const TOUCHED_MS = 2_000;
 const DRAG_PX = 10; const CHECK_MS = 2_000; const TALL_GAP = 0.3;
 const FORWARDED = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete"]);
 const buttonOf = (event: PointerEvent): Button => event.button === 2 ? "right" : event.button === 1 ? "middle" : "left";
@@ -45,7 +48,8 @@ export class PageView {
   private holes: NonNullable<MirrorBatch["holes"]> = [];
   private scene: Scene | null = null; private sceneUrl = "";
   private tall = 0; private off: MirrorBatch["off"] = ""; private wrong = ""; private visible = false;
-  private want: FrameWant = "all";
+  private asked: { nodes: number[]; at: number; page: string } | null = null; private shotUrls: string[] = []; private touchedHole: Hole | null = null; private movingUntil = -Infinity; private focused = 0;
+  private want: FrameWant = "all"; private neededAt = -Infinity;
   private readonly watch: number;
   private checkAt = 0; private mismatched = 0;
   // 손짓, 스크롤, 초점을 마지막으로 바꾼 때
@@ -65,7 +69,7 @@ export class PageView {
   close(): void {
     this.closed = true; window.clearInterval(this.watch); window.clearTimeout(this.typing);
     for (const { timer } of this.rolling.values()) window.clearTimeout(timer);
-    this.shown?.close(); this.shown = null; if (this.sceneUrl) URL.revokeObjectURL(this.sceneUrl);
+    this.shown?.close(); this.shown = null; if (this.sceneUrl) URL.revokeObjectURL(this.sceneUrl); this.shotUrls.forEach((url) => URL.revokeObjectURL(url));
   }
 
   // 쓰는 칸이 있는지. 휴대폰 자판이 올라와 화면이 줄어도 원격 페이지의 크기는 그대로 둔다.
@@ -99,7 +103,7 @@ export class PageView {
   private async replace(batch: MirrorBatch, page: string): Promise<void> {
     const before = this.shown; const same = before?.page === page;
     const at: [number, number] = same ? [before.frame.contentWindow!.scrollX, before.frame.contentWindow!.scrollY] : batch.scroll ?? [0, 0];
-    this.placed.clear(); this.holes = [];
+    this.placed.clear(); this.holes = []; this.asked = null; this.touchedHole = null; this.focused = 0;
     if (batch.size) this.resize(batch.size);
     const next = await PageDocument.open(this.options.host, this.options.title, batch, page, this.options.assetUrl, (field, state) => this.fill(field, state), (target, spot) => this.place(target, spot));
     if (this.closed) { next.close(); return; }
@@ -113,7 +117,7 @@ export class PageView {
 
   private after(batch: MirrorBatch): void {
     if (batch.size && !batch.full) { this.resize(batch.size); this.fit(); }
-    if (batch.holes) { this.holes = batch.holes; this.fillHoles(); }
+    if (batch.holes) { this.holes = batch.holes; this.turnHoles(); this.fillHoles(); }
     if (batch.tall !== undefined) this.tall = batch.tall;
     if (batch.off !== undefined) this.off = batch.off; else if (batch.full) this.off = "";
     // 원격이 스스로 굴린 것(맨 위로 단추, AI의 조작)을 따라간다. 손으로 굴리는 중에는 손을 따른다.
@@ -138,6 +142,33 @@ export class PageView {
     style.width = `${wide}px`; style.height = `${Math.min(height, room / scale)}px`; style.transform = Math.abs(scale - 1) < 0.005 ? "" : `scale(${scale})`;
   }
 
+  // 구멍마다 움직이는지와 내용이 바뀌었는지를 적는다.
+  private turnHoles(): void {
+    for (const [id, , , , , , moving, turn] of this.holes) {
+      const hole = this.shown?.holeOf(id); if (!hole) continue;
+      hole.moving = moving === 1; if (hole.turn !== turn) { hole.turn = turn; if (!hole.shot.empty) hole.shot.stir(performance.now(), false); }
+    }
+  }
+
+  // 청한 한 장이 왔다. 찍지 못했거나 답이 없으면(null) 잠깐 뒤 다시 청한다.
+  shot(shot: MirrorShot): void { if (this.asked?.page === shot.page) this.answer(shot); }
+  private answer(shot: MirrorShot | null): void {
+    const { asked, shown } = this; this.asked = null; if (!asked || !shown || shown.page !== asked.page) return;
+    if (shot?.data) { const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(shot.data), (letter) => letter.charCodeAt(0))], { type: "image/jpeg" })); shown.putShot(url, shot); this.shotUrls.push(url); }
+    const spots = new Map(shot?.holes.map(([id, x, y]) => [id, { x, y, width: shot.width, height: shot.height }]));
+    for (const id of asked.nodes) shown.holeOf(id)?.shot.took(performance.now(), spots.get(id) ?? null, !shot?.data);
+    // 어느 구멍도 쓰지 않는 그림은 버린다.
+    const used = new Set([...shown.holes.values()].map(({ picture }) => picture?.src)); this.shotUrls = this.shotUrls.filter((url) => { if (used.has(url)) return true; URL.revokeObjectURL(url); return false; });
+  }
+
+  // 구멍을 만졌거나 그 안에 글을 썼다. 바뀐 모습을 다시 받는다.
+  private stir(hole: Hole | undefined): void {
+    if (!hole) return;
+    hole.shot.stir(performance.now(), true); this.touchedHole = hole; if (hole.kind === "live") this.movingUntil = performance.now() + TOUCHED_MS;
+  }
+  // 채팅 화면의 입력칸에서 원격의 틀 안에 글을 썼다.
+  typedInside(): void { if (this.focused) this.stir(this.shown?.holeOf(this.focused)); }
+
   // 새 장면이 왔다. 구멍이 없으면 쓰지 않는다.
   frame(blob: Blob, frame: Scene["frame"]): void { this.scene = { blob, frame }; this.fillHoles(); }
 
@@ -151,14 +182,20 @@ export class PageView {
 
   // 구멍이 보이는지와, 옮겨 그린 것이 원본과 크게 다른지 살핀다.
   private look(): void {
+    if (this.asked && performance.now() - this.asked.at > SHOT_LOST_MS) this.answer(null);
     const { shown } = this; let want: FrameWant = this.visible ? "none" : "all";
     if (shown && this.visible) {
       const view = shown.frame.contentWindow!;
-      for (const [hole, { kind }] of shown.holes) {
-        const box = hole.getBoundingClientRect();
+      const ask: number[] = []; let blank = false; const steady = !this.touching && performance.now() - this.rolledAt > SETTLE_MS && !document.hidden;
+      for (const [el, hole] of shown.holes) {
+        const box = el.getBoundingClientRect();
         if (box.width < 8 || box.height < 8 || box.bottom < 0 || box.right < 0 || box.top > view.innerHeight || box.left > view.innerWidth) continue;
-        if (kind === "live") { want = "all"; break; } want = "slow";
+        if (hole.moving || performance.now() < this.movingUntil && hole === this.touchedHole) { want = "all"; continue; }
+        const seen = { x: Math.max(0, -box.left), y: Math.max(0, -box.top), width: 0, height: 0 }; seen.width = Math.min(box.width, view.innerWidth - box.left) - seen.x; seen.height = Math.min(box.height, view.innerHeight - box.top) - seen.y;
+        if (!steady || this.asked || seen.width < 4 || seen.height < 4 || !hole.shot.due(performance.now(), seen, box.width, box.height)) continue;
+        hole.shot.asked(seen, box.width, box.height); ask.push(shown.idOf(el)!); blank ||= hole.shot.empty;
       }
+      if (ask.length) { this.asked = { nodes: ask, at: performance.now(), page: shown.page }; this.options.send({ type: "browser_shot", page: shown.page, nodes: ask, blank }); }
       const now = performance.now();
       if (now > this.checkAt && this.tall > view.innerHeight * 1.5) {
         this.checkAt = now + CHECK_MS; const mine = shown.document.scrollingElement?.scrollHeight ?? 0;
@@ -167,7 +204,9 @@ export class PageView {
         if (this.mismatched > 2) { console.warn("[web-agent-manager:browser] mirror height differs", { mine, tall: this.tall }); this.wrong = shown.page; this.show(); want = "all"; }
       }
     }
-    if (want !== this.want) { this.want = want; this.options.onWant(want); }
+    // 장면을 켜고 끄는 데 시간이 든다. 광고를 지나칠 때마다 껐다 켜지 않게, 줄이는 것은 한동안 이어질 때만 알린다.
+    const now = performance.now(); if (want === "all" || want === this.want) this.neededAt = now;
+    if (want !== this.want && (this.neededAt === now || now - this.neededAt > REST_MS)) { this.want = want; this.neededAt = now; this.options.onWant(want); }
   }
 
   // ── 스크롤 ──
@@ -215,6 +254,7 @@ export class PageView {
     if (!shown || !at) return;
     const boxes = [...(at as Element).getClientRects()]; const rect = Math.max(0, boxes.findIndex((box) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom)); const box = boxes[rect];
     if (type !== "move") this.flush();
+    if (type !== "move" || held) this.stir(shown.holes.get(at as Element));
     this.input({ kind: "node", type, page: shown.page, node: shown.idOf(at)!, rect, fx: box?.width ? (x - box.left) / box.width : 0.5, fy: box?.height ? (y - box.top) / box.height : 0.5, button, clicks, ...(held ? { held } : {}) });
   }
 
@@ -345,7 +385,7 @@ export class PageView {
   // 원격의 초점을 따라간다. 이 화면을 쓰는 중일 때만 옮겨, 채팅에 쓰던 글을 끊지 않는다.
   private follow([id, kind]: NonNullable<MirrorBatch["focus"]>): void {
     const now = performance.now(); const using = now - this.usedAt < RECENT_MS; const { shown } = this;
-    this.options.onRich(kind === "rich" && using);
+    this.focused = id; this.options.onRich(kind === "rich" && using);
     if (!using || !shown) return;
     const el = shown.nodes.get(id) as HTMLElement | undefined; const active = this.active();
     if (kind === "field" && el && active !== el && document.activeElement === shown.frame) el.focus({ preventScroll: true });

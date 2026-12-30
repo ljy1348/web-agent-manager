@@ -26,8 +26,8 @@ export async function startStage(delay = 0) {
   const app = express(); const server = http.createServer(app); const hub = new RealtimeHub(server, database); const executable = quietBrowser(findBrowserExecutable());
   const service = new ChatBrowserService({ database, dataDir: root, ownUrls: ["http://127.0.0.1:1"], vault: new CredentialVault(database, root), capacity: () => ({ cpuCores: 4, availableMemory: 8e9, cpuUsage: 0 }), executable: () => executable, transport: hub });
   hub.setBrowserHandlers({
-    view: (chatId, viewport) => void service.view(chatId, viewport), unview: (chatId) => service.unview(chatId), frameSeen: (chatId) => service.frameSeen(chatId), input: (chatId, input) => service.input(chatId, input),
-    mirror: (chatId, on) => service.mirror(chatId, on), mirrorSeen: (chatId) => service.mirrorSeen(chatId), reframe: (chatId) => service.reframe(chatId),
+    view: (chatId, viewport) => void service.view(chatId, viewport).catch(() => undefined), unview: (chatId) => service.unview(chatId), frameSeen: (chatId) => service.frameSeen(chatId), input: (chatId, input) => service.input(chatId, input),
+    mirror: (chatId, on) => service.mirror(chatId, on), mirrorSeen: (chatId) => service.mirrorSeen(chatId), shot: (chatId, key, nodes, blank) => service.shot(chatId, key, nodes, blank), reframe: (chatId, fresh) => service.reframe(chatId, fresh),
   });
   app.use(express.json(), (request, _response, next) => { Object.assign(request as AuthenticatedRequest, { authUser: { id: 1, username: "admin", role: "admin" }, authSession: { temporary: false } }); next(); });
   app.use("/api", createBrowserRouter(service));
@@ -67,6 +67,8 @@ export async function startStage(delay = 0) {
     service, hub, open, sent, received, bytes: () => bytes,
     // 원격 브라우저의 페이지
     remote: (): any => [...(service as any).sessions.values()][0].page,
+    // 크롬이 화면 사진을 만들고 있는지
+    casting: (): boolean => Boolean([...(service as any).sessions.values()][0].stopFrames),
     inputs: (kind: string): Json[] => sent.filter((item) => item.type === "browser_input" && item.input.kind === kind).map((item) => item.input),
     close: async (): Promise<void> => { await service.shutdown(); hub.close(); server.closeAllConnections(); server.close(); await closeLeftBrowsers([path.join(root, "browser-profiles", "1")]).catch(() => undefined); database.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); },
   };

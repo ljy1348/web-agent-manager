@@ -30,13 +30,16 @@ const st=document.createElement('style');document.head.append(st);st.sheet.inser
 
 let site: http.Server; let cdn: http.Server; let address = ""; const asked: string[] = [];
 test.beforeAll(async () => {
-  cdn = http.createServer((request, response) => { asked.push(request.url!); if (request.url === "/site.css") response.setHeader("content-type", "text/css").end(".remote-style{color:rgb(0,100,200);background:url(bg.png)}"); else response.setHeader("content-type", "image/png").end(png(20, 20, [250, 240, 200])); });
+  cdn = http.createServer((request, response) => { asked.push(request.url!); if (request.url === "/ad") response.setHeader("content-type", "text/html").end("<!doctype html><style>body{margin:0;height:100vh;background:#a00}</style><body onclick=\"this.style.background='#00a'\"><script>let n=0;setInterval(()=>{document.title=++n},50)</script>"); else if (request.url === "/site.css") response.setHeader("content-type", "text/css").end(".remote-style{color:rgb(0,100,200);background:url(bg.png)}"); else response.setHeader("content-type", "image/png").end(png(20, 20, [250, 240, 200])); });
   await new Promise<void>((resolve) => cdn.listen(0, "127.0.0.1", resolve)); const style = `http://localhost:${(cdn.address() as AddressInfo).port}`;
   site = http.createServer((request, response) => {
     if (request.url?.startsWith("/photo2")) return void response.setHeader("content-type", "image/png").end(png(120, 60, [0, 120, 120]));
     if (request.url?.startsWith("/photo")) return void response.setHeader("content-type", "image/png").end(png(100, 50, [200, 120, 0]));
     response.setHeader("content-type", "text/html; charset=utf-8");
     if (request.url === "/next") return void response.end("<!doctype html><title>둘째</title><h1>둘째 쪽</h1><div contenteditable id=memo style='height:80px;border:1px solid'></div>");
+    if (request.url === "/ads") return void response.end(`<!doctype html><meta name=viewport content="width=device-width"><style>body{margin:0}iframe,canvas{display:block;width:100vw;height:150px;border:0}</style><p>글</p><iframe id=ad src="${style}/ad"></iframe><canvas id=still></canvas><canvas id=moving></canvas><div style="height:3000px">아래</div>
+<script>const a=still.getContext('2d');a.fillStyle='#0a0';a.fillRect(0,0,999,999);const b=moving.getContext('2d');let n=0;const step=()=>{if(window.go){b.fillStyle=n++%2?'#a0a':'#aa0';b.fillRect(0,0,999,999)}requestAnimationFrame(step)};step()</script>`);
+    if (request.url === "/feed") return void response.end(`<!doctype html><meta name=viewport content="width=device-width"><style>body{margin:0}div{height:900px}canvas{width:100vw;height:95vh;display:block}</style><div>위</div><canvas id=board></canvas><div>아래</div><script>const ctx=board.getContext('2d');ctx.fillStyle='#0a0';ctx.fillRect(0,0,999,999)</script>`);
     if (request.url === "/video") return void response.end("<!doctype html><title>그림판</title><style>body{margin:0}canvas{width:100vw;height:95vh}</style><canvas></canvas>");
     response.end(HOME(style));
   });
@@ -45,6 +48,8 @@ test.beforeAll(async () => {
 test.afterAll(() => { site.close(); cdn.close(); });
 
 const phone = async (browser: Browser): Promise<Page> => (await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 384, height: 800 }, deviceScaleFactor: 3 })).newPage();
+// 구멍의 가운데(at)에 보이는 색
+const colorOf = async (page: Page, board = "#board", at = 1 / 2): Promise<string> => { const shot = (await drawn(page).locator(board).screenshot()).toString("base64"); return page.evaluate(async ({ data, at }) => { const image = new Image(); image.src = `data:image/png;base64,${data}`; await image.decode(); const canvas = document.createElement("canvas"); canvas.width = image.width; canvas.height = image.height; const draw = canvas.getContext("2d")!; draw.drawImage(image, 0, 0); return [...draw.getImageData(image.width * at, image.height * at, 1, 1).data].slice(0, 3).map((value) => Math.round(value / 40)).join(); }, { data: shot, at }); };
 const scrolled = (page: Page): Promise<number> => drawn(page).locator("html").evaluate((el) => el.ownerDocument.defaultView!.scrollY);
 
 test("페이지를 직접 그리고 누르기, 글자, 고르기를 원격과 맞춘다", async ({ browser }) => {
@@ -76,8 +81,7 @@ test("페이지를 직접 그리고 누르기, 글자, 고르기를 원격과 �
 
     // 캔버스는 원격 장면에서 잘라 보인다.
     await view.locator("#board").scrollIntoViewIfNeeded();
-    const color = async (): Promise<string> => { const shot = (await view.locator("#board").screenshot()).toString("base64"); return page.evaluate(async (data) => { const image = new Image(); image.src = `data:image/png;base64,${data}`; await image.decode(); const canvas = document.createElement("canvas"); canvas.width = image.width; canvas.height = image.height; const draw = canvas.getContext("2d")!; draw.drawImage(image, 0, 0); return [...draw.getImageData(image.width / 2, image.height / 2, 1, 1).data].slice(0, 3).map((value) => Math.round(value / 40)).join(); }, shot); };
-    await expect.poll(color, { timeout: 10_000 }).toBe("0,4,0"); await view.locator("#board").tap(); await expect.poll(color, { timeout: 10_000 }).toBe("4,0,4");
+    await expect.poll(() => colorOf(page), { timeout: 10_000 }).toBe("0,4,0"); await view.locator("#board").tap(); await expect.poll(() => colorOf(page), { timeout: 10_000 }).toBe("4,0,4");
 
     await view.locator("#next span").tap(); await expect(view.locator("h1")).toHaveText("둘째 쪽");
     // 편집기를 누르면 글을 받을 칸이 저절로 열린다.
@@ -136,10 +140,36 @@ test("거의 다 캔버스인 페이지는 장면으로 보이고, 사용자도 
     // 컴퓨터에서는 마우스로 누르고, 끌어서 글을 고르고, 휠로 굴린다.
     await view.locator("#more").click(); await expect(view.locator("#more")).toHaveText("눌림 1"); if (SHOTS) await page.screenshot({ path: `${SHOTS}/mirror-desktop.png` });
     // 직접 그리는 동안 구멍이 보이지 않으면 장면을 보내지 않는다.
-    await stage.remote().evaluate("void board.remove()"); await expect(view.locator("#board")).toHaveCount(0); await page.waitForTimeout(600);
+    await stage.remote().evaluate("void board.remove()"); await expect(view.locator("#board")).toHaveCount(0); await expect.poll(() => stage.casting(), { timeout: 10_000 }).toBe(false);
     const frames = (): number => stage.received.filter((item) => item.type === "browser_frame").length; const before = frames(); await stage.remote().evaluate("void (result.textContent = '바뀜')"); await expect(view.locator("#result")).toHaveText("바뀜"); await page.waitForTimeout(400); expect(frames()).toBe(before);
     const menu = page.getByRole("button", { name: "브라우저 메뉴" }); await menu.click(); await page.getByRole("button", { name: "원래 화면으로 보기" }).click();
-    await expect(picture).toBeVisible(); await expect.poll(frames).toBeGreaterThan(before);
+    await expect(picture).toBeVisible(); await expect.poll(frames).toBeGreaterThan(before); expect(stage.casting()).toBe(true);
     await menu.click(); await page.getByRole("button", { name: "빠른 화면으로 보기" }).click(); await expect(view.locator("#more")).toBeVisible();
   } finally { await stage.close(); }
+});
+
+test("큰 동영상이 지나가도 직접 그린 화면을 이어 간다", async ({ browser }) => {
+  test.setTimeout(60_000); const stage = await startStage(); const page = await phone(browser);
+  try {
+    await stage.open(page, `${address}/feed`, "phone"); await expect(drawn(page).locator("#board")).toBeAttached({ timeout: 20_000 });
+    await swipe(page, 900); await page.waitForTimeout(1_500); await expect.poll(() => scrolled(page)).toBeGreaterThan(700);
+    await expect(page.locator(".browser-screen.direct")).toHaveCount(1); await expect.poll(() => colorOf(page)).toBe("0,4,0");
+  } finally { await stage.close(); await page.context().close(); }
+});
+
+test("다른 사이트의 틀과 멈춘 캔버스는 필요할 때 한 장만 찍고, 바뀌는 캔버스가 보일 때만 이어 받는다", async ({ browser }) => {
+  test.setTimeout(90_000); const stage = await startStage(); const page = await phone(browser);
+  try {
+    await stage.open(page, `${address}/ads`, "phone"); const shots = (): number => stage.sent.filter((item) => item.type === "browser_shot").length;
+    await expect.poll(() => colorOf(page, "#ad", 1 / 8), { timeout: 20_000 }).toBe("4,0,0"); await expect.poll(() => colorOf(page, "#still")).toBe("0,4,0"); await expect.poll(() => stage.casting(), { timeout: 10_000 }).toBe(false);
+    // 늦게 그려지는 틀을 한 번 더 본 뒤에는 광고가 저절로 바뀌어도 찍지 않는다.
+    await page.waitForTimeout(3_500); const before = shots(); expect(before).toBeLessThanOrEqual(3); const frames = (): number => stage.received.filter((item) => item.type === "browser_frame").length; const sent = frames(); await page.waitForTimeout(5_000); expect(shots() - before).toBeLessThanOrEqual(1); expect(frames()).toBe(sent);
+    // 틀을 누르면 원격의 틀이 눌리고 바뀐 모습이 온다. 리눅스의 크롬은 배율을 흉내 낼 때 다른 사이트의 틀을 절반 크기로 그려 왼쪽 위를 쓴다.
+    await drawn(page).locator("#ad").tap({ position: { x: 40, y: 20 } }); await expect.poll(() => colorOf(page, "#ad", 1 / 8), { timeout: 8_000 }).toBe("0,0,4"); expect(stage.casting()).toBe(false);
+    // 캔버스가 바뀌기 시작하면 이어 받고, 멎으면 다시 멈춘다.
+    await stage.remote().evaluate("void (window.go = true)"); await expect.poll(() => stage.casting(), { timeout: 10_000 }).toBe(true); const from = frames(); await expect.poll(frames, { timeout: 10_000 }).toBeGreaterThan(from + 3);
+    await stage.remote().evaluate("void (window.go = false)"); await expect.poll(() => stage.casting(), { timeout: 10_000 }).toBe(false); expect(["4,0,4", "4,4,0"]).toContain(await colorOf(page, "#moving"));
+    // 화면 밖으로 굴리면 아무것도 청하지 않는다.
+    await swipe(page, 1_500); await page.waitForTimeout(1_000); const gone = shots(); await page.waitForTimeout(3_000); expect(shots()).toBe(gone);
+  } finally { await stage.close(); await page.context().close(); }
 });

@@ -10,8 +10,10 @@ import { writeAudit } from "../core/audit";
 import { createLogger } from "../core/logger";
 import type { ServerCapacity } from "../core/server-capacity";
 import { StillFrames } from "./browser-still";
+import { MirrorAssets, PageMirror, type MirrorAsset, type MirrorBody } from "./page-mirror";
+import type { MirrorShot } from "../../shared/browser-mirror";
 import { isLanguage, pickLanguage, type Language, phrase, plainText } from "../../shared/i18n";
-import type { BrowserApp, BrowserApproval, BrowserChannel, BrowserDevice, BrowserInput, BrowserPick, BrowserProblem, BrowserScroll, BrowserState, BrowserViewport } from "../../shared/browser";
+import type { BrowserApp, BrowserApproval, BrowserChannel, BrowserDevice, BrowserInput, BrowserPick, MirrorInput, BrowserProblem, BrowserScroll, BrowserState, BrowserViewport } from "../../shared/browser";
 import type { CredentialVault } from "./credential-vault";
 import type { Notifier } from "./notifier";
 import { BrowserProblems, deviceKind, pageSize, parseDevice, pickElement, probeScroll } from "./browser-inspect";
@@ -95,6 +97,14 @@ interface Session {
   agentDevice: BrowserDevice | null;
   // 아직 처리를 시작하지 않은 휠. 이어서 온 휠을 여기에 합친다(#369).
   queuedWheel: QueuedWheel | null;
+  // 화면을 직접 그리는 채팅과, 그 화면에 페이지를 옮겨 주는 것(#376)
+  mirrored: Set<number>;
+  mirror: PageMirror | null;
+  assets: MirrorAssets;
+  // 마지막으로 찍어 보낸 구멍
+  lastShot: MirrorShot | null;
+  // 아직 처리를 시작하지 않은 스크롤. 같은 칸을 또 굴리면 마지막 위치만 남긴다.
+  queuedScroll: Extract<MirrorInput, { kind: "scroll" }> | null;
   // 숨은 채로 그리게 한 연결(#355)
   behind: CDPSession | null;
   frameAck: (() => void) | null;
@@ -141,6 +151,14 @@ export interface BrowserTransport {
   browserFrame(chatIds: ReadonlySet<number>, payload: { data: string; width: number; height: number; still?: boolean }): boolean;
   browserState(payload: BrowserState): void;
   browserScroll(chatIds: ReadonlySet<number>, payload: BrowserScroll): void;
+  // 직접 그리는 화면에 바뀐 것을 보낸다(#376). full은 처음부터 다시 그리는 것이다.
+  browserMirror(chatIds: ReadonlySet<number>, body: MirrorBody, full: boolean): void;
+  // 직접 그리는 화면이 모두 더 받을 수 있는지
+  mirrorRoom(chatIds: ReadonlySet<number>): boolean;
+  // 구멍을 찍은 한 장을 이 채팅의 직접 그리는 화면에 보낸다.
+  browserShot(chatId: number, shot: MirrorShot): void;
+  // 장면을 받는 화면이 하나라도 있는지. 없으면 장면을 만들지 않는다.
+  framesWanted(chatIds: ReadonlySet<number>): boolean;
 }
 
 interface ChatBrowserDependencies {
@@ -388,7 +406,8 @@ export class ChatBrowserService {
     for (const session of this.sessions.values()) {
       if (!session.viewers.delete(chatId)) continue;
       this.touch(session);
-      if (!session.viewers.size) void this.cast(session).catch(() => undefined);
+      if (session.mirrored.delete(chatId)) this.syncMirror(session);
+      this.rest(session);
     }
   }
 
@@ -396,25 +415,93 @@ export class ChatBrowserService {
     for (const session of this.sessions.values()) if (session.viewers.has(chatId)) session.frameAck?.();
   }
 
+  // 화면이 페이지를 직접 그리기 시작하거나 그만둔다(#376). 이미 하고 있어도 다시 부르면 처음부터 보낸다.
+  mirror(chatId: number, on: boolean): void {
+    const session = [...this.sessions.values()].find((item) => item.viewers.has(chatId));
+    if (!session) return;
+    const { mirror } = session;
+    if (on) session.mirrored.add(chatId); else session.mirrored.delete(chatId);
+    this.syncMirror(session);
+    if (on && mirror && session.mirror === mirror) mirror.refresh();
+  }
+
+  // 직접 그린 화면이 그릴 수 없는 구멍을 한 장 찍는다. 앞서 보낸 굴리기와 누르기를 마친 뒤에 찍는다.
+  shot(chatId: number, key: string, nodes: number[], blank: boolean): void {
+    const session = [...this.sessions.values()].find((item) => item.mirrored.has(chatId)); if (!session) return;
+    void session.inputQueue.then(() => { void this.takeShot(session, key, nodes, blank).catch(() => null).then((shot) => this.dependencies.transport.browserShot(chatId, shot ?? { page: key, data: null, width: 0, height: 0, holes: [] })); });
+  }
+
+  // 구멍이 보이는 자리만 잘라 찍는다. 앞서 보낸 것과 같으면 그림은 뺀다.
+  private async takeShot(session: Session, key: string, nodes: number[], blank: boolean): Promise<MirrorShot | null> {
+    const { page, mirror } = session; if (session.dialog || !mirror || mirror.page !== page || page.documentKey() !== key) return null;
+    // 연결한 사용자의 브라우저는 자르느라 화면이 깜박이지 않게 보이는 대로 찍는다.
+    const attached = Boolean(session.launched.attached); const taken = async (settled: boolean): Promise<MirrorShot | null> => {
+      const place = await mirror.call("visible", nodes); if (!place) return null;
+      const { x, y, holes, ...size } = attached ? { ...place, ...await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })), x: 0, y: 0, holes: place.holes.map(([id, left, top]): [number, number, number] => [id, left - place.x, top - place.y]) } : place;
+      const image = await page.screenshot({ type: "jpeg", quality: 75, timeout: ACTION_TIMEOUT_MS, ready: 1_000, cancelled: () => page.documentKey() !== key, ...(attached ? {} : { density: shownSize(session).scale, clip: { x, y, ...size } }) });
+      if (settled && JSON.stringify(await mirror.call("visible", nodes)) !== JSON.stringify(place)) return null;
+      return { page: key, data: image.toString("base64"), ...size, holes };
+    };
+    // 찍는 사이 자리가 움직였으면 한 번만 다시 찍는다.
+    const shot = await taken(true) ?? await taken(false); if (!shot) return null;
+    const same = !blank && session.lastShot !== null && JSON.stringify(session.lastShot) === JSON.stringify(shot); session.lastShot = shot;
+    return same ? { ...shot, data: null } : shot;
+  }
+
+  mirrorSeen(chatId: number): void { for (const session of this.sessions.values()) if (session.mirrored.has(chatId)) session.mirror?.seen(); }
+
+  // 직접 그린 화면이 쓰는 그림이나 글꼴. 이 브라우저의 페이지가 쓴 것만 이름으로 찾을 수 있다.
+  async mirrorAsset(chatId: number, name: string): Promise<MirrorAsset | null> {
+    const session = this.sessions.get(this.projectOf(chatId));
+    return await session?.mirror?.asset(name).catch(() => null) ?? null;
+  }
+
+  // 장면을 받지 않던 화면이 다시 받으면(fresh) 새로 켠다. 멈춘 페이지는 다음 장면이 저절로 오지 않는다. 받는 화면이 줄었으면 멈출지 본다.
+  reframe(chatId: number, fresh: boolean): void { for (const session of this.sessions.values()) if (session.viewers.has(chatId)) { if (fresh) void this.cast(session).catch(() => undefined); else this.rest(session); } }
+
+  // 장면을 만들어야 하는지. 켜고 끄는 것은 모두 이것으로 정한다.
+  private needsFrames(session: Session): boolean { return session.viewers.size > 0 && this.dependencies.transport.framesWanted(session.viewers); }
+
+  // 장면을 받는 화면이 없어졌으면 멈춘다.
+  private rest(session: Session): void { if (!this.needsFrames(session)) void this.cast(session).catch(() => undefined); }
+
+  // 보고 있는 탭을 옮긴다. 직접 그리는 화면이 없으면 멈춘다.
+  private syncMirror(session: Session): void {
+    if (session.mirror?.page === session.page && session.mirrored.size) return;
+    session.mirror?.stop(); session.mirror = null;
+    if (!session.mirrored.size) return;
+    const { transport } = this.dependencies;
+    session.mirror = new PageMirror({ page: session.page, assets: session.assets, room: () => transport.mirrorRoom(session.mirrored), send: (body, full) => transport.browserMirror(session.mirrored, body, full) });
+  }
+
   // 사용자의 조작. 내용은 어디에도 기록하지 않는다.
   input(chatId: number, input: BrowserInput): void {
     const session = [...this.sessions.values()].find((item) => item.viewers.has(chatId));
     // 밀린 이동은 버려도 되지만 누름과 글자는 버리면 안 된다.
-    if (!session || (session.inputPending > 20 && input.kind === "mouse" && input.type === "move")) return;
+    const moving = (input.kind === "mouse" || input.kind === "node") && input.type === "move"; const rolling = input.kind === "wheel" || input.kind === "scroll"; const releasing = (input.kind === "mouse" || input.kind === "node") && input.type === "up";
+    if (!session || (session.inputPending > 20 && moving)) return;
     this.touch(session);
     session.lastTouchedAt = Date.now();
-    if (input.kind !== "mouse" || input.type !== "move") session.lastUserInputAt = session.lastTouchedAt;
+    if (!moving) session.lastUserInputAt = session.lastTouchedAt;
     // 고른 크기에 맞게 다시 여는 중이면 옛 화면이라, 받으면 쓴 글이 사라진다. 누르던 것을 떼는 것만 받는다(#370).
-    if (session.page.renewing() && (input.kind === "text" || input.kind === "key" || input.kind === "mouse" && input.type === "down")) return;
+    if (session.page.renewing() && !moving && !rolling && !releasing) return;
     // 줄에 서 있는 동안 문서를 다시 열지 않게 받자마자 만진 것으로 적는다(#370).
-    if (input.kind !== "wheel" && (input.kind !== "mouse" || input.type !== "move")) {
+    if (!rolling && !moving) {
       session.userInputs += 1;
       // 떼는 것은 누른 뒤에 넘어온 새 문서에 올 수 있어 빼고, 누를 때 적는다.
-      if (input.kind !== "mouse" || input.type === "down") session.page.touch();
+      if (!releasing) session.page.touch();
     }
     const enqueue = (run: () => Promise<void>): void => { session.inputPending += 1; session.inputQueue = session.inputQueue.then(run).catch(() => undefined).finally(() => { session.inputPending -= 1; }); };
     // 누르거나 쓴 뒤의 휠은 그 앞의 휠과 합치지 않는다.
-    if (input.kind !== "wheel") { if (input.kind !== "mouse" || input.type !== "move") session.queuedWheel = null; enqueue(() => this.applyInput(session, input)); return; }
+    if (input.kind !== "scroll" && !moving) session.queuedScroll = null;
+    if (input.kind === "scroll") {
+      // 위치만 맞추면 되므로 밀린 것은 마지막 것으로 바꾼다.
+      const { queuedScroll } = session;
+      if (queuedScroll?.node === input.node && queuedScroll.page === input.page) { Object.assign(queuedScroll, input); return; }
+      session.queuedWheel = null; const scroll = session.queuedScroll = { ...input };
+      enqueue(() => { if (session.queuedScroll === scroll) session.queuedScroll = null; return this.applyMirrorInput(session, scroll); }); return;
+    }
+    if (input.kind !== "wheel") { if (!moving) session.queuedWheel = null; enqueue(() => this.applyInput(session, input)); return; }
     // 앞의 휠이 그려지기를 기다리는 동안 온 휠은 하나로 합친다. 서버가 바빠도 밀리지 않는다(#369).
     const { x, y, dx, dy, id } = input; const ids = id === undefined ? [] : [id]; const queued = session.queuedWheel; const page = session.page.documentKey();
     if (queued?.page === page) { Object.assign(queued, { x, y, dx: queued.dx + dx, dy: queued.dy + dy, ids: [...queued.ids, ...ids] }); return; }
@@ -966,7 +1053,7 @@ export class ChatBrowserService {
   private async prepare(projectId: number, launched: LaunchedBrowser, sites: SavedSites, kind: BrowserKind, login: LoginPlan | null, notice: string | null): Promise<Session> {
     const { context } = launched; const standing = notice ?? (launched.limited ? LIMITED_NOTICE : null);
     const session: Session = {
-      projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", agentDevice: null, queuedWheel: null, behind: null,
+      projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", agentDevice: null, queuedWheel: null, queuedScroll: null, mirrored: new Set(), mirror: null, lastShot: null, assets: new MirrorAssets(), behind: null,
       frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, lastTouchedAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: standing, standing, kind, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
@@ -1071,6 +1158,7 @@ export class ChatBrowserService {
     const previous = session.cdp;
     session.page = page;
     session.cdp = null;
+    this.syncMirror(session);
     // 확인창이 떠 있는 탭에서는 bringToFront·Emulation 명령이 확인창을 닫을 때까지 답하지 않아 탭 전환이 막힌다.
     // 사람이 쓰는 화면에서는 창이 앞으로 나와 하던 일을 끊으므로, 가려진 탭을 applyViewport에서 그대로 그린다(#355).
     if (!session.launched.quiet && session.dialog?.page !== page) await this.untilDialog(session, page.bringToFront().catch(() => undefined));
@@ -1171,7 +1259,7 @@ export class ChatBrowserService {
     }
   }
 
-  // 지금 탭과 크기로 장면 보내기를 맞춘다. 보는 화면이 없으면 멈춘다. 겹쳐 부르면 이중으로 보내므로 차례로 한다.
+  // 지금 탭과 크기로 장면 보내기를 맞춘다. 보는 화면이 없거나 모두 직접 그리고 있으면 크기만 맞추고 멈춘다. 겹쳐 부르면 이중으로 보내므로 차례로 한다.
   private cast(session: Session, retries = 3): Promise<void> {
     // 다시 열리는 동안에도 보던 화면이 나오게, 장면을 켠 뒤에 기기를 맞춘다.
     const task = session.castQueue.then(() => this.restartCast(session, retries)).then(() => this.fitDevice(session).catch((error) => log.warn("고른 화면 크기에 맞게 다시 열지 못했습니다", { error })));
@@ -1188,7 +1276,7 @@ export class ChatBrowserService {
     const { page } = session;
     if (!await page.sized(CAST_PATIENCE_MS)) { void page.sized().then(() => { if (session.page === page && !session.stopFrames) return this.cast(session); }).catch(() => undefined); return; }
     const cdp = await page.exclusive(() => this.applyViewport(session));
-    if (!session.viewers.size || session.page !== page) return;
+    if (!this.needsFrames(session) || session.page !== page) return;
     const { width, height, scale } = shownSize(session);
     // 크롬은 앞 장면의 답을 받기 전에도 한두 장을 더 보내므로 멈춰 둔 것이 여럿일 수 있다.
     let held: number[] = [];
@@ -1221,8 +1309,8 @@ export class ChatBrowserService {
     const onFrame = ({ data, sessionId, metadata }: { data: string; sessionId: number; metadata?: { deviceWidth?: number; deviceHeight?: number; scrollOffsetY?: number; pageScaleFactor?: number } }): void => {
       if (!running) return;
       // 스크롤 위치는 페이지의 단위로 온다. 화면에 보이는 픽셀로 바꿔 알린다.
-      const zoom = metadata?.pageScaleFactor || 1;
-      const frame = { data, width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height, scrollY: metadata?.scrollOffsetY === undefined ? undefined : metadata.scrollOffsetY * zoom, page: page.documentKey() };
+      const zoom = metadata?.pageScaleFactor || 1; const top = (session.mirror?.page === page ? session.mirror.top : null) ?? metadata?.scrollOffsetY;
+      const frame = { data, width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height, scrollY: top === undefined ? undefined : top * zoom, page: page.documentKey() };
       const show = still ? still.accept(frame) : true;
       if (!show || this.dependencies.transport.browserFrame(session.viewers, frame)) next(sessionId); else held.push(sessionId);
       fresh = true; drew?.();
@@ -1248,9 +1336,32 @@ export class ChatBrowserService {
     await start().catch(async () => { await new Promise((resolve) => setTimeout(resolve, FRAME_CHECK_MS * 2)); await start(); });
   }
 
+  // 직접 그린 화면의 조작을 원격 페이지의 같은 요소에 한다(#376). 그사이 다른 문서로 넘어갔으면 버린다.
+  private async applyMirrorInput(session: Session, input: MirrorInput): Promise<void> {
+    const { page, mirror } = session;
+    if (session.dialog || !mirror || mirror.page !== page || page.documentKey() !== input.page) return;
+    if (input.kind === "scroll") { mirror.top = await mirror.call("scroll", input.node, input.x, input.y, input.anchor); return; }
+    if (input.kind === "choose") { await mirror.call("choose", input.node, input.value); return; }
+    if (input.kind === "edit") {
+      // 고칠 곳을 고른 채로 넣어, 사람이 쓴 것과 같은 신호가 페이지에 가게 한다.
+      const change = await mirror.call("edit", input.node, input.start, input.end, input.text, input.value);
+      if (change) { await this.noteLogin(session); if (change.text) await page.keyboard.insertText(change.text); else await page.keyboard.press("Backspace"); }
+      await mirror.call("edited", input.node, input.edit); return;
+    }
+    // 처음 그리기 전에 누르면 크롬이 버린다. 자리를 찾은 뒤에 기다리면 그사이 배치가 바뀔 수 있어 먼저 기다린다.
+    if (input.type === "down" || input.type === "tap") await page.waitForPaint();
+    const at = await mirror.call("locate", { node: input.node, rect: input.rect, fx: input.fx, fy: input.fy }, input.type === "down" || input.type === "tap");
+    if (!at) return;
+    mirror.top = at.top; const { button, clicks, held } = input;
+    await page.mouse.move(at.x, at.y, input.type === "up" ? button : held);
+    if (input.type === "down" || input.type === "tap") await page.mouse.down(at.x, at.y, { button, clickCount: clicks });
+    if (input.type === "up" || input.type === "tap") { await page.mouse.up(at.x, at.y, { button, clickCount: clicks }); await mirror.call("report", input.node).catch(() => undefined); }
+  }
+
   private async applyInput(session: Session, input: Exclude<BrowserInput, { kind: "wheel" }>): Promise<void> {
     const { page } = session;
     if (session.dialog) return;
+    if (input.kind === "node" || input.kind === "edit" || input.kind === "choose" || input.kind === "scroll") return this.applyMirrorInput(session, input);
     if (input.kind === "mouse") {
       // 떼는 자리까지는 누른 채 움직인다.
       await page.mouse.move(input.x, input.y, input.type === "up" ? input.button : input.held);
@@ -1377,6 +1488,7 @@ export class ChatBrowserService {
   private forget(session: Session): void {
     if (this.sessions.get(session.projectId) !== session) return;
     this.sessions.delete(session.projectId);
+    session.mirrored.clear(); this.syncMirror(session);
     this.app.prune();
     if (session.dialog) clearTimeout(session.dialog.timer);
     this.dropApproval(session);

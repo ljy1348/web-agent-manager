@@ -36,6 +36,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   let attachUrl = ""; let posted = 0; let gone = 0; let hold: Promise<void> | null = null; let asked: boolean[] = [];
   // 이만큼 보낸 뒤에는 받을 화면이 없다고 답한다.
   let room = Infinity;
+  let wanted = true;
   const last = (): BrowserState => states.at(-1)!;
   const until = async (check: () => unknown): Promise<void> => { const late = new Error(`아직: ${check}`); await vi.waitFor(() => { if (!check()) throw late; }, { timeout: 8_000, interval: 30 }); };
   const ref = (content: unknown, name: string): string => new RegExp(`"${name}"[^\\n]*?\\[ref=(\\w+)\\]`).exec(String(content))![1];
@@ -52,7 +53,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   const create = (capacity = { cpuCores: 2, availableMemory: 8e9, cpuUsage: 0 }): ChatBrowserService => new ChatBrowserService({
     database, dataDir: root, ownUrls: ["http://127.0.0.1:1"], vault: new CredentialVault(database, root), capacity: () => capacity,
     attachEndpoint: () => attachUrl, executable: () => executable,
-    transport: { browserFrame: (_ids, frame) => { frames.push(frame); return frames.length < room; }, browserState: (state) => { states.push(state); }, browserScroll: (_ids, scroll) => { scrolls.push(scroll); } },
+    transport: { browserFrame: (_ids, frame) => { frames.push(frame); return frames.length < room; }, browserState: (state) => { states.push(state); }, browserScroll: (_ids, scroll) => { scrolls.push(scroll); }, browserMirror: () => undefined, mirrorRoom: () => false, framesWanted: () => wanted, browserShot: () => undefined },
   });
 
   beforeAll(async () => {
@@ -1037,6 +1038,34 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     // 페이지가 바빠 늦게 그려도 굴러가지 않는다고 답하지 않는다.
     await page.evaluate(() => { document.body.innerHTML = ""; document.body.style.height = "9000px"; const busy = (): void => { const end = performance.now() + 180; while (performance.now() < end); requestAnimationFrame(busy); }; requestAnimationFrame(busy); }); expect((await roll(90)).moved).not.toBe(false);
   }, 40_000);
+
+  it("모두 직접 그려 장면을 만들지 않는 동안에도 크기, 기기, 탭, 확인창, AI의 조작이 되고, 필요해지면 다시 켠다 (#376)", async () => {
+    try {
+      await service.open(1, `${local}/names`, 1, "ko", "phone"); await service.view(1, { width: 384, height: 700, scale: 2, touch: "phone" }); const session = (service as any).sessions.get(1); const { page: first } = session; await until(() => frames.length);
+      const move = (page: any): Promise<void> => page.evaluate(() => { document.body.innerHTML = "<button onclick='document.title=`눌림`'>누르기</button><b id=n></b>"; let count = 0; const step = (): void => { document.querySelector("#n")!.textContent = String(count += 1); requestAnimationFrame(step); }; step(); });
+      const steps = (page: any): Promise<number> => page.evaluate(() => Number(document.querySelector("#n")!.textContent));
+      // 크롬이 장면을 만들지 않는지는 크롬에서 직접 듣는다. 페이지는 계속 움직인다.
+      const quiet = async (): Promise<void> => {
+        await session.castQueue; expect(session.stopFrames).toBeNull(); expect(session.page.cast).toBeNull(); await move(session.page); await new Promise((resolve) => setTimeout(resolve, 200)); let made = 0; const count = (): void => { made += 1; };
+        session.cdp.on("Page.screencastFrame", count); const sent = frames.length; const from = await steps(session.page); await new Promise((resolve) => setTimeout(resolve, 700)); session.cdp.off("Page.screencastFrame", count);
+        expect([made, frames.length - sent]).toEqual([0, 0]); expect(await steps(session.page) - from).toBeGreaterThan(5);
+      };
+      wanted = false; service.reframe(1, false); await quiet();
+      await service.view(1, { width: 412, height: 640, scale: 2, touch: "phone" }); await vi.waitFor(async () => expect(await session.page.evaluate(() => `${Math.round(visualViewport!.width * visualViewport!.scale)} ${/Mobile/.test(navigator.userAgent)}`)).toBe("412 true"), { timeout: 5_000 }); await quiet();
+      await service.command(1, "device", undefined, "desktop"); await vi.waitFor(async () => expect(await session.page.evaluate(() => `${window.innerWidth} ${/Mobile/.test(navigator.userAgent)}`)).toBe("1440 false"), { timeout: 8_000 }); await quiet();
+      await service.command(1, "newTab"); const second = session.page; expect(second).not.toBe(first); await second.goto(`${local}/names`); await quiet(); expect(await second.evaluate(() => document.visibilityState)).toBe("visible");
+      await service.command(1, "selectTab", session.launched.pages().indexOf(first)); expect(session.page).toBe(first); await quiet(); expect(await first.evaluate(() => document.visibilityState)).toBe("visible");
+      // 확인창
+      void first.evaluate(() => { setTimeout(() => { document.title = confirm("지울까요?") ? "예" : "아니요"; }, 0); }); await until(() => states.at(-1)?.dialog?.message === "지울까요?"); await service.answerDialog(1, true, undefined); await vi.waitFor(async () => expect(await first.title()).toBe("예"), { timeout: 5_000 });
+      // AI의 읽기, 누르기, 캡처. 캡처가 장면을 다시 켜지 않는다.
+      const { content, image } = await service.agentRead(1, true); expect(image!.data.length).toBeGreaterThan(1_000); await service.agentAct(1, { action: "click", ref: ref(content, "누르기") }); await vi.waitFor(async () => expect(await first.title()).toBe("눌림"), { timeout: 5_000 });
+      await first.screenshot({ type: "png" }); await quiet();
+      // 하나라도 장면이 필요해지면 지금 화면부터 온다. 받는 화면이 남아 있으면 줄었다는 알림에 다시 켜지 않는다.
+      const before = frames.length; wanted = true; service.reframe(1, true); await until(() => frames.length > before + 3); const { stopFrames } = session; service.reframe(1, false); await new Promise((resolve) => setTimeout(resolve, 200)); expect(session.stopFrames).toBe(stopFrames);
+      // 마지막 화면이 나가도 멈춘다.
+      service.unview(1); await until(() => session.stopFrames === null);
+    } finally { wanted = true; }
+  }, 60_000);
 
   it("확인창이 떠 있을 때 굴려도 번호마다 답하고, 닫은 뒤에는 다시 굴러간다 (#369)", async () => {
     await service.open(1, `${local}/names`, 1); await service.view(1, { width: 900, height: 700, scale: 1 }); const session = (service as any).sessions.get(1); const { page } = session;

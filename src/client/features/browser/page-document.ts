@@ -1,4 +1,5 @@
-import { ASSET_PATTERN, type MirrorBatch, type MirrorElement, type MirrorNode, type MirrorState } from "../../../shared/browser-mirror";
+import { ASSET_PATTERN, type MirrorBatch, type MirrorShot, type MirrorElement, type MirrorNode, type MirrorState } from "../../../shared/browser-mirror";
+import { HoleShot } from "./hole-shot";
 
 const SVG = "http://www.w3.org/2000/svg"; const MATH = "http://www.w3.org/1998/Math/MathML"; const XLINK = "http://www.w3.org/1999/xlink";
 // 그림을 미리 받을 거리
@@ -14,6 +15,8 @@ export const isPicker = (node: unknown): node is Field => isField(node) && (node
 // 글을 쓰는 칸인지
 export const isTyped = (node: unknown): node is HTMLInputElement | HTMLTextAreaElement => isField(node) && (node.localName === "textarea" || node.localName === "input" && !BUTTONS.test(node.type) && !PICKERS.test(node.type));
 
+export interface Hole { kind: "live" | "frame"; picture: HTMLImageElement | null; moving: boolean; turn: number; shot: HoleShot }
+
 // 모르는 번호가 왔다. 빠진 것이 있으므로 처음부터 다시 받아야 한다.
 export class LostNode extends Error {}
 
@@ -21,8 +24,8 @@ export class LostNode extends Error {}
 export class PageDocument {
   readonly nodes = new Map<number, Node>();
   private readonly ids = new WeakMap<Node, number>();
-  // 옮겨 그릴 수 없는 곳과, 그 안에서 원격 장면을 보일 그림
-  readonly holes = new Map<Element, { kind: "live" | "frame"; picture: HTMLImageElement | null }>();
+  // 옮겨 그릴 수 없는 곳과, 그 안에 보일 그림. moving이면 계속 바뀌어 장면을 받고, 아니면 한 장만 받는다.
+  readonly holes = new Map<Element, Hole>();
   private readonly assets = new Map<number, string>();
   private readonly sheets = new Map<number, string>();
   private readonly users = new Map<number, Set<Element>>();
@@ -92,7 +95,7 @@ export class PageDocument {
     const { id, tag, space, attrs, kids, shadow, state } = node; let el: Element;
     try { el = state?.hole ? this.document.createElement("span") : space ? this.document.createElementNS(space === "svg" ? SVG : MATH, tag) : this.document.createElement(tag); } catch { el = this.document.createElement("span"); }
     this.keep(id, el);
-    if (state?.hole) this.holes.set(el, { kind: state.hole[0], picture: this.picture(el) });
+    if (state?.hole) this.holes.set(el, { kind: state.hole[0], picture: this.picture(el), moving: false, turn: 0, shot: new HoleShot() });
     for (const [name, value] of Object.entries(attrs ?? {})) this.attribute(el, name, value);
     // WAM의 로그인 정보가 원격 사이트의 칸에 저절로 채워지지 않게 한다.
     if (isTyped(el)) { el.setAttribute("autocomplete", el.type === "password" ? "new-password" : "off"); el.setAttribute("data-1p-ignore", ""); el.setAttribute("data-lpignore", "true"); }
@@ -198,10 +201,17 @@ export class PageDocument {
     } catch { return null; }
   }
 
-  // 원격 장면(url)에서 구멍 자리를 보인다. width와 height는 장면이 담은 페이지의 크기이고 scrollY는 그때 굴러간 위치다.
+  holeOf(id: number): Hole | undefined { const node = this.nodes.get(id); return node && this.holes.get(node as Element); }
+
+  // 구멍만 찍은 그림을 넣는다. x와 y는 그림의 왼쪽 위가 구멍의 왼쪽 위에서 떨어진 거리다.
+  putShot(url: string, { width, height, holes }: MirrorShot): void {
+    for (const [id, x, y] of holes) { const picture = this.holeOf(id)?.picture; if (picture) { Object.assign(picture.style, { left: `${x}px`, top: `${y}px`, width: `${width}px`, height: `${height}px`, visibility: "visible" }); picture.src = url; } }
+  }
+
+  // 원격 장면(url)에서 움직이는 구멍의 자리를 보인다. width와 height는 장면이 담은 페이지의 크기이고 scrollY는 그때 굴러간 위치다.
   fillHoles(url: string, places: NonNullable<MirrorBatch["holes"]>, width: number, height: number, scrollY: number): void {
     for (const [id, left, top, wide, tall, fixed] of places) {
-      const node = this.nodes.get(id); const picture = node && this.holes.get(node as Element)?.picture; const y = top - (fixed ? 0 : scrollY);
+      const hole = this.holeOf(id); const picture = hole?.moving ? hole.picture : null; const y = top - (fixed ? 0 : scrollY);
       if (!picture || y + tall < 1 || y > height - 1 || left + wide < 1 || left > width - 1) continue;
       Object.assign(picture.style, { left: `${-left}px`, top: `${-y}px`, width: `${width}px`, height: `${height}px`, visibility: "visible" }); if (picture.src !== url) picture.src = url;
     }
