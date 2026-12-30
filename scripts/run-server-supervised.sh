@@ -68,7 +68,7 @@ fi
 
 # 프로세스 생존만으로는 부족하다. 서버가 SIGTERM을 받으면 server.close() 콜백이 열린 WebSocket 때문에
 # 끝나지 않아, 리스너만 닫힌 채 프로세스가 매달리는 상태가 실제로 발생한다(서비스는 죽었는데 PID는 살아있음).
-# 그래서 헬스 응답을 살아있음의 기준으로 삼는다. 0은 정상, 1은 연결을 거절하거나 오류를 답함, 2는 답이 늦거나 연결이 끊겨 살아 있는지 모름이다. curl은 설치 의존성이 아니라서, 이미 쓰는 Node로 친다.
+# 그래서 헬스 응답을 살아있음의 기준으로 삼는다. 0은 정상, 1은 연결을 거절하거나 오류를 답함, 나머지는 답이 늦거나 연결이 끊기거나 확인용 Node를 실행하지 못해 살아 있는지 모름이다. curl은 설치 의존성이 아니라서, 이미 쓰는 Node로 친다.
 health_ok() {
   "$NODE_BIN" -e 'const p=process.env.WEB_AGENT_MANAGER_PORT||"14003";const r=require("http").get({hostname:"127.0.0.1",port:p,path:"/health",timeout:3000},s=>{s.resume();process.exit(s.statusCode>=200&&s.statusCode<400?0:1)});r.on("error",e=>process.exit(e.code==="ECONNREFUSED"?1:2));r.on("timeout",()=>process.exit(2));'
 }
@@ -153,7 +153,7 @@ while true; do
       # 아직 시작하는 중이다. 오래 걸려도 단계가 넘어가는 동안은 끄지 않는다.
       waited=0
       fails=0
-    elif [ "$serving" -eq 1 ] && [ "$health" -eq 2 ]; then
+    elif [ "$serving" -eq 1 ] && [ "$health" -ne 1 ]; then
       fails=0
       if [ -z "$busy_since" ]; then
         busy_since="$SECONDS"
