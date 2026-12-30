@@ -15,11 +15,15 @@ async function main(): Promise<number> {
   const wait = Number(options.find((item) => item.startsWith("--wait="))?.slice(7) ?? 120);
   const output = process.env.SHOTS ?? path.resolve("artifacts"); fs.mkdirSync(output, { recursive: true });
   const log: DeviceTest["log"] = (name, value) => console.log(`[시험] ${name}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
-  const browser = await chromium.launch(process.env.DEVICE_TEST_CHANNEL ? { channel: process.env.DEVICE_TEST_CHANNEL } : {});
+  const channel = process.env.DEVICE_TEST_CHANNEL ? { channel: process.env.DEVICE_TEST_CHANNEL } : {}; const desktop = options.includes("--desktop");
+  // 화면마다 바꾼 식별 문구는 화면을 떠날 때 보내는 기록(sendBeacon)에 쓰이지 않는다. 서버가 다른 기기로 보고 끊지 않게 브라우저 전체에 같은 문구를 준다.
+  const probe = await chromium.launch(channel); const major = probe.version().split(".")[0]; await probe.close();
+  const userAgent = `Mozilla/5.0 (${desktop ? "X11; Linux x86_64" : "Linux; Android 16; K"}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 ${desktop ? "" : "Mobile "}Safari/537.36`;
+  const browser = await chromium.launch({ ...channel, args: [`--user-agent=${userAgent}`] });
   // 안드로이드 휴대폰과 같은 폭, 터치, 배율로 연다.
-  const context = await browser.newContext(options.includes("--desktop") ? { viewport: { width: 1440, height: 900 }, locale: "ko-KR" } : {
+  const context = await browser.newContext(desktop ? { viewport: { width: 1440, height: 900 }, locale: "ko-KR", userAgent } : {
     viewport: { width: 384, height: 733 }, deviceScaleFactor: 2.8125, isMobile: true, hasTouch: true, locale: "ko-KR",
-    userAgent: `Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${browser.version().split(".")[0]}.0.0.0 Mobile Safari/537.36`,
+    userAgent,
   });
   try {
     const page = await context.newPage(); const refused = new Set<string>();
