@@ -575,6 +575,13 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       service.input(1, { kind: "mouse", type: "down", x: 5, y: 5, button: "left", clicks: 1 }); await page.evaluate(() => { document.body.style.background = "#fed"; });
       await until(() => frames.length >= count + 2 && frames.at(-1)!.still); expect(frames[count]!.still).toBeFalsy(); service.input(1, { kind: "mouse", type: "up", x: 5, y: 5, button: "left", clicks: 1 }); await page.evaluate(() => { document.body.style.background = ""; });
     }
+    // 그림이 많은 긴 화면을 내리고 누른 뒤에도, 선명한 장면을 작은 장면이 다시 덮거나 끝없이 다시 찍지 않는다.
+    await page.evaluate(() => { document.body.innerHTML = Array.from({ length: 200 }, (_, i) => `<p style="background:linear-gradient(90deg,hsl(${i * 37} 80% 60%),hsl(${i * 91} 70% 40%))">${i}번째 줄 ${i * 104729}</p>`).join(""); document.body.onmousedown = () => { document.body.style.background = "#fed"; }; });
+    const shoot = vi.spyOn(page, "screenshot"); await service.view(1, { width: 500, height: 800, scale: 3 }); await until(() => frames.at(-1)?.still && frames.at(-1)!.width === 500);
+    for (const act of [() => service.input(1, { kind: "wheel", x: 200, y: 300, dx: 0, dy: 300 }), () => service.input(1, { kind: "mouse", type: "down", x: 100, y: 300, button: "left", clicks: 1 })]) {
+      const before = frames.length; act(); await until(() => frames.length > before && !frames.at(-1)!.still); await until(() => frames.at(-1)!.still); await new Promise((resolve) => setTimeout(resolve, 500));
+      const count = frames.length; const shots = shoot.mock.calls.length; await new Promise((resolve) => setTimeout(resolve, 4_000)); expect([frames.length, frames.at(-1)!.still]).toEqual([count, true]); expect(shoot.mock.calls.length - shots).toBeLessThanOrEqual(3);
+    }
     frames.length = 0; await service.view(1, { width: 800, height: 500, scale: 1 }); await until(() => frames.length > 0); await new Promise((resolve) => setTimeout(resolve, 800)); expect(frames.some((frame) => frame.still)).toBe(false);
   }, 40_000);
 

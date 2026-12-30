@@ -24,7 +24,7 @@ describe("멎은 화면을 선명하게 보내기 (#364)", () => {
   });
 
   it("찍느라 생긴 장면은 화면이 바뀐 것으로 보지 않는다", async () => {
-    let echo: string[] = ["커진"]; const { still, sent, state } = start(() => "선명", () => { still.accept(small("커진", 800, 1_400)); });
+    let echo: string[] = ["커진"]; const { still, sent, state } = start(() => "선명", () => { for (const again of [small("작은"), small("커진", 800, 1_400), small("작은")]) expect(still.accept(again)).toBe("drop"); });
     state.touchedAt = Date.now(); expect(still.accept(small("작은"))).toBe("show");
     // 돌아온 뒤 조금 다른 그림 두 장을 주는 크롬도 있다. 흐린 장면으로 덮지 않고, 두 번째부터는 모두 버린다.
     echo = ["되돌림1", "되돌림2"]; const uses: string[] = [];

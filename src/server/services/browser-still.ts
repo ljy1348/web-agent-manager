@@ -41,7 +41,10 @@ export class StillFrames {
 
   // 새 장면을 어떻게 할지 정한다. show는 바로 보내고, wait는 미루고, drop은 찍느라 생긴 장면이라 버린다.
   accept(frame: BrowserFrame): "show" | "wait" | "drop" {
-    const now = Date.now(); const { last } = this; const touched = this.options.touchedAt();
+    const { last } = this;
+    // 방금과 똑같은 장면은 새 소식이 아니다. 크롬은 찍는 동안 같은 장면을 다시 주기도 한다. 앞의 것이 이미 보였거나 곧 찍힌다.
+    if (last && frame.data === last.data && frame.width === last.width) return "drop";
+    const now = Date.now(); const touched = this.options.touchedAt();
     const echo = (this.capturing || now - this.capturedAt < ECHO_MS) && touched < this.captureFrom;
     if (echo && last && (enlarged(frame, last) || (this.sharp && this.known.has(frame.data)))) { this.dropped = true; if (!this.capturing) this.recheck(); return "drop"; }
     if (echo) this.suspects.add(frame.data);
