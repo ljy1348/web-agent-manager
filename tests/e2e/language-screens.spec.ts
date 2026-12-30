@@ -6,6 +6,7 @@ type Json = Record<string, unknown>;
 const GIB = 1024 ** 3;
 const later = (hours: number): string => new Date(Date.now() + hours * 3_600_000).toISOString();
 const LONG = "customer-billing-and-settlement-service-with-a-long-name";
+const OFFICE = "office-workstation-with-a-long-name";
 const chat = (id: number, provider: string, title: string, extra: Json = {}): Json => ({ id, project_id: 1, project_name: LONG, provider, status: "running", title, busy: 1, ...extra });
 const chats = [chat(21, "claude", "Stop double payments when the pay button is pressed twice and add regression tests"), chat(22, "codex", "Speed up order search"), chat(23, "grok", "Translate the install guide", { busy: 0 })];
 const usage = (provider: string, id: number, label: string, session: number, extra: Json = {}): Json => ({ provider, account_id: id, account_label: label, account_key: `${provider}${id}`, monitor_status: "ready", data_status: "fresh", error_code: null, last_checked_at: later(-0.1), last_success_at: later(-0.1),
@@ -31,7 +32,11 @@ const RESPONSES: Json = {
   "/api/token-usage": { summary: { ...tokens("", 71_300_000, { cost: 182.4 }), chatCount: 46, projectCount: 3, unpricedTokens: 1_200_000 }, rows: [tokens(LONG, 51_250_000), tokens("design-system", 16_900_000)], pricesCheckedOn: "2026-12-01", subagentsIncluded: true },
   "/api/auth/sessions": { sessions: [1, 2, 3].map((id) => ({ id, current: id === 1, mobileTrusted: id === 2, deviceLabel: id === 1 ? null : "Firefox · Ubuntu workstation", lastSeenAt: "2026-09-27 01:00:00", expiresAt: "2026-10-04 01:00:00" })), hasMore: false },
   "/api/auth/mfa": { enabled: true, recoveryCodesRemaining: 6 },
-  "/api/federation/nodes": { nodes: [{ id: "n1", name: "office-workstation-with-a-long-name", base_url: "http://192.0.2.1:14003", settings_mode: "follow" }, { id: "n2", name: "home-nas", base_url: "https://nas.example.com", settings_mode: "separate" }] },
+  "/api/federation/nodes": { nodes: [{ id: "n1", name: OFFICE, base_url: "http://192.0.2.1:14003", settings_mode: "follow" }, { id: "n2", name: "home-nas", base_url: "https://nas.example.com", settings_mode: "separate" },
+    { id: "n3", name: "customer-support-laptop-second-floor", base_url: "http://tunnel.invalid", tunnel: 1, direct: true, access: "full" }, { id: "n4", name: "accounting-server-view-only-seoul-idc-02", base_url: "http://tunnel.invalid", tunnel: 1, access: "view" }] },
+  "/api/federation/uplinks": { uplinks: [{ id: "u1", token_id: "t1", access: "full", main_url: "https://headquarters-main-wam.example.com:14003", created_at: "", state: "connected", direct: true }, { id: "u2", token_id: "t2", access: "view", main_url: "https://old-main.example.com", created_at: "", state: "rejected" }] },
+  "/api/federation/agent-tokens": { tokens: [1, 2].map((id) => ({ id: `t${id}`, access: id === 1 ? "full" : "view", created_at: "2026-12-20 01:00:00", revoked_at: null })) },
+  "/api/federation/settings": { direct: true }, "/api/federation/pairings": { link: `wam://pair/${"a1b2c3d4".repeat(12)}`, expiresAt: later(0.2) },
   "/api/logs/server": { lines: ["2026-09-27T01:00:00.000Z INFO http GET /api/chats/1 200 12ms"], dates: ["2026-09-27", "2026-09-26"], date: "2026-09-27", matched: 300, truncated: false },
   "/api/mobile/push": { enabled: true, projectConfigured: true, registeredDevices: 2 },
   "/api/admin/webhook-settings": { enabled: true, endpointConfigured: true, signingSecretConfigured: true, endpointHost: "hooks.example.com" },
@@ -71,6 +76,34 @@ const RESPONSES: Json = {
   "/api/projects/1/github/pr/7/diff": { diff: "" },
 };
 
+// 컴퓨터 관리 화면(#299)의 자료. 항목이 많고 이름이 길다.
+const summary = (cpu: number, disks: Array<[string, number]>): Json => ({ measuredAt: later(0), version: "1.0.1", platform: "linux", container: false, uptimeSeconds: 90_000, cpu: { percent: cpu, cores: 8, scope: "computer" }, memory: { total: 32 * GIB, available: 3 * GIB, scope: "computer" }, disks: disks.map(([mount, usePercent]) => ({ mount, size: 500 * GIB, used: 5 * GIB * usePercent, usePercent })) });
+const ARCHIVE = "/srv/very/long/mount/path/for/customer/backup/archive";
+const computer = (id: string, name: string, state: string, extra: Json = {}): Json => ({ id, name, mode: "sometimes", state, access: "full", checkedAt: later(0), lastResponseAt: later(-3), summary: state === "online" ? summary(37, [["/", 41], [ARCHIVE, 96]]) : null, mutedUntil: null, limits: { memory: true, disks: [] }, alerts: [], ...extra });
+const container = (name: string, extra: Json = {}): Json => ({ kind: "container", name, title: name, state: "running", detail: "Up 3 days (healthy)", image: `registry.example.com/team/platform/${name}:2026.12.30`, ports: ["0.0.0.0:8080->80/tcp"], project: "shop", restart: { allowed: false, blocked: null, last: null }, ...extra });
+const service = (name: string, restart: Json): Json => ({ kind: "service", name, title: "Nightly database backup to the external storage", state: "running", detail: "active (running)", restart: { allowed: true, blocked: null, last: null, ...restart } });
+const restarted = (state: string): Json => ({ allowed: true, last: { id: state, state, error: "", startedAt: later(-1), finishedAt: state === "running" ? null : later(-1) } });
+const watch = (id: number, kind: string, name: string, target: string, result: Json | null, extra: Json = {}): Json => ({ id, kind, name, target, hidden: false, maxAgeDays: 1, enabled: true, restoreCheckedOn: null, result: result && { checkedAt: later(0), ok: true, reason: null, responseMs: null, certificate: null, newest: null, ...result }, ...extra });
+const alert = (id: number, extra: Json): Json => ({ id, kind: "received", origin: "Uptime Kuma", title: "", body: "", level: "danger", note: false, count: 1, openedAt: later(-0.5), lastAt: later(0), closedAt: null, ...extra });
+Object.assign(RESPONSES, {
+  "/api/system/summary": summary(37, [["/", 41], [ARCHIVE, 96]]),
+  "/api/federation/computers": { channelReady: true, computers: [computer("local", "", "online", { mode: "always" }), computer("n1", OFFICE, "online", { alerts: [{ id: 3, kind: "disk", target: ARCHIVE, level: "danger", percent: 96, openedAt: later(-1), closedAt: null }] }), computer("n2", "home-nas", "outdated"), computer("n3", "customer-support-laptop-second-floor", "offline"), computer("n4", "accounting-server-view-only-seoul-idc-02", "online", { access: "view" })] },
+  "/api/system/services": { enabled: true, container: false, checkedAt: later(0), ports: Array.from({ length: 24 }, (_, index) => ({ port: 8080 + index, process: index ? "customer-notification-dispatcher" : null, outside: index < 4 })),
+    docker: { state: "ok", error: "", items: [container("shop-web-1"), container("customer-notification-dispatcher-with-a-very-long-compose-service-name-1", { state: "failed", detail: "Exited (1) 3 minutes ago" }), container("shop-worker-1", { restart: { allowed: false, blocked: "wam", last: null } })] },
+    services: { manager: "systemd", state: "ok", error: "", items: [service("backup.service", restarted("done")), service("queue.service", restarted("failed")), service("customer-billing-settlement-worker.service", restarted("running")), service("nginx.service", { allowed: false, blocked: "connection" })] } },
+  "/api/system/services/history": { points: Array.from({ length: 200 }, (_, index) => ({ at: Math.floor(Date.now() / 300_000 - 200 + index) * 300_000, cpu: 30 + index % 40, memory: 55, disk: 71 })) },
+  "/api/chats/21/terminal-screen": { capturedAt: "", busy: true, screen: "Working... (12s)" },
+  "/api/admin/data-summary": { counts: { projects: 12, chats: 12_345, auditLogs: 900 }, databaseBytes: 5e7, folders: ["logs", "session-backups", "full-backups", "browser-profiles"].map((name, index) => ({ name, bytes: 2e6 * (index + 1), partial: index === 3 })) },
+  "/api/admin/audit-logs": { hasMore: true, logs: Array.from({ length: 12 }, (_, index) => ({ id: 100 - index, action: "project.file.move", target_type: "project", target_id: "1", username: "administrator-seoul", created_at: "2026-12-28 03:00:00", details: JSON.stringify({ path: "src/client/features/settlement/quarterly-report.ts", to: "src/client/features/billing/quarterly-report.ts" }) })) },
+  "/api/watches": { channelReady: true, sources: [{ id: 1, name: "Uptime Kuma", createdAt: later(-900), lastReceivedAt: later(0) }, { id: 2, name: "Pulse home server", createdAt: later(-900), lastReceivedAt: null }],
+    items: [watch(1, "web", "Customer checkout page in the Seoul region (production)", "https://checkout-production-seoul.shop.example.com/health/readiness/very/long/path", { responseMs: 128, certificate: { issuedAt: later(-900), expiresAt: later(1500) } }, { hidden: true }), watch(2, "web", "Company blog", "https://blog.example.com/", { ok: false, reason: { text: "오류 {status}로 답했습니다.", values: { status: 502 } }, certificate: { issuedAt: later(-900), expiresAt: later(200) } }),
+      watch(3, "device", "Living room router", "192.168.0.1", { responseMs: 3 }), watch(4, "backup", "Orders database, nightly", ARCHIVE, { newest: { name: "2026/12/orders-2026-12-30-full-dump.sql.zst", at: later(-7), bytes: 7.3e9 } }, { restoreCheckedOn: "2026-11-02" }), watch(5, "web", "Paused", "https://old.example.com/", null, { enabled: false })],
+    alerts: [alert(1, { title: "customer-checkout-production-seoul-idc-02-very-long-monitor-name", body: "connect ECONNREFUSED 10.0.0.7:443", count: 12 }), ...Array.from({ length: 8 }, (_, index) => alert(20 + index, { origin: "Pulse", title: `db-vm-${index} memory`, level: "warn", closedAt: later(-0.1) }))] },
+  // 설치할 수 있는 컴퓨터는 고를 것이 모두 있고, 다른 컴퓨터는 직접 업데이트해야 한다.
+  "/api/federation/nodes/n1/api/admin/updates": { enabled: true, current: "1.0.0", installKind: "desktop", canInstall: true, restartStopsChats: true, busy: true, autoPatch: true, checkedAt: later(-1), checkError: null, required: false, advisories: [], releasesUrl: "https://example.com/releases", choices: [{ version: "1.0.4", kind: "patch" }, { version: "1.1.0", kind: "minor" }], preview: { version: "1.2.0-preview.3" }, previews: true, localBuilds: { mode: "manual", version: "1.0.5-local.20261230", builtAt: later(-2), error: null, folder: "/workspace/builds" }, progress: null, installError: null, lastResult: null },
+  "/api/federation/nodes/n2/api/admin/updates": { enabled: true, current: "0.9.0", installKind: "source", canInstall: false, choices: [{ version: "1.1.0", kind: "minor" }], progress: null },
+});
+
 // 설정 안이 아니라 따로 뜨는 창을 여는 항목이라 건너뛴다.
 const CLI_SIGN_IN = ["CLI accounts and sign-in", "CLIアカウント・認証", "CLI 账号与登录"];
 
@@ -81,25 +114,26 @@ async function open(page: Page, language: string, width: number): Promise<void> 
   await page.routeWebSocket("**/ws", () => undefined);
   await page.route("**/api/**", (route) => {
     const { pathname } = new URL(route.request().url());
-    return route.fulfill({ json: RESPONSES[pathname] ?? (pathname.endsWith("/messages") ? { messages: [], hasMore: false } : {}) });
+    // 연결된 컴퓨터로 보낸 요청은 따로 정한 답이 없으면 메인과 같은 자료로 답한다.
+    return route.fulfill({ json: RESPONSES[pathname] ?? RESPONSES[pathname.replace(/\/federation\/nodes\/\w+\/api/, "")] ?? (pathname.endsWith("/messages") ? { messages: [], hasMore: false } : {}) });
   });
 }
 
 // 맡은 화면 안에 남은 한국어와, 화면 밖으로 나가거나 단추 안에서 넘친 글을 찾는다.
 async function problems(page: Page, where: string): Promise<string[]> {
-  return page.locator("main.main").evaluate((main, label) => {
+  return page.locator("main.main:visible").last().evaluate((main, label) => {
     const found: string[] = [];
-    // 다른 작업에서 옮기는 공용 부품과 채팅 화면의 글은 빼고 본다.
-    // TODO(#280): 컴퓨터 연결 화면(features/federation)까지 옮기면 이 예외를 지운다.
-    const later = ".federation-settings-card";
-    const cards = [...main.querySelectorAll(later)];
     for (const element of [main, ...main.querySelectorAll("*")]) {
-      if (cards.some((card) => card.contains(element)) || element.closest("[lang=ko]")) continue;
+      if (element.closest("[lang=ko]")) continue;
       const own = [...element.childNodes].filter((node) => node.nodeType === 3).map((node) => node.textContent ?? "").join(" ").trim();
       const labels = ["aria-label", "title", "placeholder"].map((name) => element.getAttribute(name) ?? "");
       for (const text of [own, ...labels]) if (/[가-힣]/.test(text)) found.push(`${label} 한국어: ${text.slice(0, 60)}`);
       const box = element.getBoundingClientRect();
-      if (!box.width || !own) continue;
+      if (!box.width) continue;
+      // 옆 글이 길어져 고른 값이 안 보일 만큼 줄어든 칸과, 자기 칸을 넘어 옆의 표시와 겹친 목록 제목
+      if (element.matches("select") && box.width < 64) found.push(`${label} 좁은 칸: ${element.getAttribute("aria-label")}`);
+      if (element.matches(".settings-menu-text b") && element.scrollWidth > element.clientWidth + 1) found.push(`${label} 제목 겹침: ${own}`);
+      if (!own) continue;
       const scrolls = (node: Element | null): boolean => !!node && node !== main && (/auto|scroll|hidden/.test(getComputedStyle(node).overflowX) || scrolls(node.parentElement));
       if ((box.right > innerWidth + 1 || box.left < -1) && !scrolls(element)) found.push(`${label} 화면 밖: ${own.slice(0, 60)}`);
       if (element.matches("button") && element.scrollWidth > element.clientWidth + 2 && getComputedStyle(element).textOverflow !== "ellipsis") found.push(`${label} 단추 넘침: ${own.slice(0, 60)}`);
@@ -118,7 +152,7 @@ async function shot(page: Page, name: string): Promise<void> {
 
 test.use({ actionTimeout: 10_000 });
 
-for (const [language, width] of [["en", 390], ["en", 1440], ["ja", 390], ["ja", 1440], ["zh-CN", 390]] as const) {
+for (const [language, width] of [["en", 390], ["en", 1440], ["ja", 390], ["ja", 1440], ["zh-CN", 390], ["zh-CN", 1440]] as const) {
   const name = `${language}-${width}`;
   test(`${name}: 설정의 모든 항목이 고른 언어로 넘치지 않게 보인다`, async ({ page }) => {
     test.setTimeout(120_000);
@@ -144,6 +178,7 @@ for (const [language, width] of [["en", 390], ["en", 1440], ["ja", 390], ["ja", 
         continue;
       }
       if (await detail.locator(".security-check-card").count()) await detail.locator(".security-check-card button.primary").click();
+      if (await detail.locator(".federation-settings-card").count()) await detail.locator(".federation-link button.primary").click();
       await detail.evaluate((element) => element.querySelectorAll("details").forEach((item) => { item.open = true; }));
       await page.waitForTimeout(150);
       found.push(...await problems(page, title));
@@ -181,6 +216,37 @@ for (const [language, width] of [["en", 390], ["en", 1440], ["ja", 390], ["ja", 
           await page.waitForTimeout(300);
           found.push(...await problems(page, `git-${index}`)); await shot(page, `${name}-git-${index}`);
         }
+      }
+    }
+    expect([...new Set(found)]).toEqual([]);
+  });
+
+  test(`${name}: 컴퓨터 관리 화면이 고른 언어로 넘치지 않게 보인다`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await open(page, language, width);
+    page.on("dialog", (dialog) => void dialog.accept());
+    await page.goto("/?tab=computers");
+    await expect(page.locator(".federation-project-chip").first()).toBeVisible();
+    await expect(page.locator(".computer-status-card")).toHaveCount(5);
+    const found = await problems(page, "computers");
+    await shot(page, `${name}-computers`);
+    await page.locator(".federation-computer-card", { hasText: OFFICE }).locator(".federation-card-actions button").nth(1).click();
+    const tabs = page.locator(".computer-manage > .git-tabs button");
+    await expect(tabs).toHaveCount(8);
+    for (const [index, section] of ["status", "usage", "services", "terminals", "logs", "settings", "data", "watches"].entries()) {
+      await tabs.nth(index).click();
+      await page.waitForTimeout(400);
+      if (section === "terminals") await page.locator(".computer-manage-row button").first().click();
+      const items = section === "settings" ? page.locator(".computer-manage-settings > .computer-scope-picker select") : null;
+      const count = items ? await items.locator("option").count() : 1;
+      for (let item = 0; item < count; item++) {
+        await items?.selectOption({ index: item });
+        await page.locator(".computer-manage-body").evaluate((body) => body.querySelectorAll("details").forEach((entry) => { entry.open = true; }));
+        await page.waitForTimeout(200);
+        const where = `manage-${section}${items ? `-${await items.inputValue()}` : ""}`;
+        // 고른 컴퓨터의 자료가 실제로 떠야 한다.
+        if (!(await page.locator(".computer-manage-body").innerText()).trim() || await page.locator(".computer-manage-body [role=alert]").count()) found.push(`${where} 안 뜸`);
+        found.push(...await problems(page, where)); await shot(page, `${name}-${where}`);
       }
     }
     expect([...new Set(found)]).toEqual([]);
