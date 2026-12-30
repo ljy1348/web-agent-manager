@@ -6,8 +6,9 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { launchBrowser } from "../src/server/services/browser-launch";
 import { findBrowserExecutable } from "../src/server/services/browser-rules";
+import { quietBrowser } from "./quiet-browser";
 
-const executable = findBrowserExecutable();
+const executable = quietBrowser(findBrowserExecutable());
 
 function parentPid(pid: number): string {
   return spawnSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();

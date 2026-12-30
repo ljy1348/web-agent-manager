@@ -10,9 +10,12 @@ const PAYMENT_LABEL = /(?:결제|구매|주문(?!서|자|\s*[/·])|송금|(?<!�
 export function fieldKind(element: Element, followLabel?: boolean): "card" | "secret" | "" {
   const input = (followLabel && (element as HTMLLabelElement).control || element) as HTMLInputElement;
   if (["checkbox", "radio", "submit", "button", "reset", "image"].includes(input.type)) return "";
-  const hints = [input.name, input.id, input.getAttribute("autocomplete"), input.getAttribute("aria-label"), input.placeholder, ...[...input.labels ?? []].map((label) => label.textContent)].filter(Boolean).join(" ");
-  if (/cvc|cvv|\bcc-|card.?(?:num|no(?![a-z])|expir)|카드\s*번호|유효\s*기간/i.test(hints)) return "card";
-  return input.type === "password" || /passw|pwd|passcode|otp|one-time|\bpin\b|secret|token|api.?key|비밀번호|암호|인증\s*번호|주민/i.test(hints) ? "secret" : "";
+  const hints = [input.name, input.id, input.getAttribute("autocomplete"), input.getAttribute("aria-label"), input.placeholder].filter(Boolean).join(" ");
+  // 이름표에는 `비밀번호를 찾을 이메일`처럼 설명이 길게 적히므로, 이름표 전체가 그 이름일 때만 본다.
+  const labels = [...input.labels ?? []].map((label) => (label.textContent ?? "").replace(/[*:()\s]|필수/g, "").toLowerCase());
+  if (/cvc|cvv|\bcc-|card.?(?:num|no(?![a-z])|expir)|카드\s*번호|(?<!여권\s*|쿠폰\s*|면허\s*)유효\s*기간/i.test(hints) || labels.some((label) => /^(?:신용|체크|카드|신용카드|체크카드)*(?:카드번호|유효기간|cvc|cvv|cardnumber|expirydate|expirationdate)(?:번호|mm\/yy|월\/년)?$/.test(label))) return "card";
+  return input.type === "password" || /passw|pwd|passcode|otp|one-time|\bpin\b|secret|token|api.?key|비밀번호|암호(?!화)|인증\s*번호|주민(?:등록)?\s*번호/i.test(hints)
+    || labels.some((label) => /^(?:새|현재|카드|결제|계좌)?(?:비밀번호|암호|인증번호|보안코드|otp|주민번호|주민등록번호|password|passcode|pin|verificationcode|securitycode)(?:확인|입력|앞?\d자리)?$/.test(label)) ? "secret" : "";
 }
 
 // 비교할 호스트 이름. 같은 곳을 가리키는 다른 표기(끝의 점, IPv4를 담은 IPv6)를 하나로 맞춘다(#303).
@@ -50,19 +53,24 @@ export function paymentWords(labels: readonly string[]): string[] {
 
 const AMOUNT = "(?:[₩￦$€£¥￥₹]|\\b[A-Z]{3})\\s?\\d+(?:[,.]\\d+)*|\\d+(?:[,.]\\d+)*\\s?(?:[만천억]*\\s?원|달러|円|元|[€₩]|(?:USD|KRW|EUR|GBP|JPY|CNY)\\b)";
 
-// 승인 카드에 보일 글. 단추 가까이의 글을 보이고, 거기에 금액이 없으면 가장 가까운 금액을 앞에 붙인다.
+// 승인 카드에 보일 글. 단추 가까이의 글을 보이고, 합계(없으면 가장 가까운 금액)가 그보다 앞에 있으면 앞에 붙인다.
 export function nearbyText(seen: string): string {
-  const near = seen.slice(-100).trim();
-  if (new RegExp(AMOUNT).test(near)) return near;
-  const amount = [...seen.matchAll(new RegExp(`.{0,20}(?:${AMOUNT})`, "g"))].at(-1)?.[0].trim();
-  return amount ? `${amount} … ${near}` : near;
+  const near = seen.slice(-100).trim(); const last = (pattern: string): string => [...seen.matchAll(new RegExp(pattern, "gi"))].at(-1)?.[0].trim() ?? "";
+  const amount = last(`(?:합계|총액|총\\s?결제|결제\\s?(?:예정\\s?)?금액|\\btotal|合計|合计|总计)[^\\d₩￦$€£¥￥₹]{0,20}(?:${AMOUNT})`) || last(`.{0,20}(?:${AMOUNT})`);
+  return amount && !near.includes(amount) ? `${amount} … ${near}` : near;
 }
 
-// 글에 적힌 숫자. 금액의 표기는 다 알 수 없으므로, 저절로 바뀌는 시간과 사람 수만 빼고 모두 본다. 시간은 세 자리까지만 인정해 `12,000 초특가` 같은 금액을 지우지 않는다.
-export function numbersIn(text: string): string[] {
-  const time = /(?<![\d,.])(?:\d+:\d+(?::\d+)?|\d{1,3}\s?(?:초(?!과)|분(?!할)|시간|(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|left)\b)|\d{1,3}(?:시|일(?!시|반)|秒|分(?!期)|時|时|(?:개|석|자리)\s*남))/gi;
-  const people = /\d[\d,]*(?:명(?![세품])|회(?!원)|人(?!民)|名|\s?(?:people|viewers?)\b)/gi;
-  return [...new Set(text.replace(time, " ").replace(people, " ").match(/\d+(?:[,.]\d+)*/g) ?? [])].sort();
+// 글에 적힌 금액과 수량을 적힌 순서대로 준다. 통화나 수량 표시가 붙었거나 세 자리가 넘는 숫자다. 남은 시간과 보는 사람 수처럼 저절로 바뀌는 숫자는 뺀다.
+// `[`는 금액이나 수량을 적는 칸의 값이라는 표시다.
+export function moneyIn(text: string): string[] {
+  const found = text.matchAll(/([₩￦$€£¥￥₹[]\s?|\b[A-Z]{3}\s?)?(\d+(?:[,.]\d+)*)(?=(.{0,10}))/gs);
+  return [...found].filter(([, mark, number, after]) => {
+    if (mark) return true;
+    if (/^(?:명(?![세품])|회(?!원)|人(?!民)|名|\s?(?:people|viewers?)\b|(?:개|석|자리|장)\s*남)/i.test(after)) return false;
+    if (/^\s?(?:[만천억원개매장박인병권석]|달러|円|元|[€₩$]|(?:ea|USD|KRW|EUR|GBP|JPY|CNY)\b)/i.test(after)) return true;
+    if (/^\d{1,3}(?:\.\d+)?$/.test(number) && /^\s?(?:초(?![과특])|분(?![할납])|시간|秒|分(?!期)|時|时|(?:m?s|h|m|secs?|seconds?|mins?|minutes?|hrs?|hours?|days?|left)\b)/i.test(after)) return false;
+    return number.replace(/\D/g, "").length > 2;
+  }).map(([, , number, after]) => number + (/^\s?([만천억])/.exec(after)?.[1] ?? ""));
 }
 
 // 주소창과 에이전트가 준 주소를 정리한다. 파일과 브라우저 내부 주소, WAM 자신은 열지 않는다.
