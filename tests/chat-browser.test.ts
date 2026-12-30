@@ -113,6 +113,12 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
         late: `<div class="x" style="cursor:pointer;width:260px;height:90px"><b>삭제 예정 상품</b></div><script>tip = "자세히"; const x = document.querySelector(".x"); x.onmouseenter = () => x.insertAdjacentHTML("beforeend", "<i>" + tip + "</i>"); x.onmouseleave = () => x.querySelector("i").remove()</script>`,
         slides: `<style>section{display:none} section.on{display:block}</style><section class="on">운동화 10,000원</section><section>노트북 2,000,000원</section><button class="x">구매하기</button>`,
         fades: `<style>section{opacity:0} section.on{opacity:1}</style><section class="on">운동화 10,000원</section><section>노트북 2,000,000원</section><button class="x">구매하기</button>`,
+        cssarrow: `<style>.x:hover .a,.x:not(:hover) .b{display:none}</style><h1>운동화</h1><button class="x" style="width:100px"><span class="a">구매하기</span><span class="b">→</span></button>`,
+        form: `<style>.x:hover .a,.x:not(:hover) .b{display:none}</style><form onsubmit="document.title='눌림'; return false"><input id="memo" aria-label="메모"><button class="x" type="button" style="width:100px"><span class="a">구매하기</span><span class="b">→</span></button></form>`,
+        named: `<h1>운동화</h1><button class="x" style="width:100px;height:30px" onmouseenter="this.textContent='확대'" onmouseleave="this.innerHTML='<svg width=9 height=9></svg>'"><svg width="9" height="9"></svg></button>`,
+        images: `<style>img{display:none} img.on{display:block}</style><section class="on"><img class="on" alt="운동화 10,000원"></section><section><img alt="노트북 2,000,000원"></section><button class="x">구매하기</button>`,
+        stacked: `<style>section{opacity:0} section.on{opacity:1}</style><article><section class="on">운동화 10,000원</section><section>노트북 2,000,000원</section><button class="x">구매하기</button></article>`,
+        flip: `<style>li{display:none} li.on{display:block}</style><h1>운동화</h1><ul>${Array.from({ length: 10 }, (_, index) => `<li class="${index ? "" : "on"}">${index}초</li>`).join("")}</ul><button class="x">구매하기</button><script>let n = 0; setInterval(() => { n = (n + 9) % 10; document.querySelectorAll("li").forEach((item, index) => item.classList.toggle("on", index === n)); }, 1000)</script>`,
         pay: `<input id="sum" aria-label="금액" value="10000"><button class="x">송금하기</button>`,
       };
       const scene = scenes[request.url?.split("/scene/")[1] ?? ""];
@@ -433,10 +439,37 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     let { page, act } = await askOn("late", false); await giveUp(act); const old = last().approval!.id; await page.mouse.move(600, 500); await page.evaluate(() => { (window as any).tip = "바로 구매"; });
     act = service.agentAct(1, { action: "click", ref: await refAt(page, ".x") }).then((result: any) => result.title); await until(() => last().approval && last().approval!.id !== old && last().approval!.summary.includes("구매"));
     await page.mouse.move(600, 500); await sleep(1_400); expect(await approve()).toContain("구매"); expect(await act).toBe("눌림");
-    for (const scene of ["slides", "fades"]) {
+    for (const scene of ["slides", "fades", "images", "stacked"]) {
       ({ page, act } = await askOn(scene, false)); expect(last().approval!.summary, scene).toContain("운동화 10,000원"); expect(last().approval!.summary, scene).not.toContain("노트북"); const { id } = last().approval!;
-      await page.evaluate(() => { for (const item of document.querySelectorAll("section")) item.classList.toggle("on"); }); try { service.decide(1, id, true, 1); } catch { /* 카드가 먼저 따라왔다. */ }
+      await page.evaluate(() => { for (const item of document.querySelectorAll("section, img")) item.classList.toggle("on"); }); try { service.decide(1, id, true, 1); } catch { /* 카드가 먼저 따라왔다. */ }
       expect(await refuseNew(id), scene).toContain("노트북 2,000,000원"); expect(await act, scene).toBe("denied");
+    }
+  }, 60_000);
+
+  outside("마우스가 올라가 있어 위험한 이름이 보이지 않아도, 거절하거나 허용해 쓴 뒤에는 다시 묻는다 (#342)", async () => {
+    let site = true;
+    for (const scene of ["arrow", "cssarrow"]) {
+      const { page, act } = await askOn(scene, site); site = false; // 카드가 뜬 것을 본 뒤에 답한다.
+      const again = async (yes: boolean, press = false): Promise<any> => {
+        const asked = service.agentAct(1, press ? { action: "press", key: "Enter" } : { action: "click", ref: await refAt(page, ".x") }).then((result: any) => result.title ?? result.status, (error: Error) => error.message);
+        await until(() => last().approval?.kind === "action"); expect(last().approval!.summary, scene).toContain("구매"); await approve(yes); return asked;
+      };
+      // 답하지 않은 채 돌아간 요청, 거절한 요청, 허용해 한 번 누른 요청을 차례로 다시 부른다.
+      await giveUp(act); expect(await again(false), scene).toBe("denied"); expect(await page.title(), scene).toBe("그대로");
+      expect(await again(true), scene).toBe("눌림");
+      for (const press of [false, true]) { await page.evaluate(() => { document.title = "그대로"; }); await service.agentRead(1, false); expect(await again(false, press), scene).toBe("denied"); expect(await page.title(), scene).toBe("그대로"); }
+    }
+    // 마우스가 제출 단추 위에 있을 때 글 칸에서 누르는 Enter도 그 단추를 누른다.
+    { const { page, act } = await askOn("form", false); await approve(false); await act; await page.evaluate(() => { document.querySelector<HTMLButtonElement>(".x")!.type = "submit"; }); await page.focus("#memo"); await service.agentRead(1, false);
+      const enter = service.agentAct(1, { action: "press", key: "Enter" }); await until(() => last().approval?.kind === "action"); expect(await approve(false)).toContain("구매"); expect(await enter).toMatchObject({ status: "denied" }); expect(await page.title()).toBe("그대로"); }
+    // 올리면 이름이 나오는 아이콘은 무엇인지 알 수 있으므로 묻지 않는다.
+    await service.agentOpen(1, `${external}/scene/named`); const { page } = (service as any).sessions.get(1); expect((await service.agentAct(1, { action: "click", ref: await refAt(page, ".x") })).title).toBe("눌림");
+  }, 60_000);
+
+  outside("숫자를 모두 그려 두고 하나만 보이는 시계 옆에서도 한 번 허용하면 누른다 (#342)", async () => {
+    let site = true;
+    for (const wait of [300, 1_200, 3_100]) {
+      const { act } = await askOn("flip", site); site = false; await sleep(wait); const { id, summary } = last().approval!; expect(summary).toContain("계속 바뀌는 글"); service.decide(1, id, true, 1); expect(await act, String(wait)).toBe("눌림");
     }
   }, 60_000);
 

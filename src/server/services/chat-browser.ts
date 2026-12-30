@@ -79,6 +79,8 @@ interface Session {
   listeners: WeakMap<Page, Map<Frame, Promise<CDPSession | null>>>;
   // 채팅마다 마지막으로 읽은 화면. 읽은 뒤 사용자가 고친 화면은 다시 읽어야 조작한다(#308).
   readAt: Map<number, Look>;
+  // 마우스를 올리면 사라지는 위험한 이름. 단추마다 올렸을 때의 첫 이름(said)과 함께 적는다. 첫 이름은 어디를 누르든, 키로 누르든 같다. 마우스가 이미 올라가 있으면 다시 볼 수 없다.
+  hoverNames: Map<string, { said: string; risky: string[] }>;
   // 틀마다 문서를 연 횟수. 같은 주소를 다시 열어도 다른 화면으로 본다(#308).
   loads: WeakMap<Frame, number>;
   loginUntil: number;
@@ -609,11 +611,15 @@ export class ChatBrowserService {
   // 무엇이 눌리는지는 마우스를 올린 화면(arrive)에서, 허용한 그대로인지는 마우스를 옮기지 않은 화면(read, peek)에서 읽는다.
   // 마우스를 일부러 치우지는 않는다. 떠나면 닫히는 메뉴나 처음으로 돌아가는 단추가 있다.
   private async approve(session: Session, chatId: number, url: string, verb: string, { arrive, read, peek }: { arrive: () => Promise<PressInfo>; read: () => Promise<PressInfo>; peek: () => Promise<PressInfo | null> }, press: (same: (now: PressInfo) => boolean, ready: (now: PressInfo) => boolean) => Promise<AgentBrowserResult>): Promise<AgentBrowserResult> {
-    // 올리면 글이 바뀌는 단추가 있어 앞뒤를 모두 본다.
     const resting = await read(); const info = await arrive();
-    if (!needsApproval(resting) && !needsApproval(info)) return press((now) => now.id === info.id && !needsApproval(now), (now) => !needsApproval(now));
+    // 올리면 글이 바뀌는 단추가 있어 앞뒤를 모두 본다. 앞서 본 이름은 올렸을 때의 이름이 그때와 같을 때만 쓴다. 다르면 다른 일을 하는 단추가 된 것이다.
+    const before = resting.names.filter(isRiskyLabel);
+    if (before.some((name) => !info.names.includes(name))) session.hoverNames.set(info.id, { said: info.names[0] ?? "", risky: before });
+    // 글 칸에서 누르는 Enter는 제출 단추까지 여럿을 함께 본다.
+    for (const id of info.id.split(" ")) { const seen = session.hoverNames.get(id); if (seen && info.names.includes(seen.said)) before.push(...seen.risky); }
+    if (!before.length && !needsApproval(info)) return press((now) => now.id === info.id && !needsApproval(now), (now) => !needsApproval(now));
     // 마우스를 올리면 달라지는 자리. 올리기 바로 앞뒤만 견줘, 그 뒤에 목록이 밀린 것과 섞이지 않게 한다.
-    const hover = new Set(changes(resting, info).values()); const names = [...resting.names, ...info.names];
+    const hover = new Set(changes(resting, info).values()); const names = [...before, ...info.names];
     // 묻기 전에 잠깐 지켜봐 시계처럼 빨리 바뀌는 글을 알아 둔다. 바뀌는 것이 있으면 얼마나 빨리 바뀌는지 볼 만큼 더 본다.
     const watch = new PressWatch(info);
     for (let round = 0; round < (watch.changed ? 7 : 3); round += 1) {
@@ -804,7 +810,7 @@ export class ChatBrowserService {
     const { context } = launched;
     const session: Session = {
       projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit",
-      frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
+      frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, askUntil: 0, userInputs: 0, hoverNames: new Map(), listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: launched.limited ? LIMITED_NOTICE : null, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
     if (!launched.attached) try { await this.restoreCookies(session); } catch (error) { log.warn("저장한 로그인을 되살리지 못했습니다", { projectId, error }); }
@@ -1328,7 +1334,7 @@ const stillMoving = (allowed: PressTarget, now: PressTarget): PressTarget => ({ 
 function textsAt(info: PressInfo, places: Iterable<string>): string {
   const home = info.at.split("/"); const all = Object.keys(info.around);
   const near = (at: string): number => { const path = at.split("/"); let same = 0; while (same < home.length && path[same] === home[same]) same += 1; return same; };
-  const found = [...places].map((at) => at.endsWith("/*") ? all.filter((item) => item.startsWith(at.slice(0, -1))).at(-1) ?? "" : at).filter((at) => info.around[at] && !info.around[at].startsWith("\u200b") && !at.endsWith("!"));
+  const found = [...places].map((at) => at.endsWith("/*") ? all.filter((item) => item.startsWith(at.slice(0, -1))).at(-1) ?? "" : at).filter((at) => info.around[at] && !at.endsWith("!"));
   const texts = [...new Set(found.sort((a, b) => near(b) - near(a)).map((at) => info.around[at].slice(0, 40)))];
   return texts.slice(0, 3).join(", ") + (texts.length > 3 ? ` 외 ${texts.length - 3}곳` : "");
 }
@@ -1385,6 +1391,8 @@ function pressInfo(element: Element, hit: Element = element, secret: (node: Elem
   };
   // 입력칸에 적은 값. 비밀 칸은 적지 않는다.
   const typed = (node: Element): string => node.matches("input, textarea, select") && !["hidden", "submit", "button", "reset", "checkbox", "radio", "file"].includes((node as HTMLInputElement).type) && !secret(node) ? (node as HTMLInputElement).value : "";
+  // 보이는지. slot처럼 상자가 없는 요소는 보이지 않는다고 나오지만 안의 글은 보인다. faint면 투명하게 겹쳐 둔 것도 가려진 것으로 본다.
+  const visible = (node: Element, faint: boolean): boolean => getComputedStyle(node).display === "contents" || (node.checkVisibility as undefined | ((options: object) => boolean))?.call(node, { opacityProperty: faint, visibilityProperty: faint }) !== false;
   const inside = (node: Element): Iterable<Node> => node.shadowRoot?.childNodes ?? (node instanceof HTMLSlotElement && node.assignedNodes().length ? node.assignedNodes() : node.childNodes);
   // 안에 적힌 글. own이면 다른 단추의 글을 빼고, 아니면 단추의 글과 입력칸의 값까지 넣는다. hidden이면 가려진 글도 넣는다.
   const text = (node: Element, own: boolean, hidden: boolean, without?: Element): string => {
@@ -1395,8 +1403,8 @@ function pressInfo(element: Element, hit: Element = element, secret: (node: Elem
       if (child instanceof Text) add(child.data);
       if (!(child instanceof Element) || /^(?:script|style|template|noscript)$/i.test(child.tagName) || child === without || own && child.matches(controls)) continue;
       const { display } = getComputedStyle(child);
-      // slot처럼 상자가 없는 요소는 보이지 않는다고 나오지만 안의 글은 보인다.
-      if (!hidden && display !== "contents" && child.checkVisibility?.() === false) continue;
+      // 단추의 이름은 흐려지는 중일 수 있어 투명해도 넣는다.
+      if (!hidden && !visible(child, !own)) continue;
       const value = own ? "" : typed(child);
       const gap = display === "inline" ? "" : " ";
       add(`${gap}${[names(child), value].filter(Boolean).map((item) => ` ${item} `).join("")}${child.matches("select, textarea") && !own ? "" : text(child, own, hidden, without)}${gap}`);
@@ -1430,20 +1438,18 @@ function pressInfo(element: Element, hit: Element = element, secret: (node: Elem
   const region = wider.filter((node) => whole(node).length <= 3_000).at(-1) ?? wider[0];
   const around: Record<string, string> = {}; let count = 0; let at = ""; let before: string[] = [];
   // 카드에 단추 앞의 글로 보여 줄 후보. 옆 단추의 이름은 이 단추가 하는 일로 잘못 읽히므로 넣지 않는다.
-  const visible: string[] = []; const inButton = (node: Element): boolean => Boolean(node.closest("button, [role=button], [role^=menuitem], [role=tab]"));
-  // 상품을 모두 그려 두고 하나만 보이는 화면이 있어, 가려진 글에는 표시(U+200B)를 붙인다.
+  const texts: string[] = []; const inButton = (node: Element): boolean => Boolean(node.closest("button, [role=button], [role^=menuitem], [role=tab]"));
+  // 가려진 글은 적지 않는다. 모두 그려 두고 하나만 보이는 상품이나 시계는, 보이는 것이 바뀌면 그 상자가 바뀐 것이다.
   const walk = (node: Element, path: string, hidden = false): void => {
     let index = 0;
     for (const child of inside(node)) {
       index += 1; const here = `${path}/${index}`;
       if (count >= 2_000) return;
-      if (child instanceof Text) { const value = clean(child.data); if (value) { around[here] = (hidden ? "\u200b" : "") + value.slice(0, 500); count += 1; if (!hidden && !inButton(node)) visible.push(value.slice(0, 500)); } }
-      if (child === main) { at = here; before = visible.slice(-3); }
+      if (child instanceof Text) { const value = clean(child.data); if (value && !hidden) { around[here] = value.slice(0, 500); count += 1; if (!inButton(node)) texts.push(value.slice(0, 500)); } }
+      if (child === main) { at = here; before = texts.slice(-3); }
       if (!(child instanceof Element) || child === main || /^(?:script|style|template|noscript)$/i.test(child.tagName)) continue;
-      const said = [names(child), typed(child)].filter(Boolean).join(" ");
-      if (said) { around[`${here}#`] = said.slice(0, 500); count += 1; }
-      const shown = getComputedStyle(child).display === "contents" ? !hidden : (child.checkVisibility as undefined | ((options: object) => boolean))?.call(child, { opacityProperty: true, visibilityProperty: true }) !== false;
-      if (said && shown && !inButton(child)) visible.push(said.slice(0, 500));
+      const said = [names(child), typed(child)].filter(Boolean).join(" "); const shown = visible(child, true) && !(hidden && getComputedStyle(child).display === "contents");
+      if (said && shown) { around[`${here}#`] = said.slice(0, 500); count += 1; if (!inButton(child)) texts.push(said.slice(0, 500)); }
       if (!child.matches("select, textarea")) walk(child, here, !shown);
     }
   };
