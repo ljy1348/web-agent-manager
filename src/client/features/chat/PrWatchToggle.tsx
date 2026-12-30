@@ -12,6 +12,7 @@ const ROUND_CHOICES = [3, 5, 10, 20];
 // 지금 상태를 한 줄로 알려준다.
 export function prWatchStatus(watch: Json): string {
   const pr = watch.prNumber ? `PR #${watch.prNumber}` : "PR";
+  // 서버가 저장한 한국어 값으로 나누므로 이 말은 번역하지 않는다.
   if (watch.state === "closed") return /^머지됨$/.test(watch.detail) ? t("{pr}이 머지되어 껐습니다.", { pr }) : t("{pr}이 닫혀서 껐습니다.", { pr });
   if (watch.state === "error") return t("GitHub를 확인하지 못했습니다. {detail}", { detail: watch.detail });
   if (!watch.enabled) return t("켜면 이 채팅의 PR에 달린 새 리뷰와 실패한 검사를 자동으로 넘겨 고치게 합니다.");

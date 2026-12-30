@@ -3,7 +3,7 @@ import { Download, RefreshCw, ShieldAlert } from "lucide-react";
 import { UPDATE_REQUIRED_EVENT } from "../api";
 import { useComputerApi, useComputerScope } from "../computer-scope";
 import type { Json } from "../types";
-import { formatDate, t } from "../lib/i18n";
+import { formatDate, t, tLabel } from "../lib/i18n";
 import { withNodes } from "../lib/text-nodes";
 
 const KIND_LABEL: Record<string, { title: string; note: string }> = {
@@ -93,8 +93,8 @@ function UpdateChoices({ status, admin, withPreview = false, onStatus }: { statu
     {admin && status.canInstall && <p className="muted">{status.installKind === "desktop" ? t("설치하면 앱이 꺼졌다가 새 버전으로 다시 열립니다.") : t("설치하면 서버가 다시 시작됩니다.")} {status.restartStopsChats ? t("실행 중인 채팅도 꺼지며, 다시 열어 이어갈 수 있습니다.") : t("실행 중인 채팅은 유지됩니다.")}</p>}
     {admin && !status.canInstall && <><ManualGuide status={status} /><a href={status.releasesUrl} target="_blank" rel="noreferrer">{t("설치 파일 받기")}</a></>}
     {status.progress && <p className="app-update-progress" role="status">v{status.progress.version} {STEP_LABEL[status.progress.step]}</p>}
-    {(error || status.installError) && <p className="error-text" role="alert">{error || status.installError}</p>}
-    {!status.progress && status.lastResult && !status.lastResult.ok && <p className="error-text">{t("지난 업데이트(v{version}) 실패: {error}", { version: status.lastResult.to, error: status.lastResult.error })}</p>}
+    {(error || status.installError) && <p className="error-text" role="alert">{error || tLabel(status.installError)}</p>}
+    {!status.progress && status.lastResult && !status.lastResult.ok && <p className="error-text">{t("지난 업데이트(v{version}) 실패: {error}", { version: status.lastResult.to, error: tLabel(status.lastResult.error || "") })}</p>}
   </>;
 }
 
@@ -157,7 +157,7 @@ export function AppUpdateCard(): React.ReactElement {
         {status.localBuilds.error && <p className="error-text">{status.localBuilds.error}</p>}
       </>}
       <div className="slack-settings-actions"><button type="button" disabled={checking} onClick={() => void check()}><RefreshCw size={15} aria-hidden="true" /> {checking ? t("확인 중…") : t("지금 확인")}</button></div>
-      {status.checkError && <p className="error-text">{status.checkError}</p>}
+      {status.checkError && <p className="error-text">{tLabel(status.checkError)}</p>}
     </>}
     {message && <span className="attachment-status" role="status">{message}</span>}
   </article>;

@@ -4,7 +4,7 @@ import { Check, Copy, Download, X } from "lucide-react";
 import { api, apiOn, getActiveFederationNode } from "../../api";
 import { copyText } from "../../lib/clipboard";
 import { useDialogHistory } from "../../lib/dialog-history";
-import { t } from "../../lib/i18n";
+import { locale, t } from "../../lib/i18n";
 
 interface Link { id: string; created_at: string; last_used_at: string | null }
 interface Imported { sites: Array<{ site: string; at: string }>; bookmarks: Array<{ title: string; url: string }> }
@@ -15,7 +15,7 @@ function linkCode(token: string): string {
 }
 
 // DB의 시각은 UTC인데 표시가 없다.
-function when(value: string): string { return new Date(/Z$/.test(value) ? value : `${value.replace(" ", "T")}Z`).toLocaleString(); }
+function when(value: string): string { return new Date(/Z$/.test(value) ? value : `${value.replace(" ", "T")}Z`).toLocaleString(locale); }
 
 // 쓰던 브라우저의 로그인과 북마크를 확장 프로그램으로 받는 설정(#290). 연결은 메인이, 받은 로그인은 프로젝트가 있는 컴퓨터가 갖는다.
 export function BrowserImportDialog({ projectId, projectName, onClose }: { projectId: number; projectName: string; onClose: () => void }): React.ReactElement {

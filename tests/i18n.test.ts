@@ -16,33 +16,21 @@ import { withNodes } from "../src/client/lib/text-nodes";
 const ROOT = path.resolve(import.meta.dirname, "..");
 const CATALOGS: Record<string, Catalog> = { en, ja, "zh-CN": zhCN };
 const HANGUL = /[가-힣]/;
-// 모두 옮긴 화면 폴더. 여기 있는 파일은 t를 가져오지 않아도 직접 쓴 한국어를 찾는다.
-const TRANSLATED_FOLDERS = [
-  "src/client/components",
-  "src/client/features/browser",
-  "src/client/features/chat",
-  "src/client/features/files",
-  "src/client/features/git",
-  "src/client/features/instructions",
-  "src/client/features/overview",
-  "src/client/features/schedules",
-  "src/client/features/settings",
-  "src/client/features/shell",
-  "src/client/features/terminal",
-  "src/client/features/tools",
-];
+// 화면 코드는 모두 옮겼다. t를 가져오지 않은 파일도 직접 쓴 한국어를 찾는다.
+const SCREEN = path.join("src/client", path.sep);
+// 화면 글이 아닌 것: 메시지에 넣어 서버가 읽는 첨부 표시와, 파일 이름을 찾는 정규식의 글자 범위
+const NOT_SCREEN_TEXT = /^\[첨부: $|가-힣/g;
 
 function sources(folder: string): string[] {
   return fs.readdirSync(path.join(ROOT, folder), { recursive: true, encoding: "utf8" })
     .filter((name) => /\.tsx?$/.test(name)).map((name) => path.join(folder, name));
 }
 
-// 코드에서 번역할 문구(t, phrase, TextError의 첫 값)와, 옮긴 파일에 직접 쓴 한국어를 찾는다.
+// 코드에서 번역할 문구(t, phrase, TextError의 첫 값)와, 화면 코드에 직접 쓴 한국어를 찾는다.
 function scan(file: string, text = fs.readFileSync(path.join(ROOT, file), "utf8")): { used: string[]; problems: string[] } {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const translates = source.statements.some((node) => ts.isImportDeclaration(node) && /(?:^|\/)i18n$/.test((node.moduleSpecifier as ts.StringLiteral).text)
     && !!node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings) && node.importClause.namedBindings.elements.some((item) => item.name.text === "t"));
-  const migrated = translates || TRANSLATED_FOLDERS.some((folder) => file.startsWith(path.join(folder, path.sep)));
   const used: string[] = [];
   const problems: string[] = [];
   const at = (node: ts.Node): string => `${file}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
@@ -57,7 +45,7 @@ function scan(file: string, text = fs.readFileSync(path.join(ROOT, file), "utf8"
     }
     // 개발자가 보는 콘솔과 서버 기록은 번역하지 않는다.
     if (/^(?:console|log)\.|^logChatTrace$/.test(callee)) return;
-    if (migrated && (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node) || ts.isJsxText(node)) && HANGUL.test(node.text)) problems.push(`${at(node)} 직접 쓴 한국어: ${node.text.trim()}`);
+    if (file.startsWith(SCREEN) && (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node) || ts.isJsxText(node)) && HANGUL.test(node.text.replace(NOT_SCREEN_TEXT, ""))) problems.push(`${at(node)} 직접 쓴 한국어: ${node.text.trim()}`);
     ts.forEachChild(node, visit);
   };
   visit(source);
@@ -67,7 +55,6 @@ function scan(file: string, text = fs.readFileSync(path.join(ROOT, file), "utf8"
 const forms = (entry: Translation): string[] => (typeof entry === "string" ? [entry] : [entry.one, entry.other]);
 const slots = (text: string): string[] => [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
 
-// 아직 옮기지 않아 파일의 다른 문구가 한국어인 화면. TRANSLATION_READY 때문에 한국어로만 보인다.
 const scans = [...sources("src/client"), ...sources("src/server"), ...sources("src/shared")].filter((file) => !file.includes(`${path.sep}locales${path.sep}`)).map((file) => scan(file));
 
 describe("여러 언어 바탕(#280)", () => {
@@ -91,24 +78,20 @@ describe("여러 언어 바탕(#280)", () => {
     }
   });
 
-  it("옮긴 파일에는 한국어를 직접 쓰지 않는다", () => {
+  it("화면 코드에는 한국어를 직접 쓰지 않는다", () => {
     expect(scans.flatMap((item) => item.problems)).toEqual([]);
   });
 
   it("직접 쓴 한국어와 값을 끼운 문구를 검사가 실제로 찾는다", () => {
     const code = 'import { t } from "./lib/i18n";\nconst a = <p title="제목">본문 {t("저장")}</p>;\nconst b = `파일 ${n}개`;\nt(`파일 ${n}개`);\nconsole.warn("기록");';
-    const result = scan("sample.tsx", code);
+    const result = scan(path.join("src/client", "sample.tsx"), code);
     expect(result.used).toEqual(["저장"]);
     expect(result.problems).toHaveLength(5);
-    expect(scan("sample.tsx", code.replace(/^.*\n/, "")).problems).toEqual([]);
+    // t를 가져오지 않은 파일도 본다. 이때 t는 번역 함수가 아니어서 그 안의 글도 직접 쓴 것이다.
+    expect(scan(path.join("src/client", "sample.tsx"), code.replace(/^.*\n/, "")).problems).toHaveLength(7);
+    expect(scan("src/server/sample.ts", 'const a = "본문";').problems).toEqual([]);
+    expect(scan(path.join("src/client", "sample.ts"), "const a = `[첨부: ${b}]`; const c = `[A-Z가-힣]+`;").problems).toEqual([]);
     expect(scan("shared.ts", 'const a = phrase("쉬움"); const b = "그대로";')).toEqual({ used: ["쉬움"], problems: [] });
-  });
-
-  it("다 옮긴 폴더는 t를 가져오지 않은 파일도 검사하고, 목록의 폴더가 실제로 있다", () => {
-    const code = "const a = <p>본문</p>;";
-    expect(scan(path.join(TRANSLATED_FOLDERS[0], "sample.tsx"), code).problems).toHaveLength(1);
-    expect(scan(path.join("src/client/other", "sample.tsx"), code).problems).toEqual([]);
-    for (const folder of TRANSLATED_FOLDERS) expect(sources(folder).length, folder).toBeGreaterThan(0);
   });
 
   it("뜻이 다른 같은 말은 || 뒤에 뜻을 적어 나누고, 한국어 화면에는 앞부분만 보인다", () => {
