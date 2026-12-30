@@ -9,6 +9,8 @@ import { isLocalPage } from "./browser-rules";
 const log = createLogger("browser-cdp");
 
 const DEFAULT_TIMEOUT_MS = 20_000;
+// 크롬이 이만큼 답하지 않으면 찍기를 잊어버린 것으로 본다. 확인창이 뜨면 닫을 때까지 답하지 않는다.
+const CAPTURE_LIMIT_MS = 60_000;
 const KEY_CODES: Record<string, { code: string; keyCode: number; text?: string }> = {
   Enter: { code: "Enter", keyCode: 13, text: "\r" },
   Tab: { code: "Tab", keyCode: 9 },
@@ -644,7 +646,14 @@ class CdpFrameLocator {
   }
 }
 
-interface ScreenshotOptions { type?: "jpeg" | "png"; quality?: number; density?: number; clip?: { x: number; y: number; width: number; height: number }; timeout?: number }
+// ready는 페이지가 크기를 답할 때까지 기다리는 시간이다.
+interface ScreenshotOptions { type?: "jpeg" | "png"; quality?: number; density?: number; clip?: { x: number; y: number; width: number; height: number }; timeout?: number; ready?: number }
+
+// 정한 시간 안에 끝나지 않으면 기다리기를 그만둔다. 하던 일은 그대로 이어진다.
+function within<T>(task: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([task, new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`${ms}ms 안에 끝나지 않았습니다.`)), ms); })]).finally(() => clearTimeout(timer));
+}
 
 // 단일 브라우저 탭(Page 타깃) 래퍼. 외부 사이트에서는 Runtime.enable을 호출하지 않는다.
 export class CdpPage extends EventEmitter {
@@ -1105,38 +1114,45 @@ export class CdpPage extends EventEmitter {
     this.emit("close");
   }
 
-  // 화면을 보내는 중이면 찍는 동안 멈췄다 다시 켜게 하는 것. 크롬은 찍느라 페이지의 크기를 잠깐 바꾸므로, 켜 두면 그때 그린 장면이 섞인다(#364).
+  // 화면을 보내는 중이면 찍는 동안 멈췄다 다시 켜게 하는 것. 크롬은 찍느라 페이지의 크기를 잠깐 바꾸므로, 켜 두면 그때 그린 장면이 섞인다(#364). resume은 첫 장면이 온 뒤에 끝난다.
   cast: { pause: () => Promise<void>; resume: () => Promise<void> } | null = null;
-  private sizing: Promise<unknown> = Promise.resolve();
+  private sizing: Promise<void> = Promise.resolve();
 
-  // 페이지의 크기를 건드리는 일을 차례로 한다. 겹치면 앞의 것이 바꾼 크기로 되돌아간다. 앞의 것이 멈춰 있으면 patience까지만 기다린다.
-  exclusive<T>(run: () => Promise<T>, patience?: number): Promise<T> {
-    const before = this.sizing;
-    const turn = (patience === undefined ? before : Promise.race([before, new Promise((resolve) => { setTimeout(resolve, patience); })])).then(run);
-    this.sizing = Promise.all([before, turn.catch(() => undefined)]);
+  // 페이지의 크기를 건드리는 일을 차례로 한다. 겹치면 앞의 것이 바꾼 크기로 되돌아간다.
+  exclusive<T>(run: () => Promise<T>): Promise<T> {
+    const turn = this.sizing.then(run);
+    this.sizing = turn.then(() => undefined, () => undefined);
     return turn;
   }
 
-  // clip은 지금 보이는 화면의 좌표다. density를 주면 화면 배율과 상관없이 보이는 크기의 그 배수로 그린다(1이면 크기 그대로).
-  screenshot(options: ScreenshotOptions = {}): Promise<Buffer> {
-    return this.exclusive(async () => {
-      const { cast } = this; await cast?.pause();
-      try { return await this.capture(options); } finally { await cast?.resume(); }
-    });
+  // 지금까지 들어온 크기 일이 모두 끝나면 true, 그 전에 ms가 지나면 false다.
+  sized(ms = Infinity): Promise<boolean> {
+    const done = this.sizing.then(() => true);
+    return ms === Infinity ? done : within(done, ms).catch(() => false);
   }
 
-  private async capture({ type: format = "png", quality, density, clip, timeout = DEFAULT_TIMEOUT_MS }: ScreenshotOptions): Promise<Buffer> {
-    // 크롬은 자를 자리를 문서 처음부터 세고, 그림은 화면 배율만큼 크게 준다(#364).
-    const view = clip || density ? await this.evaluate(() => {
-      const shown = window.visualViewport; const zoom = shown?.scale ?? 1;
-      return { left: shown?.pageLeft ?? window.scrollX, top: shown?.pageTop ?? window.scrollY, width: zoom === 1 ? window.innerWidth : shown!.width, height: zoom === 1 ? window.innerHeight : shown!.height, zoom, ratio: window.devicePixelRatio };
-    }) : null;
-    const area = clip ?? (view && { x: 0, y: 0, width: view.width, height: view.height });
-    const { data } = await this.mainSession.send<{ data: string }>("Page.captureScreenshot", {
-      format, optimizeForSpeed: true, ...(format === "jpeg" && quality !== undefined ? { quality } : {}),
-      ...(view && area ? { clip: { ...area, x: area.x + view.left, y: area.y + view.top, scale: density ? density * view.zoom / view.ratio : 1 } } : {}),
-    }, timeout);
-    return Buffer.from(data, "base64");
+  // clip은 지금 보이는 화면의 좌표다. density를 주면 화면 배율과 상관없이 보이는 크기의 그 배수로 그린다(1이면 크기 그대로).
+  // timeout이 지나면 부른 쪽만 먼저 끝난다. 크롬이 다 찍고 크기를 되돌릴 때까지는 다음 일을 시작하지 않는다.
+  screenshot({ type: format = "png", quality, density, clip, timeout = DEFAULT_TIMEOUT_MS, ready = timeout }: ScreenshotOptions = {}): Promise<Buffer> {
+    let wanted = true;
+    const turn = this.exclusive(async () => {
+      if (!wanted) throw new Error("화면을 찍기 전에 시간이 지났습니다.");
+      // 크롬은 자를 자리를 문서 처음부터 세고, 그림은 화면 배율만큼 크게 준다(#364). 페이지가 바쁘면 오래 걸리므로 장면을 멈추기 전에 잰다.
+      const view = clip || density ? await within(this.evaluate(() => {
+        const shown = window.visualViewport; const zoom = shown?.scale ?? 1;
+        return { left: shown?.pageLeft ?? window.scrollX, top: shown?.pageTop ?? window.scrollY, width: zoom === 1 ? window.innerWidth : shown!.width, height: zoom === 1 ? window.innerHeight : shown!.height, zoom, ratio: window.devicePixelRatio };
+      }), ready) : null;
+      const area = clip ?? (view && { x: 0, y: 0, width: view.width, height: view.height });
+      const { cast } = this; await cast?.pause();
+      try {
+        const { data } = await this.mainSession.send<{ data: string }>("Page.captureScreenshot", {
+          format, optimizeForSpeed: true, ...(format === "jpeg" && quality !== undefined ? { quality } : {}),
+          ...(view && area ? { clip: { ...area, x: area.x + view.left, y: area.y + view.top, scale: density ? density * view.zoom / view.ratio : 1 } } : {}),
+        }, CAPTURE_LIMIT_MS);
+        return Buffer.from(data, "base64");
+      } finally { await cast?.resume(); }
+    });
+    return within(turn, timeout).finally(() => { wanted = false; });
   }
 
   // CDP Accessibility.getFullAXTree를 AI 읽기용 YAML 스냅샷으로 변환한다.

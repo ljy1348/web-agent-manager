@@ -595,8 +595,22 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     const shots = await Promise.all([1, 2, 1].map((density) => page.screenshot({ type: "jpeg", density }))); expect(shots.map((shot: Buffer) => imageSize(shot.toString("base64")))).toEqual(["390x844", "780x1688", "390x844"]);
     void page.screenshot({ type: "jpeg", density: 2 }); await service.command(1, "device", undefined, "fit");
     await until(() => frames.at(-1)!.width === 500 && frames.at(-1)!.still); expect(await page.evaluate(() => window.innerWidth)).toBe(500);
+    // 선명한 장면을 찍는 중에 에이전트가 찍어도 화면이 멈추지 않고, 찍은 그림을 메모리에 붙들지 않는다.
+    for (let turn = 0; turn < 5; turn += 1) {
+      const taken = shoot.mock.calls.length; const count = frames.length; service.input(1, { kind: "mouse", type: "move", x: 50 + turn * 9, y: 200, button: "left", clicks: 1 });
+      await until(() => shoot.mock.calls.length > taken); const started = Date.now(); await page.screenshot({ type: "jpeg", density: 1 }); await until(() => frames.length > count && frames.at(-1)!.still); expect(Date.now() - started).toBeLessThan(1_400);
+    }
+    expect(await page.sizing).toBeUndefined();
+    // 크롬이 멈춰 옛 크기로 늦게 되돌려도, 고른 크기로 다시 맞춘다.
+    const { cdp } = (service as any).sessions.get(1); void page.exclusive(async () => { await new Promise((resolve) => setTimeout(resolve, 2_500)); await cdp.send("Emulation.setDeviceMetricsOverride", { width: 500, height: 800, deviceScaleFactor: 1, mobile: false }); });
+    await service.command(1, "device", undefined, "phone"); await until(() => frames.at(-1)!.width === 390); await page.sized(); await vi.waitFor(async () => { expect(await page.evaluate(() => window.innerWidth)).toBe(390); expect(frames.at(-1)).toMatchObject({ width: 390, still: true }); }, { timeout: 5_000 });
+    await service.command(1, "device", undefined, "fit");
+    // 입력칸의 커서가 깜박여도 선명한 채로 있고 끝없이 찍지 않는다.
+    await page.evaluate(() => { document.body.innerHTML = "<textarea style='width:300px;height:200px;font-size:40px'>글</textarea>"; document.querySelector("textarea")!.focus(); });
+    await new Promise((resolve) => setTimeout(resolve, 4_000)); const typed = shoot.mock.calls.length; const seen = frames.length; expect(frames.at(-1)!.still).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 4_000)); expect(shoot.mock.calls.length - typed).toBeLessThanOrEqual(1); expect(frames.slice(seen).every((frame) => frame.still)).toBe(true);
     frames.length = 0; await service.view(1, { width: 800, height: 500, scale: 1 }); await until(() => frames.length > 0); await new Promise((resolve) => setTimeout(resolve, 800)); expect(frames.some((frame) => frame.still)).toBe(false);
-  }, 60_000);
+  }, 90_000);
 
   outside("승인을 기다리는 사이 사용자가 값을 고치면 실행하지 않고 다시 묻는다 (#308)", async () => {
     await service.open(1, external, 1);

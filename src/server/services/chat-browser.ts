@@ -51,7 +51,7 @@ const DIALOG_LIFE_MS = 2 * 60_000;
 const FRAME_GAP_MS = 30;
 // 크기를 바꾼 뒤 배치가 끝나기를 기다렸다가 장면의 크기를 확인한다.
 const FRAME_CHECK_MS = 100;
-// 앞선 찍기나 다시 켠 뒤의 첫 장면을 기다리는 가장 긴 시간. 보통은 0.1초 안에 온다.
+// 앞선 찍기나 다시 켠 뒤의 첫 장면을 기다리는 가장 긴 시간. 보통은 0.2초 안에 온다.
 const CAST_PATIENCE_MS = 1_500;
 // 비밀번호를 넣은 뒤 이어서 열린 사이트도 로그인한 곳으로 본다(다른 서비스 계정으로 로그인).
 const LOGIN_FOLLOW_MS = 2 * 60_000;
@@ -1088,8 +1088,9 @@ export class ChatBrowserService {
     await session.stopFrames?.();
     session.stopFrames = null;
     session.frameAck = null;
-    // 찍는 중에 크기를 바꾸면 다 찍은 크롬이 옛 크기로 되돌린다.
-    const { page } = session; const cdp = await page.exclusive(() => this.applyViewport(session), CAST_PATIENCE_MS);
+    // 찍는 중에 크기를 바꾸면 다 찍은 크롬이 옛 크기로 되돌린다. 크롬이 멈춰 있으면 먼저 바꾸고, 다 찍은 뒤 다시 맞춘다.
+    const { page } = session; const free = await page.sized(CAST_PATIENCE_MS); const late = free ? null : page.sized();
+    const cdp = await (free ? page.exclusive(() => this.applyViewport(session)) : this.applyViewport(session));
     if (!session.viewers.size || session.page !== page) return;
     const { width, height, scale } = pageSize(session.device, session.viewport);
     // 크롬은 앞 장면의 답을 받기 전에도 한두 장을 더 보내므로 멈춰 둔 것이 여럿일 수 있다.
@@ -1110,13 +1111,12 @@ export class ChatBrowserService {
     // 창이 요청한 만큼 줄거나 늘지 않을 수 있다. 누른 자리가 어긋나지 않게 크롬이 실제로 그린 크기를 알린다.
     // 촘촘한 화면에는 움직임이 멎은 뒤 선명한 한 장을 더 보낸다. 늘 크게 보내면 휴대폰 회선에서 화면이 몇 초씩 밀린다(#364).
     // 연결한 사용자의 브라우저는 실제로 보고 있는 창이라 찍느라 깜박이지 않게 그대로 둔다.
-    let running = false; let first: (() => void) | null = null; let drawn: Promise<void> = Promise.resolve();
+    let running = false; let fresh = false; let drew: (() => void) | null = null;
     const still = scale > 1 && !session.launched.attached ? new StillFrames({
       capture: async () => {
-        const data = await page.screenshot({ type: "jpeg", quality: 75, density: scale, timeout: ACTION_TIMEOUT_MS });
-        // 다시 켜면 크롬이 지금 장면을 바로 준다.
-        let timer: NodeJS.Timeout | undefined; const missing = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("장면이 오지 않았습니다.")), CAST_PATIENCE_MS); });
-        try { await Promise.race([drawn, missing]); } finally { clearTimeout(timer); }
+        // 페이지가 바쁘면 기다리지 않고 나중에 다시 찍는다. 그동안 장면을 막지 않게 한다.
+        const data = await page.screenshot({ type: "jpeg", quality: 75, density: scale, timeout: ACTION_TIMEOUT_MS, ready: 1_000 });
+        if (!fresh) throw new Error("찍은 뒤의 장면이 오지 않았습니다.");
         return data.toString("base64");
       },
       send: (frame) => { this.dependencies.transport.browserFrame(session.viewers, frame); }, touchedAt: () => session.lastTouchedAt, blocked: () => held.length > 0 || Boolean(session.dialog),
@@ -1126,7 +1126,7 @@ export class ChatBrowserService {
       const frame = { data, width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height };
       const show = still ? still.accept(frame) : true;
       if (!show || this.dependencies.transport.browserFrame(session.viewers, frame)) next(sessionId); else held.push(sessionId);
-      first?.(); first = null;
+      fresh = true; drew?.();
       shown = `${frame.width}x${frame.height}`;
       void check();
     };
@@ -1135,10 +1135,17 @@ export class ChatBrowserService {
       if (ended) return;
       running = true; await cdp.send("Page.startScreencast", { format: "jpeg", quality: still ? 50 : 75, maxWidth: Math.round(width * sent), maxHeight: Math.round(height * sent) });
     };
-    const cast = page.cast = { pause: halt, resume: () => { drawn = new Promise((resolve) => { first = resolve; }); return start().catch(() => undefined); } };
-    const stop = async (): Promise<void> => { ended = true; if (page.cast === cast) page.cast = null; still?.stop(); cdp.off("Page.screencastFrame", onFrame); await halt(); };
+    const resume = async (): Promise<void> => {
+      if (ended) return;
+      // 다시 켜면 크롬이 지금 장면을 바로 준다.
+      fresh = false; let timer: NodeJS.Timeout | undefined; const first = new Promise<void>((resolve) => { drew = resolve; timer = setTimeout(resolve, CAST_PATIENCE_MS); });
+      await start().then(() => first, () => undefined); clearTimeout(timer);
+    };
+    const cast = page.cast = { pause: halt, resume };
+    const stop = async (): Promise<void> => { ended = true; if (page.cast === cast) page.cast = null; still?.stop(); cdp.off("Page.screencastFrame", onFrame); await halt(); drew?.(); };
     cdp.on("Page.screencastFrame", onFrame);
     session.stopFrames = stop;
+    void late?.then(() => { if (session.stopFrames === stop) void this.cast(session).catch(() => undefined); });
     await start();
   }
 

@@ -6,9 +6,13 @@ const STILL_MS = 150;
 const ACTIVE_MS = 1_000;
 // 선명한 그림이 보일 때 저절로 조금 바뀐 장면은 이만큼 이어질 때만 다시 찍는다. 커서는 그 전에 되돌아온다.
 const BLINK_MS = 700;
-// 그림의 양이 이보다 적게 달라졌으면 커서처럼 작은 변화로 본다. 잘못 보아도 BLINK_MS 뒤에는 찍거나 그대로 보인다.
+// 저절로 바뀌는 장면의 사이가 이보다 짧으면 커서가 아니라 움직이는 화면이다.
+const MOVING_MS = 300;
+// 저절로 바뀌는 화면은 앞서 찍은 뒤 이만큼 지나야 다시 찍는다.
+const QUIET_GAP_MS = 1_000;
+// 그림의 양이 이보다 적게 달라졌으면 커서처럼 작은 변화로 본다. 잘못 보아도 BLINK_MS 뒤에 다시 찍는다.
 const SMALL_CHANGE = 0.02;
-// 화면이 바뀌지 않는데도 찍기에 거듭 실패하면 간격을 두 배씩 이만큼까지 늘린다.
+// 찍기에 거듭 실패하면 간격을 두 배씩 이만큼까지 늘린다.
 const RETRY_MAX_MS = 30_000;
 
 export interface StillFramesOptions {
@@ -22,11 +26,12 @@ export interface StillFramesOptions {
 }
 
 // 움직이는 동안에는 작은 장면을 그대로 보내게 하고, 멎으면 선명한 한 장을 찍어 보낸다(#364).
-// page는 페이지의 지금 장면이고, shown은 화면에 보이는 것이 나타내는 장면이다. 둘이 다르면 늘 찍을 타이머가 걸려 있고,
-// 찍기 앞뒤의 장면이 같을 때만 선명한 그림을 보내며 다르면 지금 장면을 그대로 보낸다.
+// page는 페이지의 지금 장면이고, shown은 화면에 보이는 것이 나타내는 장면이다. 둘이 다르면 늘 찍을 타이머가 걸려 있거나 찍는 중이다.
+// sure는 찍기 앞뒤의 장면이 똑같아 그림이 shown과 같은 화면인 것을 아는지다. 모르면 화면이 잠잠해졌을 때 한 번 더 찍는다.
 export class StillFrames {
-  private page: BrowserFrame | null = null; private shown = ""; private sharp = false;
+  private page: BrowserFrame | null = null; private shown = ""; private sharp = false; private sure = false;
   private timer?: ReturnType<typeof setTimeout>; private shooting = false; private misses = 0; private stopped = false;
+  private movedAt = 0; private shotAt = 0;
 
   constructor(private readonly options: StillFramesOptions) {}
 
@@ -34,13 +39,16 @@ export class StillFrames {
   accept(frame: BrowserFrame): boolean {
     const before = this.page; this.page = frame;
     // 찍는 동안 온 것은 다 찍은 뒤 함께 본다.
-    if (this.shooting) return false;
-    if (frame.data === this.shown) { if (this.sharp) this.clear(); return false; }
-    // 흐린 장면을 끼우면 커서가 깜박일 때마다 화면이 깜박인다.
-    const small = before !== null && before.width === frame.width && Math.abs(before.data.length - frame.data.length) <= before.data.length * SMALL_CHANGE;
-    if (this.sharp && small && Date.now() - this.options.touchedAt() >= ACTIVE_MS) { if (!this.timer) this.wait(BLINK_MS); return false; }
-    this.shown = frame.data; this.sharp = false; this.misses = 0;
-    this.wait(STILL_MS);
+    if (this.shooting || before?.data === frame.data) return false;
+    const now = Date.now(); const idle = now - this.options.touchedAt() >= ACTIVE_MS; const moving = now - this.movedAt < MOVING_MS; this.movedAt = now;
+    if (frame.data === this.shown) { if (this.sure) this.clear(); else this.wait(BLINK_MS); return false; }
+    const small = idle && before !== null && similar(before, frame);
+    // 흐린 장면을 끼우면 커서가 깜박일 때마다 화면이 깜박인다. 보이는 화면에서 벗어난 때부터 센다.
+    if (this.sharp && small && !moving) { if (!this.timer || before.data === this.shown) this.wait(BLINK_MS); return false; }
+    this.shown = frame.data; this.sharp = this.sure = false;
+    // 찍지 못하고 있을 때 커서가 깜박인다고 다시 찍기를 앞당기지 않는다.
+    if (small && this.misses && this.timer) return true;
+    this.misses = 0; this.wait(idle ? Math.max(STILL_MS, this.shotAt + QUIET_GAP_MS - now) : STILL_MS);
     return true;
   }
 
@@ -53,22 +61,27 @@ export class StillFrames {
   private async shoot(): Promise<void> {
     const before = this.page;
     if (!before || this.stopped) return;
-    const idle = Date.now() - this.options.touchedAt();
+    const from = Date.now(); const idle = from - this.options.touchedAt();
     if (this.options.blocked() || idle < STILL_MS) { this.wait(Math.max(20, STILL_MS - idle)); return; }
-    this.shooting = true; const from = Date.now();
+    this.shooting = true;
     const data = await this.options.capture().catch(() => null);
-    this.shooting = false;
+    this.shooting = false; this.shotAt = Date.now(); this.movedAt = 0;
     if (this.stopped) return;
+    // 찍는 사이 만졌으면 앞뒤가 같아도 잠깐 바뀐 화면이 찍혔을 수 있다.
     const page = this.page!; const touched = this.options.touchedAt() >= from;
-    // 찍는 사이 만졌으면 앞뒤가 같아도 잠깐 바뀐 화면이 찍혔을 수 있다. 저절로 바뀌었다 0.1초 안에 돌아온 것은 가려내지 못한다.
-    if (data !== null && !touched && page.data === before.data && page.width === before.width) {
-      this.shown = page.data; this.sharp = true; this.misses = 0; this.options.send({ ...page, data, still: true });
+    if (data !== null && !touched && similar(before, page)) {
+      this.shown = before.data; this.sharp = true; this.sure = page.data === before.data; this.misses = 0;
+      this.options.send({ ...before, data, still: true });
+      if (!this.sure) this.wait(BLINK_MS);
       return;
     }
-    // 찍는 사이 바뀌었거나 찍지 못했다. 지금 장면을 보이고, 바뀌지 않는데도 되풀이되면 점점 드물게 다시 찍는다.
-    if (page.data !== this.shown) { this.shown = page.data; this.sharp = false; this.options.send(page); }
-    if (this.sharp) return;
-    if (touched) { this.wait(STILL_MS); return; }
-    this.wait(this.misses ? Math.min(RETRY_MAX_MS, 500 * 2 ** this.misses) : STILL_MS); this.misses += 1;
+    // 찍는 사이 크게 바뀌었거나 찍지 못했다. 지금 장면을 보인다.
+    if (page.data !== this.shown) { this.shown = page.data; this.sharp = this.sure = false; this.options.send(page); }
+    if (touched || data !== null) { this.wait(touched ? STILL_MS : QUIET_GAP_MS); return; }
+    this.misses += 1; this.wait(Math.min(RETRY_MAX_MS, 500 * 2 ** this.misses));
   }
+}
+
+function similar(a: BrowserFrame, b: BrowserFrame): boolean {
+  return a.width === b.width && a.height === b.height && Math.abs(a.data.length - b.data.length) <= a.data.length * SMALL_CHANGE;
 }

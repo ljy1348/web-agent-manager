@@ -61,19 +61,44 @@ describe("멎은 화면을 선명하게 보내기 (#364)", () => {
     change("*라", true); await vi.advanceTimersByTimeAsync(20); still.stop(); const before = state.shots; await vi.advanceTimersByTimeAsync(5_000); expect(state.shots).toBe(before);
   });
 
-  // 찍는 중, 찍은 직후, 누르는 중을 가리지 않고 아무 때나 바꿔 본다. 찍는 중에 바뀌는 것은 사용자가 만진 것으로 한다. 씨앗이 같으면 순서도 같다.
-  it("어떤 순서로 바뀌어도 옛 화면이 1.5초 넘게 남지 않고, 멎으면 지금 화면의 선명한 그림으로 끝난다", async () => {
+  it("처음부터 커서가 깜박이고 찍는 데 오래 걸려도 끝없이 찍지 않고, 선명해진 뒤 흐려지지 않는다", async () => {
+    for (const takes of [60, 200, 400, 700]) for (let phase = 0; phase < 500; phase += 50) {
+      const { state, still, change } = browser(); state.takes = takes; const label = `${takes}ms, ${phase}ms부터`;
+      await vi.advanceTimersByTimeAsync(phase);
+      for (let turn = 1; turn <= 12; turn += 1) { change(turn % 2 ? "나" : "가"); await vi.advanceTimersByTimeAsync(500); }
+      const { shots, log: { length } } = state; expect(state.sharp, label).toBe(true); expect(shots, label).toBeLessThanOrEqual(4);
+      for (let turn = 13; turn <= 121; turn += 1) { change(turn % 2 ? "나" : "가"); await vi.advanceTimersByTimeAsync(500); }
+      expect([state.shots, state.log.length], label).toEqual([shots, length]);
+      // 멎으면 지금 화면의 그림이 남는다.
+      await vi.advanceTimersByTimeAsync(4_000); expect([state.shown, state.sharp], label).toEqual(["나", true]); still.stop();
+    }
+  });
+
+  it("저절로 크게 바뀌는 화면은 1초에 한 번보다 자주 찍지 않는다", async () => {
+    const { state, change } = browser(); state.takes = 400;
+    for (let turn = 1; turn <= 100; turn += 1) { change(turn % 2 ? "*나" : "가"); await vi.advanceTimersByTimeAsync(300); }
+    expect(state.shots).toBeLessThanOrEqual(31);
+  });
+
+  // 찍는 중, 찍은 직후, 누르는 중을 가리지 않고 아무 때나 바꿔 본다. 씨앗이 같으면 순서도 같다.
+  // 찍는 사이 저절로 바뀌었다 되돌아온 것은 알 수 없으므로, 한 번 찍는 동안 두 번째로 바뀌는 것은 사용자가 만진 것으로 한다.
+  it("어떤 순서로 바뀌어도 옛 화면이 오래 남지 않고, 멎으면 지금 화면의 선명한 그림으로 끝난다", async () => {
     for (let seed = 1; seed <= 300; seed += 1) {
       let value = seed; const random = (max: number): number => { value = value * 48_271 % 2_147_483_647; return value % max; };
       const { state, still, change } = browser(); state.takes = [40, 120, 400, 700][random(4)]!; state.late = 5 + random(60);
-      let wrongFrom = 0; const watch = async (ms: number): Promise<void> => {
+      // 조금 바뀐 것은 깜박임인지 본 뒤 다시 찍으므로, 찍는 시간의 두 배만큼 늦을 수 있다.
+      const limit = 1_500 + 2 * (state.takes + state.late); let wrongFrom = 0; let changedShot = -1;
+      const watch = async (ms: number): Promise<void> => {
         for (const until = Date.now() + ms; Date.now() < until;) {
           await vi.advanceTimersByTimeAsync(10);
-          wrongFrom = state.shown === state.page ? 0 : wrongFrom || Date.now(); expect(wrongFrom && Date.now() - wrongFrom, `씨앗 ${seed}: ${state.log.join(" ")}`).toBeLessThanOrEqual(1_500);
+          wrongFrom = state.shown === state.page ? 0 : wrongFrom || Date.now(); expect(wrongFrom && Date.now() - wrongFrom, `씨앗 ${seed}: ${state.log.join(" ")}`).toBeLessThanOrEqual(limit);
         }
       };
-      for (let turn = 0; turn < 25; turn += 1) { change(["가", "나", "*다"][random(3)]!, random(2) === 0 || state.paused); await watch(20 + random([100, 600, 1_500][random(3)]!)); }
-      await watch(3_000); expect([state.shown, state.sharp], `씨앗 ${seed}: ${state.log.join(" ")}`).toEqual([state.page, true]);
+      for (let turn = 0; turn < 25; turn += 1) {
+        const again = state.paused && changedShot === state.shots; if (state.paused) changedShot = state.shots;
+        change(["가", "나", "*다"][random(3)]!, random(2) === 0 || again); await watch(20 + random([100, 600, 1_500][random(3)]!));
+      }
+      await watch(5_000); expect([state.shown, state.sharp], `씨앗 ${seed}: ${state.log.join(" ")}`).toEqual([state.page, true]);
       const { shots } = state; await vi.advanceTimersByTimeAsync(120_000); expect(state.shots).toBe(shots); still.stop();
     }
   }, 60_000);
