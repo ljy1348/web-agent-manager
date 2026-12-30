@@ -382,6 +382,19 @@ describe("확인 서비스 (#278)", () => {
     sent.length = 0; for (let index = 0; index < 12; index += 1) { await say("디스크 경고", "95%"); now += 4 * 3_600_000; } expect(sent).toHaveLength(1);
   });
 
+  it("성공을 매번 알리는 작업은 되풀이해 울리지도, 끝난 문제로 알리지도 않는다", async () => {
+    const watches = service(); const { token } = watches.addSource("도구"); const source = watches.admit(token) as { id: number; name: string };
+    const say = async (body: object) => watches.receive(source, (await read({ title: "동기화", ...body }))!);
+    for (let index = 0; index < 12; index += 1) { await say({ message: "3개", status: "success" }); now += 5 * 60_000; }
+    expect(sent.map((item) => [item.type, item.title])).toEqual([["watch_alert", "도구: 동기화"]]);
+    // 문제가 있었으면 회복으로 알린다.
+    await say({ message: "실패", status: "failed" }); await say({ message: "3개", status: "success" }); expect(sent.slice(1).map((item) => item.type)).toEqual(["watch_alert", "watch_recovered"]);
+    // 번호가 같으면 앞의 소식이 끝난 것이 분명하다.
+    await say({ id: 7, message: "점검 중" }); await say({ id: 7, message: "점검 끝", status: "resolved" }); expect(sent.at(-1)).toMatchObject({ type: "watch_recovered" });
+    // 12시간마다 되풀이하는 도구의 이어지는 문제는 한 번만 알린다.
+    sent.length = 0; for (let index = 0; index < 4; index += 1) { await say({ title: "인증서", message: "곧 끝남", status: "failed" }); now += 12 * 3_600_000 + 60_000; } expect(sent).toHaveLength(1);
+  });
+
   it("오래 열려 있던 주의가 위험이 될 때 채널이 막혀 있어도 몇 시간 뒤까지 다시 보낸다", async () => {
     const tried: number[] = []; const watches = new WatchService(database, vault, { notify: async (_id, _type, _body, presentation) => { if (presentation!.title!.includes("db-vm")) tried.push(now); } }, { ...options, now: () => now, channelReady: () => true });
     const { token } = watches.addSource("도구"); const source = watches.admit(token) as { id: number; name: string };

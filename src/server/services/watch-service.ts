@@ -36,7 +36,7 @@ const HISTORY_SHOWN = 30;
 const NOTE_MS = 86_400_000;
 // 소식이 이만큼 끊겼다가 다시 오면 새 일로 본다. 이어지는 문제를 몇 시간마다 되풀이해 알리는 도구가 있어 문제는 더 길게 잡는다. 실패만 알리는 하루 한 번의 작업은 날마다 알린다.
 const SAME_NOTE_MS = 3_600_000;
-const SAME_PROBLEM_MS = 12 * 3_600_000;
+const SAME_PROBLEM_MS = 18 * 3_600_000;
 // 받는 주소가 새어 나가도 휴대폰과 DB가 넘치지 않게 한다.
 const REQUESTS_PER_MINUTE = 120;
 const MAX_OPEN_PER_SOURCE = 200;
@@ -194,13 +194,15 @@ export class WatchService {
   private take(source: { id: number; name: string }, event: ReceivedEvent): void {
     const key = crypto.createHash("sha256").update(event.key).digest("hex");
     const open = this.openAlerts({ source: source.id }).find((row) => row.key === key);
-    if (event.state === "closed" && open) { this.close(open, { title: `${source.name}: ${open.title} 끝남`, body: event.body && event.body !== open.body ? event.body : "보낸 도구에서 끝난 것으로 알려 왔습니다." }); return; }
+    // 제목으로만 견준 소식은 문제였는지 알 수 없다. 성공을 매번 알리는 작업의 앞선 성공을 끝난 문제로 알리지 않는다.
+    const byTitle = event.key.startsWith("title:");
+    if (event.state === "closed" && open && !(open.note && byTitle)) { this.close(open, { title: `${source.name}: ${open.title} 끝남`, body: event.body && event.body !== open.body ? event.body : "보낸 도구에서 끝난 것으로 알려 왔습니다." }); return; }
     // 짝이 없는 끝남은 알림을 등록하기 전에 생긴 일이라 남길 것이 없다. 번호가 없어 제목으로만 견준 것은 짝을 놓쳤을 수 있어 보인다.
-    if (event.state === "closed" && !event.key.startsWith("title:")) return;
+    if (event.state === "closed" && !byTitle) return;
     const recent = (this.database.prepare("SELECT COUNT(*) AS count FROM watch_alerts WHERE source_id = ? AND opened_at > ?").get(source.id, new Date(this.now() - NOTICE_WINDOW_MS).toISOString()) as { count: number }).count;
     // 소식이 오래 끊겼으면 끝난 것을 알리지 않는 도구의 새 일이다. 끝을 알 수 없는 소식은 이어지는 일이 아니므로 내용이 다르거나 문제로 알려 와도 새로 알린다.
     const news = open && (this.now() - Date.parse(open.last_at) >= (open.note ? SAME_NOTE_MS : SAME_PROBLEM_MS)
-      || open.note === 1 && (event.state !== "note" || open.title !== event.title || open.body !== event.body));
+      || open.note === 1 && (event.state === "open" || open.title !== event.title || open.body !== event.body));
     if (news) this.pass(open);
     else if (open) {
       const worse = event.level === "danger" && open.level === "warn";
