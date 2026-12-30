@@ -1081,13 +1081,16 @@ export class ChatBrowserService {
     const widen = (least: number): void => { goal.width = least; goal.height = Math.round(height * least / width); };
     if (session.leastWidth && width < session.leastWidth) widen(session.leastWidth);
     // 윈도우에서 화면 밖에 둔 창은 크기를 처음 바꿀 때 테두리 두께가 달라지고, 앞서 바꾼 크기가 아직 페이지에 닿지 않았을 수도 있다. 바뀐 크기를 보고 한 번 더 맞춘다(#355).
+    let last = 0;
     for (let tries = 4; tries > 0 && !(now.width === goal.width && now.height === goal.height); tries -= 1) {
       await cdp.send("Browser.setWindowBounds", { windowId, bounds: { ...(keepPlace ? {} : { left: 0, top: 0 }), width: goal.width + now.dx, height: goal.height + now.dy } });
-      const before = now.width;
       await new Promise((resolve) => setTimeout(resolve, 100));
       now = await measure();
+      // 페이지가 멈춰 답하지 않으면 붙잡고 있지 않는다.
+      if (!now.width) return;
       // 두 번 해도 같은 폭에서 멈추면 그것이 창의 가장 좁은 폭이다. 한 번은 앞서 바꾼 크기가 늦게 닿은 것일 수 있다.
-      if (now.width > goal.width && now.width === before && now.width <= LEAST_WIDTH_MAX) { session.leastWidth = now.width; widen(now.width); }
+      if (now.width > goal.width && now.width === last && now.width <= LEAST_WIDTH_MAX) { session.leastWidth = now.width; widen(now.width); }
+      last = now.width;
     }
   }
 

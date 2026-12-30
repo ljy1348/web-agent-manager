@@ -17,7 +17,7 @@ import { parseBrowserInput, type BrowserInput, type BrowserState, type BrowserVi
 
 // 시청자마다 따로 세는 장면. sent는 보냈지만 봤다는 답이 없는 장면이고, latest는 자리가 나면 보낼 가장 새 장면이다.
 // window는 답을 기다리지 않고 이어 보낼 장수, base는 요즘 가장 빨랐던 답의 시간이다.
-interface ViewerFrames { next: number; sent: Array<{ id: number; at: number; still: boolean }>; latest: BrowserFrame | null; window: number; base: number; basedAt: number; low?: number; seen?: number; before?: number; note?: { from: number; made: number; waits: number[]; bytes: number }; retry?: NodeJS.Timeout }
+interface ViewerFrames { next: number; sent: Array<{ id: number; at: number; still: boolean }>; latest: BrowserFrame | null; window: number; base: number; basedAt: number; low?: number; seen?: number; before?: { window: number; late: number }; note?: { from: number; to: number; made: number; waits: number[]; bytes: number }; retry?: NodeJS.Timeout }
 
 interface ClientState {
   socket: WebSocket;
@@ -243,7 +243,7 @@ export class RealtimeHub {
     if (frames.latest && hasRoom()) {
       const id = frames.next++;
       frames.sent.push({ id, at: Date.now(), still: Boolean(frames.latest.still) });
-      if (frames.note) frames.note.bytes += frames.latest.data.length;
+      if (frames.note && !frames.latest.still) frames.note.bytes += frames.latest.data.length;
       socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: client.browserChatId, id, ...frames.latest } }));
       frames.latest = null;
     }
@@ -255,13 +255,14 @@ export class RealtimeHub {
 
   // 만든 장면 수, 보낸 장면 수, 답이 걸린 시간을 모아 남긴다. 느리다는 말이 회선 탓인지 서버 탓인지 가르는 데 쓴다(#366).
   private noteFrame(client: ClientState, frames: ViewerFrames): void {
-    const now = Date.now(); const note = frames.note ??= { from: now, made: 0, waits: [], bytes: 0 };
-    if (now - note.from >= FRAME_NOTE_MS) {
+    const now = Date.now(); const note = frames.note ??= { from: now, to: now, made: 0, waits: [], bytes: 0 };
+    // 쉰 시간은 세지 않는다.
+    if (now - note.from >= FRAME_NOTE_MS || now - note.to > 1_000) {
       const waits = [...note.waits].sort((a, b) => a - b); const at = (part: number): number => waits[Math.min(waits.length - 1, Math.floor(waits.length * part))] ?? -1;
-      if (note.made > 10) log.info("브라우저 장면을 보냈습니다", { chatId: client.browserChatId, seconds: Math.round((now - note.from) / 1_000), made: note.made, seen: waits.length, answerMs: [at(0), at(0.5), at(0.95)], window: Math.round(frames.window * 10) / 10, kb: Math.round(note.bytes / 1_024) });
-      frames.note = { from: now, made: 0, waits: [], bytes: 0 };
+      if (note.made > 10) log.info("브라우저 장면을 보냈습니다", { chatId: client.browserChatId, seconds: Math.round((note.to - note.from) / 100) / 10, made: note.made, seen: waits.length, answerMs: [at(0), at(0.5), at(0.95)], window: Math.round(frames.window * 10) / 10, kb: Math.round(note.bytes / 1_024) });
+      frames.note = { from: now, to: now, made: 0, waits: [], bytes: 0 };
     }
-    frames.note!.made += 1;
+    frames.note!.made += 1; frames.note!.to = now;
   }
 
   // 답이 온 시간으로 이어 보낼 장수를 맞춘다. 회선보다 많이 넣으면 앞의 장면들이 줄을 서서 화면이 그만큼 늦게 보인다(#366).
@@ -269,17 +270,17 @@ export class RealtimeHub {
     if (!seen || seen.still) return;
     const now = Date.now(); const took = now - seen.at; frames.note?.waits.push(took);
     // 다시 잴 때는 한 장씩만 보낸다. 줄 선 시간이 기준에 섞이면 밀린 상태를 정상으로 안다.
-    if (now - frames.basedAt > FRAME_BASE_MS && frames.base !== Infinity) { frames.before = frames.window; frames.window = 1; frames.base = Infinity; frames.basedAt = now; }
+    if (now - frames.basedAt > FRAME_BASE_MS && frames.base !== Infinity) { frames.before = { window: frames.window, late: frames.base * 1.25 + 25 }; frames.window = 1; frames.base = Infinity; frames.basedAt = now; }
     if (frames.base === Infinity && seen.at < frames.basedAt) return;
     if (took <= frames.base) { frames.base = took; frames.basedAt = now; }
-    // 다시 재느라 잠깐 줄인 것은 되돌린다.
-    if (frames.before) { frames.window = frames.before; frames.before = 0; frames.seen = 0; frames.low = Infinity; }
+    // 다시 재느라 잠깐 줄인 것은 되돌린다. 그사이 회선이 느려졌으면 한 장부터 다시 늘린다.
+    if (frames.before) { if (took <= frames.before.late) frames.window = frames.before.window; frames.before = undefined; frames.seen = 0; frames.low = Infinity; }
     const late = frames.base * 1.25 + 25;
     if (took <= late) frames.window = Math.min(FRAME_WINDOW, frames.window + 1 / Math.floor(frames.window));
     frames.low = Math.min(frames.low ?? Infinity, took); frames.seen = (frames.seen ?? 0) + 1;
     if (frames.seen < FRAME_ROUND) return;
     // 가장 빠른 답까지 늦었으면 흔들림이 아니라 앞의 장면이 줄을 선 것이다.
-    if (frames.low > late) frames.window = Math.max(1, Math.floor(frames.window) - 1);
+    if (frames.low > late) frames.window = Math.max(1, frames.low > late * 2 ? Math.floor(frames.window / 2) : Math.floor(frames.window) - 1);
     frames.seen = 0; frames.low = Infinity;
   }
 

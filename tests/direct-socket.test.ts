@@ -102,6 +102,8 @@ describe("여러 화면이 함께 보는 브라우저 (#333)", () => {
       const shaky = line(fresh(), 20, 120, 60, 120); expect(shaky.count).toBeGreaterThan(60 * 17); expect(shaky.late).toBeLessThan(260);
       // 빠르다가 느려져도 따라간다.
       const frames = fresh(); line(frames, 10, 250, 20); expect(line(frames, 300, 60, 60).late).toBeLessThan(720);
+      // 쉬는 사이 느려졌으면 예전 장수로 돌아가지 않는다. 돌아가면 몇 초 동안 1초 넘게 밀린다.
+      const rested = fresh(); line(rested, 10, 100, 20); expect(rested.window).toBe(5); vi.setSystemTime(Date.now() + 20_000); expect(line(rested, 300, 60, 8).late).toBeLessThan(720);
     } finally { vi.useRealTimers(); }
   });
 
