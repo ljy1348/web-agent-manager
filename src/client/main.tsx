@@ -45,6 +45,7 @@ import { effectiveChatViewMode } from "./lib/chat-view-mode";
 import { useDialogHistory } from "./lib/dialog-history";
 import { createClientUuid } from "./lib/client-uuid";
 import { createWebSocketConnectionManager } from "./lib/websocket-connection-manager";
+import { lookupChat, type ChatLookup } from "./lib/chat-lookup";
 import { watchNetwork } from "./lib/network-change";
 import type { ChatScrollState, Json, Tab } from "./types";
 import type { CliQueueState } from "../shared/types";
@@ -356,11 +357,10 @@ function App(): React.ReactElement {
   const { catchUp, begin: beginCatchUp, finish: finishCatchUp, fail: failCatchUp, clear: clearCatchUp } = useCatchUp(chat?.id ?? null);
   const projectRef = useRef(project);
   projectRef.current = project;
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
   // 보고 있는 채팅이 없을 때 그 까닭. 여는 중, 채팅이 없음, 받지 못함을 화면에서 가른다(#377).
   const [chatPick, setChatPick] = useState<"loading" | "empty" | "failed">("loading");
-  const [pickTurn, setPickTurn] = useState(0);
-  // 지금 받고 있는 채팅 목록의 요청 번호. 그 요청이 채팅을 고르므로 또 받지 않는다.
-  const chatListBusyRef = useRef(0);
   const targetChatIdRef = useRef(targetChatId);
   targetChatIdRef.current = targetChatId;
   const userRef = useRef(user);
@@ -580,7 +580,6 @@ function App(): React.ReactElement {
     if (nextProject) showSeenProject(normalized, nextProject);
     selectionVersionRef.current += 1;
     projectSwitchRef.current += 1;
-    chatListRequestRef.current += 1;
     fileTargetRef.current = null;
     setComposerPrefill(null);
     setFileTarget(null);
@@ -626,8 +625,10 @@ function App(): React.ReactElement {
     const requestNodeId = activeNodeIdRef.current;
     const projectSwitchVersion = projectSwitchRef.current;
     const selectionVersion = selectionVersionRef.current;
-    const preferredChatId = targetChatIdRef.current ?? (requestNodeId === null && !chatRef.current ? Number(userRef.current?.last_chat_id || 0) || null : null);
+    const wantedChatId = targetChatIdRef.current;
+    const preferredChatId = wantedChatId ?? (requestNodeId === null && !chatRef.current ? Number(userRef.current?.last_chat_id || 0) || null : null);
     logChatTrace("loadCore:start", { nodeId: requestNodeId, preferredChatId, currentChatId: chatRef.current?.id ?? null, targetChatId: targetChatIdRef.current, selectionVersion, userLastChatId: userRef.current?.last_chat_id ?? null });
+    if (!projectRef.current) setChatPick("loading");
     // 채팅을 여는 데 필요 없는 정보는 함께 요청하되 기다리지 않는다. 휴대폰에서는 이 대기만 1초였다(#190).
     const secondary = Promise.all([
       api("/usage"),
@@ -639,11 +640,11 @@ function App(): React.ReactElement {
       api("/security/deployment").catch(() => ({ issues: [] })),
     ]);
     secondary.catch(() => undefined);
-    const [providerData, capabilityData, projectData, preferredChatData] = await Promise.all([
+    const [providerData, capabilityData, projectData, preferredChat] = await Promise.all([
       api("/providers"),
       api("/providers/capabilities").catch(() => ({ providers: [] })),
       api("/projects"),
-      preferredChatId ? api(`/chats/${preferredChatId}`).catch(() => null) : Promise.resolve(null),
+      preferredChatId ? lookupChat(preferredChatId) : Promise.resolve(null),
     ]);
     if (activeNodeIdRef.current !== requestNodeId) return;
     const projectList = projectData.projects || [];
@@ -656,9 +657,14 @@ function App(): React.ReactElement {
     if (projectData.defaultPath) setDefaultProjectPath(projectData.defaultPath);
     if (projectData.defaultWorkspacePath) setDefaultWorkspacePath(projectData.defaultWorkspacePath);
     const pendingProjectId = pendingProjectIdRef.current;
+    const foundChat = preferredChat?.state === "found" ? preferredChat.chat : null;
+    // 그 사이 다른 것을 고르지 않았을 때만 찾은 채팅을 연다.
+    const untouched = projectSwitchRef.current === projectSwitchVersion && selectionVersionRef.current === selectionVersion;
+    const openable = untouched && !chatRef.current && targetChatIdRef.current === wantedChatId;
     const preferredProjectId = (
-      pendingProjectId
-      ?? preferredChatData?.chat?.project_id
+      (wantedChatId !== null && openable ? foundChat?.project_id : null)
+      ?? pendingProjectId
+      ?? foundChat?.project_id
       ?? (requestNodeId === null ? Number(userRef.current?.last_project_id || 0) : 0)
     ) || null;
     const preferredProject = projectList.find((item: Json) => item.id === preferredProjectId) || null;
@@ -669,26 +675,29 @@ function App(): React.ReactElement {
     if (userRef.current?.role === "admin") void api("/agent-accounts").then((data) => { if (activeNodeIdRef.current === requestNodeId) setAccounts(data.accounts || []); }).catch(() => undefined);
     setProjects(projectList);
     if (!projectList.length) setChatPick("empty");
-    setProject((current) => {
-      const switchedWhileLoading = projectSwitchRef.current !== projectSwitchVersion || selectionVersionRef.current !== selectionVersion;
-      if (switchedWhileLoading && current && projectList.some((item: Json) => item.id === current.id)) return current;
-      if (pendingProjectId !== null && preferredProject) return preferredProject;
-      // 목표 채팅이 실제로 있을 때만 그 프로젝트로 맞춘다. 둘 다 null이면(현재 채팅이 이미 열려 있음)
-      // null === null로 참이 되어, 다른 프로젝트 채팅을 연 뒤에도 옛 last_project_id로 되돌아갔다(#102).
-      if (preferredChatId !== null && targetChatIdRef.current === preferredChatId && preferredProject) return preferredProject;
-      if (current && projectList.some((item: Json) => item.id === current.id)) return current;
-      return preferredProject || projectList[0] || null;
-    });
+    const shown = projectRef.current && projectList.some((item: Json) => item.id === projectRef.current?.id) ? projectRef.current : null;
+    // 주소의 프로젝트나 열려던 채팅의 프로젝트로 맞춘다. 채팅이 이미 열려 있으면 보던 프로젝트를 그대로 둔다(#102).
+    const follow = preferredProject && (pendingProjectId !== null || (wantedChatId !== null && openable && foundChat));
+    const nextProject: Json | null = shown && (!untouched || !follow) ? shown : preferredProject || projectList[0] || null;
+    projectRef.current = nextProject;
+    projectsRef.current = projectList;
+    setProject(nextProject);
     // URL은 최초 state와 popstate에서만 입력으로 읽는다. 이후 replaceState로 갱신된 URL을 매 실시간
     // 새로고침마다 다시 타깃으로 해석하면, 클릭 직전에 시작된 요청이 과거 채팅을 되살릴 수 있다.
     // 주소로 연 채팅도 바로 연다. 맡긴 채팅은 목록에 없어 목록에서만 찾으면 다른 채팅이 열린다(#251).
-    if (projectSwitchRef.current === projectSwitchVersion && selectionVersionRef.current === selectionVersion && preferredChatData?.chat && !chatRef.current && (targetChatIdRef.current === null || targetChatIdRef.current === preferredChatId)) {
-      logChatTrace("loadCore:set-target", { reason: "empty-current", targetChatId: preferredChatData.chat.id, currentChatId: null, selectionVersion });
-      setPendingChatTarget(preferredChatData.chat.id);
-      // 채팅 목록을 기다리지 않고 바로 열어 내용을 함께 받는다(#190).
-      if (preferredProject?.id === preferredChatData.chat.project_id) {
-        chatRef.current = preferredChatData.chat;
-        setChat(preferredChatData.chat);
+    if (openable && preferredChat) {
+      logChatTrace("loadCore:preferred", { preferredChatId, state: preferredChat.state, selectionVersion });
+      if (preferredChat.state === "failed") {
+        // 받지 못한 것이면 다른 채팅으로 바꾸지 않고 그 채팅을 다시 열 수 있게 둔다(#377).
+        setPendingChatTarget(preferredChatId);
+        setChatPick("failed");
+      } else {
+        // 채팅 목록을 기다리지 않고 바로 열어 내용을 함께 받는다(#190). 지워졌거나 볼 수 없는 프로젝트의 채팅이면 목록에서 고르게 한다.
+        setPendingChatTarget(null);
+        if (foundChat && nextProject?.id === foundChat.project_id) {
+          chatRef.current = foundChat;
+          setChat(foundChat);
+        }
       }
     }
     const [usageData, systemData, runtimeData, slackData, ntfyData, approvalData, securityData] = await secondary;
@@ -775,23 +784,17 @@ function App(): React.ReactElement {
   async function refetchChats(): Promise<void> {
     const requestId = ++chatListRequestRef.current;
     if (!projectRef.current?.id) return;
-    chatListBusyRef.current = requestId;
-    if (!chatRef.current) setChatPick("loading");
-    try {
-      await loadChats(requestId);
-      if (chatListRequestRef.current === requestId && !chatRef.current) setChatPick("empty");
-    } catch (caught) {
-      if (chatListRequestRef.current === requestId) setChatPick("failed");
-      throw caught;
-    } finally {
-      if (chatListBusyRef.current === requestId) chatListBusyRef.current = 0;
-    }
+    // 열려는 채팅이 따로 있으면 그 채팅을 확인한 결과가 안내를 정한다.
+    const report = (state: "loading" | "empty" | "failed"): void => { if (chatListRequestRef.current === requestId && !chatRef.current && targetChatIdRef.current === null) setChatPick(state); };
+    report("loading");
+    try { if (await loadChats(requestId)) report("empty"); }
+    catch (caught) { report("failed"); throw caught; }
   }
-  // 이 프로젝트의 채팅 목록을 받고, 보고 있는 채팅이 없으면 하나를 연다.
-  async function loadChats(requestId: number): Promise<void> {
+  // 이 프로젝트의 채팅 목록을 받고, 보고 있는 채팅이 없으면 하나를 연다. 그 사이 다른 곳으로 옮겨 버린 목록이면 false다.
+  async function loadChats(requestId: number): Promise<boolean> {
     const requestProjectId = projectRef.current?.id;
     const requestNodeId = activeNodeIdRef.current;
-    if (!requestProjectId) return;
+    if (!requestProjectId) return false;
     const windowKey = `${requestNodeId ?? ""}:${requestProjectId}`;
     if (chatWindowRef.current.key !== windowKey) chatWindowRef.current = { key: windowKey, limit: CHAT_PAGE_SIZE };
     // 보고 있거나 열려는 채팅은 오래됐어도 목록에 함께 받는다.
@@ -800,7 +803,7 @@ function App(): React.ReactElement {
     const data = await api(`/chats?projectId=${requestProjectId}&limit=${chatWindowRef.current.limit}${include ? `&include=${include}` : ""}`);
     if (projectRef.current?.id !== requestProjectId || activeNodeIdRef.current !== requestNodeId || chatListRequestRef.current !== requestId) {
       logChatTrace("refetchChats:discard-stale", { requestId, latestRequestId: chatListRequestRef.current, requestProjectId, currentProjectId: projectRef.current?.id ?? null, count: data.chats?.length ?? 0 });
-      return;
+      return false;
     }
     logChatTrace("refetchChats:loaded", { projectId: requestProjectId, count: data.chats?.length ?? 0, currentChatId: chatRef.current?.id ?? null, targetChatId: targetChatIdRef.current, firstChatId: data.chats?.[0]?.id ?? null });
     setChats(data.chats);
@@ -812,7 +815,8 @@ function App(): React.ReactElement {
     // 위임으로 목록에서 숨긴 채팅도 단건으로 연 뒤에는 새로고침이 선택을 빼앗지 않게 한다.
     const keepCurrent = current && current.project_id === requestProjectId ? current : null;
     const last = data.chats.find((item: Json) => item.id === lastChatId && item.project_id === requestProjectId);
-    const next = targeted || listedCurrent || keepCurrent || last || data.chats[0] || null;
+    // 열려는 채팅이 목록에 없어도 지워진 것이 확인되기 전에는 다른 채팅으로 바꾸지 않는다(#377).
+    const next = targeted || listedCurrent || keepCurrent || (requestedTargetId === null ? last || data.chats[0] : null) || null;
     if (current?.id !== next?.id) logChatTrace("refetchChats:select", { previousChatId: current?.id ?? null, nextChatId: next?.id ?? null, targetedChatId: targeted?.id ?? null, fallbackFirstChatId: data.chats?.[0]?.id ?? null });
     chatRef.current = next;
     setChat(next);
@@ -821,22 +825,50 @@ function App(): React.ReactElement {
       setPendingChatTarget(null);
     }
     if (next) syncNavigation("replace", { chatId: next.id });
+    return true;
   }
-  // 보고 있는 채팅이 없으면 마지막에 보던 채팅이나 가장 최근 채팅을 연다. 어디에서 왔든 빈 화면으로 두지 않는다(#377).
+  // 화면이 바뀌어 채팅 목록을 받는 유일한 시작점이다. 컴퓨터나 프로젝트가 바뀌었거나, 채팅 화면인데 열린 채팅이 없으면 받는다.
+  // 받은 목록에서 마지막에 보던 채팅이나 가장 최근 채팅을 여는 것은 loadChats가 한다. 어디에서 왔든 빈 화면으로 두지 않는다(#377).
+  const needsChat = tab === "chat" && !chat && targetChatId === null;
+  const chatListKey = project ? [user?.id, activeNodeId, project.id, usage.length, approvals.length].join(":") : "";
+  const chatListKeyRef = useRef("");
   useEffect(() => {
-    if (!user || tab !== "chat" || chat || targetChatId !== null || !project) return;
-    if (chatListBusyRef.current && chatListBusyRef.current === chatListRequestRef.current) return;
-    void refetchChats().catch(() => undefined);
-  }, [user?.id, tab, chat === null, targetChatId, project?.id, activeNodeId, pickTurn]);
-  // 채팅을 열지 못했을 때 다시 해 본다. 열려던 채팅을 먼저 열어 보고, 없어졌으면 목록에서 고른다.
-  async function retryChatPick(): Promise<void> {
+    const changed = chatListKeyRef.current !== chatListKey;
+    chatListKeyRef.current = chatListKey;
+    if (!project) { setChats([]); return; }
+    // 방금 받은 목록에서 채팅을 골라 더 고를 것이 없어졌을 때는 다시 받지 않는다.
+    if (changed || needsChat) void refetchChats().catch(() => undefined);
+  }, [chatListKey, needsChat]);
+  // 번호로 채팅을 연다. 지워진 것이 확인되면 목표를 놓아 다른 채팅을 고르게 하고, 받지 못했으면 목표를 그대로 둔 채 다시 해 볼 수 있게 알린다(#377).
+  // 그 사이 다른 것을 골랐거나 목록이 먼저 그 채팅을 열었으면 null이다.
+  async function openTargetChat(chatId: number): Promise<ChatLookup | null> {
+    const nodeId = activeNodeIdRef.current;
+    const selectionVersion = selectionVersionRef.current;
     setChatPick("loading");
-    try {
-      if (targetChatIdRef.current !== null || !projectRef.current) await loadCore();
-      if (chatRef.current || !projectRef.current) return;
-      await refetchChats();
-      if (chatRef.current) setPendingChatTarget(null);
-    } catch { setChatPick("failed"); }
+    const found = await lookupChat(chatId);
+    if (selectionVersionRef.current !== selectionVersion || targetChatIdRef.current !== chatId || activeNodeIdRef.current !== nodeId) return null;
+    if (found.state === "failed") { setChatPick("failed"); return found; }
+    setPendingChatTarget(null);
+    if (found.state === "gone") return found;
+    // 프로젝트 목록이 아직 오지 않았으면 목록이 올 때 이 프로젝트를 고르게 한다(#311).
+    const nextProject = projectsRef.current.find((item: Json) => item.id === found.chat.project_id);
+    if (!nextProject) pendingProjectIdRef.current = found.chat.project_id ?? null;
+    else if (projectRef.current?.id !== nextProject.id) {
+      projectRef.current = nextProject;
+      setProject(nextProject);
+    }
+    chatRef.current = found.chat;
+    setChat(found.chat);
+    return found;
+  }
+  // 핵심 정보를 받지 못했을 때 채팅 화면이 여는 중으로 남지 않게 한다.
+  function failCore(): void { if (!projectRef.current || targetChatIdRef.current !== null) setChatPick("failed"); }
+  // 채팅을 열지 못했을 때 다시 해 본다. 열려던 채팅이 있으면 그 채팅부터 다시 연다.
+  async function retryChatPick(): Promise<void> {
+    if (!projectRef.current) return loadCore().catch(failCore);
+    // 지워진 채팅이면 목표가 비어 위의 효과가 목록을 받는다.
+    if (targetChatIdRef.current !== null && (await openTargetChat(targetChatIdRef.current))?.state === "gone") return;
+    await refetchChats().catch(() => undefined);
   }
   // 목록 끝에 닿으면 이전 채팅을 한 묶음 더 받는다.
   async function loadMoreChats(): Promise<void> {
@@ -874,7 +906,6 @@ function App(): React.ReactElement {
     leftWorkRef.current = null;
     logChatTrace("selectChat:user", { previousChatId: chatRef.current?.id ?? null, nextChatId: next?.id ?? null, projectId: next?.project_id ?? projectRef.current?.id ?? null });
     selectionVersionRef.current += 1;
-    chatListRequestRef.current += 1;
     chatRef.current = next;
     setChat(next);
     clearMessages();
@@ -895,7 +926,6 @@ function App(): React.ReactElement {
     logChatTrace("selectProject:user", { previousProjectId: projectRef.current?.id ?? null, nextProjectId: next?.id ?? null, currentChatId: chatRef.current?.id ?? null });
     selectionVersionRef.current += 1;
     projectSwitchRef.current += 1;
-    chatListRequestRef.current += 1;
     projectRef.current = next;
     chatRef.current = null;
     setProject(next);
@@ -921,7 +951,7 @@ function App(): React.ReactElement {
   // 대기 없이 즉시 다시 연결한다.
   useEffect(() => {
     if (!user) return;
-    void loadCore().catch((caught) => { setError(caught.message); setChatPick("failed"); });
+    void loadCore().catch((caught) => { setError(caught.message); failCore(); });
     let messageRefreshTimer: ReturnType<typeof setTimeout> | null = null;
     // 마지막으로 서버에서 뭔가 받은 시각. 앱을 켜둔 채 대기하는 동안 조용히 죽은 소켓을 잡아내는
     // 기준이다(#54) — onclose 없이 끊기면 이 값만 멈춘다.
@@ -1117,7 +1147,6 @@ function App(): React.ReactElement {
       connection.dispose();
     };
   }, [user?.id, activeNodeId]);
-  useEffect(() => { if (!project) { setChats([]); return; } void refetchChats().catch(() => undefined); }, [project?.id, activeNodeId, usage.length, approvals.length]);
   const seenOnComputersRef = useRef<(nodeId: string | null) => { projects: Json[]; chats: Json[]; active?: ComputerChats }>(() => ({ projects: [], chats: [] }));
   useEffect(() => {
     function handlePopState(): void {
@@ -1130,8 +1159,7 @@ function App(): React.ReactElement {
       const nextChatId = navigation.chatId;
       // 주소에 채팅이 없는 채팅 화면으로 돌아왔으면 보던 채팅을 그대로 둔다(#377).
       const kept = !nodeChanged && navigation.tab === "chat" && !nextChatId && (!navigation.projectId || navigation.projectId === chatRef.current?.project_id) ? chatRef.current : null;
-      const selectionVersion = ++selectionVersionRef.current;
-      chatListRequestRef.current += 1;
+      selectionVersionRef.current += 1;
       const wasFilesTab = tabRef.current === "files";
       tabRef.current = navigation.tab;
       setTab(navigation.tab);
@@ -1179,28 +1207,11 @@ function App(): React.ReactElement {
           setPendingChatTarget(null);
           return;
         }
-        const expectedNodeId = navigation.nodeId;
-        void api(`/chats/${nextChatId}`).then((data) => {
-          if (selectionVersionRef.current !== selectionVersion || targetChatIdRef.current !== nextChatId || activeNodeIdRef.current !== expectedNodeId) return;
-          // 그 사이 프로젝트 목록이 왔을 수 있다. 아직이면 목록이 올 때 이 프로젝트를 고르게 한다(#311).
-          const nextProject = [...cachedProjects, ...seenOnComputersRef.current(expectedNodeId).projects].find((item: Json) => item.id === data.chat.project_id);
-          if (nextProject) {
-            projectRef.current = nextProject;
-            setProject(nextProject);
-          } else pendingProjectIdRef.current = data.chat.project_id ?? null;
-          chatRef.current = data.chat;
-          setChat(data.chat);
-          setPendingChatTarget(null);
-        }).catch((caught) => {
-          if (selectionVersionRef.current !== selectionVersion || targetChatIdRef.current !== nextChatId || activeNodeIdRef.current !== expectedNodeId) return;
-          // 지운 채팅이면 다른 채팅을 열고, 연결이 안 된 것이면 다시 해 볼 수 있게 알린다.
-          if (caught?.status === 404) setPendingChatTarget(null); else setChatPick("failed");
-        });
+        void openTargetChat(nextChatId);
       } else if (kept) {
         syncNavigation("replace");
       } else if (navigation.tab === "chat") {
         setChats((items) => items.filter((item) => item.project_id === projectRef.current?.id));
-        setPickTurn((turn) => turn + 1);
       }
     }
     window.addEventListener("popstate", handlePopState);
@@ -1629,8 +1640,7 @@ function App(): React.ReactElement {
     leftWorkRef.current = null;
     if (chatRef.current?.id === chatId) return selectTab("chat");
     logChatTrace("openChatById:start", { chatId, currentChatId: chatRef.current?.id ?? null });
-    const selectionVersion = ++selectionVersionRef.current;
-    chatListRequestRef.current += 1;
+    selectionVersionRef.current += 1;
     tabRef.current = "chat";
     setTab("chat");
     fileTargetRef.current = null;
@@ -1649,24 +1659,15 @@ function App(): React.ReactElement {
     setChat(null);
     clearMessages();
     setPendingChatTarget(chatId);
-    try {
-      const data = await api(`/chats/${chatId}`);
-      if (selectionVersionRef.current !== selectionVersion || targetChatIdRef.current !== chatId) return;
-      const nextProject = projects.find((item: Json) => item.id === data.chat.project_id) || null;
-      if (nextProject && projectRef.current?.id !== nextProject.id) {
-        projectRef.current = nextProject;
-        setProject(nextProject);
-      }
-      chatRef.current = data.chat;
-      setChat(data.chat);
-      setPendingChatTarget(null);
-      syncNavigation("push", { tab: "chat", chatId: data.chat.id, projectId: data.chat.project_id, filePath: null });
-      // selectChat처럼 마지막 세션을 저장해 새로고침·loadCore가 옛 프로젝트로 되돌리지 않게 한다(#102).
-      rememberLastSession(data.chat.project_id, data.chat.id);
-    } catch (error: any) {
-      setPendingChatTarget(null);
-      window.alert(error?.message || t("채팅을 찾을 수 없습니다."));
-    }
+    // 주소를 먼저 바꾼다. 받지 못해도 어떤 채팅을 열려던 것인지 남아 다시 해 볼 수 있다.
+    syncNavigation("push", { tab: "chat", chatId, projectId: null, filePath: null });
+    const found = await openTargetChat(chatId);
+    if (found?.state === "gone") window.alert(found.message);
+    const opened = chatRef.current as Json | null;
+    if (opened?.id !== chatId) return;
+    syncNavigation("replace", { chatId, projectId: opened.project_id });
+    // selectChat처럼 마지막 세션을 저장해 새로고침·loadCore가 옛 프로젝트로 되돌리지 않게 한다(#102).
+    rememberLastSession(opened.project_id, chatId);
   }
   // 컴퓨터 이상 알림을 눌렀을 때 그 컴퓨터의 상세 창을 연다(#273). 한 대뿐이면 컴퓨터 탭이 없어 설정에서 연다.
   async function openComputerAlert(link: number): Promise<void> {
