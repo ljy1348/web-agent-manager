@@ -365,8 +365,37 @@ describe("확인 서비스 (#278)", () => {
     now += 2 * 3_600_000; await say("실패: 디스크가 가득 참"); expect(sent).toHaveLength(3);
     await rounds(watches, 12); expect(sent).toHaveLength(3);
     expect(watches.overview().alerts.filter((alert) => !alert.closedAt)).toHaveLength(1);
+    // 소식으로 온 성공 뒤에 문제로 알려 오면 수준이 같아도 알린다.
+    await say("일부 실패", { status: "failed", severity: "warning" }); expect(sent).toHaveLength(4);
     // 끝났다고 알려 오면 회복으로 알린다.
     await say("다시 됨", { status: "resolved" }); expect(sent.at(-1)).toMatchObject({ type: "watch_recovered" });
+  });
+
+  it("실패만 알리는 작업은 날마다 알리고, 이어지는 문제를 몇 시간마다 되풀이하는 도구는 한 번만 알린다", async () => {
+    const watches = service();
+    const { token } = watches.addSource("도구"); const source = watches.admit(token) as { id: number; name: string };
+    const say = async (title: string, message: string) => watches.receive(source, (await read({ title, message, status: "failed" }))!);
+    await say("야간 백업", "디스크가 가득 참"); now += DAY - 5_000; await say("야간 백업", "디스크가 가득 참"); now += 30 * DAY; await say("야간 백업", "권한 없음");
+    expect(sent.map((item) => [item.type, item.body])).toEqual([["watch_alert", "디스크가 가득 참"], ["watch_alert", "디스크가 가득 참"], ["watch_alert", "권한 없음"]]);
+    // 끝난 것을 확인한 것은 아니므로 이력에 끝남으로 적지 않는다.
+    expect(watches.overview().alerts.map((alert) => [Boolean(alert.closedAt), alert.note])).toEqual([[false, false], [true, true], [true, true]]);
+    sent.length = 0; for (let index = 0; index < 12; index += 1) { await say("디스크 경고", "95%"); now += 4 * 3_600_000; } expect(sent).toHaveLength(1);
+  });
+
+  it("오래 열려 있던 주의가 위험이 될 때 채널이 막혀 있어도 몇 시간 뒤까지 다시 보낸다", async () => {
+    const tried: number[] = []; const watches = new WatchService(database, vault, { notify: async (_id, _type, _body, presentation) => { if (presentation!.title!.includes("db-vm")) tried.push(now); } }, { ...options, now: () => now, channelReady: () => true });
+    const { token } = watches.addSource("도구"); const source = watches.admit(token) as { id: number; name: string };
+    await watches.receive(source, (await read(pulse("alert", [pulseAlert("a")])))!); now += 10 * 3_600_000; await watches.receive(source, (await read(pulse("alert", [pulseAlert("a", "critical")])))!);
+    const from = now; tried.length = 0; for (let index = 0; index < 600; index += 1) { now += 60_000; await watches.round(); }
+    expect(tried.map((time) => (time - from) / 60_000)).toEqual([1, 3, 7, 15, 31, 63, 127, 255, 511]);
+  });
+
+  it("알림 채널이 답하지 않아도 확인과 받기는 이어진다", async () => {
+    let probes = 0; const watches = new WatchService(database, vault, { notify: () => new Promise<void>(() => undefined) }, { ...options, now: () => now, channelReady: () => true, probe: async () => { probes += 1; return { ok: true, reason: null, responseMs: 1, certificate: null, newest: null }; } });
+    await watches.add({ kind: "web", name: "사이트", target: URL_A }); probes = 0;
+    const { token } = watches.addSource("도구"); const source = watches.admit(token) as { id: number; name: string };
+    void watches.receive(source, (await read({ title: "하나" }))!); void watches.receive(source, (await read({ title: "둘" }))!); expect(watches.overview().alerts).toHaveLength(2);
+    for (let index = 1; index <= 3; index += 1) { now += 60_000; void watches.round(); await expect.poll(() => probes).toBe(index); await new Promise((resolve) => { setTimeout(resolve, 5); }); }
   });
 
   it("보내는 중에 다른 알림이 와도 같은 것을 두 번 보내지 않고, 오래 막혀도 나중에 전한다", async () => {

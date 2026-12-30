@@ -249,7 +249,7 @@ export function WatchPanel({ onOpenChat }: { onOpenChat(nodeId: string | null, c
           : <button type="button" className="watch-icon-button" onClick={() => setAdding(true)}><Plus size={16} aria-hidden="true" />{t("확인할 곳 추가")}</button>}
       </section>
       <Sources overview={overview} change={change} />
-      {closed.length > 0 && <details className="watch-section watch-history"><summary>{t("지난 알림 {count}개", { count: closed.length })}</summary><ul className="watch-list">{closed.map((alert) => <li key={alert.id}><b>{alert.kind === "received" ? `${alert.origin}: ${alert.title}` : alert.title}</b><small>{t("{time} · 끝남", { time: shortTime(alert.openedAt) })}</small></li>)}</ul></details>}
+      {closed.length > 0 && <details className="watch-section watch-history"><summary>{t("지난 알림 {count}개", { count: closed.length })}</summary><ul className="watch-list">{closed.map((alert) => <li key={alert.id}><b>{alert.kind === "received" ? `${alert.origin}: ${alert.title}` : alert.title}</b><small>{alert.note ? shortTime(alert.openedAt) : t("{time} · 끝남", { time: shortTime(alert.openedAt) })}</small></li>)}</ul></details>}
     </>}
   </article>;
 }

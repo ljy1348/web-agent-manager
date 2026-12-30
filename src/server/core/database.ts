@@ -848,7 +848,7 @@ CREATE TABLE IF NOT EXISTS watch_sources (
   created_at TEXT NOT NULL
 );
 
--- 확인에서 나온 문제와 받은 알림(#278). closed_at이 비어 있으면 이어지는 일이다. notice는 보낼 문구, sends는 보내 본 횟수다.
+-- 확인에서 나온 문제와 받은 알림(#278). closed_at이 비어 있으면 이어지는 일이다. notice는 보낼 문구와 그 문구를 정한 때, sends는 보내 본 횟수다. note는 끝을 모르는 소식이다.
 CREATE TABLE IF NOT EXISTS watch_alerts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   item_id INTEGER,
@@ -865,6 +865,7 @@ CREATE TABLE IF NOT EXISTS watch_alerts (
   closed_at TEXT,
   notice_title TEXT NOT NULL,
   notice_body TEXT NOT NULL,
+  notice_at TEXT NOT NULL,
   sends INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_watch_alerts_open ON watch_alerts(COALESCE(item_id, 0), COALESCE(source_id, 0), kind, key) WHERE closed_at IS NULL;

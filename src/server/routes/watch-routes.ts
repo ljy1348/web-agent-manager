@@ -30,7 +30,8 @@ export function createWatchHookRouter(watches: Pick<WatchService, "admit" | "rec
       if (request.method !== "POST") { response.set("allow", "POST").status(405).json({ error: "POST로 보내 주세요." }); return; }
       const events = await parseReceived(request.headers["content-type"] ?? "", await body(request, response));
       if (!events) { response.status(422).json({ error: "제목이나 내용을 읽을 수 없습니다. title이나 message 칸이 있는 JSON으로 보내 주세요." }); return; }
-      await watches.receive(source, events);
+      // 알림 채널이 느려도 보낸 도구를 기다리게 하지 않는다.
+      void watches.receive(source, events);
       response.json({ received: events.length });
     } catch (error) {
       const status = (error as { status?: unknown })?.status;
