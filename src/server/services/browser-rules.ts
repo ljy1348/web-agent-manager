@@ -41,9 +41,9 @@ export function isLocalPage(url: string): boolean {
   return /^(?:localhost|.+\.localhost|127(?:\.\d+){3}|\[::1\])$/.test(hostOf(url));
 }
 
-// 클라우드 서버의 인증 정보를 내주는 주소인지 본다.
+// 클라우드 서버의 인증 정보를 내주는 주소인지 본다. 링크 로컬 밖에 있는 Alibaba, Oracle, Azure, GCP의 주소도 넣었다(#278).
 export function isMetadataPage(url: string): boolean {
-  return /^(?:169\.254(?:\.\d+){2}|\[fe[89ab][\da-f]:.*\]|\[fd00:ec2::254\]|metadata\.google\.internal)$/.test(hostOf(url));
+  return /^(?:169\.254(?:\.\d+){2}|100\.100\.100\.200|192\.0\.0\.192|168\.63\.129\.16|\[fe[89ab][\da-f]:.*\]|\[fd00:ec2::254\]|\[fd20:ce::254\]|metadata\.google\.internal|metadata\.goog)$/.test(hostOf(url));
 }
 
 // 이름에 든, 돈이 나가는 말. 비어 있으면 결제가 아니다.

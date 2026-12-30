@@ -11,7 +11,7 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
     for (const url of ["file:///etc/passwd", "chrome://settings", "javascript:alert(1)", "data:text/html,x", "", "https://wam.example.com/x", "localhost:14003", "http://[::1]:14003", "http://192.168.0.5:14003"]) expect(() => normalizeBrowserUrl(url, OWN), url).toThrow();
     expect(isOwnPage("http://localhost:3000", OWN)).toBe(false);
     // 같은 곳을 가리키는 다른 표기와 클라우드 내부 주소(#303)
-    for (const url of ["http://localhost.:14003", "http://[::ffff:127.0.0.1]:14003", "http://[::]:14003", "http://0.0.0.0:14003", "https://wam.example.com./", "http://169.254.169.254/latest/meta-data/", "http://[::ffff:169.254.169.254]/", "http://metadata.google.internal/"]) expect(() => normalizeBrowserUrl(url, OWN), url).toThrow();
+    for (const url of ["http://localhost.:14003", "http://[::ffff:127.0.0.1]:14003", "http://[::]:14003", "http://0.0.0.0:14003", "https://wam.example.com./", "http://169.254.169.254/latest/meta-data/", "http://[::ffff:169.254.169.254]/", "http://metadata.google.internal/", "http://100.100.100.200/", "http://192.0.0.192/", "http://168.63.129.16/", "http://[fd20:ce::254]/", "http://metadata.goog/"]) expect(() => normalizeBrowserUrl(url, OWN), url).toThrow();
     expect(normalizeBrowserUrl("http://192.168.0.10:8081/dashboard", OWN)).toBe("http://192.168.0.10:8081/dashboard");
   });
 
