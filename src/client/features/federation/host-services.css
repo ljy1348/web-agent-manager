@@ -29,6 +29,10 @@
 .host-ports ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0 20px; margin: 0; padding: 0; list-style: none; }
 .host-ports li { display: flex; min-width: 0; align-items: baseline; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 14px; font-variant-numeric: tabular-nums; }
 .host-ports li small { min-width: 0; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+/* 재시작 대상은 이름이 길고 고를 수 없는 이유도 다 읽어야 하므로 포트보다 넓게 둔다. */
+.host-ports ul:has(.host-restart-choice) { grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); }
+.host-ports li .host-restart-choice small { overflow: visible; white-space: normal; }
+.host-restart-choice b { overflow-wrap: anywhere; }
 .host-trends { display: grid; gap: 12px; min-width: 0; }
 .host-trends > p { margin: 0; }
 .host-trend > div:first-child { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 4px; font-size: 14px; font-variant-numeric: tabular-nums; }
@@ -44,6 +48,6 @@
 @media (max-width: 700px) {
   .host-picker input { min-height: 44px; max-width: none; font-size: 16px; }
   .host-ports summary { min-height: 44px; padding: 10px 0; }
-  .host-ports ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .host-ports ul:not(:has(.host-restart-choice)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .host-log button, .host-restart button, .host-restart-choice { min-height: 44px; }
 }
