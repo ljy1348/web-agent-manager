@@ -140,6 +140,8 @@ export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null
   const awaiting = useRef(false);
   const useScreen = useRef<() => void>(() => undefined);
   const followView = useRef<() => void>(() => undefined);
+  // 화면이 다 들어가지 않을 때 입력창이 있는 아래쪽에 붙어 있는지. 사람이 위로 올려 보는 동안만 뗀다(#373).
+  const atBottom = useRef(true);
   // 다른 기기의 작은 크기를 따라 그려 아래가 빌 때 안내를 띄울 위치
   const [noteTop, setNoteTop] = useState<number | null>(null);
   const mainRef = useRef(main);
@@ -169,6 +171,7 @@ export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null
 
   // 모바일 보조 키를 전송하고 일회성 modifier 상태를 정리한다.
   function pressShortcut(data: string): void {
+    atBottom.current = true;
     sendTerminalInput(data);
     setControlActive(false);
     setAltActive(false);
@@ -212,20 +215,25 @@ export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null
     };
     useScreen.current = use;
     usedAt.current = document.hidden ? 0 : Date.now();
-    // 작은 크기를 따라 그리면 빈 곳에 안내를 띄우고, 큰 크기를 따라 그리면 입력창이 있는 마지막 줄이 보이게 한다.
+    // 작은 크기를 따라 그리면 빈 곳에 안내를 띄우고, 화면이 다 들어가지 않으면 입력창이 있는 마지막 줄이 보이게 한다.
     let followFrame = 0;
+    let bottom = 0;
+    atBottom.current = true;
+    const noteScroll = (): void => { atBottom.current = hostElement.scrollTop >= bottom - 4; };
+    if (!shellRef.current) hostElement.addEventListener("scroll", noteScroll, { passive: true });
     followView.current = () => {
       cancelAnimationFrame(followFrame);
       followFrame = requestAnimationFrame(() => {
-        if (!following()) { setNoteTop(null); return; }
+        if (shellRef.current) { setNoteTop(null); return; }
         const height = hostElement.querySelector<HTMLElement>(".xterm-rows")?.getBoundingClientRect().height ?? 0;
         const { paddingTop, paddingBottom } = window.getComputedStyle(hostElement);
-        setNoteTop(terminalRows.current - instance.rows >= TERMINAL_NOTE_ROWS ? height + parseFloat(paddingTop) : null);
-        if (instance.rows < terminalRows.current) return;
+        setNoteTop(following() && terminalRows.current - instance.rows >= TERMINAL_NOTE_ROWS ? height + parseFloat(paddingTop) : null);
+        if (instance.rows < terminalRows.current || !atBottom.current) return;
         const buffer = instance.buffer.active;
         let last = instance.rows;
         while (last > 1 && !buffer.getLine(buffer.viewportY + last - 1)?.translateToString(true).trim()) last -= 1;
         hostElement.scrollTop = parseFloat(paddingTop) + parseFloat(paddingBottom) + last * height / instance.rows - hostElement.clientHeight;
+        bottom = hostElement.scrollTop;
       });
     };
     const scheduleResize = (): void => {
@@ -322,6 +330,7 @@ export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null
         return;
       }
       const modified = controlRef.current || altRef.current ? modifiedKey(data, controlRef.current, altRef.current) : null;
+      atBottom.current = true;
       sendTerminalInput(modified ?? data);
       if (modified !== null) {
         setControlActive(false);
@@ -382,6 +391,7 @@ export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null
     hostElement.addEventListener("pointercancel", pointerEnd, true);
     return () => {
       disposed = true;
+      hostElement.removeEventListener("scroll", noteScroll);
       gesture = null;
       cancelAnimationFrame(resizeFrame);
       cancelAnimationFrame(followFrame);

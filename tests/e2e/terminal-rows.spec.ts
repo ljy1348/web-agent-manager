@@ -163,6 +163,28 @@ test("휴대폰이 PC의 큰 크기를 따라 그릴 때는 입력창이 있는 
   expect(resizes().map((item) => item.rows)).toEqual([36]);
 });
 
+test("휴대폰에서 36줄이 다 들어가지 않으면 입력창이 있는 아래쪽을 보이고, 위로 올려 보는 동안에는 끌어내리지 않는다", async ({ page }) => {
+  const { draw } = await open(page, 360, 640);
+  const hidden = async (): Promise<number> => (await view(page)).bottom;
+  expect((await view(page)).rows).toBe(36);
+  await expect.poll(hidden).toBeLessThanOrEqual(1);
+  await shot(page, "phone-360-input");
+  // 화면 키보드가 열려 자리가 줄어도 입력창이 보인다.
+  await page.setViewportSize({ width: 360, height: 480 });
+  await expect.poll(hidden).toBeLessThanOrEqual(1);
+  expect((await view(page)).scrollTop).toBeGreaterThan(60);
+  // 손가락으로 위를 보는 동안에는 새 출력이 와도 그 자리에 있다.
+  const swipe = (type: string, clientY: number) => page.locator(".terminal-host").dispatchEvent(type, { pointerType: "touch", pointerId: 7, clientX: 180, clientY, bubbles: true, cancelable: true });
+  await swipe("pointerdown", 150); await swipe("pointermove", 170); await swipe("pointermove", 200); await swipe("pointerup", 200);
+  const lifted = (await view(page)).scrollTop;
+  await expect.poll(hidden).toBeGreaterThan(20);
+  draw(36); await page.waitForTimeout(300);
+  expect((await view(page)).scrollTop).toBe(lifted);
+  // 키를 누르면 입력창으로 돌아온다.
+  await page.getByRole("button", { name: "Tab", exact: true }).click(); draw(36);
+  await expect.poll(hidden).toBeLessThanOrEqual(1);
+});
+
 // 사용자의 화면(패널 약 1,980px)처럼 256열이 조금 넘칠 때만 글자를 줄인다.
 for (const [width, height, label] of [[1440, 900, "1440"], [1990, 1100, "1990"], [2160, 1100, "2160"], [2310, 1200, "2310"], [2400, 1200, "2400"], [2500, 1280, "2500"], [2570, 1280, "2570"]] as const) {
   test(`${width}px 폭에서 오른쪽 끝 글자가 잘리지 않고 크기가 오락가락하지 않는다`, async ({ page }) => {
