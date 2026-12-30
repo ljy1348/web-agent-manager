@@ -101,6 +101,24 @@ function OutsideAccessToggle({ chat, onChanged }: { chat: Json; onChanged: () =>
   </section>;
 }
 
+// AI가 브라우저에서 결제까지 묻지 않고 하게 할지 채팅마다 정한다(#346).
+function BrowserAutoToggle({ chat, onChanged }: { chat: Json; onChanged: () => Promise<void> | void }): React.ReactElement {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const enabled = Boolean(chat.browser_auto);
+  async function toggle(): Promise<void> {
+    setSaving(true); setError("");
+    try { await api(`/chats/${chat.id}/browser-auto`, { method: "PUT", body: JSON.stringify({ enabled: !enabled }) }); await onChanged(); } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "바꾸지 못했습니다.");
+    } finally { setSaving(false); }
+  }
+  return <section><h3>AI 브라우저</h3>
+    <label className="chat-detail-switch"><input type="checkbox" role="switch" checked={enabled} disabled={saving} onChange={() => void toggle()} />이 채팅은 결제까지 자동 허용</label>
+    <p>{enabled ? "사이트 접속, 카드 정보 입력, 결제를 묻지 않고 합니다. 실제로 돈이 나갈 수 있습니다." : "처음 쓰는 사이트와 결제 단계에서만 묻습니다. 모든 채팅에 허용하려면 설정에서 켜세요."}</p>
+    {error && <p className="chat-detail-error" role="alert">{error}</p>}
+  </section>;
+}
+
 interface ChatDetailPanelProps {
   project: Json;
   chat: Json;
@@ -155,6 +173,7 @@ export function ChatDetailPanel(props: ChatDetailPanelProps): React.ReactElement
       {props.branchControl && <section className="chat-detail-branch"><h3>브랜치</h3>{props.branchControl}</section>}
       {props.onOrchestrationChanged && chat.origin !== "delegation" && <LimitHandoverToggle key={`handover:${chat.id}`} chat={chat} targets={props.handoverTargets} />}
       {props.onOrchestrationChanged && <OutsideAccessToggle key={`outside:${chat.id}`} chat={chat} onChanged={props.onOrchestrationChanged} />}
+      {props.onOrchestrationChanged && <BrowserAutoToggle key={`browser:${chat.id}`} chat={chat} onChanged={props.onOrchestrationChanged} />}
       {props.onOrchestrationChanged && <OrchestrationToggle key={chat.id} chat={chat} onChanged={props.onOrchestrationChanged} onOpen={props.onOpenSubagents} />}
       {props.onOrchestrationChanged && chat.origin !== "delegation" && <ChatReviewModels key={`review:${chat.id}`} chatId={Number(chat.id)} />}
       {props.onOrchestrationChanged && <AssignmentPanel key={`assignment:${chat.id}`} chatId={Number(chat.id)} projectId={Number(project.id)} running={chat.status === "running"} providers={props.providers} onOpenChat={props.onOpenChat} />}

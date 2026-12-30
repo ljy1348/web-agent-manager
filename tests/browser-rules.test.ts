@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addressOrSearch, findBrowserExecutable, isLocalPage, isOwnPage, isInternalPage, isRiskyLabel, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "../src/server/services/browser-rules";
+import { addressOrSearch, amountsIn, findBrowserExecutable, isLocalPage, isOwnPage, isInternalPage, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, paymentWords, siteOf } from "../src/server/services/browser-rules";
 import { parseBrowserInput } from "../src/shared/browser";
 
 const OWN = ["https://wam.example.com", "http://127.0.0.1:14003", "http://192.168.0.5:14003"];
@@ -23,9 +23,10 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
     expect(isLocalPage("http://localhost.evil.com")).toBe(false);
   });
 
-  it("되돌리기 어려운 단추를 알아본다", () => {
-    for (const label of ["결제하기", "댓글 삭제", "게시", "Place order", "Delete repository", "Send"]) expect(isRiskyLabel(label), label).toBe(true);
-    for (const label of ["검색", "다음", "로그인", "Search", "Open menu"]) expect(isRiskyLabel(label), label).toBe(false);
+  it("돈이 나가는 단추만 알아보고 금액을 읽는다 (#346)", () => {
+    for (const label of ["결제하기", "바로 구매", "주문하기", "12,000원 송금", "네이버페이", "Place order", "Buy now", "Pay $12", "Submit your order", "今すぐ購入", "お支払い", "立即支付"]) expect(paymentWords([label]).length, label).toBeGreaterThan(0);
+    for (const label of ["검색", "로그인", "댓글 삭제", "게시", "보내기", "주문 내역", "주문서 보기", "구매 후기", "결제 수단", "고속 충전기", "홈페이지", "아이체험", "Delete repository", "Send", "Payment", "Purchase history", "注文履歴"]) expect(paymentWords([label]), label).toEqual([]);
+    expect(amountsIn("합계 12,000원, 배송비 3,000 원 남은 시간 600초 $9.99")).toEqual(["$9.99", "12,000원", "3,000 원"]);
   });
 
   it("비밀 칸의 값은 같은 줄과 아래 줄 모두 가린다", () => {

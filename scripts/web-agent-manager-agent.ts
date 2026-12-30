@@ -400,7 +400,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "web_agent_manager_browser_act",
-    description: "WAM 브라우저의 화면을 조작하고 바뀐 화면을 돌려받습니다. 외부 사이트는 사용자가 허용해야 하며, 결제·삭제·게시 같은 동작은 매번 승인을 받습니다. status가 waiting_for_user면 사용자에게 알리고 같은 요청을 다시 부릅니다. 거절되면 우회하지 않습니다. 비밀번호와 인증번호는 사용자가 직접 입력합니다.",
+    description: "WAM 브라우저의 화면을 조작하고 바뀐 화면을 돌려받습니다. 외부 사이트를 처음 쓸 때와 카드 정보 입력, 결제는 사용자의 승인을 받습니다. 사용자가 자동 허용을 켰으면 묻지 않고 바로 합니다. status가 waiting_for_user면 사용자에게 알리고 같은 요청을 다시 부릅니다. 거절되면 우회하지 않습니다. 비밀번호와 인증번호는 사용자가 직접 입력하며, 자동 허용이면 사용자가 알려 준 값을 넣을 수 있습니다.",
     inputSchema: {
       type: "object",
       properties: {

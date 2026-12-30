@@ -7,13 +7,17 @@ const outside = (id: string, payload: unknown) => ({ id, chat_id: 1, chat_title:
 async function mockApi(page: Page, approvals: unknown[]) {
   const sent: Array<{ path: string; body: unknown }> = [];
   let move: unknown = null;
-  let allowOutside = 0;
+  let allowOutside = 0; let browserAuto = 0;
   await page.routeWebSocket("**/ws", () => undefined);
   await page.route("**/api/**", async (route) => {
     const { pathname } = new URL(route.request().url());
     if (route.request().method() === "POST" && /git\/move|decision/.test(pathname)) {
       const body = JSON.parse(route.request().postData() || "{}"); sent.push({ path: pathname, body });
       if (pathname.endsWith("/move")) move = body.cancel ? null : { path: body.path, status: "pending", error: null };
+    }
+    if (route.request().method() === "PUT" && pathname.endsWith("/browser-auto")) {
+      const body = JSON.parse(route.request().postData() || "{}"); sent.push({ path: pathname, body }); browserAuto = body.enabled ? 1 : 0;
+      return route.fulfill({ json: { auto: { enabled: body.enabled } } });
     }
     if (route.request().method() === "PUT" && pathname.endsWith("/outside-access")) {
       const body = JSON.parse(route.request().postData() || "{}"); sent.push({ path: pathname, body }); allowOutside = body.enabled ? 1 : 0;
@@ -24,7 +28,7 @@ async function mockApi(page: Page, approvals: unknown[]) {
       "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin" }, csrfToken: "ui-test" },
       "/api/providers": { providers: [{ id: "codex", label: "Codex", usageWindowId: "weekly", supportsPermissionMode: false }] },
       "/api/projects": { projects: [{ id: 1, name: "shop-web", path: "/workspace/shop-web" }] },
-      "/api/chats": { chats: [{ id: 1, project_id: 1, provider: "codex", status: "running", title: "결제 재시도", busy: 1, git_branch: "main", allow_outside: allowOutside }] },
+      "/api/chats": { chats: [{ id: 1, project_id: 1, provider: "codex", status: "running", title: "결제 재시도", busy: 1, git_branch: "main", allow_outside: allowOutside, browser_auto: browserAuto }] },
       "/api/chats/1/messages": { messages: [{ id: "m1", role: "user", kind: "text", content: "결제 재시도 시간을 고쳐 주세요.", createdAt: "2026-12-27T00:00:00.000Z" }], hasMore: false },
       "/api/projects/1/session-backups": { backups: [] }, "/api/projects/1/agent-delegations": { delegations: [] }, "/api/projects/1/git/workspace": workspace, "/api/projects/1/git/move": workspace,
       "/api/projects/1/git/workspaces": { workspaces: workspace.worktrees }, "/api/approvals": { approvals }, "/api/usage": { usage: [] }, "/api/system": { latest: null }, "/api/runtime": {}, "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false },
@@ -89,5 +93,22 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await toggle.click();
     await expect(toggle).not.toBeChecked();
     expect(sent.slice(1)).toEqual([true, false].map((enabled) => ({ path: "/api/chats/1/outside-access", body: { enabled } })));
+  });
+
+  test(`이 채팅의 AI 브라우저가 결제까지 묻지 않게 켜고 끈다 (#346, ${viewport.name})`, async ({ page }) => {
+    const sent = await mockApi(page, []);
+    await page.setViewportSize(viewport);
+    await page.goto("/?chat=1");
+    if (viewport.name === "mobile") await page.locator(".workspace-status").click();
+    const toggle = page.locator(".chat-detail").getByRole("switch", { name: "이 채팅은 결제까지 자동 허용" });
+    await expect(toggle).not.toBeChecked();
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    await expect(page.locator(".chat-detail")).toContainText("실제로 돈이 나갈 수 있습니다");
+    await toggle.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `artifacts/346-browser-auto-${viewport.name}.png` });
+    await toggle.click();
+    await expect(toggle).not.toBeChecked();
+    expect(sent).toEqual([true, false].map((enabled) => ({ path: "/api/chats/1/browser-auto", body: { enabled } })));
   });
 }

@@ -3,8 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
 
-// 되돌리기 어려운 동작으로 볼 버튼 글자. 놓칠 수 있으므로 사이트 허용과 함께 쓴다(#289).
-const RISKY_LABEL = /결제|구매|주문|송금|이체|입금|출금|충전|환불|삭제|제거|지우|탈퇴|해지|취소하|초기화|게시|올리기|발행|등록|보내기|전송|발송|답장|공유|초대|승인|동의|제출|배포|병합|\b(?:pay|buy|purchase|checkout|order|transfer|withdraw|refund|delete|remove|destroy|erase|deactivate|unsubscribe|cancel|reset|post|publish|tweet|send|reply|share|invite|approve|authorize|confirm|submit|deploy|merge)\b/i;
+// 돈이 나가는 단추로 볼 글자. 삭제나 전송은 묻지 않기로 했다(#346). 내역 보기나 결제 수단 고르기는 뺀다.
+const PAYMENT_LABEL = /(?:결제|구매|주문(?!서)|송금|(?<!아)이체|출금|충전(?![기식용]|\s*케이블)|후원|기부(?![가-힣]*니)|입찰|매수|매도|환전|決済|購入|注文|支払い?|送金|振込|购买|支付|付款|下单|结算|转账)(?!\s*(?:내역|목록|기록|조회|상세|방법|수단|안내|문의|후기|현황|관리|번호|취소|해지|履歴|方法|记录|历史|方式))|페이(?![가-힣])|\b(?:pay|buy|purchase|checkout|donate|withdraw|top.?up|(?:place|submit|complete|confirm)\s+(?:your\s+|the\s+|my\s+)?(?:order|bid)|order\s+now|(?:send|transfer)\s+(?:money|funds))\b(?!\s+(?:history|methods?|options?))/gi;
 
 // 페이지 안에서 실행해, 값을 에이전트에게 보이면 안 되는 입력칸인지 본다.
 export function isSecretField(element: Element): boolean {
@@ -12,6 +12,13 @@ export function isSecretField(element: Element): boolean {
   if (input.type === "password") return true;
   const hints = [input.name, input.id, input.getAttribute("autocomplete"), input.getAttribute("aria-label"), input.placeholder].filter(Boolean).join(" ");
   return /passw|pwd|passcode|otp|one-time|\bpin\b|cvc|cvv|cc-|card.?num|secret|token|api.?key|비밀번호|암호|인증번호|카드번호|주민/i.test(hints);
+}
+
+// 페이지 안에서 실행해, 카드 정보를 넣는 칸인지 본다. 이름표를 골랐으면 그 칸을 본다.
+export function isCardField(element: Element): boolean {
+  const input = ((element as HTMLLabelElement).control ?? element) as HTMLInputElement;
+  const hints = [input.name, input.id, input.getAttribute("autocomplete"), input.getAttribute("aria-label"), input.placeholder, ...[...input.labels ?? []].map((label) => label.textContent)].filter(Boolean).join(" ");
+  return input.type !== "password" && /\bcvc|\bcvv|\bcc-(?:num|exp|csc)|card.?(?:num|expir|cvc|cvv)|카드\s*번호|유효\s*기간/i.test(hints);
 }
 
 // 비교할 호스트 이름. 같은 곳을 가리키는 다른 표기(끝의 점, IPv4를 담은 IPv6)를 하나로 맞춘다(#303).
@@ -42,13 +49,14 @@ export function isMetadataPage(url: string): boolean {
   return /^(?:169\.254(?:\.\d+){2}|\[fe[89ab][\da-f]:.*\]|\[fd00:ec2::254\]|metadata\.google\.internal)$/.test(hostOf(url));
 }
 
-export function isRiskyLabel(label: string): boolean {
-  return RISKY_LABEL.test(label);
+// 이름에 든, 돈이 나가는 말. 비어 있으면 결제가 아니다.
+export function paymentWords(labels: readonly string[]): string[] {
+  return [...new Set(labels.flatMap((label) => label.match(PAYMENT_LABEL) ?? []).map((word) => word.toLowerCase()))].sort();
 }
 
-// 이름에 든 위험한 말. 이름은 남은 시간처럼 바뀌는 글이 섞이기도 해 말로 견준다.
-export function riskyWords(labels: readonly string[]): string[] {
-  return [...new Set(labels.flatMap((label) => label.match(new RegExp(RISKY_LABEL, "gi")) ?? []).map((word) => word.toLowerCase()))];
+// 글에 적힌 금액
+export function amountsIn(text: string): string[] {
+  return [...new Set(text.match(/[₩$€£¥]\s?\d[\d,.]*|\d[\d,.]*\s?(?:[만천억]?\s?원|달러|円|元|USD|KRW|EUR|JPY)/g) ?? [])].sort();
 }
 
 // 주소창과 에이전트가 준 주소를 정리한다. 파일과 브라우저 내부 주소, WAM 자신은 열지 않는다.

@@ -2216,6 +2216,9 @@ export function openDatabase(config: AppConfig): AppDatabase {
   if (!database.prepare("SELECT 1 FROM pragma_table_info('cli_prompt_automation_settings') WHERE name = 'auto_approve'").get()) {
     database.exec("ALTER TABLE cli_prompt_automation_settings ADD COLUMN auto_approve INTEGER NOT NULL DEFAULT 0");
   }
+  if (!database.prepare("SELECT 1 FROM pragma_table_info('cli_prompt_automation_settings') WHERE name = 'browser_auto'").get()) {
+    database.exec("ALTER TABLE cli_prompt_automation_settings ADD COLUMN browser_auto INTEGER NOT NULL DEFAULT 0");
+  }
   // 작업 폴더 밖 접근은 처음부터 묻는다(#268).
   if (!database.prepare("SELECT 1 FROM pragma_table_info('cli_prompt_automation_settings') WHERE name = 'ask_outside'").get()) {
     database.exec("ALTER TABLE cli_prompt_automation_settings ADD COLUMN ask_outside INTEGER NOT NULL DEFAULT 1");
@@ -2309,6 +2312,8 @@ export function openDatabase(config: AppConfig): AppDatabase {
   }
   // 채팅마다 켜고 끄는 오케스트레이션(#170). 켠 사실은 에이전트에게 한 번만 알린다.
   for (const [name, type] of [["orchestration_enabled", "INTEGER NOT NULL DEFAULT 0"], ["orchestration_notified_at", "TEXT"], ["allow_outside", "INTEGER NOT NULL DEFAULT 0"],
+    // 이 채팅의 AI가 브라우저에서 결제까지 묻지 않고 한다(#346).
+    ["browser_auto", "INTEGER NOT NULL DEFAULT 0"],
     // 이 채팅에서 따로 정한 리뷰 모델(#316). 비어 있으면 설정을 따른다.
     ["review_models", "TEXT"]]) {
     if (!chatColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE chats ADD COLUMN ${name} ${type}`);

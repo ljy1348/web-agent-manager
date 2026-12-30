@@ -3,8 +3,8 @@ import type { Catalog } from "../i18n";
 // 영어 문구. 열쇠는 코드에 적힌 한국어 문장 그대로이고 가나다순으로 둔다(#280).
 export default {
   "1시간 미만": "Less than 1 hour",
+  "AI가 결제하려고 합니다": "The AI wants to make a payment",
   "AI가 다시 쓸 수 있게 하기": "Let the AI use it again",
-  "AI가 되돌리기 어려운 동작을 하려고 합니다": "The AI wants to do something hard to undo",
   "AI가 브라우저를 쓰고 있습니다.": "The AI is using the browser.",
   "AI가 이 사이트를 쓰려고 합니다": "The AI wants to use this site",
   "AI가 터미널 {number}에 입력하려고 합니다": "The AI wants to type in terminal {number}",

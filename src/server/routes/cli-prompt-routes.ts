@@ -16,6 +16,7 @@ export function createCliPromptRouter(database: AppDatabase, automation: Pick<Cl
       autoTrust: request.body?.autoTrust === true,
       autoApprove: request.body?.autoApprove === undefined ? automation.settings().autoApprove : request.body.autoApprove === true,
       askOutside: request.body?.askOutside === undefined ? automation.settings().askOutside : request.body.askOutside === true,
+      browserAuto: request.body?.browserAuto === undefined ? automation.settings().browserAuto : request.body.browserAuto === true,
     });
     writeAudit(database, request.authUser!.id, "cli_prompt.settings.update", "cli_prompt_settings", "1", { ...saved });
     response.json(saved);

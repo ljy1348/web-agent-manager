@@ -485,20 +485,6 @@ export class CdpLocator {
     } finally { await handle.dispose(); }
   }
 
-  // 누르면 무엇이 눌리는지 읽는다. 큰 상자를 고르면 그 가운데에 있는 단추가 눌리므로, 고른 요소와 눌리는 요소를 함께 본다.
-  // 올리면 달라지는 페이지가 있어 마우스를 올린 뒤에 읽는다. still이면 화면만 옮기고 마우스는 그대로 둔다.
-  async readPress<T>(read: PressReader<T>, options?: { timeout?: number; still?: boolean }): Promise<T> {
-    const { handle, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS); const deadline = Date.now() + (options?.timeout ?? DEFAULT_TIMEOUT_MS);
-    try { return (await (options?.still ? this.reach(handle, frame, deadline, read) : this.aim(handle, frame, deadline, read))).value; } finally { await handle.dispose(); }
-  }
-
-  // 마우스나 화면을 움직이지 않고, 지금 누르면 무엇이 눌리는지 읽는다. 보이지 않거나 가려져 있으면 null이다.
-  async peekPress<T>(read: PressReader<T>): Promise<T | null> {
-    const found = await this.tryResolve();
-    if (!found) return null;
-    try { return (await this.page.clickTarget(found.handle, found.frame, read))?.value ?? null; } finally { await found.handle.dispose(); }
-  }
-
   // 이 요소를 가리키는 번호
   async nodeId(): Promise<number> {
     const { handle } = await this.resolve(1_000);
