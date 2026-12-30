@@ -21,6 +21,11 @@ import java.util.Map;
 final class AuthenticatedApiClient {
     private AuthenticatedApiClient() {}
 
+    // 로그인하지 않은 상태. 연결 실패와 달리 다시 물어도 같으므로 로그인이 바뀔 때까지 기다린다(#379).
+    static final class SignedOutException extends IllegalStateException {
+        SignedOutException() { super("앱 로그인이 필요합니다."); }
+    }
+
     // 현재 WebView 로그인 세션의 서버 주소·쿠키·CSRF 값을 확인한다.
     static Session current(Context context) throws Exception {
         return current(context, ServerConfig.getBaseUrl(context));
@@ -29,10 +34,11 @@ final class AuthenticatedApiClient {
     // 서버 변경 전 등록했던 푸시 토큰은 옛 서버의 쿠키로 해제해야 한다.
     static Session current(Context context, String baseUrl) throws Exception {
         String cookies = CookieManager.getInstance().getCookie(baseUrl);
-        if (baseUrl.isEmpty() || cookies == null || cookies.isEmpty()) throw new IllegalStateException("앱 로그인이 필요합니다.");
+        if (baseUrl.isEmpty() || cookies == null || cookies.isEmpty()) throw new SignedOutException();
         HttpURLConnection connection = open(baseUrl + "/api/auth/me", cookies, "GET");
         Response response = response(connection);
-        if (response.status != 200) throw new IllegalStateException("앱 로그인이 필요합니다.");
+        if (response.status == 401) throw new SignedOutException();
+        if (response.status != 200) throw new IllegalStateException("서버에서 로그인 상태를 확인하지 못했습니다.");
         String csrfToken = response.json().optString("csrfToken", "");
         if (csrfToken.isEmpty()) throw new IllegalStateException("로그인 세션을 확인하지 못했습니다.");
         return new Session(baseUrl, cookies, csrfToken);

@@ -15,6 +15,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.WindowInsets;
@@ -37,7 +39,6 @@ import android.window.OnBackInvokedDispatcher;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 
 // 기존 web-agent-manager를 안전한 동일-origin WebView로 표시하는 Android 진입 화면이다.
 public final class MainActivity extends Activity {
@@ -45,8 +46,6 @@ public final class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 3001;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 3002;
     private static final int STORAGE_PERMISSION_REQUEST = 3003;
-    // 켜 둔 채로 오래 쓰면 이만큼마다 기기 등록을 다시 확인한다.
-    private static final long DEVICE_SYNC_INTERVAL_MS = 30 * 60_000L;
     // visibilitychange가 안 떠도 웹의 복귀 훅을 직접 부르기 위한 스크립트. 훅이 아직 없어도 예외를 던지지 않는다.
     private static final String FOREGROUND_RESUME_SCRIPT =
             "(function(){try{var r=window.__webAgentManagerResume__;if(typeof r==='function')r();}catch(e){}})();";
@@ -55,9 +54,13 @@ public final class MainActivity extends Activity {
     private FloatingSettingsController settingsController;
     private PendingDownload pendingDownload;
     private boolean passedInitialResume;
-    private boolean freshDocument = true;
-    private String syncedCookies;
-    private long syncedAt;
+    // 기기 인증과 푸시 등록은 따로 성공하고 따로 실패한다. pageSync는 화면을 새로 열 때 함께 하는 나머지 일이다(#379).
+    private final SyncSchedule trustSync = new SyncSchedule();
+    private final SyncSchedule pushSync = new SyncSchedule();
+    private final SyncSchedule pageSync = new SyncSchedule();
+    private final Handler syncTimer = new Handler(Looper.getMainLooper());
+    private final SyncSchedule.Done pushDone = ok -> finishSync(pushSync, ok);
+    private boolean inForeground;
 
     // WebView와 서버 설정 버튼을 만들고 저장된 서버를 연다.
     @Override
@@ -194,7 +197,9 @@ public final class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
-                freshDocument = true;
+                trustSync.reset();
+                pushSync.reset();
+                pageSync.reset();
             }
 
             // 로그인 뒤 쿠키가 생기면 앱 기기 인증·위젯·FCM 등록을 재시도한다.
@@ -202,15 +207,15 @@ public final class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 if (!ServerConfig.isInsideServer(ServerConfig.getBaseUrl(MainActivity.this), url)) return;
-                if (!needsDeviceSync(url)) return;
-                CookieManager.getInstance().flush();
-                AppTrustManager.sync(MainActivity.this, (success, message) -> runOnUiThread(() -> {
-                    if (success && !isFinishing()) webView.reload();
-                }));
-                UsageWidgetProvider.requestRefresh(MainActivity.this);
-                PushRegistration.sync(MainActivity.this);
-                CrashReporter.flush(MainActivity.this);
-                requestNotificationPermissionIfNeeded();
+                long now = SystemClock.elapsedRealtime();
+                if (pageSync.start(CookieManager.getInstance().getCookie(url), now)) {
+                    pageSync.finish(true, now);
+                    CookieManager.getInstance().flush();
+                    UsageWidgetProvider.requestRefresh(MainActivity.this);
+                    CrashReporter.flush(MainActivity.this);
+                    requestNotificationPermissionIfNeeded();
+                }
+                syncDevice();
             }
         });
         webView.setWebChromeClient(new WebChromeClient() {
@@ -235,16 +240,42 @@ public final class MainActivity extends Activity {
         webView.setDownloadListener(this::startDownload);
     }
 
-    // 웹이 화면 안에서 주소를 바꿀 때마다 onPageFinished가 온다. 새 문서를 열었거나 로그인이 바뀌었거나 오래됐을 때만 등록을 다시 확인한다(#379).
-    private boolean needsDeviceSync(String url) {
+    // 기기 인증과 푸시 등록 가운데 할 때가 된 것만 한다. 웹이 화면 안에서 주소를 바꿀 때마다 불려도 끝낸 것은 되풀이하지 않는다(#379).
+    private void syncDevice() {
+        String url = webView == null ? null : webView.getUrl();
+        if (url == null || !ServerConfig.isInsideServer(ServerConfig.getBaseUrl(this), url)) return;
         String cookies = CookieManager.getInstance().getCookie(url);
         long now = SystemClock.elapsedRealtime();
-        boolean needed = freshDocument || !Objects.equals(cookies, syncedCookies) || now - syncedAt > DEVICE_SYNC_INTERVAL_MS;
-        if (!needed) return false;
-        freshDocument = false;
-        syncedCookies = cookies;
-        syncedAt = now;
-        return true;
+        if (trustSync.start(cookies, now)) AppTrustManager.sync(this, new AppTrustManager.SyncListener() {
+            // 새로 로그인했으면 화면을 다시 연다. 뒤늦게 신뢰만 더해진 것이면 쓰던 글이 사라지지 않게 그대로 둔다.
+            @Override
+            public void applied(boolean signedIn) {
+                runOnUiThread(() -> { if (webView != null && !isFinishing() && (signedIn || !trustSync.retrying())) webView.reload(); });
+            }
+
+            @Override
+            public void finished(boolean ok) { finishSync(trustSync, ok); }
+        });
+        if (pushSync.start(cookies, now)) PushRegistration.sync(this, pushDone);
+        planSync();
+    }
+
+    // 등록 하나의 결과를 적고, 실패했으면 다시 할 때를 잡는다.
+    private void finishSync(SyncSchedule schedule, boolean ok) {
+        runOnUiThread(() -> {
+            schedule.finish(ok, SystemClock.elapsedRealtime());
+            planSync();
+        });
+    }
+
+    // 끝내지 못한 등록 가운데 가장 이른 때에 다시 한다. 화면이 뒤에 있으면 돌아왔을 때 확인한다.
+    private void planSync() {
+        syncTimer.removeCallbacksAndMessages(null);
+        if (!inForeground) return;
+        long now = SystemClock.elapsedRealtime();
+        long wait = Long.MAX_VALUE;
+        for (SyncSchedule schedule : new SyncSchedule[]{trustSync, pushSync}) if (schedule.unfinished()) wait = Math.min(wait, schedule.dueIn(now));
+        if (wait != Long.MAX_VALUE) syncTimer.postDelayed(this::syncDevice, wait);
     }
 
     // 동일 서버 링크는 WebView에 남기고 그 밖의 링크는 외부 앱으로 연다.
@@ -442,6 +473,8 @@ public final class MainActivity extends Activity {
     // 백그라운드에서 WebView 렌더와 JS 타이머를 멈춰 좀비 소켓·불필요 타이머를 줄인다.
     @Override
     protected void onPause() {
+        inForeground = false;
+        syncTimer.removeCallbacksAndMessages(null);
         if (webView != null) {
             webView.onPause();
             webView.pauseTimers();
@@ -453,6 +486,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        inForeground = true;
         if (webView == null) return;
         webView.resumeTimers();
         webView.onResume();
@@ -462,6 +496,7 @@ public final class MainActivity extends Activity {
             return;
         }
         webView.evaluateJavascript(FOREGROUND_RESUME_SCRIPT, null);
+        syncDevice();
     }
 
     // 화면이 활성화됐는데도 WebView가 멈춰 있으면 요청과 그리기가 묶여 흰 화면이 남는다. 창이 포커스를 얻을 때마다 다시 깨운다(#203).
@@ -476,6 +511,7 @@ public final class MainActivity extends Activity {
     // WebView 자원을 Activity 종료 시 해제한다.
     @Override
     protected void onDestroy() {
+        PushRegistration.forget(pushDone);
         if (webView != null) {
             webView.destroy();
             webView = null;
