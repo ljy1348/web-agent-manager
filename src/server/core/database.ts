@@ -869,6 +869,41 @@ CREATE TABLE IF NOT EXISTS watch_alerts (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_watch_alerts_open ON watch_alerts(COALESCE(item_id, 0), COALESCE(source_id, 0), kind, key) WHERE closed_at IS NULL;
 
+-- 도커·서비스 보기(#276). 이 컴퓨터에서 허용해야 켜진다. 등록한 서비스와 5분마다의 사용률만 두고 로그는 저장하지 않는다.
+CREATE TABLE IF NOT EXISTS host_service_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS watched_services (
+  name TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+-- 재시작해도 된다고 등록한 대상과 그 결과(#277). 결과의 id는 화면이 정한 번호라 같은 요청이 두 번 와도 한 번만 실행한다.
+CREATE TABLE IF NOT EXISTS restart_targets (
+  kind TEXT NOT NULL CHECK(kind IN ('container', 'service')),
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (kind, name)
+);
+CREATE TABLE IF NOT EXISTS service_restarts (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('running', 'done', 'failed', 'denied', 'unknown')),
+  error TEXT NOT NULL DEFAULT '',
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE TABLE IF NOT EXISTS metric_history (
+  at INTEGER PRIMARY KEY,
+  cpu REAL,
+  memory REAL,
+  disk REAL
+);
+
 CREATE TABLE IF NOT EXISTS federation_push_cursors (
   node_id TEXT PRIMARY KEY REFERENCES federation_nodes(id) ON DELETE CASCADE,
   last_seq INTEGER NOT NULL DEFAULT 0,

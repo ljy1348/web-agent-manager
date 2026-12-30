@@ -12,10 +12,12 @@ import { UsageList } from "../overview/UsageList";
 import { ServerLogCard } from "../settings/ServerLogCard";
 import { WatchPanel } from "../watch/WatchPanel";
 import { COMPUTER_SETTINGS, FullBackupCard, sessionTime } from "../settings/SettingsView";
+import { HostServicesPanel, SERVICES_LABEL } from "./HostServicesPanel";
+import { useComputerData } from "./use-computer-data";
 import "./computer-manage.css";
 
-type Section = "status" | "usage" | "terminals" | "logs" | "settings" | "data" | "watches";
-const SECTIONS: Array<[Section, string]> = [["status", "상태"], ["usage", "사용량"], ["terminals", "터미널"], ["logs", "로그"], ["settings", "설정"], ["data", "데이터"], ["watches", "사이트·백업"]];
+type Section = "status" | "usage" | "services" | "terminals" | "logs" | "settings" | "data" | "watches";
+const SECTIONS: Array<[Section, string]> = [["status", "상태"], ["usage", "사용량"], ["services", SERVICES_LABEL], ["terminals", "터미널"], ["logs", "로그"], ["settings", "설정"], ["data", "데이터"], ["watches", "사이트·백업"]];
 const STATUS_REFRESH_MS = 10_000;
 const SCREEN_REFRESH_MS = 3_000;
 const FOLDER_LABELS: Record<string, string> = { logs: "로그", "session-backups": "채팅 백업", "full-backups": "전체 백업", "browser-profiles": "브라우저 로그인" };
@@ -26,31 +28,6 @@ interface ComputerManageViewProps {
   onBack(): void;
   onOpenChat(chatId: number): void;
   onOpenWorkspace(options: { tab?: Tab; projectId?: number | null }): void;
-}
-
-// 화면을 보는 동안 정한 간격으로 다시 읽고, 실패하면 이유를 돌려준다.
-function useComputerData<T>(path: string, refreshMs: number | null): { data: T | null; error: string; reload(): void } {
-  const api = useComputerApi();
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState("");
-  const [revision, setRevision] = useState(0);
-  useEffect(() => {
-    let active = true;
-    let loading = false;
-    const load = (): void => {
-      if (loading || document.visibilityState !== "visible") return;
-      loading = true;
-      void api(path).then((value) => { if (active) { setData(value); setError(""); } })
-        .catch((caught: any) => { if (active) setError(caught?.message || "불러오지 못했습니다."); })
-        .finally(() => { loading = false; });
-    };
-    load();
-    const timer = refreshMs === null ? undefined : window.setInterval(load, refreshMs);
-    // 뒤에서 열린 탭은 처음 읽기를 건너뛰므로 돌아왔을 때 읽는다.
-    document.addEventListener("visibilitychange", load);
-    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", load); };
-  }, [api, path, refreshMs, revision]);
-  return { data, error, reload: useCallback(() => setRevision((current) => current + 1), []) };
 }
 
 // CPU·메모리·디스크, CLI 버전, 실행 중인 프로세스
@@ -222,6 +199,7 @@ export function ComputerManageView({ nodeId, name, onBack, onOpenChat, onOpenWor
     <div className="computer-manage-body" role="tabpanel" aria-label={SECTIONS.find(([id]) => id === section)![1]}>
       {section === "status" && <StatusSection />}
       {section === "usage" && <UsageSection />}
+      {section === "services" && <HostServicesPanel />}
       {section === "terminals" && <TerminalSection onOpenChat={onOpenChat} />}
       {section === "logs" && <ServerLogCard nodes={[]} only={nodeId} />}
       {section === "settings" && <SettingsSection onOpenWorkspace={onOpenWorkspace} />}

@@ -6,6 +6,8 @@ import { api } from "../../api";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { agoLabel, bytes } from "../../lib/format";
 import { formatDate, serverText, t } from "../../lib/i18n";
+import { ComputerScopeProvider } from "../../computer-scope";
+import { HostServicesPanel, SERVICES_LABEL } from "./HostServicesPanel";
 import "./computer-status.css";
 
 const REFRESH_MS = 30_000;
@@ -193,6 +195,7 @@ function ComputerDetail({ computer, channelReady, heartbeat, onHeartbeat, onClos
             </select></div>
           </li>)}</ul>
         </>}
+        {!canManage(computer) && computer.state === "online" && <ComputerScopeProvider value={computer.id}><section aria-label={SERVICES_LABEL}><HostServicesPanel readOnly /></section></ComputerScopeProvider>}
         <h3>{t("알림")}</h3>
         {!channelReady && <p className="muted">{t("알림을 받을 곳이 없습니다. 설정의 알림에서 앱 푸시나 Slack, ntfy를 켜 주세요.")}</p>}
         <label className="computer-alert-setting"><span>{t("점검할 때 멈추기")}</span>

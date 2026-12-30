@@ -6,6 +6,7 @@ import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { DEFAULT_TRUSTED_NETWORKS, isTrustedNetworkAddress } from "../core/network";
 import { openToOthers } from "../core/owner-only";
+import type { OpenPort } from "../../shared/host-services";
 import type { SecurityCheckItem, SecurityCheckResult } from "../../shared/system-security";
 
 const runFile = promisify(execFile);
@@ -243,6 +244,16 @@ export class SystemSecurityService {
     const network = sockets ? [...portItems(sockets, this.config.port, container), connectionItem(sockets)] : [{ ...unknown("risky-ports", "열린 포트를 확인하지 못했습니다"), group: "network" as const }];
     const items = [...network, loginItem(this.database), trustItem(this.database, this.config), await this.sshLogins(sockets), await this.firewall(container), this.ssh(sockets), await this.updates(), ...this.privileges(container), secretFileItem(this.config, this.platform)];
     return { checkedAt: new Date().toISOString(), platform: this.platform, container, items: items.flatMap((item) => item ?? []) };
+  }
+
+  // 접속을 받는 포트를 번호마다 하나씩 준다. 밖에서도 들어올 수 있는 주소가 하나라도 있으면 outside다(#276).
+  async openPorts(): Promise<OpenPort[]> {
+    const ports = new Map<number, OpenPort>();
+    for (const { address, port, process } of (await this.sockets()).listeners) {
+      const known = ports.get(port);
+      ports.set(port, { port, process: known?.process ?? process, outside: known?.outside === true || !isLoopback(address) });
+    }
+    return [...ports.values()].sort((a, b) => a.port - b.port);
   }
 
   // 운영체제마다 다른 방법으로 포트와 접속을 읽는다.

@@ -204,6 +204,8 @@ function isReauthenticationPath(method: string, requestPath: string): boolean {
     /^\/admin\/updates\/(?:install|settings)$/,
     /^\/providers\/[^/]+\/update$/,
     /^\/system\/processes\/[^/]+\/kill$/,
+    // 이 컴퓨터의 컨테이너와 서비스, 그 로그를 보이게 하거나(#276) 재시작한다(#277).
+    /^\/system\/services\/(?:settings|restart|restart-targets)$/,
     /^\/agent-accounts(?:\/|$)/,
     /^\/cli-auth\//,
     /^\/tools\/mcp(?:\/|$)/,

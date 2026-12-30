@@ -60,7 +60,7 @@ export function setFederationTokenAccess(database: AppDatabase, id: string, acce
 }
 
 // 보기만 되는 연결에 여는 API 전부. 새 API는 여기에 적기 전까지 닫혀 있다(#275).
-const VIEW_ROUTES = new Set(["GET /federation/ping", "GET /system/summary"]);
+const VIEW_ROUTES = new Set(["GET /federation/ping", "GET /system/summary", "GET /system/services", "GET /system/services/logs", "GET /system/services/history"]);
 const allowedForView = (method: string, path: string): boolean => VIEW_ROUTES.has(`${method} ${path.split("?", 1)[0]}`);
 const viewOnlyError = (): TextError => new TextError("이 컴퓨터는 상태만 볼 수 있게 연결돼 있습니다. 바꾸려면 그 컴퓨터의 설정 → 컴퓨터 연결에서 권한을 바꿔 주세요.", {}, 403);
 // 토큰으로 온 요청에 답할 때마다 지금 권한을 함께 알린다. 옛 버전의 응답에는 없다.

@@ -90,6 +90,9 @@ function maskForLog(value: unknown): string {
   }
 }
 
+// 저장하지 않기로 한 응답. 콘솔 기록은 서버의 로그 파일로도 가므로 내용을 남기지 않는다(#276).
+const UNLOGGED_REPLY = /\/system\/services\/logs(?:\?|$)/;
+
 // 인증·CSRF를 포함해 JSON API를 호출한다.
 export function api(path: string, options: RequestInit = {}): Promise<any> {
   return apiOn(activeFederationNodeId, path, options);
@@ -161,7 +164,7 @@ async function requestApi(path: string, options: ApiOptions, retried: boolean, n
     if (response.ok) throw new InterruptedResponseError();
     return {};
   }).finally(reply.stop);
-  console.debug("[web-agent-manager:api]", method, path, response.status, { ms: Date.now() - startedAt, in: requestBody, out: maskForLog(data) });
+  console.debug("[web-agent-manager:api]", method, path, response.status, { ms: Date.now() - startedAt, in: requestBody, out: UNLOGGED_REPLY.test(path) ? "[not logged]" : maskForLog(data) });
   if (!response.ok) {
     const message = serverText(data) || `HTTP ${response.status}`;
     // 원격 WAM이 중계한 응답은 이 WAM의 세션·네트워크로 해결할 수 없으므로 전역 처리하지 않는다.

@@ -334,6 +334,8 @@ describe("인증 라우트 보안", () => {
     "POST /federation/computers/refresh", "PUT /federation/computers/1", "PUT /federation/computers/1/alerts", "POST /system/assist", "POST /federation/computers/1/assist",
     // 웹사이트·백업 확인. 주소를 넣어도 응답 여부만 보고, 로그인 없이 받는 주소를 만드는 것만 본인 확인을 받는다(#278).
     "POST /watches/items", "PUT /watches/items/1", "POST /watches/items/1/check", "PUT /watches/items/1/restore", "POST /watches/alerts/1/close", "POST /watches/alerts/1/assist",
+    // 이미 허용한 도커·서비스 보기에서 볼 서비스를 고르는 작업(#276).
+    "PUT /system/services/watched",
     "POST /admin/updates/check", "POST /admin/problem-report/issue-url",
     "POST /admin/providers/codex/shadow/chats/1/probe", "POST /usage/1/reset-credit/redeem", "POST /slack/test", "POST /ntfy/test", "POST /provider-settings/backups",
     "POST /mobile/push-token", "POST /mobile/push/test",

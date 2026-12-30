@@ -149,8 +149,11 @@ import { WatchService } from "./services/watch-service";
 import { createWatchHookRouter, createWatchRouter, WATCH_HOOK_PATH } from "./routes/watch-routes";
 import { MainHeartbeat } from "./services/main-heartbeat";
 import { ComputerAssistService } from "./services/computer-assist";
-import { readSystemSummary } from "./services/system-summary";
+import { readSystemSummary, runsInContainer } from "./services/system-summary";
 import { createComputerRouter } from "./routes/computer-routes";
+import { HostServicesService } from "./services/host-services";
+import { MetricHistory } from "./services/metric-history";
+import { createHostServiceRouter } from "./routes/host-service-routes";
 import { createComputerManageRouter } from "./routes/computer-manage-routes";
 import { setTerminalBackend } from "./services/direct-terminal";
 import { GithubProjectService } from "./services/github-projects";
@@ -565,6 +568,9 @@ async function main(): Promise<void> {
     database, adapters, accounts, sessions, queue: chatPromptQueue, projectless: () => projectlessProject(database, config),
     readSummary: localSummary, readProcesses: () => metrics.snapshot().latest?.processes ?? [],
   });
+  const systemSecurity = new SystemSecurityService(database, config);
+  const hostServices = new HostServicesService({ database, history: new MetricHistory(database, metrics), openPorts: () => systemSecurity.openPorts(), container: runsInContainer() });
+  app.use("/api", createHostServiceRouter(database, hostServices, config.publicUrl));
   app.use("/api", createComputerRouter(database, computerStatus, computerAlerts, localSummary, alertChannelReady, computerAssist, federation, heartbeat));
   app.use("/api", createWatchRouter(database, watches, computerAssist, config.publicUrl));
   app.use("/api", createFederationLinkRouter(database, federationPairing, federationUplinks, { transport: directTransport, settings: directSettings, links: directLinks }));
@@ -584,7 +590,7 @@ async function main(): Promise<void> {
   app.use("/api", createCliAuthRouter(database, cliAuth));
   app.use("/api", createAgentAccountRouter(database, accounts, cliAuth, usage, sessions));
   app.use("/api", createAgentDelegationRouter(database, agentBridge, nativeSubagents, history, workRouter));
-  app.use("/api", createOperationsRouter(database, approvals, usage, metrics, slack, ntfy, adapters, idleChatReaper, undefined, undefined, codexShadow, new SystemSecurityService(database, config)));
+  app.use("/api", createOperationsRouter(database, approvals, usage, metrics, slack, ntfy, adapters, idleChatReaper, undefined, undefined, codexShadow, systemSecurity));
   app.use("/api", createMobileRouter(database, usage, metrics, fcm, adapters));
   app.use("/api", createMobileTrustRouter(database, config, mobileTrust));
   app.use("/api", createTokenUsageRouter(tokenUsage));
@@ -640,6 +646,7 @@ async function main(): Promise<void> {
   if (config.runtimeEnabled) codexShadow.start();
   federationPush.start();
   computerStatus.start((computers) => computerAlerts.evaluate(computers));
+  hostServices.start();
   void heartbeat.start();
   watches.start();
   void federationUplinks.start().catch((error) => log.error("메인 WAM 연결을 시작하지 못했습니다", { error }));
@@ -696,6 +703,7 @@ async function main(): Promise<void> {
     if (config.runtimeEnabled) codexShadow.stop();
     federationPush.stop();
     computerStatus.stop();
+    hostServices.stop();
     heartbeat.stop();
     watches.stop();
     keepaliveOwner.stop();

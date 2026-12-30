@@ -86,6 +86,11 @@ function httpsHostOf(publicUrl: string | undefined): string | null {
   try { const url = new URL(publicUrl ?? ""); return url.protocol === "https:" ? url.host : null; } catch { return null; }
 }
 
+// 이 요청이 프록시나 터널을 거쳐 왔는지. 그 프로그램을 재시작하면 지금 쓰는 접속이 끊긴다(#277).
+export function cameThroughProxy(request: AuthenticatedRequest, publicUrl?: string): boolean {
+  return isUnverifiedProxyRequest(request, false, httpsHostOf(publicUrl));
+}
+
 // 메인이 스스로 보낸 요청인지. 사용자의 요청을 중계한 것이면 접속망 정보가 붙어 있거나 아래 가드가 메인에서 먼저 막는다.
 function isFromMain(request: AuthenticatedRequest): boolean {
   return request.federationAuthenticated === true && !request.headers[CLIENT_NETWORK_HEADER];
@@ -141,6 +146,9 @@ const NETWORK_OR_MFA_ROUTES: Array<[method: string, path: RegExp]> = [
   ["PATCH", /^\/federation\/nodes\/[^/]+$/],
   ["POST", /^\/federation\/nodes\/[^/]+\/provider-settings\/sync$/],
   ["POST", /^\/device-tests\/(?:runs|uploads\/[^/]+\/chunks\/[^/]+)$/],
+  // 컨테이너와 서비스를 재시작하거나, 재시작할 대상을 고르는 작업(#277).
+  ["PUT", /^\/system\/services\/restart-targets$/],
+  ["POST", /^\/system\/services\/restart$/],
   ["POST", /^\/project-transfer\/uploads(?:\/[^/]+\/(?:chunks\/[^/]+|complete))?$/],
 ];
 

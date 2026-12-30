@@ -48,6 +48,7 @@ async function installation(waitMs = 1_000) {
   app.get("/api/projects", (request: AuthenticatedRequest, response) => response.json({ user: request.authUser!.username, trusted: request.trustedNetwork }));
   app.get("/api/federation/ping", (_request, response) => response.json({ protocol: 1 }));
   app.get("/api/system/summary", (_request, response) => response.json({ cpu: 1 }));
+  app.all("/api/system/services{/*path}", (_request, response) => response.json({ enabled: true }));
   app.get("/api/files/big", (_request, response) => response.type("application/octet-stream").send(Buffer.alloc(3_000_000, 7)));
   app.post("/api/files/upload", (request, response) => { const hash = crypto.createHash("sha256"); request.on("data", (chunk) => hash.update(chunk)).on("end", () => response.json({ hash: hash.digest("hex") })); });
   app.use((error: Error & { statusCode?: number }, _request: express.Request, response: express.Response, _next: express.NextFunction) => { response.status(error.statusCode ?? 500).json({ error: error.message }); });
@@ -121,7 +122,9 @@ describe("링크로 연결하는 통로 #167", () => {
     const pc = await installation();
     const token = createFederationAgentToken(pc.database, 1, "view");
     const call = (path: string, method = "GET"): Promise<Response> => fetch(`${pc.url}/api${path}`, { method, headers: { Authorization: `Bearer ${token}` } });
-    for (const path of ["/system/summary", "/system/summary?x=1", "/federation/ping"]) expect((await call(path)).status, path).toBe(200);
+    for (const path of ["/system/summary", "/system/summary?x=1", "/federation/ping", "/system/services", "/system/services/history", "/system/services/logs?kind=container&name=web"]) expect((await call(path)).status, path).toBe(200);
+    // 도커·서비스도 조회만 되고, 허용하거나 등록하는 것은 막힌다(#276).
+    for (const [method, path] of [["PUT", "/system/services/settings"], ["PUT", "/system/services/watched"], ["POST", "/system/services"], ["GET", "/system/services/available"], ["POST", "/system/services/logs"]]) expect((await call(path, method)).status, `${method} ${path}`).toBe(403);
     // 메인의 검사를 거치지 않고 토큰으로 바로 물어도 막힌다. 있는 API인지도 알려 주지 않는다.
     const refused = ["/projects", "/chats", "/chats/1/messages", "/approvals", "/usage", "/system", "/system/assist", "/system/security-check", "/runtime", "/files/big", "/files/upload", "/folders", "/logs/server",
       "/admin/updates", "/admin/updates/install", "/federation/direct", "/federation/push-events", "/system/summary/", "/system/summary/x", "/system/summary%2f..", "/projects?/system/summary"];
