@@ -1,19 +1,20 @@
+import { phrase } from "./i18n";
 import type { Provider, UsageWindow } from "./types";
 
 // 맡길 작업에 맞는 컴퓨터·모델·계정을 고르는 계산(#169). 서버와 설정 화면이 같은 규칙을 쓰도록 부작용 없이 둔다.
 
 export const WORK_KINDS = [
-  { id: "implement", label: "코드 구현" },
-  { id: "debug", label: "오류 수정" },
-  { id: "ui", label: "화면 개발" },
-  { id: "review", label: "코드 검토" },
-  { id: "research", label: "조사·분석" },
-  { id: "docs", label: "문서·글쓰기" },
+  { id: "implement", label: phrase("코드 구현") },
+  { id: "debug", label: phrase("오류 수정") },
+  { id: "ui", label: phrase("화면 개발") },
+  { id: "review", label: phrase("코드 검토") },
+  { id: "research", label: phrase("조사·분석") },
+  { id: "docs", label: phrase("문서·글쓰기") },
 ] as const;
 export const DIFFICULTIES = [
-  { id: "easy", label: "쉬움" },
-  { id: "medium", label: "보통" },
-  { id: "hard", label: "어려움" },
+  { id: "easy", label: phrase("쉬움") },
+  { id: "medium", label: phrase("보통") },
+  { id: "hard", label: phrase("어려움") },
 ] as const;
 export type WorkKind = typeof WORK_KINDS[number]["id"];
 export type Difficulty = typeof DIFFICULTIES[number]["id"];
@@ -24,7 +25,7 @@ export type ComputerPreference = "auto" | "power" | "quota";
 export interface WorkRequest { kind: WorkKind; difficulty: Difficulty; heavy: boolean; os?: "macos" | "windows" | "linux"; gpu?: boolean; docker?: boolean }
 // ready: 쓸 수 있음, stopped: 설치했지만 꺼져 있거나 권한이 없음, missing: 설치하지 않음(#214).
 export type DockerState = "ready" | "stopped" | "missing";
-export const DOCKER_LABELS: Record<DockerState, string> = { ready: "도커 사용 가능", stopped: "도커 꺼져 있음", missing: "도커 없음" };
+export const DOCKER_LABELS: Record<DockerState, string> = { ready: phrase("도커 사용 가능"), stopped: phrase("도커 꺼져 있음"), missing: phrase("도커 없음") };
 export interface RoutingRule { provider: Provider; model: string; effort: string | null }
 export interface RoutingSettings {
   preference: RoutingPreference;

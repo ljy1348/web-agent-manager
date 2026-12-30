@@ -3,6 +3,7 @@ import { api, ApiError } from "../../api";
 import { quickApi } from "../../lib/detail-views";
 import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
+import { t } from "../../lib/i18n";
 
 const REFRESH_MS = 30_000;
 const ROUND_CHOICES = [3, 5, 10, 20];
@@ -10,12 +11,12 @@ const ROUND_CHOICES = [3, 5, 10, 20];
 // 지금 상태를 한 줄로 알려준다.
 export function prWatchStatus(watch: Json): string {
   const pr = watch.prNumber ? `PR #${watch.prNumber}` : "PR";
-  if (watch.state === "closed") return `${pr}이 ${watch.detail === "머지됨" ? "머지되어" : "닫혀서"} 껐습니다.`;
-  if (watch.state === "error") return `GitHub를 확인하지 못했습니다. ${watch.detail}`;
-  if (!watch.enabled) return "켜면 이 채팅의 PR에 달린 새 리뷰와 실패한 검사를 자동으로 넘겨 고치게 합니다.";
-  if (watch.state === "limit") return `${watch.maxRounds}번 고쳐서 멈췄습니다. 의견이 더 남아 있습니다.`;
-  if (watch.state === "waiting") return "이 브랜치에 열린 PR이 없습니다. PR을 올리면 확인하기 시작합니다.";
-  return `${pr} 확인 중 · ${watch.maxRounds}번 중 ${watch.rounds}번 넘김${watch.detail ? ` · ${watch.detail}` : ""}`;
+  if (watch.state === "closed") return /^머지됨$/.test(watch.detail) ? t("{pr}이 머지되어 껐습니다.", { pr }) : t("{pr}이 닫혀서 껐습니다.", { pr });
+  if (watch.state === "error") return t("GitHub를 확인하지 못했습니다. {detail}", { detail: watch.detail });
+  if (!watch.enabled) return t("켜면 이 채팅의 PR에 달린 새 리뷰와 실패한 검사를 자동으로 넘겨 고치게 합니다.");
+  if (watch.state === "limit") return t("{count}번 고쳐서 멈췄습니다. 의견이 더 남아 있습니다.", { count: watch.maxRounds });
+  if (watch.state === "waiting") return t("이 브랜치에 열린 PR이 없습니다. PR을 올리면 확인하기 시작합니다.");
+  return `${t("{pr} 확인 중 · {count}번 중 {rounds}번 넘김", { pr, count: watch.maxRounds, rounds: watch.rounds })}${watch.detail ? ` · ${watch.detail}` : ""}`;
 }
 
 // 채팅의 PR에 온 리뷰와 검사 실패를 이 채팅으로 받을지 정한다(#163).
@@ -45,23 +46,23 @@ export function PrWatchToggle({ chatId }: { chatId: number }): React.ReactElemen
       const data = await api(`/chats/${chatId}/pr-watch`, { method: "PUT", body: JSON.stringify({ enabled, maxRounds: watch!.maxRounds, prNumber: watch!.manual ? watch!.prNumber : null, ...next }) });
       setWatch(data.watch); setNumber(""); setBots(null);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "바꾸지 못했습니다.");
+      setError(caught instanceof Error ? caught.message : t("바꾸지 못했습니다."));
     } finally { setSaving(false); }
   }
-  return <section><h3>PR 리뷰 받기</h3>
-    <label className="chat-detail-switch"><input type="checkbox" role="switch" checked={enabled} disabled={saving} onChange={() => void save({ enabled: !enabled, ...(enabled ? {} : watch.state === "closed" ? { prNumber: null } : {}) })} />새 리뷰와 검사 실패를 이 채팅에 넘기기</label>
-    <p role="status">{saving && !enabled ? "PR을 찾는 중…" : prWatchStatus(watch)}</p>
+  return <section><h3>{t("PR 리뷰 받기")}</h3>
+    <label className="chat-detail-switch"><input type="checkbox" role="switch" checked={enabled} disabled={saving} onChange={() => void save({ enabled: !enabled, ...(enabled ? {} : watch.state === "closed" ? { prNumber: null } : {}) })} />{t("새 리뷰와 검사 실패를 이 채팅에 넘기기")}</label>
+    <p role="status">{saving && !enabled ? t("PR을 찾는 중…") : prWatchStatus(watch)}</p>
     {enabled && watch.url && <a className="chat-detail-more pr-watch-link" href={watch.url} target="_blank" rel="noreferrer">{watch.title || `PR #${watch.prNumber}`}</a>}
-    {enabled && watch.state === "limit" && <button type="button" className="chat-detail-more" disabled={saving} onClick={() => void save({})}>{watch.maxRounds}번 더 하기</button>}
+    {enabled && watch.state === "limit" && <button type="button" className="chat-detail-more" disabled={saving} onClick={() => void save({})}>{t("{count}번 더 하기", { count: watch.maxRounds })}</button>}
     {enabled && <div className="pr-watch-options">
-      <label>최대 횟수<select value={watch.maxRounds} disabled={saving} onChange={(event) => void save({ maxRounds: Number(event.target.value) })}>{[...new Set([...ROUND_CHOICES, watch.maxRounds])].sort((left, right) => left - right).map((value) => <option key={value} value={value}>{value}번</option>)}</select></label>
+      <label>{t("최대 횟수")}<select value={watch.maxRounds} disabled={saving} onChange={(event) => void save({ maxRounds: Number(event.target.value) })}>{[...new Set([...ROUND_CHOICES, watch.maxRounds])].sort((left, right) => left - right).map((value) => <option key={value} value={value}>{t("{count}번", { count: value })}</option>)}</select></label>
       {(watch.state === "waiting" || watch.state === "error" || watch.manual) && <form onSubmit={(event) => { event.preventDefault(); void save({ prNumber: number ? Number(number) : null }); }}>
-        <label>PR 번호<input inputMode="numeric" pattern="[0-9]*" maxLength={9} placeholder={watch.manual ? String(watch.prNumber) : "자동"} value={number} onChange={(event) => setNumber(event.target.value.replace(/\D/g, ""))} /></label>
-        <button disabled={saving}>{number || !watch.manual ? "찾기" : "자동으로"}</button>
+        <label>{t("PR 번호")}<input inputMode="numeric" pattern="[0-9]*" maxLength={9} placeholder={watch.manual ? String(watch.prNumber) : t("자동||짧게")} value={number} onChange={(event) => setNumber(event.target.value.replace(/\D/g, ""))} /></label>
+        <button disabled={saving}>{number || !watch.manual ? t("찾기") : t("자동으로")}</button>
       </form>}
       {Array.isArray(watch.bots) && <form className="pr-watch-bots" onSubmit={(event) => { event.preventDefault(); void save({ bots: (bots ?? "").split(/[\s,]+/).filter(Boolean) }); }}>
-        <label>의견을 받을 봇<input autoCapitalize="none" spellCheck={false} maxLength={600} value={bots ?? watch.bots.join(", ")} onChange={(event) => setBots(event.target.value)} /></label>
-        {bots !== null && <button disabled={saving}>저장</button>}
+        <label>{t("의견을 받을 봇")}<input autoCapitalize="none" spellCheck={false} maxLength={600} value={bots ?? watch.bots.join(", ")} onChange={(event) => setBots(event.target.value)} /></label>
+        {bots !== null && <button disabled={saving}>{t("저장")}</button>}
       </form>}
     </div>}
     {error && <p className="chat-detail-error" role="alert">{error}</p>}

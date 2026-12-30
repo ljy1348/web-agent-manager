@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { phrase } from "../../shared/i18n";
 import type { AppDatabase } from "../core/database";
 import type { ServerCapacity } from "../core/server-capacity";
 import { writeAudit } from "../core/audit";
@@ -113,9 +114,9 @@ interface ContinueInput {
 }
 
 const END_REASONS: Record<string, string> = {
-  converged: "남은 쟁점이 없어 종료",
-  max_rounds: "정해진 라운드를 모두 마침",
-  not_enough_participants: "답할 수 있는 참가자가 2명보다 적어 종료",
+  converged: phrase("남은 쟁점이 없어 종료"),
+  max_rounds: phrase("정해진 라운드를 모두 마침"),
+  not_enough_participants: phrase("답할 수 있는 참가자가 2명보다 적어 종료"),
 };
 
 // 종료 이유를 사용자에게 보일 문구로 바꾼다. 쟁점이 없을 때까지 진행하다 멈춘 것은 정한 라운드를 마친 것과 구분한다.

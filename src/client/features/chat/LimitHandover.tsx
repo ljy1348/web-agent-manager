@@ -4,6 +4,7 @@ import { quickApi } from "../../lib/detail-views";
 import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
 import type { ContinueTarget } from "../../components/ContinueChatDialog";
+import { t } from "../../lib/i18n";
 
 const REFRESH_MS = 10_000;
 
@@ -36,16 +37,16 @@ export function LimitHandoverToggle({ chat, targets }: { chat: Json; targets: Co
       const data = await api(`/chats/${chat.id}/limit-handover`, { method: "PUT", body: JSON.stringify({ enabled: nextEnabled, provider: target?.provider ?? null, accountId: target?.accountId ?? null }) });
       setHandover(data.handover);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "바꾸지 못했습니다.");
+      setError(caught instanceof Error ? caught.message : t("바꾸지 못했습니다."));
     } finally { setSaving(false); }
   }
-  return <section><h3>한도에 걸리면</h3>
-    <label className="chat-detail-switch"><input type="checkbox" role="switch" checked={enabled} disabled={saving} onChange={() => void save(!enabled, selected)} />다른 계정이나 AI로 이어가기</label>
-    <label className="limit-handover-target">이어갈 곳<select value={selected?.key ?? ""} disabled={saving} onChange={(event) => void save(enabled, targets.find((target) => target.key === event.target.value))}>
-      <option value="">알아서 고르기</option>
+  return <section><h3>{t("한도에 걸리면")}</h3>
+    <label className="chat-detail-switch"><input type="checkbox" role="switch" checked={enabled} disabled={saving} onChange={() => void save(!enabled, selected)} />{t("다른 계정이나 AI로 이어가기")}</label>
+    <label className="limit-handover-target">{t("이어갈 곳")}<select value={selected?.key ?? ""} disabled={saving} onChange={(event) => void save(enabled, targets.find((target) => target.key === event.target.value))}>
+      <option value="">{t("알아서 고르기")}</option>
       {targets.map((target) => <option key={target.key} value={target.key}>{target.label}</option>)}
     </select></label>
-    <p>{enabled ? "새 채팅에서 이어가고 이 채팅은 멈춥니다. 대화는 그대로 남습니다." : "켜면 새 채팅을 열어 지난 대화와 남은 작업을 넘깁니다."}</p>
+    <p>{enabled ? t("새 채팅에서 이어가고 이 채팅은 멈춥니다. 대화는 그대로 남습니다.") : t("켜면 새 채팅을 열어 지난 대화와 남은 작업을 넘깁니다.")}</p>
     {enabled && handover.waiting && handover.detail && <p role="status">{handover.detail}</p>}
     {error && <p className="chat-detail-error" role="alert">{error}</p>}
   </section>;
@@ -56,9 +57,9 @@ export function LimitHandoverNotice({ chat, onOpenChat }: { chat: Json; onOpenCh
   const [handover] = useLimitHandover(chat);
   if (!handover) return null;
   if (chat.status === "stopped" && handover.next) return <div className="limit-handover-notice" role="status">
-    <span>한도에 걸려 {handover.next.label} 채팅 #{handover.next.chatId}에서 이어갑니다.</span>
-    <button type="button" onClick={() => onOpenChat(Number(handover.next.chatId))}>열기</button>
+    <span>{t("한도에 걸려 {name} 채팅 #{id}에서 이어갑니다.", { name: handover.next.label, id: handover.next.chatId })}</span>
+    <button type="button" onClick={() => onOpenChat(Number(handover.next.chatId))}>{t("열기")}</button>
   </div>;
-  if (chat.rate_limit_waiting && handover.enabled) return <div className="limit-handover-notice" role="status"><span>{handover.detail || "곧 다른 곳에서 이어갑니다."}</span></div>;
+  if (chat.rate_limit_waiting && handover.enabled) return <div className="limit-handover-notice" role="status"><span>{handover.detail || t("곧 다른 곳에서 이어갑니다.")}</span></div>;
   return null;
 }

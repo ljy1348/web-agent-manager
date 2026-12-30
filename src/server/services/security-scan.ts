@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AuthUser, Provider } from "../../shared/types";
+import { phrase } from "../../shared/i18n";
 import { writeAudit } from "../core/audit";
 import type { AppDatabase } from "../core/database";
 import { createLogger } from "../core/logger";
@@ -37,7 +38,7 @@ const MAX_RECORDED = 20_000;
 const MAX_COMMITS = 200;
 
 // 깊이마다 나눠 볼 분야 수. 1이면 정리 없이 한 번에 찾는다.
-export const SCAN_DEPTHS = [{ id: "quick", label: "빠르게", areas: 1 }, { id: "normal", label: "보통", areas: 3 }, { id: "deep", label: "꼼꼼하게", areas: 6 }] as const;
+export const SCAN_DEPTHS = [{ id: "quick", label: phrase("빠르게"), areas: 1 }, { id: "normal", label: phrase("보통"), areas: 3 }, { id: "deep", label: phrase("꼼꼼하게"), areas: 6 }] as const;
 
 type Phase = "map" | "find" | "confirm" | "fix" | "retest";
 export type ScanStatus = "running" | "done" | "stopped" | "failed";

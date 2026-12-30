@@ -40,6 +40,7 @@ import { effectiveChatViewMode } from "../../lib/chat-view-mode";
 import { preloadDetail } from "../../lib/detail-views";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { compactProviderLabel, enabledProviders } from "../../lib/providers";
+import { locale, t, tLabel } from "../../lib/i18n";
 
 // 맨 위에서 이 픽셀 이내로 스크롤하면 이전 대화를 더 불러온다.
 const TOP_LOAD_THRESHOLD_PX = 200;
@@ -103,22 +104,22 @@ function preferredEffortOption(options: Json, selectedChat: Json): Json | null {
 
 function messageStatusBadge(message: Json, isActiveTurn: boolean): { className: string; label: string } | null {
   if (message.optimistic) {
-    if (message.deliveryState === "command_sent") return { className: "accepted", label: "명령 전송됨 · 결과는 터미널 모드에서 확인" };
-    if (message.deliveryState === "delivery_unknown") return { className: "delivery_unknown", label: "전달 확인 필요" };
+    if (message.deliveryState === "command_sent") return { className: "accepted", label: t("명령 전송됨 · 결과는 터미널 모드에서 확인") };
+    if (message.deliveryState === "delivery_unknown") return { className: "delivery_unknown", label: t("전달 확인 필요") };
     if (message.deliveryState === "queued_busy" || message.queuedWhileBusy || message.deliveryState === "queued") {
-      return { className: "queued_busy", label: "대기 중 · 이전 작업 후 실행" };
+      return { className: "queued_busy", label: t("대기 중 · 이전 작업 후 실행") };
     }
-    if (message.deliveryState === "starting") return { className: "starting", label: "작업 시작 중…" };
-    return { className: "dispatching", label: "전송 중…" };
+    if (message.deliveryState === "starting") return { className: "starting", label: t("작업 시작 중…") };
+    return { className: "dispatching", label: t("전송 중…") };
   }
   if (isActiveTurn && message.role === "user") {
-    return { className: "active-turn", label: "작업 중" };
+    return { className: "active-turn", label: t("작업 중") };
   }
   if (message.deliveryState) {
-    if (message.deliveryState === "delivery_unknown") return { className: "delivery_unknown", label: "전달 확인 필요" };
-    if (message.deliveryState === "queued") return { className: "queued", label: "대기열" };
-    if (message.deliveryState === "dispatching") return { className: "dispatching", label: "전달 중" };
-    return { className: "accepted", label: "접수됨" };
+    if (message.deliveryState === "delivery_unknown") return { className: "delivery_unknown", label: t("전달 확인 필요") };
+    if (message.deliveryState === "queued") return { className: "queued", label: t("대기열") };
+    if (message.deliveryState === "dispatching") return { className: "dispatching", label: t("전달 중") };
+    return { className: "accepted", label: t("접수됨") };
   }
   return null;
 }
@@ -139,15 +140,15 @@ export function MessageCard({ message, isActiveTurn = false, project, chat, onOp
   const turnId = typeof message.turnId === "string" && message.turnId ? message.turnId : null;
   const showTurnActions = Boolean(turnId && !message.optimistic && message.role === "user" && (onForkTurn || onRewindBeforeTurn));
   return <article className={`message ${automatic ? "automatic" : message.role}${automatic || statusBadge ? "" : " no-head"}${stateClass}`}>
-    <small className="message-head"><span className={automatic ? undefined : "sr-only"}>{automatic ? `${automatic.source ?? "WAM 자동 메시지"} · ${automatic.label}` : message.role === "user" ? "나" : "답변"}</span>{statusBadge && <span className={`delivery-state ${statusBadge.className}`}>{statusBadge.label}</span>}</small>
+    <small className="message-head"><span className={automatic ? undefined : "sr-only"}>{automatic ? `${automatic.source ?? t("WAM 자동 메시지")} · ${automatic.label}` : message.role === "user" ? t("나") : t("답변")}</span>{statusBadge && <span className={`delivery-state ${statusBadge.className}`}>{statusBadge.label}</span>}</small>
     {display.primary && (automatic && automatic.summary !== null
       ? <details className="message-automatic"><summary>{automatic.summary}</summary><MessageBody content={automatic.body} projectId={project?.id} projectPath={project?.path} workspacePath={chat?.worktree_path} chatId={chat?.id} provider={chat?.provider} providerSessionId={chat?.provider_session_id} historyFile={chat?.history_file} imageVersion={message.id} onOpenProjectFile={onOpenProjectFile} onOpenChat={onOpenChat} /></details>
       : <MessageBody content={display.primary} projectId={project?.id} projectPath={project?.path} workspacePath={chat?.worktree_path} chatId={chat?.id} provider={chat?.provider} providerSessionId={chat?.provider_session_id} historyFile={chat?.history_file} imageVersion={message.id} onOpenProjectFile={onOpenProjectFile} onOpenChat={onOpenChat} />)}
-    {usageLabel && <div className="message-token-usage" title="이 턴 전체의 토큰 사용량(모델 호출 합계)">{usageLabel}</div>}
+    {usageLabel && <div className="message-token-usage" title={t("이 턴 전체의 토큰 사용량(모델 호출 합계)")}>{usageLabel}</div>}
     {/* 메시지마다 버튼이 보이면 읽기 어려워 머리줄의 ⋯ 하나로 접어 둔다(#123). */}
-    {showTurnActions && <details className="message-turn-menu"><summary aria-label="이 메시지에서 분기·되감기" title="분기·되감기">⋯</summary><div className="message-turn-actions">
-      {onForkTurn && <button type="button" onClick={() => onForkTurn(turnId!)} title="이 턴까지의 대화로 새 채팅을 분기합니다">이 턴까지 분기</button>}
-      {onRewindBeforeTurn && <button type="button" onClick={() => onRewindBeforeTurn(turnId!)} title="이 질문과 이후 턴을 공급자 네이티브 롤백으로 되감습니다">되감기</button>}
+    {showTurnActions && <details className="message-turn-menu"><summary aria-label={t("이 메시지에서 분기·되감기")} title={t("분기·되감기")}>⋯</summary><div className="message-turn-actions">
+      {onForkTurn && <button type="button" onClick={() => onForkTurn(turnId!)} title={t("이 턴까지의 대화로 새 채팅을 분기합니다")}>{t("이 턴까지 분기")}</button>}
+      {onRewindBeforeTurn && <button type="button" onClick={() => onRewindBeforeTurn(turnId!)} title={t("이 질문과 이후 턴을 공급자 네이티브 롤백으로 되감습니다")}>{t("되감기")}</button>}
     </div></details>}
   </article>;
 }
@@ -449,7 +450,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
       // 프로젝트 없는 대화는 채팅마다 폴더가 달라 폴더별로 묶지 않는다(#104).
       const worktreePath = project?.projectless ? null : item.worktree_path || null;
       const key = worktreePath ?? "__project__";
-      const label = worktreePath ? `${item.git_branch || "worktree"} 워크트리` : project?.projectless ? "프로젝트 없는 채팅" : "프로젝트 채팅";
+      const label = worktreePath ? t("{branch} 워크트리", { branch: item.git_branch || "worktree" }) : project?.projectless ? t("프로젝트 없는 채팅") : t("프로젝트 채팅");
       const group = groups.get(key) ?? { key, label, branch: (item.git_branch || null) as string | null, worktreePath, chats: [] as Json[] };
       group.chats.push(item);
       groups.set(key, group);
@@ -457,7 +458,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     // 같은 프로젝트를 둔 다른 컴퓨터의 채팅은 프로젝트 묶음에 최근 순서로 섞는다(#297).
     const elsewhere = projectElsewhere as Array<{ nodeId: string | null; computer: string; chat: Json }>;
     if (elsewhere.length) {
-      const group = groups.get("__project__") ?? { key: "__project__", label: "프로젝트 채팅", branch: null, worktreePath: null, chats: [] as Json[] };
+      const group = groups.get("__project__") ?? { key: "__project__", label: t("프로젝트 채팅"), branch: null, worktreePath: null, chats: [] as Json[] };
       group.chats = [...group.chats, ...elsewhere.map(({ nodeId, computer, chat }): Json => ({ ...chat, elsewhere: { nodeId, computer } }))]
         .sort(byRecentChat);
       groups.set(group.key, group);
@@ -470,7 +471,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
       const branch = (item.branch || null) as string | null;
       groups.set(worktreePath, {
         key: worktreePath,
-        label: `${branch || worktreePath.split("/").filter(Boolean).pop() || "worktree"} 워크트리`,
+        label: t("{branch} 워크트리", { branch: branch || worktreePath.split("/").filter(Boolean).pop() || "worktree" }),
         branch,
         worktreePath,
         chats: [],
@@ -505,11 +506,11 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
         branch: group.branch,
         worktreePath: group.worktreePath,
         create: false,
-        ...(group.branch ? { title: `${group.branch} 작업` } : {}),
+        ...(group.branch ? { title: t("{branch} 작업", { branch: group.branch }) } : {}),
       });
       await refreshChats();
     } catch (error: any) {
-      window.alert(error?.message || "채팅을 시작하지 못했습니다.");
+      window.alert(error?.message || t("채팅을 시작하지 못했습니다."));
     } finally {
       setGroupBusy("");
     }
@@ -519,12 +520,12 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   // 서버도 실행 중인 채팅은 거부하므로 정지 상태에서만 노출한다.
   async function changeAccount(accountId: number): Promise<void> {
     if (!selectedChat) return;
-    if (!window.confirm("계정을 바꾸면 이 채팅의 지난 대화는 이어서 재개할 수 없고, 다음 시작부터 새 대화로 진행됩니다.\n(대화 기록 자체는 지워지지 않아 계정을 되돌리면 다시 이어갈 수 있습니다.)\n\n계속할까요?")) return;
+    if (!window.confirm(t("계정을 바꾸면 이 채팅의 지난 대화는 이어서 재개할 수 없고, 다음 시작부터 새 대화로 진행됩니다.\n(대화 기록 자체는 지워지지 않아 계정을 되돌리면 다시 이어갈 수 있습니다.)\n\n계속할까요?"))) return;
     try {
       await api(`/chats/${selectedChat.id}/account`, { method: "PUT", body: JSON.stringify({ accountId }) });
       await refreshChats();
     } catch (error: any) {
-      window.alert(error?.message || "계정을 바꾸지 못했습니다.");
+      window.alert(error?.message || t("계정을 바꾸지 못했습니다."));
     }
   }
 
@@ -547,7 +548,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   const activityOf = (chat: Json) => chatActivity(withSubagents(chat), pendingApprovals);
   const selectedActivity = selectedChat ? activityOf(selectedChat) : null;
   const backgroundSummary = selectedChat && selectedActivity?.className === "background"
-    ? `서브 에이전트 ${withSubagents(selectedChat).working_subagents}개`
+    ? t("서브 에이전트 {count}개", { count: withSubagents(selectedChat).working_subagents })
     : "";
   const providerList = Array.isArray(providers) ? providers : [];
   const providerMeta = (provider: string | null | undefined): Json => providerList.find((item: Json) => item.id === provider) || { id: provider, label: provider, usageWindowId: "session", usageWindowLabels: {}, supportsPermissionMode: false };
@@ -587,7 +588,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   const summaryUsageWindow = summaryUsageSelection?.window ?? null;
   const summaryUsageResetIn = summaryUsageWindow ? usageResetNote(summaryUsageWindow, countdownNow) : null;
   const summaryUsageTitle = summaryUsageWindow
-    ? `${selectedProvider.usageWindowLabels?.[summaryUsageWindow.id] || summaryUsageWindow.label || "사용량"} ${summaryUsageWindow.usedPercent}%${summaryUsageWindow.resetAt ? ` · 초기화 ${formatUsageResetAt(summaryUsageWindow.resetAt, countdownNow)}` : ""}`
+    ? `${tLabel(selectedProvider.usageWindowLabels?.[summaryUsageWindow.id] || summaryUsageWindow.label || t("사용량"))} ${summaryUsageWindow.usedPercent}%${summaryUsageWindow.resetAt ? ` · ${t("초기화 {time}", { time: formatUsageResetAt(summaryUsageWindow.resetAt, countdownNow) })}` : ""}`
     : undefined;
   useEffect(() => {
     let active = true;
@@ -639,7 +640,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
       setSelectedModelIndex(currentModel ? String(currentModel.index) : "");
       setSelectedEffortId(currentEffort?.id || "");
     } catch (error: any) {
-      window.alert(error?.message || "모델 목록 새로고침에 실패했습니다.");
+      window.alert(error?.message || t("모델 목록 새로고침에 실패했습니다."));
     } finally {
       setModelRefreshing(false);
     }
@@ -655,7 +656,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
       await api(`/chats/${selectedChat.id}/model`, { method: "POST", body: JSON.stringify({ modelIndex: Number(selectedModelIndex), modelId: selectedModel.id, modelLabel: selectedModel.resolvedLabel || null, effortId: selectedEffortId || null }) });
       await refreshChats();
     } catch (error: any) {
-      window.alert(error?.message || "모델 변경에 실패했습니다.");
+      window.alert(error?.message || t("모델 변경에 실패했습니다."));
     } finally {
       setModelApplying(false);
     }
@@ -669,7 +670,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
       await api(`/chats/${selectedChat.id}/rename`, { method: "POST", body: JSON.stringify({ name: renameValue.trim() }) });
       setEditingTitle(false);
     } catch (error: any) {
-      window.alert(error?.message || "이름 변경에 실패했습니다.");
+      window.alert(error?.message || t("이름 변경에 실패했습니다."));
     } finally {
       setRenaming(false);
     }
@@ -677,36 +678,36 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   // 백업 시각을 사이드바에 들어갈 짧은 표시로 변환한다.
   function formatBackupTime(value: string): string {
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleString(locale);
   }
   // 선택된 채팅의 현재 JSONL 기록을 백업한다.
   async function handleBackup(): Promise<void> {
     if (!selectedChat) return;
-    setSessionActionStatus("백업 중…");
+    setSessionActionStatus(t("백업 중…"));
     try {
       await backupChat(selectedChat.id);
-      setSessionActionStatus("백업했습니다.");
+      setSessionActionStatus(t("백업했습니다."));
     } catch (error: any) {
-      setSessionActionStatus(error?.message || "백업에 실패했습니다.");
+      setSessionActionStatus(error?.message || t("백업에 실패했습니다."));
     }
   }
   // 선택된 채팅을 백업 없이 앱과 공급자 기록에서 삭제한다.
   // 삭제를 맡긴 뒤 결과를 짧게 알린다. 백업과 정리는 서버가 뒤에서 이어서 한다(#112).
   async function requestDelete(ids: number[], backup: boolean): Promise<boolean> {
-    setSessionActionStatus("삭제 요청 중…");
+    setSessionActionStatus(t("삭제 요청 중…"));
     try {
-      const deleted = await deleteChats(ids, backup, () => setSessionActionStatus("연결이 느려 삭제 요청의 답을 기다리고 있습니다. 화면을 닫지 말고 잠시 기다려 주세요."));
+      const deleted = await deleteChats(ids, backup, () => setSessionActionStatus(t("연결이 느려 삭제 요청의 답을 기다리고 있습니다. 화면을 닫지 말고 잠시 기다려 주세요.")));
       keepActionStatusRef.current = !!selectedChat && deleted.includes(Number(selectedChat.id));
       const missed = ids.length - deleted.length;
-      setSessionActionStatus(`${deleted.length}개 채팅을 목록에서 지웠습니다. ${backup ? "백업과 정리는" : "정리는"} 서버가 이어서 합니다.${missed ? ` ${missed}개는 이미 지워졌거나 삭제하지 못했습니다.` : ""}`);
+      setSessionActionStatus([backup ? t("{count}개 채팅을 목록에서 지웠습니다. 백업과 정리는 서버가 이어서 합니다.", { count: deleted.length }) : t("{count}개 채팅을 목록에서 지웠습니다. 정리는 서버가 이어서 합니다.", { count: deleted.length }), missed && t("{count}개는 이미 지워졌거나 삭제하지 못했습니다.", { count: missed })].filter(Boolean).join(" "));
       return true;
     } catch (error: any) {
-      setSessionActionStatus(error?.message || "삭제에 실패했습니다.");
+      setSessionActionStatus(error?.message || t("삭제에 실패했습니다."));
       return false;
     }
   }
   async function handleDeleteOnly(): Promise<void> {
-    if (!selectedChat || !window.confirm(deleteConfirmMessage("이 세션을 백업 없이 삭제할까요? 실행 중이면 먼저 종료됩니다."))) return;
+    if (!selectedChat || !window.confirm(deleteConfirmMessage(t("이 세션을 백업 없이 삭제할까요? 실행 중이면 먼저 종료됩니다.")))) return;
     await requestDelete([Number(selectedChat.id)], false);
   }
   // 선택된 채팅을 백업한 뒤 앱과 공급자 기록에서 삭제한다.
@@ -715,15 +716,15 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   function deleteConfirmMessage(base: string): string {
     const worktreePath = selectedChat?.worktree_path;
     // 프로젝트 없는 대화의 폴더에는 앱이나 사용자의 결과물이 있어 WAM이 지우지 않는다(#104).
-    if (worktreePath && project?.projectless) return `${base}\n\n작업 폴더와 파일은 그대로 남습니다.\n${worktreePath}`;
+    if (worktreePath && project?.projectless) return `${base}\n\n${t("작업 폴더와 파일은 그대로 남습니다.")}\n${worktreePath}`;
     if (!worktreePath) return base;
     const sharing = (chats as Json[]).filter((item: Json) => item.worktree_path === worktreePath).length;
-    if (sharing > 1) return `${base}\n\n이 작업공간은 다른 채팅 ${sharing - 1}개도 함께 쓰고 있어 폴더는 그대로 남습니다.`;
-    return `${base}\n\n이 채팅이 작업공간을 쓰는 마지막 채팅이라, 삭제하면 작업공간 폴더도 함께 정리됩니다.\n${selectedChat?.git_branch || ""}\n${worktreePath}\n\n커밋하지 않은 변경이 있으면 삭제가 취소되고 목록에 다시 나타납니다.`;
+    if (sharing > 1) return `${base}\n\n${t("이 작업공간은 다른 채팅 {count}개도 함께 쓰고 있어 폴더는 그대로 남습니다.", { count: sharing - 1 })}`;
+    return `${base}\n\n${t("이 채팅이 작업공간을 쓰는 마지막 채팅이라, 삭제하면 작업공간 폴더도 함께 정리됩니다.")}\n${selectedChat?.git_branch || ""}\n${worktreePath}\n\n${t("커밋하지 않은 변경이 있으면 삭제가 취소되고 목록에 다시 나타납니다.")}`;
   }
 
   async function handleDelete(): Promise<void> {
-    if (!selectedChat || !window.confirm(deleteConfirmMessage("이 세션을 백업한 뒤 삭제할까요? 실행 중이면 먼저 종료됩니다. 백업할 기록이 없으면 그냥 삭제합니다."))) return;
+    if (!selectedChat || !window.confirm(deleteConfirmMessage(t("이 세션을 백업한 뒤 삭제할까요? 실행 중이면 먼저 종료됩니다. 백업할 기록이 없으면 그냥 삭제합니다.")))) return;
     await requestDelete([Number(selectedChat.id)], true);
   }
   function toggleChatSelection(chatId: number): void {
@@ -750,10 +751,10 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
       return sharing.length > 0 && sharing.every((item: Json) => selectedIds.has(Number(item.id)));
     });
     const base = backup
-      ? `선택한 채팅 ${selected.length}개를 각각 백업한 뒤 삭제할까요? 실행 중인 채팅은 먼저 종료됩니다. 백업할 기록이 없는 채팅은 그냥 삭제합니다.`
-      : `선택한 채팅 ${selected.length}개를 백업 없이 삭제할까요? 실행 중인 채팅은 먼저 종료됩니다.`;
+      ? t("선택한 채팅 {count}개를 각각 백업한 뒤 삭제할까요? 실행 중인 채팅은 먼저 종료됩니다. 백업할 기록이 없는 채팅은 그냥 삭제합니다.", { count: selected.length })
+      : t("선택한 채팅 {count}개를 백업 없이 삭제할까요? 실행 중인 채팅은 먼저 종료됩니다.", { count: selected.length });
     if (!removableWorktrees.length || project?.projectless) return base;
-    return `${base}\n\n선택 결과 마지막 채팅이 없어지는 작업공간 ${removableWorktrees.length}개도 함께 정리됩니다. 커밋하지 않은 변경이 있는 작업공간의 채팅은 삭제가 취소되고 목록에 다시 나타납니다.`;
+    return `${base}\n\n${t("선택 결과 마지막 채팅이 없어지는 작업공간 {count}개도 함께 정리됩니다. 커밋하지 않은 변경이 있는 작업공간의 채팅은 삭제가 취소되고 목록에 다시 나타납니다.", { count: removableWorktrees.length })}`;
   }
   async function handleBulkDelete(backup: boolean): Promise<void> {
     const selected = (chats as Json[]).filter((item: Json) => selectedChatIds.includes(Number(item.id)));
@@ -770,25 +771,25 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   }
   // 백업된 JSONL을 원래 공급자 기록 저장소에 되돌리고 채팅을 복원한다.
   async function handleRestore(backupId: string): Promise<void> {
-    if (!window.confirm("이 백업을 복원할까요? 같은 원본 파일이 있으면 별도 복원 파일을 만듭니다.")) return;
-    setSessionActionStatus("복원 중…");
+    if (!window.confirm(t("이 백업을 복원할까요? 같은 원본 파일이 있으면 별도 복원 파일을 만듭니다."))) return;
+    setSessionActionStatus(t("복원 중…"));
     try {
       const { resumable, permissionsUnknown } = await restoreBackup(backupId);
-      setSessionActionStatus((resumable ? "복원했습니다." : "대화 글만 복원했습니다. 예전 백업이라 AI가 앞 대화를 기억하지 못하니 ⋯ 메뉴의 이어하기로 새 채팅에 넘기세요.") + (permissionsUnknown ? " 예전 백업이라 권한 설정은 들어 있지 않습니다. 읽기 전용으로 쓰던 채팅이면 이어 쓰지 말고 새로 만드세요." : ""));
+      setSessionActionStatus([resumable ? t("복원했습니다.") : t("대화 글만 복원했습니다. 예전 백업이라 AI가 앞 대화를 기억하지 못하니 ⋯ 메뉴의 이어하기로 새 채팅에 넘기세요."), permissionsUnknown && t("예전 백업이라 권한 설정은 들어 있지 않습니다. 읽기 전용으로 쓰던 채팅이면 이어 쓰지 말고 새로 만드세요.")].filter(Boolean).join(" "));
       setMenuOpen(false);
     } catch (error: any) {
-      setSessionActionStatus(error?.message || "복원에 실패했습니다.");
+      setSessionActionStatus(error?.message || t("복원에 실패했습니다."));
     }
   }
   // 백업 사본만 지운다(원본 채팅·공급자 기록은 그대로) — 되돌릴 수 없어 먼저 확인받는다.
   async function handleDeleteBackup(backupId: string): Promise<void> {
-    if (!window.confirm("이 백업을 삭제할까요? 되돌릴 수 없습니다.")) return;
-    setSessionActionStatus("백업 삭제 중…");
+    if (!window.confirm(t("이 백업을 삭제할까요? 되돌릴 수 없습니다."))) return;
+    setSessionActionStatus(t("백업 삭제 중…"));
     try {
       await deleteBackup(backupId);
-      setSessionActionStatus("백업을 삭제했습니다.");
+      setSessionActionStatus(t("백업을 삭제했습니다."));
     } catch (error: any) {
-      setSessionActionStatus(error?.message || "백업 삭제에 실패했습니다.");
+      setSessionActionStatus(error?.message || t("백업 삭제에 실패했습니다."));
     }
   }
   // 도구·상세 전용 메시지는 showToolDetails가 꺼져 있으면 아예 렌더링되지 않는데(MessageCard가 null 반환),
@@ -941,7 +942,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     if (messageFocus && messageFocus.chatId === selectedChat?.id && scrollState.focusNonce !== messageFocus.nonce) {
       scrollState.focusNonce = messageFocus.nonce;
       if (scrollToMessage(messageFocus.messageId)) { prevChatId.current = selectedChat.id; return; }
-      setSessionActionStatus("찾은 글이 지금 대화 기록에 없습니다. 최신 대화를 보여줍니다.");
+      setSessionActionStatus(t("찾은 글이 지금 대화 기록에 없습니다. 최신 대화를 보여줍니다."));
     }
     const chatChanged = prevChatId.current !== (selectedChat?.id ?? null);
     if (chatChanged) scrollState.userScrolled = false;
@@ -996,8 +997,8 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   // 돌아온 뒤 화면이 최신인지 위쪽에 겹쳐 알린다. 새 답변의 첫 줄이 이미 보이면 버튼은 띄우지 않는다(#260).
   function catchUpNotice(): React.ReactElement | null {
     if (!catchUp || catchUp.chatId !== selectedChat?.id) return null;
-    if (catchUp.state === "loading") return <div className="load-more-indicator catch-up-loading" role="status">최신 내용 확인 중…</div>;
-    if (catchUp.state === "failed") return <button type="button" className="load-more-indicator catch-up-button" onClick={onRetryCatchUp}>연결이 안 되어 이전 내용입니다 · 다시 확인</button>;
+    if (catchUp.state === "loading") return <div className="load-more-indicator catch-up-loading" role="status">{t("최신 내용 확인 중…")}</div>;
+    if (catchUp.state === "failed") return <button type="button" className="load-more-indicator catch-up-button" onClick={onRetryCatchUp}>{t("연결이 안 되어 이전 내용입니다 · 다시 확인")}</button>;
     const row = newNoticeFor ? rowVirtualizer.measurementsCache.find((item) => item.key === newNoticeFor) : null;
     const top = rowVirtualizer.scrollOffset ?? 0;
     if (!row || (row.start >= top - 4 && row.start < top + (rowVirtualizer.scrollRect?.height ?? 0) - 40)) return null;
@@ -1005,19 +1006,19 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     return <button type="button" className="load-more-indicator catch-up-button new" onClick={() => {
       const id = String(row.key); setNewNoticeFor(null); scrollState.userScrolled = true; wasNearBottomRef.current = false;
       settleTo(() => { const found = rowVirtualizer.measurementsCache.find((item) => item.key === id); return found ? Math.max(0, found.start - 12) : null; });
-    }}>{row.start < top ? "↑" : "↓"} 새 답변{count > 0 ? ` ${count}개` : ""}</button>;
+    }}>{row.start < top ? "↑" : "↓"} {count > 0 ? t("새 답변 {count}개", { count }) : t("새 답변")}</button>;
   }
   // 보이는 글이 하나도 없으면 그 이유를 알린다. 아무 말 없이 빈 화면을 남기지 않는다(#343).
   function emptyNotice(): React.ReactElement | null {
     if (!selectedChat || visibleMessages.length) return null;
-    if (chatLoad === "failed") return <div className="chat-empty" role="alert"><p>대화를 불러오지 못했습니다.</p><button type="button" onClick={onReloadChat}>다시 불러오기</button></div>;
-    if (chatLoad === "loading" || loadingMore || hasMoreMessages) return <p className="chat-empty chat-empty-loading" role="status">대화를 불러오는 중…</p>;
-    return <p className="chat-empty">{messages.length ? "도구 실행 기록만 있습니다. 상세 표시를 켜면 보입니다." : "아직 대화가 없습니다."}</p>;
+    if (chatLoad === "failed") return <div className="chat-empty" role="alert"><p>{t("대화를 불러오지 못했습니다.")}</p><button type="button" onClick={onReloadChat}>{t("다시 불러오기")}</button></div>;
+    if (chatLoad === "loading" || loadingMore || hasMoreMessages) return <p className="chat-empty chat-empty-loading" role="status">{t("대화를 불러오는 중…")}</p>;
+    return <p className="chat-empty">{messages.length ? t("도구 실행 기록만 있습니다. 상세 표시를 켜면 보입니다.") : t("아직 대화가 없습니다.")}</p>;
   }
   // 최신 대화로 돌아가 다시 새 답변을 따라간다.
   function goToLatest(): void {
     void Promise.resolve(returnToLatestMessages()).then(() => { scrollState.userScrolled = false; wasNearBottomRef.current = true; settleToBottom(); })
-      .catch((error: any) => setSessionActionStatus(error?.message || "최신 대화를 불러오지 못했습니다."));
+      .catch((error: any) => setSessionActionStatus(error?.message || t("최신 대화를 불러오지 못했습니다.")));
   }
   // 불러오는 중에 또 부르지 않게 막는다. 실패했거나 더 나온 것이 없으면 잠시 쉬었다가 다시 시도하게 한다.
   const loadBlockedRef = useRef(false);
@@ -1050,22 +1051,22 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     // 서버 제한을 넘는 파일은 애초에 전송을 시도하지 않는다 — 큰 파일을 다 올리다가 서버 거부로
     // 응답 없이 멈춰 보이는 것을 막고, 실패 이유를 바로 알려준다.
     if (files.length > CHAT_ATTACHMENT_MAX_FILES) {
-      setAttachmentStatus(`한 번에 최대 ${CHAT_ATTACHMENT_MAX_FILES}개까지 첨부할 수 있습니다.`);
+      setAttachmentStatus(t("한 번에 최대 {count}개까지 첨부할 수 있습니다.", { count: CHAT_ATTACHMENT_MAX_FILES }));
       return;
     }
     const maxFileMb = CHAT_ATTACHMENT_MAX_FILE_BYTES / (1024 * 1024);
     const oversizedFile = files.find((file) => file.size > CHAT_ATTACHMENT_MAX_FILE_BYTES);
     if (oversizedFile) {
-      setAttachmentStatus(`"${oversizedFile.name || "파일"}"이(가) ${maxFileMb}MB 제한을 초과했습니다.`);
+      setAttachmentStatus(t("\"{name}\"이(가) {size}MB 제한을 초과했습니다.", { name: oversizedFile.name || t("파일||하나"), size: maxFileMb }));
       return;
     }
     const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
     if (totalBytes > CHAT_ATTACHMENT_MAX_TOTAL_BYTES) {
-      setAttachmentStatus(`전체 파일 크기가 ${CHAT_ATTACHMENT_MAX_TOTAL_BYTES / (1024 * 1024)}MB 제한을 초과했습니다.`);
+      setAttachmentStatus(t("전체 파일 크기가 {size}MB 제한을 초과했습니다.", { size: CHAT_ATTACHMENT_MAX_TOTAL_BYTES / (1024 * 1024) }));
       return;
     }
     const chatId = Number(selectedChat.id);
-    const items = files.map((file) => ({ file, id: createClientUuid(), name: file.name || "붙여넣기.png" }));
+    const items = files.map((file) => ({ file, id: createClientUuid(), name: file.name || t("붙여넣기.png") }));
     setAttachmentStatus("");
     setPendingUploads((current) => [...current, ...items.map(({ id, name }) => ({ id, name, chatId, progress: 0 }))]);
     const failures: string[] = [];
@@ -1079,7 +1080,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
         const uploaded = data.uploads?.[0]?.path;
         if (uploaded) setDraft((current) => { const parts = splitDraft(current); return joinDraft({ ...parts, attachments: [...parts.attachments, uploaded] }); });
       } catch (error: any) {
-        failures.push(`${name}: ${error?.message || "첨부 업로드에 실패했습니다."}`);
+        failures.push(`${name}: ${error?.message || t("첨부 업로드에 실패했습니다.")}`);
       } finally {
         setPendingUploads((current) => current.filter((item) => item.id !== id));
       }
@@ -1257,7 +1258,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     if (mention.type === "file") {
       insertMentionText(item.path, item.path.split("/").filter(Boolean).map(encodeURIComponent).join("/"));
     } else if (mention.type === "chat") {
-      insertMentionText(`#${item.id} ${item.title || "제목 없음"}`, `chat:${item.id}`);
+      insertMentionText(`#${item.id} ${item.title || t("제목 없음")}`, `chat:${item.id}`);
     }
   }
   const commandQuery = text.startsWith("/") && !/\s/.test(text) ? text.slice(1).toLowerCase() : "";
@@ -1290,9 +1291,9 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     const elsewhere = (otherComputerChats || []) as OtherComputerChat[];
     if ((!items.length && !elsewhere.length) || selectingChats) return null;
     const pending = (approvals || []).filter((item: Json) => item.status === "pending");
-    const hereName = ((computerProjectGroups || []) as Json[]).length > 1 ? activeNodeId ? activeComputerName || "원격 컴퓨터" : MAIN_COMPUTER : "";
+    const hereName = ((computerProjectGroups || []) as Json[]).length > 1 ? activeNodeId ? activeComputerName || t("원격 컴퓨터") : MAIN_COMPUTER : "";
     const sections: Array<{ key: string; label: string; chats: Array<{ chat: Json; activity: { label: string; className: string }; other?: OtherComputerChat }> }> = [
-      { key: "active-attention", label: "답변 필요", chats: [] }, { key: "active-working", label: "작업 중", chats: [] }, { key: "active-idle", label: "열려 있음", chats: [] },
+      { key: "active-attention", label: t("답변 필요"), chats: [] }, { key: "active-working", label: t("작업 중"), chats: [] }, { key: "active-idle", label: t("열려 있음"), chats: [] },
     ];
     const sectionOf = ({ className }: { className: string }): number => ["needs-approval", "rate-limited", "error"].includes(className) ? 0 : ["working", "background"].includes(className) ? 1 : 2;
     for (const chat of items) {
@@ -1311,7 +1312,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
         </button>
         {!collapsed && section.chats.map(({ chat, activity, other }) => {
           const providerFull = providerMeta(chat.provider).label;
-          const projectName = [other ? other.computer : hereName, chat.project_name || "프로젝트"].filter(Boolean).join(" · ");
+          const projectName = [other ? other.computer : hereName, chat.project_name || t("프로젝트")].filter(Boolean).join(" · ");
           return <button type="button" className={`active-chat-row${!other && selectedChat?.id === chat.id ? " active" : ""}`} key={other ? `${other.nodeId ?? ""}:${chat.id}` : chat.id}
             aria-label={`${chat.title} · ${projectName} · ${providerFull} · ${activity.label}`} title={`#${chat.id} ${chat.title} · ${activity.label}`}
             onClick={() => { void (other ? onOpenComputerChat(other.nodeId, Number(chat.id)) : onOpenChat(Number(chat.id))); if (mobile) setMenuOpen(false); }}>
@@ -1326,8 +1327,8 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   // 공급자·계정을 고르는 "새 채팅" 메뉴. PC 목록과 휴대폰 서랍이 함께 쓴다.
   function newChatMenu(onCreated?: () => void): React.ReactElement | null {
     if (!createTargets.length) return null;
-    return <ActionMenu className="new-chat-menu" align="left" label="새 채팅" trigger={<><span>새 채팅</span><Plus size={18} aria-hidden="true" /></>}>
-      {createTargets.map((target) => <button type="button" key={target.key} title={`새 ${target.label} 채팅`} onClick={() => { void createChat(target.provider, target.accountId); onCreated?.(); }}>{target.label}</button>)}
+    return <ActionMenu className="new-chat-menu" align="left" label={t("새 채팅")} trigger={<><span>{t("새 채팅")}</span><Plus size={18} aria-hidden="true" /></>}>
+      {createTargets.map((target) => <button type="button" key={target.key} title={t("새 {provider} 채팅", { provider: target.label })} onClick={() => { void createChat(target.provider, target.accountId); onCreated?.(); }}>{target.label}</button>)}
     </ActionMenu>;
   }
   function renderChatItem(chat: Json, mobile = false): React.ReactElement | null {
@@ -1351,12 +1352,12 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     const content = <>
       <span className={`active-chat-dot ${activity.className}`} aria-hidden="true" />
       <strong>{chat.title}</strong>
-      <span className="chat-item-id"><span className="chat-id">#{chat.id}</span>{workingSubagents > 0 && <span className="chat-subagent-badge" title="진행 중 서브에이전트" aria-label={`진행 중 서브에이전트 ${workingSubagents}개`}>{workingSubagents}</span>}</span>
-      <small><span className={`provider ${chat.provider}`} title={providerFull}>{compactProviderLabel(chat.provider, providerFull)}</span><span className={`activity-chip ${activity.className}`}>{activity.label}</span>{!project?.projectless && <span className="chat-branch">{projectElsewhere.length ? [activeNodeId ? activeComputerName : MAIN_COMPUTER, chat.git_branch].filter(Boolean).join(" · ") : chat.git_branch || "프로젝트 공유"}</span>}</small>
-      {chat.delete_error && <small className="chat-delete-error">삭제하지 못함: {chat.delete_error}</small>}
+      <span className="chat-item-id"><span className="chat-id">#{chat.id}</span>{workingSubagents > 0 && <span className="chat-subagent-badge" title={t("진행 중 서브에이전트")} aria-label={t("진행 중 서브에이전트 {count}개", { count: workingSubagents })}>{workingSubagents}</span>}</span>
+      <small><span className={`provider ${chat.provider}`} title={providerFull}>{compactProviderLabel(chat.provider, providerFull)}</span><span className={`activity-chip ${activity.className}`}>{activity.label}</span>{!project?.projectless && <span className="chat-branch">{projectElsewhere.length ? [activeNodeId ? activeComputerName : MAIN_COMPUTER, chat.git_branch].filter(Boolean).join(" · ") : chat.git_branch || t("프로젝트 공유")}</span>}</small>
+      {chat.delete_error && <small className="chat-delete-error">{t("삭제하지 못함: {error}", { error: chat.delete_error })}</small>}
     </>;
     if (selectingChats) return <div className={`chat-select-row${selectedForBulk ? " selected" : ""}`} key={chat.id}>
-      <input className="chat-select-checkbox" type="checkbox" aria-label={`채팅 #${chat.id} 선택`} checked={selectedForBulk} disabled={bulkDeleting} onChange={() => toggleChatSelection(Number(chat.id))} />
+      <input className="chat-select-checkbox" type="checkbox" aria-label={t("채팅 #{id} 선택", { id: chat.id })} checked={selectedForBulk} disabled={bulkDeleting} onChange={() => toggleChatSelection(Number(chat.id))} />
       <button type="button" className={`chat-item${selectedForBulk ? " bulk-selected" : ""}`} aria-pressed={selectedForBulk} disabled={bulkDeleting} onClick={() => toggleChatSelection(Number(chat.id))}>{content}</button>
     </div>;
     return <button type="button" className={`chat-item ${selectedChat?.id === chat.id ? "active" : ""}`} key={chat.id} onClick={() => { setSelectedChat(chat); if (mobile) setMenuOpen(false); }}>{content}</button>;
@@ -1369,7 +1370,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     try {
       await changeChatViewMode(mode);
     } catch (error: any) {
-      window.alert(error?.message || "채팅 화면 모드를 저장하지 못했습니다.");
+      window.alert(error?.message || t("채팅 화면 모드를 저장하지 못했습니다."));
     } finally {
       setViewModeSaving(false);
     }
@@ -1389,9 +1390,9 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
       link.click();
       link.remove();
       setTerminalSnapshotFilename(String(snapshot.filename));
-      setSessionActionStatus("터미널 스냅샷을 저장했습니다.");
+      setSessionActionStatus(t("터미널 스냅샷을 저장했습니다."));
     } catch (error: any) {
-      window.alert(error?.message || "터미널 스냅샷을 저장하지 못했습니다.");
+      window.alert(error?.message || t("터미널 스냅샷을 저장하지 못했습니다."));
     } finally {
       setTerminalSnapshotSaving(false);
     }
@@ -1413,63 +1414,63 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   }
   const closeDetail = detailDocked ? toggleDetail : () => dismissDetail();
   // 채팅·터미널 전환. 휴대폰에서는 대화 자리를 넓히려고 ⋯ 메뉴 안에 둔다.
-  const modeTabs = user?.role === "admin" && <nav className="chat-view-tabs" aria-label="채팅 화면 모드">
-        <button type="button" aria-pressed={!terminalMode} aria-label="채팅 모드" disabled={viewModeSaving} onClick={() => void selectViewMode("chat")}>채팅</button>
-        <button type="button" aria-pressed={terminalMode} disabled={viewModeSaving || structuredChat} title={structuredChat ? "app-server 후보 채팅은 PTY 터미널을 만들지 않습니다." : undefined} aria-label="터미널 모드" onClick={() => void selectViewMode("terminal")}>터미널</button>
+  const modeTabs = user?.role === "admin" && <nav className="chat-view-tabs" aria-label={t("채팅 화면 모드")}>
+        <button type="button" aria-pressed={!terminalMode} aria-label={t("채팅 모드")} disabled={viewModeSaving} onClick={() => void selectViewMode("chat")}>{t("채팅")}</button>
+        <button type="button" aria-pressed={terminalMode} disabled={viewModeSaving || structuredChat} title={structuredChat ? t("app-server 후보 채팅은 PTY 터미널을 만들지 않습니다.") : undefined} aria-label={t("터미널 모드")} onClick={() => void selectViewMode("terminal")}>{t("터미널")}</button>
       </nav>;
   // 가끔 쓰는 동작은 ⋯ 메뉴에 모은다. 종료·삭제는 아래쪽에 따로 둔다.
   const chatActions = selectedChat && <>
-        {terminalMode && selectedChat && <button type="button" aria-label="현재 터미널 스냅샷 저장" title={terminalSnapshotFilename ? `서버 저장 및 다운로드 완료: ${terminalSnapshotFilename}` : "현재 터미널 화면과 상태 판정을 서버에 저장하고 JSON으로 내려받습니다"} disabled={terminalSnapshotSaving} onClick={() => void saveTerminalSnapshot()}>{terminalSnapshotSaving ? "저장 중…" : terminalSnapshotFilename ? "저장됨 ✓" : "스냅샷"}</button>}
-        {user?.role === "admin" && forkChat && selectedProvider.supportsFork && selectedChat.provider_session_id && <button type="button" disabled={busy || branching} title="현재 대화 시점을 공급자 네이티브 세션으로 분기해 새 채팅을 엽니다" onClick={() => {
+        {terminalMode && selectedChat && <button type="button" aria-label={t("현재 터미널 스냅샷 저장")} title={terminalSnapshotFilename ? t("서버 저장 및 다운로드 완료: {file}", { file: terminalSnapshotFilename }) : t("현재 터미널 화면과 상태 판정을 서버에 저장하고 JSON으로 내려받습니다")} disabled={terminalSnapshotSaving} onClick={() => void saveTerminalSnapshot()}>{terminalSnapshotSaving ? t("저장 중…") : terminalSnapshotFilename ? t("저장됨 ✓") : t("스냅샷")}</button>}
+        {user?.role === "admin" && forkChat && selectedProvider.supportsFork && selectedChat.provider_session_id && <button type="button" disabled={busy || branching} title={t("현재 대화 시점을 공급자 네이티브 세션으로 분기해 새 채팅을 엽니다")} onClick={() => {
           setBranching(true);
-          void forkChat(selectedChat.id).catch((error: any) => window.alert(error?.message || "대화 분기에 실패했습니다.")).finally(() => setBranching(false));
-        }}>{branching ? "분기 중…" : "대화 분기"}</button>}
-        {user?.role === "admin" && continueChat && continueTargets.length > 0 && selectedChat.provider_session_id && <button type="button" disabled={busy} title="지난 대화를 정리해 다른 계정이나 공급자의 새 채팅으로 이어갑니다" onClick={() => setContinuing(true)}>다른 계정·공급자로 이어하기</button>}
-        {user?.role === "admin" && rewindChat && !structuredChat && selectedProvider.rewindTuiTrigger && selectedChat.provider_session_id && <button type="button" disabled={busy || rewinding} title={selectedProvider.rewindTuiTrigger === "slash_rewind" ? "Claude 네이티브 /rewind 체크포인트 선택기를 터미널에서 엽니다" : "Antigravity 네이티브 되감기 피커(Esc×2)를 터미널에서 엽니다"} onClick={() => {
+          void forkChat(selectedChat.id).catch((error: any) => window.alert(error?.message || t("대화 분기에 실패했습니다."))).finally(() => setBranching(false));
+        }}>{branching ? t("분기 중…") : t("대화 분기")}</button>}
+        {user?.role === "admin" && continueChat && continueTargets.length > 0 && selectedChat.provider_session_id && <button type="button" disabled={busy} title={t("지난 대화를 정리해 다른 계정이나 공급자의 새 채팅으로 이어갑니다")} onClick={() => setContinuing(true)}>{t("다른 계정·공급자로 이어하기")}</button>}
+        {user?.role === "admin" && rewindChat && !structuredChat && selectedProvider.rewindTuiTrigger && selectedChat.provider_session_id && <button type="button" disabled={busy || rewinding} title={selectedProvider.rewindTuiTrigger === "slash_rewind" ? t("Claude 네이티브 /rewind 체크포인트 선택기를 터미널에서 엽니다") : t("Antigravity 네이티브 되감기 피커(Esc×2)를 터미널에서 엽니다")} onClick={() => {
           setRewinding(true);
-          void rewindChat(selectedChat.id, { mode: "tui" }).catch((error: any) => window.alert(error?.message || "되감기 피커를 열지 못했습니다.")).finally(() => setRewinding(false));
-        }}>{rewinding ? "여는 중…" : "되감기(터미널)"}</button>}
-        <button type="button" onClick={() => void handleBackup()}>세션 백업</button>
+          void rewindChat(selectedChat.id, { mode: "tui" }).catch((error: any) => window.alert(error?.message || t("되감기 피커를 열지 못했습니다."))).finally(() => setRewinding(false));
+        }}>{rewinding ? t("여는 중…") : t("되감기(터미널)")}</button>}
+        <button type="button" onClick={() => void handleBackup()}>{t("세션 백업")}</button>
         <hr />
-        {!["stopped", "error"].includes(selectedChat.status) && <button type="button" className="danger" onClick={() => stop(selectedChat.id)}>{structuredChat ? "세션 종료" : "터미널 종료"}</button>}
-        <button type="button" className="danger" onClick={() => void handleDeleteOnly()}>삭제</button>
-        <button type="button" className="danger" onClick={() => void handleDelete()}>백업 후 삭제</button>
+        {!["stopped", "error"].includes(selectedChat.status) && <button type="button" className="danger" onClick={() => stop(selectedChat.id)}>{structuredChat ? t("세션 종료") : t("터미널 종료")}</button>}
+        <button type="button" className="danger" onClick={() => void handleDeleteOnly()}>{t("삭제")}</button>
+        <button type="button" className="danger" onClick={() => void handleDelete()}>{t("백업 후 삭제")}</button>
   </>;
   // 제목 옆 상태 줄에 늘 보이는 모델·사용량·초기화까지 남은 시간. 누르면 모델 설정이 열린다.
-  const usageSummary = selectedChat && <button type="button" className="model-chip" title={`${summaryUsageTitle ? `${summaryUsageTitle}\n` : ""}모델·추론 강도 바꾸기`} onClick={openModelSettings}>
-        <span className="summary-model">{selectedChat.model || "모델 확인 중"}{currentEffortOption && <span className="summary-effort"> · {currentEffortOption.label}</span>}</span>
-        {summaryUsageWindow && typeof summaryUsageWindow.usedPercent === "number" && <span className={`summary-usage${summaryUsageWindow.usedPercent >= 80 ? " hot" : ""}`}>{summaryUsageSelection?.isWeeklyFallback ? "주간" : "한도"} {summaryUsageWindow.usedPercent}%{summaryUsageResetIn && <span className="summary-reset"> · {summaryUsageResetIn}</span>}</span>}
+  const usageSummary = selectedChat && <button type="button" className="model-chip" title={`${summaryUsageTitle ? `${summaryUsageTitle}\n` : ""}${t("모델·추론 강도 바꾸기")}`} onClick={openModelSettings}>
+        <span className="summary-model">{selectedChat.model || t("모델 확인 중")}{currentEffortOption && <span className="summary-effort"> · {currentEffortOption.label}</span>}</span>
+        {summaryUsageWindow && typeof summaryUsageWindow.usedPercent === "number" && <span className={`summary-usage${summaryUsageWindow.usedPercent >= 80 ? " hot" : ""}`}>{summaryUsageSelection?.isWeeklyFallback ? t("주간") : t("한도")} {summaryUsageWindow.usedPercent}%{summaryUsageResetIn && <span className="summary-reset"> · {summaryUsageResetIn}</span>}</span>}
       </button>;
   const detailControls = selectedChat && <div className="model-bar">
-        {!!modelOptions?.models?.length && <select aria-label="모델 선택" value={selectedModelIndex} onChange={(event) => setSelectedModelIndex(event.target.value)}>
-          {!currentModelOption && <option value="" disabled>{selectedChat.model ? `${selectedChat.model} (현재)` : "모델 선택"}</option>}
-          {modelOptions.models.map((item: Json) => <option key={item.index} value={item.index}>{item.label}{item.resolvedLabel && normalizeModelLabel(item.resolvedLabel) !== normalizeModelLabel(item.label) ? ` — ${item.resolvedLabel}` : ""}{item.index === currentModelOption?.index ? " (현재)" : ""}</option>)}
+        {!!modelOptions?.models?.length && <select aria-label={t("모델 선택")} value={selectedModelIndex} onChange={(event) => setSelectedModelIndex(event.target.value)}>
+          {!currentModelOption && <option value="" disabled>{selectedChat.model ? t("{model} (현재)", { model: selectedChat.model }) : t("모델 선택")}</option>}
+          {modelOptions.models.map((item: Json) => <option key={item.index} value={item.index}>{item.label}{item.resolvedLabel && normalizeModelLabel(item.resolvedLabel) !== normalizeModelLabel(item.label) ? ` — ${item.resolvedLabel}` : ""}{item.index === currentModelOption?.index ? ` ${t("(현재)")}` : ""}</option>)}
         </select>}
-        {!!modelOptions?.efforts?.length && <select aria-label="추론 강도 선택" value={selectedEffortId} onChange={(event) => setSelectedEffortId(event.target.value)}>
-          {modelOptions.efforts.map((item: Json) => <option key={item.id} value={item.id}>{item.label}{item.id === currentEffortOption?.id ? " (현재)" : ""}</option>)}
+        {!!modelOptions?.efforts?.length && <select aria-label={t("추론 강도 선택")} value={selectedEffortId} onChange={(event) => setSelectedEffortId(event.target.value)}>
+          {modelOptions.efforts.map((item: Json) => <option key={item.id} value={item.id}>{item.label}{item.id === currentEffortOption?.id ? ` ${t("(현재)")}` : ""}</option>)}
         </select>}
-        <button type="button" className="model-apply" disabled={modelLoading || modelApplying || !selectedModelIndex} onClick={() => void applyModelSelection()}>{modelApplying ? "적용 중…" : modelLoading ? "모델 확인 중…" : "모델 적용"}</button>
-        <button type="button" disabled={modelRefreshing} title="공급자의 direct 카탈로그를 다시 읽고 실패 시에만 TUI로 확인합니다" onClick={() => void refreshModelOptions()}>{modelRefreshing ? "새로고침 중…" : "모델 목록 새로고침"}</button>
-        {!structuredChat && selectedProvider.supportsPermissionMode && selectedChat.status === "running" && <button type="button" disabled={cyclingMode} title="기본(권한 요청)·auto-accept edits·plan mode 순으로 전환합니다" onClick={() => {
+        <button type="button" className="model-apply" disabled={modelLoading || modelApplying || !selectedModelIndex} onClick={() => void applyModelSelection()}>{modelApplying ? t("적용 중…") : modelLoading ? t("모델 확인 중…") : t("모델 적용")}</button>
+        <button type="button" disabled={modelRefreshing} title={t("공급자의 direct 카탈로그를 다시 읽고 실패 시에만 TUI로 확인합니다")} onClick={() => void refreshModelOptions()}>{modelRefreshing ? t("새로고침 중…") : t("모델 목록 새로고침")}</button>
+        {!structuredChat && selectedProvider.supportsPermissionMode && selectedChat.status === "running" && <button type="button" disabled={cyclingMode} title={t("기본(권한 요청)·auto-accept edits·plan mode 순으로 전환합니다")} onClick={() => {
           setCyclingMode(true);
-          void cycleMode(selectedChat.id).catch((error: any) => window.alert(error?.message || "모드 전환에 실패했습니다.")).finally(() => setCyclingMode(false));
-        }}>{cyclingMode ? "전환 중…" : "모드 전환"}</button>}
-        <label className="tool-details-toggle"><input type="checkbox" checked={showToolDetails} onChange={(event) => setShowToolDetails(event.target.checked)} />도구·diff 상세 보기</label>
+          void cycleMode(selectedChat.id).catch((error: any) => window.alert(error?.message || t("모드 전환에 실패했습니다."))).finally(() => setCyclingMode(false));
+        }}>{cyclingMode ? t("전환 중…") : t("모드 전환")}</button>}
+        <label className="tool-details-toggle"><input type="checkbox" checked={showToolDetails} onChange={(event) => setShowToolDetails(event.target.checked)} />{t("도구·diff 상세 보기")}</label>
   </div>;
   return <>
     <section className={`chat-layout${(browserVisible || shellVisible) && browserDocked ? " has-browser" : filesTarget && browserDocked ? " has-files" : detailDocked && detailVisible && selectedChat ? " has-detail" : ""}${tabletSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
-    <aside className="chat-list" ref={chatListRef} onScroll={(event) => { listState.scrollTop = event.currentTarget.scrollTop; }}><div className="list-title"><h3 className="sr-only">채팅</h3>
+    <aside className="chat-list" ref={chatListRef} onScroll={(event) => { listState.scrollTop = event.currentTarget.scrollTop; }}><div className="list-title"><h3 className="sr-only">{t("채팅")}</h3>
         {!selectingChats && newChatMenu()}
-        {!selectingChats && <button type="button" className="chat-search-toggle" aria-label="대화 검색" title="대화 검색" onClick={() => setSearchOpen(true)}><Search size={18} aria-hidden="true" /></button>}
-        {!!(chats as Json[]).length && <button type="button" className="chat-select-toggle" aria-pressed={selectingChats} disabled={bulkDeleting} onClick={() => selectingChats ? closeChatSelection() : setSelectingChats(true)}>{selectingChats ? "취소" : "다중 선택"}</button>}
+        {!selectingChats && <button type="button" className="chat-search-toggle" aria-label={t("대화 검색")} title={t("대화 검색")} onClick={() => setSearchOpen(true)}><Search size={18} aria-hidden="true" /></button>}
+        {!!(chats as Json[]).length && <button type="button" className="chat-select-toggle" aria-pressed={selectingChats} disabled={bulkDeleting} onClick={() => selectingChats ? closeChatSelection() : setSelectingChats(true)}>{selectingChats ? t("취소") : t("다중 선택")}</button>}
       </div>
       {selectingChats && <div className="chat-bulk-actions">
-        <div><strong>{selectedChatIds.length}개 선택</strong><button type="button" disabled={bulkDeleting} onClick={toggleAllChats}>{allChatsSelected ? "전체 해제" : unloadedChatCount ? "불러온 채팅 선택" : "전체 선택"}</button></div>
-        <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(false)}>{bulkDeleting ? "처리 중…" : "선택 삭제"}</button>
-        <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(true)}>{bulkDeleting ? "처리 중…" : "선택 백업 후 삭제"}</button>
+        <div><strong>{t("{count}개 선택", { count: selectedChatIds.length })}</strong><button type="button" disabled={bulkDeleting} onClick={toggleAllChats}>{allChatsSelected ? t("전체 해제") : unloadedChatCount ? t("불러온 채팅 선택") : t("전체 선택")}</button></div>
+        <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(false)}>{bulkDeleting ? t("처리 중…") : t("선택 삭제")}</button>
+        <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(true)}>{bulkDeleting ? t("처리 중…") : t("선택 백업 후 삭제")}</button>
       </div>}
       {renderActiveChatsGroup()}
-      {!project && <p className="muted">프로젝트를 먼저 선택하세요.</p>}
+      {!project && <p className="muted">{t("프로젝트를 먼저 선택하세요.")}</p>}
       {chatGroups.map((group) => <div className="chat-group" key={group.key}>
         <button type="button" className="chat-group-head" aria-expanded={!collapsedGroups[group.key]} onClick={() => setCollapsedGroups((current) => ({ ...current, [group.key]: !current[group.key] }))}>
           <span className="chat-group-caret">{collapsedGroups[group.key] ? "▸" : "▾"}</span>
@@ -1478,49 +1479,49 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
         </button>
         {!collapsedGroups[group.key] && <>
           {group.worktreePath && <div className="chat-group-actions">{createTargets.map((target) => (
-            <button key={target.key} title={`새 ${target.label} 채팅`} disabled={groupBusy === `${target.provider}:${group.worktreePath}`} onClick={() => void createChatInGroup(group, target.provider, target.accountId)}>+ {target.shortLabel}</button>
+            <button key={target.key} title={t("새 {provider} 채팅", { provider: target.label })} disabled={groupBusy === `${target.provider}:${group.worktreePath}`} onClick={() => void createChatInGroup(group, target.provider, target.accountId)}>+ {target.shortLabel}</button>
           ))}</div>}
-          {!group.chats.length && <p className="chat-group-empty" title={group.worktreePath || ""}>채팅 없는 작업공간입니다.</p>}
+          {!group.chats.length && <p className="chat-group-empty" title={group.worktreePath || ""}>{t("채팅 없는 작업공간입니다.")}</p>}
           {group.chats.map((chat: Json) => renderChatItem(chat))}
           {!group.worktreePath && <MoreChats remaining={unloadedChatCount} load={loadMoreChats} />}
         </>}
       </div>)}
-      {!!sessionBackups?.length && <button className="backup-toggle" aria-pressed={showBackups} onClick={() => setShowBackups((open) => !open)}>백업 목록 {showBackups ? "숨기기" : `보기 (${sessionBackups.length})`}</button>}
-      {showBackups && !!sessionBackups?.length && <div className="backup-list"><h4>백업</h4>{sessionBackups.map((backup: Json) => <article className="backup-item" key={backup.id}><b>{backup.auto ? "[자동] " : ""}{backup.title}</b><span>{providerMeta(backup.provider).label} · {formatBackupTime(backup.backedUpAt)}</span><div className="backup-item-actions"><button disabled={backup.chatExists} onClick={() => void handleRestore(backup.id)}>{backup.chatExists ? "복원됨" : "복원"}</button><button className="danger" onClick={() => void handleDeleteBackup(backup.id)}>삭제</button></div></article>)}</div>}
+      {!!sessionBackups?.length && <button className="backup-toggle" aria-pressed={showBackups} onClick={() => setShowBackups((open) => !open)}>{showBackups ? t("백업 목록 숨기기") : t("백업 목록 보기 ({count})", { count: sessionBackups.length })}</button>}
+      {showBackups && !!sessionBackups?.length && <div className="backup-list"><h4>{t("백업")}</h4>{sessionBackups.map((backup: Json) => <article className="backup-item" key={backup.id}><b>{backup.auto ? `${t("[자동]")} ` : ""}{backup.title}</b><span>{providerMeta(backup.provider).label} · {formatBackupTime(backup.backedUpAt)}</span><div className="backup-item-actions"><button disabled={backup.chatExists} onClick={() => void handleRestore(backup.id)}>{backup.chatExists ? t("복원됨") : t("복원")}</button><button className="danger" onClick={() => void handleDeleteBackup(backup.id)}>{t("삭제")}</button></div></article>)}</div>}
     </aside>
     {searchOpen && <ChatSearchDialog project={project ? { id: project.id, name: project.name } : null} providerLabel={(id) => providerMeta(id).label} onClose={() => setSearchOpen(false)} onOpen={(chatId, messageId) => { setMenuOpen(false); void onOpenSearchResult(chatId, messageId); }} />}
     {continuing && selectedChat && continueChat && <ContinueChatDialog targets={continueTargets} onClose={() => setContinuing(false)} onContinue={(target, instruction) => continueChat(selectedChat.id, { provider: target.provider, accountId: target.accountId, instruction })} />}
-    <div className={`workspace${terminalMode ? " terminal-mode" : ""}`}><div className="workspace-head"><div className="workspace-head-leading"><button type="button" className="mobile-menu-button" aria-label="메뉴 열기" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><Menu size={22} aria-hidden="true" /></button>{attentionCount > 0 && <button type="button" className="mobile-attention" aria-haspopup="dialog" aria-label={`다른 채팅의 답변 필요 ${attentionCount}개`} onClick={onOpenAttention}>{attentionCount}</button>}<button type="button" className="icon-button tablet-sidebar-toggle" aria-label={tabletSidebarCollapsed ? "채팅 목록 펼치기" : "채팅 목록 접기"} title={tabletSidebarCollapsed ? "채팅 목록 펼치기" : "채팅 목록 접기"} aria-expanded={!tabletSidebarCollapsed} onClick={() => setTabletSidebarCollapsed((value) => !value)}>{tabletSidebarCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}</button></div><div>
+    <div className={`workspace${terminalMode ? " terminal-mode" : ""}`}><div className="workspace-head"><div className="workspace-head-leading"><button type="button" className="mobile-menu-button" aria-label={t("메뉴 열기")} aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><Menu size={22} aria-hidden="true" /></button>{attentionCount > 0 && <button type="button" className="mobile-attention" aria-haspopup="dialog" aria-label={t("다른 채팅의 답변 필요 {count}개", { count: attentionCount })} onClick={onOpenAttention}>{attentionCount}</button>}<button type="button" className="icon-button tablet-sidebar-toggle" aria-label={tabletSidebarCollapsed ? t("채팅 목록 펼치기") : t("채팅 목록 접기")} title={tabletSidebarCollapsed ? t("채팅 목록 펼치기") : t("채팅 목록 접기")} aria-expanded={!tabletSidebarCollapsed} onClick={() => setTabletSidebarCollapsed((value) => !value)}>{tabletSidebarCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}</button></div><div>
       {editingTitle
         ? <form className="title-edit" onSubmit={(event) => { event.preventDefault(); void submitRename(); }}>
-            <input autoFocus aria-label="채팅 이름" value={renameValue} onChange={(event) => setRenameValue(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setEditingTitle(false); }} />
-            <button type="submit" disabled={renaming || !renameValue.trim()}>{renaming ? "저장 중…" : "저장"}</button>
-            <button type="button" onClick={() => setEditingTitle(false)}>취소</button>
+            <input autoFocus aria-label={t("채팅 이름")} value={renameValue} onChange={(event) => setRenameValue(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setEditingTitle(false); }} />
+            <button type="submit" disabled={renaming || !renameValue.trim()}>{renaming ? t("저장 중…") : t("저장")}</button>
+            <button type="button" onClick={() => setEditingTitle(false)}>{t("취소")}</button>
           </form>
-        : <h2><span className="title-text">{selectedChat?.title || "에이전트 채팅"}</span>{selectedChat && !structuredChat && selectedProvider.supportsSessionRename && <button type="button" className="title-edit-button" aria-label="채팅 이름 변경" title="이름 변경 (CLI /rename)" onClick={() => { setRenameValue(selectedChat.title || ""); setEditingTitle(true); }}>✎</button>}</h2>}
-      <div className="workspace-meta">{selectedChat && <button type="button" className={`workspace-status activity-text ${selectedActivity?.className ?? ""}`} aria-label={`상세 정보 열기 · ${selectedActivity?.label ?? selectedChat.status}`} aria-expanded={detailVisible} onClick={openDetail}>{selectedActivity?.label ?? selectedChat.status}</button>}
+        : <h2><span className="title-text">{selectedChat?.title || t("에이전트 채팅")}</span>{selectedChat && !structuredChat && selectedProvider.supportsSessionRename && <button type="button" className="title-edit-button" aria-label={t("채팅 이름 변경")} title={t("이름 변경 (CLI /rename)")} onClick={() => { setRenameValue(selectedChat.title || ""); setEditingTitle(true); }}>✎</button>}</h2>}
+      <div className="workspace-meta">{selectedChat && <button type="button" className={`workspace-status activity-text ${selectedActivity?.className ?? ""}`} aria-label={t("상세 정보 열기 · {status}", { status: selectedActivity?.label ?? selectedChat.status })} aria-expanded={detailVisible} onClick={openDetail}>{selectedActivity?.label ?? selectedChat.status}</button>}
       {structuredChat && (selectedChat.transport_cohort === "app-server-only"
-        ? <span className="transport-badge" title="이 컴퓨터는 tmux 없이 Codex app-server로 채팅합니다(Windows 노드).">app-server</span>
-        : <span className="transport-badge" title={`limited cohort: ${selectedChat.transport_cohort || "미상"}`}>app-server 후보</span>)}
+        ? <span className="transport-badge" title={t("이 컴퓨터는 tmux 없이 Codex app-server로 채팅합니다(Windows 노드).")}>app-server</span>
+        : <span className="transport-badge" title={`limited cohort: ${selectedChat.transport_cohort || t("미상")}`}>{t("app-server 후보")}</span>)}
       {selectedChat && !structuredChat && user?.role === "admin" && accountList.filter((account: Json) => account.provider === selectedChat.provider).length > 1 && ["stopped", "error"].includes(selectedChat.status)
-        && <select className="chat-account-select" aria-label="이 채팅의 인증 계정" value={selectedChat.account_id ?? ""} onChange={(event) => void changeAccount(Number(event.target.value))}>
+        && <select className="chat-account-select" aria-label={t("이 채팅의 인증 계정")} value={selectedChat.account_id ?? ""} onChange={(event) => void changeAccount(Number(event.target.value))}>
           {accountList.filter((account: Json) => account.provider === selectedChat.provider).map((account: Json) => <option key={account.id} value={account.id}>{account.label}</option>)}
         </select>}
       {selectedChat && usageSummary}</div></div>{selectedChat && user?.role === "admin" && <div className="workspace-head-actions">
         {!phone && modeTabs}
-        {["stopped", "error"].includes(selectedChat.status) && <button type="button" className="primary" onClick={() => startChat(selectedChat.id)}>{structuredChat ? "세션 시작" : "터미널 시작"}</button>}
-        <button type="button" className="icon-button subagent-header-button" aria-label="서브 에이전트 관리" title="서브 에이전트 · 스웜 관리" aria-expanded={subagentOpen} onClick={() => setSubagentOpen(true)}>
+        {["stopped", "error"].includes(selectedChat.status) && <button type="button" className="primary" onClick={() => startChat(selectedChat.id)}>{structuredChat ? t("세션 시작") : t("터미널 시작")}</button>}
+        <button type="button" className="icon-button subagent-header-button" aria-label={t("서브 에이전트 관리")} title={t("서브 에이전트 · 스웜 관리")} aria-expanded={subagentOpen} onClick={() => setSubagentOpen(true)}>
           <Bot size={19} aria-hidden="true" />
           {(workingSubagentCounts[selectedChat.id] ?? 0) > 0 && <span className="chat-subagent-badge">{workingSubagentCounts[selectedChat.id]}</span>}
         </button>
-        {canOperate && <button type="button" className={`icon-button browser-toggle${browser.state?.running ? " running" : ""}`} aria-label="브라우저" title="브라우저 · 로그인과 미리보기" aria-pressed={browserVisible} onClick={() => { if (browserOpen) closeBrowser(); else { setFilesTarget(null); setShellOpen(false); setBrowserOpen(true); } }}><Globe size={18} aria-hidden="true" /></button>}
-        {browserDocked && canOperate && <button type="button" className={`icon-button browser-toggle${shells.state?.shells.length ? " running" : ""}`} aria-label="명령 터미널" title="명령 터미널 · 명령을 실행하고 AI와 함께 보기" aria-pressed={shellVisible} onClick={() => { if (shellOpen) closeShell(); else openShell(); }}><SquareTerminal size={18} aria-hidden="true" /></button>}
-        {!phone && project && <button type="button" className="icon-button files-toggle" aria-label="채팅 옆 파일" title="파일 · 채팅 옆에서 보고 고치기" aria-pressed={Boolean(filesTarget)} onClick={() => { if (!filesTarget) openFiles(""); else if (browserDocked) setFilesTarget(null); else dismissFiles(); }}><FolderOpen size={18} aria-hidden="true" /></button>}
-        {!phone && <button type="button" className="icon-button detail-toggle" aria-label="상세 정보" title="상세 정보" aria-pressed={detailVisible && !(sidePanelDocked && detailDocked)} onClick={() => { if (sidePanelDocked && detailDocked) { setBrowserOpen(false); setShellOpen(false); setFilesTarget(null); if (detailVisible) return; } toggleDetail(); }}><PanelRight size={19} aria-hidden="true" /></button>}
-        <ActionMenu className="chat-actions-menu" label="채팅 메뉴" trigger={<Ellipsis size={20} aria-hidden="true" />}>
+        {canOperate && <button type="button" className={`icon-button browser-toggle${browser.state?.running ? " running" : ""}`} aria-label={t("브라우저")} title={t("브라우저 · 로그인과 미리보기")} aria-pressed={browserVisible} onClick={() => { if (browserOpen) closeBrowser(); else { setFilesTarget(null); setShellOpen(false); setBrowserOpen(true); } }}><Globe size={18} aria-hidden="true" /></button>}
+        {browserDocked && canOperate && <button type="button" className={`icon-button browser-toggle${shells.state?.shells.length ? " running" : ""}`} aria-label={t("명령 터미널")} title={t("명령 터미널 · 명령을 실행하고 AI와 함께 보기")} aria-pressed={shellVisible} onClick={() => { if (shellOpen) closeShell(); else openShell(); }}><SquareTerminal size={18} aria-hidden="true" /></button>}
+        {!phone && project && <button type="button" className="icon-button files-toggle" aria-label={t("채팅 옆 파일")} title={t("파일 · 채팅 옆에서 보고 고치기")} aria-pressed={Boolean(filesTarget)} onClick={() => { if (!filesTarget) openFiles(""); else if (browserDocked) setFilesTarget(null); else dismissFiles(); }}><FolderOpen size={18} aria-hidden="true" /></button>}
+        {!phone && <button type="button" className="icon-button detail-toggle" aria-label={t("상세 정보")} title={t("상세 정보")} aria-pressed={detailVisible && !(sidePanelDocked && detailDocked)} onClick={() => { if (sidePanelDocked && detailDocked) { setBrowserOpen(false); setShellOpen(false); setFilesTarget(null); if (detailVisible) return; } toggleDetail(); }}><PanelRight size={19} aria-hidden="true" /></button>}
+        <ActionMenu className="chat-actions-menu" label={t("채팅 메뉴")} trigger={<Ellipsis size={20} aria-hidden="true" />}>
           {phone && modeTabs}
-          {phone && project && <button type="button" onClick={() => openFiles("")}>파일 보기</button>}
-          {!browserDocked && canOperate && <button type="button" onClick={openShell}>명령 터미널 열기</button>}
+          {phone && project && <button type="button" onClick={() => openFiles("")}>{t("파일 보기")}</button>}
+          {!browserDocked && canOperate && <button type="button" onClick={openShell}>{t("명령 터미널 열기")}</button>}
           {chatActions}
         </ActionMenu>
       </div>}</div>
@@ -1528,27 +1529,27 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
       {selectedChat && canOperate && <BrowserRequests chatId={Number(selectedChat.id)} state={browser.state} onState={browser.setState} />}
       {selectedChat && canOperate && <ShellRequests chatId={Number(selectedChat.id)} state={shells.state} onState={shells.setState} />}
       {missingInstructions(selectedChat).length > 0 && <div className="workspace-validation needs-review" role="status">
-        <strong>지침 파일 없음</strong>
-        <span>프로젝트에 있는 {missingInstructions(selectedChat).join(", ")} 파일이 이 작업공간에 없어 에이전트가 읽지 못합니다.</span>
+        <strong>{t("지침 파일 없음")}</strong>
+        <span>{t("프로젝트에 있는 {files} 파일이 이 작업공간에 없어 에이전트가 읽지 못합니다.", { files: missingInstructions(selectedChat).join(", ") })}</span>
       </div>}
       {selectedApprovals.length > 0 && <div className="inline-approvals">{selectedApprovals.map((item: Json) => <ApprovalCard key={item.id} item={item} decide={decide} />)}</div>}
       {delegatedApprovals.length > 0 && <div className="inline-approvals delegated-approvals">
-        <div className="delegated-approvals-title"><div><strong>서브 에이전트 권한 요청</strong><span>부모 채팅에서 바로 처리할 수 있습니다.</span></div></div>
+        <div className="delegated-approvals-title"><div><strong>{t("서브 에이전트 권한 요청")}</strong><span>{t("부모 채팅에서 바로 처리할 수 있습니다.")}</span></div></div>
         {delegatedApprovals.map((item: Json) => <section className="delegated-approval" key={item.id}>
           <div className="delegated-approval-target">
-            <span>{item.chat_title || `채팅 #${item.chat_id}`}</span>
-            <button type="button" onClick={() => void onOpenChat(Number(item.chat_id))}>채팅 #{item.chat_id} 열기</button>
+            <span>{item.chat_title || t("채팅 #{id}", { id: item.chat_id })}</span>
+            <button type="button" onClick={() => void onOpenChat(Number(item.chat_id))}>{t("채팅 #{id} 열기", { id: item.chat_id })}</button>
           </div>
           <ApprovalCard item={item} decide={decide} />
         </section>)}
       </div>}
       {terminalMode
-        ? <section className="terminal-panel terminal-panel-full" aria-label="채팅 터미널"><div className="terminal-panel-head"><span>채팅 터미널</span><small>현재 CLI 세션에 직접 입력합니다</small></div>{selectedChat ? <TerminalPanel chat={selectedChat} socket={socket} /> : <div className="terminal-empty">채팅을 선택하세요.</div>}</section>
-        : <div className="conversation">{loadingMore ? <div className="load-more-indicator">이전 메시지 불러오는 중…</div> : catchUpNotice()}<div className="messages" ref={scrollParent} onScroll={handleMessagesScroll} onWheel={cancelAutomaticScroll} onTouchStart={(event) => { messagesTouchY.current = event.touches[0].clientY; cancelAutomaticScroll(); }} onTouchMove={collapseComposerOnScroll} onPointerDown={cancelAutomaticScroll}>
+        ? <section className="terminal-panel terminal-panel-full" aria-label={t("채팅 터미널")}><div className="terminal-panel-head"><span>{t("채팅 터미널")}</span><small>{t("현재 CLI 세션에 직접 입력합니다")}</small></div>{selectedChat ? <TerminalPanel chat={selectedChat} socket={socket} /> : <div className="terminal-empty">{t("채팅을 선택하세요.")}</div>}</section>
+        : <div className="conversation">{loadingMore ? <div className="load-more-indicator">{t("이전 메시지 불러오는 중…")}</div> : catchUpNotice()}<div className="messages" ref={scrollParent} onScroll={handleMessagesScroll} onWheel={cancelAutomaticScroll} onTouchStart={(event) => { messagesTouchY.current = event.touches[0].clientY; cancelAutomaticScroll(); }} onTouchMove={collapseComposerOnScroll} onPointerDown={cancelAutomaticScroll}>
           {emptyNotice()}
           <div style={{ height: rowVirtualizer.getTotalSize(), position: "relative", width: "100%" }}>
             {rowVirtualizer.getVirtualItems().map((virtualRow) => <div key={visibleMessages[virtualRow.index].id} data-index={virtualRow.index} className={visibleMessages[virtualRow.index].id === focusedMessageId ? "message-focused" : undefined} ref={rowVirtualizer.measureElement} style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${virtualRow.start}px)` }}>
-              {visibleMessages[virtualRow.index].id === firstNewId && <div className="new-reply-line" role="separator"><span>여기부터 새 답변</span></div>}
+              {visibleMessages[virtualRow.index].id === firstNewId && <div className="new-reply-line" role="separator"><span>{t("여기부터 새 답변")}</span></div>}
               {visibleMessages[virtualRow.index].kind === "tool_steps" ? <ToolSteps
                 row={visibleMessages[virtualRow.index] as ToolStepRow}
                 open={!!openStepRows[visibleMessages[virtualRow.index].id]}
@@ -1564,16 +1565,16 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
                   ? (turnId) => {
                     setBranching(true);
                     void forkChat(selectedChat.id, { turnId })
-                      .catch((error: any) => window.alert(error?.message || "턴 분기에 실패했습니다."))
+                      .catch((error: any) => window.alert(error?.message || t("턴 분기에 실패했습니다.")))
                       .finally(() => setBranching(false));
                   }
                   : undefined}
                 onRewindBeforeTurn={user?.role === "admin" && !busy && !rewinding && rewindChat && selectedProvider.supportsTurnRewind
                   ? (turnId) => {
-                    if (!window.confirm("이 질문과 이후 대화를 Codex 네이티브 롤백으로 되감으시겠습니까?")) return;
+                    if (!window.confirm(t("이 질문과 이후 대화를 Codex 네이티브 롤백으로 되감으시겠습니까?"))) return;
                     setRewinding(true);
                     void rewindChat(selectedChat.id, { beforeTurnId: turnId, mode: "revert" })
-                      .catch((error: any) => window.alert(error?.message || "대화 되감기에 실패했습니다."))
+                      .catch((error: any) => window.alert(error?.message || t("대화 되감기에 실패했습니다.")))
                       .finally(() => setRewinding(false));
                   }
                   : undefined}
@@ -1581,13 +1582,13 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
             </div>)}
           </div>
         </div>
-        {hasNewerMessages && <div className="return-latest"><button type="button" onClick={goToLatest}>최신 대화로</button></div>}
+        {hasNewerMessages && <div className="return-latest"><button type="button" onClick={goToLatest}>{t("최신 대화로")}</button></div>}
         {selectedChat && !viewOnly && (selectedChat.rate_limit_waiting || selectedChat.status === "stopped") && <LimitHandoverNotice key={`handover:${selectedChat.id}`} chat={selectedChat} onOpenChat={(chatId) => void onOpenChat(chatId)} />}
         {selectedChat && !viewOnly && ["running", "resuming"].includes(selectedChat.status) && <OpenElsewhereNotice key={`elsewhere:${selectedChat.id}`} chat={selectedChat} providerLabel={selectedProvider.label} />}
         {selectedChat && !viewOnly && <PromptQueuePanel key={selectedChat.id} items={queuedPrompts ?? []} cliQueue={cliQueue} providerLabel={selectedProvider.label} canInterrupt onError={setSendError}
           onEdit={(entryId, nextText) => editQueuedPrompt(selectedChat.id, entryId, nextText)} onSendToCli={(entryId) => sendQueuedPromptNow(selectedChat.id, entryId)} onInterruptSend={(entryId) => sendQueuedPromptNow(selectedChat.id, entryId, true)}
           onCancel={(entryId) => cancelQueuedPrompt(selectedChat.id, entryId)} onSendCliNow={() => sendCliQueueNow(selectedChat.id)} />}
-        {busy && <div className="busy-indicator"><span className="busy-dots"><i /><i /><i /></span><span>작업중…</span>{!viewOnly && <button type="button" className="stop-button" disabled={interrupting} onClick={() => {
+        {busy && <div className="busy-indicator"><span className="busy-dots"><i /><i /><i /></span><span>{t("작업중…")}</span>{!viewOnly && <button type="button" className="stop-button" disabled={interrupting} onClick={() => {
                   setInterrupting(true);
                   // 터미널에서도 취소된 질문이 입력창으로 복구되는 것과 동일하게, 웹 입력창이 비어 있을 때만
                   // 방금 보낸 질문을 되돌려준다(이미 다른 입력이 있으면 덮어쓰지 않는다). 터미널 쪽에는
@@ -1595,11 +1596,11 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
                   const lastSent = lastSentByChatId[selectedChat.id];
                   if (lastSent && !draft.trim()) setDraft(lastSent);
                   void interrupt(selectedChat.id).catch(() => setInterrupting(false));
-                }}><Square size={13} aria-hidden="true" />{interrupting ? "중지 중…" : "중지"}</button>}</div>}
-        {backgroundSummary && <div className="busy-indicator background" role="status"><span className="busy-dots"><i /><i /><i /></span>답변은 끝났고 뒤에서 작업중 · {backgroundSummary}</div>}
+                }}><Square size={13} aria-hidden="true" />{interrupting ? t("중지 중…") : t("중지")}</button>}</div>}
+        {backgroundSummary && <div className="busy-indicator background" role="status"><span className="busy-dots"><i /><i /><i /></span>{t("답변은 끝났고 뒤에서 작업중 · {work}", { work: backgroundSummary })}</div>}
         {/* app-server 채팅은 터미널이 없어 연결·응답 실패 사유를 여기서만 볼 수 있다(#143). */}
         {selectedChat && structuredChat && selectedChat.last_error && <div className="error compact structured-chat-error" role="alert">{selectedChat.last_error}</div>}
-        {selectedChat && viewOnly && <div className="composer view-only-notice" role="note">관리자만 채팅을 보낼 수 있습니다. 이 계정에서는 대화를 보기만 할 수 있습니다.</div>}
+        {selectedChat && viewOnly && <div className="composer view-only-notice" role="note">{t("관리자만 채팅을 보낼 수 있습니다. 이 계정에서는 대화를 보기만 할 수 있습니다.")}</div>}
         {selectedChat && !viewOnly && <form className="composer" onDragOver={(event) => event.preventDefault()} onDrop={handleDrop} onSubmit={(event) => {
           event.preventDefault();
           // 빈 입력창에서 보내면 옅게 보이는 CLI의 제안을 보낸다(#228).
@@ -1613,9 +1614,9 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
           if (!busy) setLastSentByChatId((current) => ({ ...current, [selectedChat.id]: outgoing }));
           void send(outgoing).then((result: Json) => {
             if (result?.command?.state === "delivery_unknown") {
-              setSendError("메시지 입력은 시도했지만 제출 여부를 확인하지 못했습니다. 자동 재전송하지 않았습니다. 터미널 또는 기록을 확인해주세요.");
+              setSendError(t("메시지 입력은 시도했지만 제출 여부를 확인하지 못했습니다. 자동 재전송하지 않았습니다. 터미널 또는 기록을 확인해주세요."));
             }
-          }).catch((error: any) => { setSendError(error?.message || "메시지 전송에 실패했습니다."); setDraft((current) => prependDraft(outgoing, current)); });
+          }).catch((error: any) => { setSendError(error?.message || t("메시지 전송에 실패했습니다.")); setDraft((current) => prependDraft(outgoing, current)); });
         }}>
           {attachmentStatus && <span className="attachment-status">{attachmentStatus}</span>}
           {sendError && <span className="attachment-status send-error">{sendError}</span>}
@@ -1624,13 +1625,13 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
             {/* 다른 컴퓨터의 채팅으로 옮기는 동안에는 프로젝트 정보가 아직 없을 수 있다(#239). */}
             {project && <AttachmentCards projectId={project.id} paths={attachments} pending={chatUploads} onRemove={removeAttachment} />}
             <div className="composer-input-wrap">
-              {commandMenuOpen && <div className="slash-menu" role="listbox" aria-label="슬래시 명령어">
+              {commandMenuOpen && <div className="slash-menu" role="listbox" aria-label={t("슬래시 명령어")}>
                 {filteredCommands.length ? filteredCommands.map((item: Json, index: number) => <button key={item.id} ref={index === commandIndex ? activeCommandRowRef : undefined} type="button" role="option" aria-selected={index === commandIndex} className={index === commandIndex ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); insertSlashCommand(item); }}>
                   <span className={`provider ${item.provider}`} title={providerMeta(item.provider).label}>{compactProviderLabel(item.provider, providerMeta(item.provider).label)}</span><strong>{item.name}</strong><small>{item.description}</small>
-                </button>) : <div className="slash-empty">명령을 찾을 수 없습니다.</div>}
+                </button>) : <div className="slash-empty">{t("명령을 찾을 수 없습니다.")}</div>}
               </div>}
-              {!commandMenuOpen && mention && <div className="slash-menu mention-menu" role="listbox" aria-label={mention.type === "file" ? "프로젝트 파일 링크" : "채팅 링크"}>
-                {!mentionResults.length && <div className="slash-empty">{mention.type === "file" ? "일치하는 파일이 없습니다." : "일치하는 채팅이 없습니다."}</div>}
+              {!commandMenuOpen && mention && <div className="slash-menu mention-menu" role="listbox" aria-label={mention.type === "file" ? t("프로젝트 파일 링크") : t("채팅 링크")}>
+                {!mentionResults.length && <div className="slash-empty">{mention.type === "file" ? t("일치하는 파일이 없습니다.") : t("일치하는 채팅이 없습니다.")}</div>}
                 {mention.type === "file" && (mentionResults as Json[]).map((fileItem: Json, index: number) => {
                   const filePath = String(fileItem.path);
                   const isDirectory = !!fileItem.directory;
@@ -1641,13 +1642,13 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
                     {/* 폴더는 눌렀을 때 셸 자동완성처럼 그 안으로 들어가 하위 파일을 계속 보여주고,
                         오른쪽 + 버튼으로만 폴더 자체를 링크로 넣는다(Tab/Enter도 각각 같은 구분을 따른다). */}
                     <button type="button" role="option" aria-selected={index === mentionIndex} className="mention-row-main" onMouseDown={(event) => { event.preventDefault(); if (isDirectory) drillIntoFolder(filePath); else selectMention(fileItem); }}>
-                      <span className="mention-kind">{isDirectory ? "폴더" : "파일"}</span><strong>{baseName}{isDirectory ? "/" : ""}</strong><small>{dirName}</small>
+                      <span className="mention-kind">{isDirectory ? t("폴더") : t("파일||하나")}</span><strong>{baseName}{isDirectory ? "/" : ""}</strong><small>{dirName}</small>
                     </button>
-                    {isDirectory && <button type="button" className="mention-row-pick" title="이 폴더 자체를 링크로 추가" aria-label={`${filePath} 폴더를 링크로 추가`} onMouseDown={(event) => { event.preventDefault(); selectMention(fileItem); }}>+</button>}
+                    {isDirectory && <button type="button" className="mention-row-pick" title={t("이 폴더 자체를 링크로 추가")} aria-label={t("{path} 폴더를 링크로 추가", { path: filePath })} onMouseDown={(event) => { event.preventDefault(); selectMention(fileItem); }}>+</button>}
                   </div>;
                 })}
                 {mention.type === "chat" && (mentionResults as Json[]).map((chatItem: Json, index: number) => <button key={chatItem.id} ref={index === mentionIndex ? (el) => { activeMentionRowRef.current = el; } : undefined} type="button" role="option" aria-selected={index === mentionIndex} className={index === mentionIndex ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); selectMention(chatItem); }}>
-                  <span className={`provider ${chatItem.provider}`} title={providerMeta(chatItem.provider).label}>{compactProviderLabel(chatItem.provider, providerMeta(chatItem.provider).label)}</span><strong>{chatItem.title || `채팅 #${chatItem.id}`}</strong><small>{projects.find((item: Json) => item.id === chatItem.project_id)?.name || ""}</small>
+                  <span className={`provider ${chatItem.provider}`} title={providerMeta(chatItem.provider).label}>{compactProviderLabel(chatItem.provider, providerMeta(chatItem.provider).label)}</span><strong>{chatItem.title || t("채팅 #{id}", { id: chatItem.id })}</strong><small>{projects.find((item: Json) => item.id === chatItem.project_id)?.name || ""}</small>
                 </button>)}
               </div>}
               <textarea
@@ -1665,17 +1666,17 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
                 onPaste={handlePaste}
                 onKeyDown={handleComposerKeyDown}
                 onCompositionEnd={handleComposerCompositionEnd}
-                placeholder={promptSuggestion || "질문을 입력하세요"}
+                placeholder={promptSuggestion || t("질문을 입력하세요")}
                 rows={1}
               />
             </div>
             {/* 버튼을 눌러도 입력창 포커스를 유지해 휴대폰 키보드가 닫히거나 창이 줄지 않게 한다. */}
             <div className="composer-actions" onMouseDown={(event) => event.preventDefault()}>
-              <button type="button" className="attach-button" aria-label="파일 첨부" onClick={() => fileInput.current?.click()}><Paperclip size={20} aria-hidden="true" /></button>
+              <button type="button" className="attach-button" aria-label={t("파일 첨부")} onClick={() => fileInput.current?.click()}><Paperclip size={20} aria-hidden="true" /></button>
               <QuickPromptMenu draft={text}
                 onInsert={(value) => { setText((current) => current.trim() ? `${current.trimEnd()}\n${value}` : value); textarea.current?.focus(); }}
-                onSend={(value) => { setSendError(""); void send(value).catch((error: any) => setSendError(error?.message || "메시지 전송에 실패했습니다.")); }} />
-              <button className="primary send-button" aria-label="전송" title="전송" disabled={(!draft.trim() && !promptSuggestion) || chatUploads.length > 0}><ArrowUp size={20} aria-hidden="true" /></button>
+                onSend={(value) => { setSendError(""); void send(value).catch((error: any) => setSendError(error?.message || t("메시지 전송에 실패했습니다."))); }} />
+              <button className="primary send-button" aria-label={t("전송")} title={t("전송")} disabled={(!draft.trim() && !promptSuggestion) || chatUploads.length > 0}><ArrowUp size={20} aria-hidden="true" /></button>
             </div>
           </div>
         </form>}
@@ -1684,7 +1685,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     {browserVisible && <BrowserPanel key={selectedChat.id} chatId={Number(selectedChat.id)} projectId={Number(selectedChat.project_id)} projectName={project?.name ?? ""} state={browser.state} onState={browser.setState} socket={socket} onClose={closeBrowser} floating={!browserDocked}
       onAsk={(text, image) => { setDraft((current) => prependDraft(current, text)); if (image) void uploadAttachments([image]); if (browserDocked) textarea.current?.focus(); else closeBrowser(); }} />}
     {shellVisible && <ShellPanel key={`shell:${selectedChat.id}`} chat={selectedChat} state={shells.state} onState={shells.setState} socket={socket} onClose={closeShell} floating={!browserDocked}
-      onAsk={(number) => { setDraft((current) => prependDraft(current, `WAM 터미널 ${number}번 화면을 확인해 줘.`)); if (browserDocked) textarea.current?.focus(); else closeShell(); }} />}
+      onAsk={(number) => { setDraft((current) => prependDraft(current, t("WAM 터미널 {number}번 화면을 확인해 줘.", { number }))); if (browserDocked) textarea.current?.focus(); else closeShell(); }} />}
     {filesTarget && project && <FilesView key={`files:${selectedChat.id}`} project={project} chat={selectedChat} target={filesTarget} providers={providerList} projects={projects} onLinkFileLine={onLinkFileLine}
       onNavigate={(path) => setFilesTarget({ ...filesTarget, path, line: null })}
       panel={{ floating: !browserDocked, onClose: () => { if (browserDocked) setFilesTarget(null); else dismissFiles(); }, onOpenInTab: (path) => { if (browserDocked) onOpenProjectFile(path); else dismissFiles(() => onOpenProjectFile(path)); } }} />}
@@ -1699,11 +1700,11 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
       onOrchestrationChanged={!viewOnly ? refreshChats : undefined} providers={enabledProviders(providerList)} handoverTargets={continueTargets.filter((target) => !usesCurrentAccount(target))}
     />}
     </section>
-    {menuOpen && <><button className="mobile-menu-backdrop" aria-label="메뉴 닫기" onClick={() => setMenuOpen(false)} /><aside className="mobile-chat-menu" aria-label="모바일 메뉴">
-      <div className="mobile-menu-head"><strong>{activeNodeId ? `${activeComputerName || "원격 컴퓨터"} · WAM` : "web-agent-manager"}</strong><button aria-label="메뉴 닫기" onClick={() => setMenuOpen(false)}>×</button></div>
-      {attentionCount > 0 && <button type="button" className="mobile-menu-attention" onClick={() => { setMenuOpen(false); onOpenAttention?.(); }}>답변 필요 {attentionCount}</button>}
+    {menuOpen && <><button className="mobile-menu-backdrop" aria-label={t("메뉴 닫기")} onClick={() => setMenuOpen(false)} /><aside className="mobile-chat-menu" aria-label={t("모바일 메뉴")}>
+      <div className="mobile-menu-head"><strong>{activeNodeId ? `${activeComputerName || t("원격 컴퓨터")} · WAM` : "web-agent-manager"}</strong><button aria-label={t("메뉴 닫기")} onClick={() => setMenuOpen(false)}>×</button></div>
+      {attentionCount > 0 && <button type="button" className="mobile-menu-attention" onClick={() => { setMenuOpen(false); onOpenAttention?.(); }}>{t("답변 필요 {count}", { count: attentionCount })}</button>}
       {computerProjectGroups && computerProjectGroups.length > 1
-        ? <label className="mobile-project-select"><span>프로젝트 (전체 컴퓨터)</span><select value={project ? `${activeNodeId ?? "local"}:${project.id}` : ""} onChange={(event) => {
+        ? <label className="mobile-project-select"><span>{t("프로젝트 (전체 컴퓨터)")}</span><select value={project ? `${activeNodeId ?? "local"}:${project.id}` : ""} onChange={(event) => {
             const raw = event.target.value;
             if (!raw) { setProject(null); setMenuOpen(false); return; }
             const split = raw.lastIndexOf(":");
@@ -1712,32 +1713,32 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
             onSelectComputerProject?.(targetKey === "local" ? null : targetKey, targetProjectId);
             setMenuOpen(false);
           }}>
-            <option value="">프로젝트 선택</option>
+            <option value="">{t("프로젝트 선택")}</option>
             {computerProjectGroups.map((group: Json) => (
-              <optgroup key={group.nodeId ?? "local"} label={group.online === false ? `${group.name} (오프라인)` : group.name}>
+              <optgroup key={group.nodeId ?? "local"} label={group.online === false ? t("{name} (오프라인)", { name: group.name }) : group.name}>
                 {(group.projects || []).map((item: Json) => (
                   <option key={`${group.nodeId ?? "local"}:${item.id}`} value={`${group.nodeId ?? "local"}:${item.id}`}>{item.name}</option>
                 ))}
               </optgroup>
             ))}
           </select></label>
-        : <label className="mobile-project-select"><span>프로젝트</span><select value={project?.id || ""} onChange={(event) => { setProject(projects.find((item: Json) => item.id === Number(event.target.value)) || null); setMenuOpen(false); }}><option value="">프로젝트 선택</option>{projects.map((item: Json) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}
+        : <label className="mobile-project-select"><span>{t("프로젝트")}</span><select value={project?.id || ""} onChange={(event) => { setProject(projects.find((item: Json) => item.id === Number(event.target.value)) || null); setMenuOpen(false); }}><option value="">{t("프로젝트 선택")}</option>{projects.map((item: Json) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}
       <div className="mobile-list-actions">
         {!selectingChats && newChatMenu(() => setMenuOpen(false))}
         {selectingChats
-          ? <button type="button" disabled={bulkDeleting} onClick={closeChatSelection}>취소</button>
-          : <><button type="button" className="chat-search-toggle" aria-label="대화 검색" onClick={() => setSearchOpen(true)}><Search size={20} aria-hidden="true" /></button><ActionMenu className="mobile-list-more" label="목록 메뉴" trigger={<Ellipsis size={20} aria-hidden="true" />}>
-            {!!(chats as Json[]).length && <button type="button" onClick={() => setSelectingChats(true)}>다중 선택</button>}
-            {!!sessionBackups?.length && <button type="button" aria-pressed={showBackups} onClick={() => setShowBackups((open) => !open)}>백업 목록 {showBackups ? "숨기기" : `보기 (${sessionBackups.length})`}</button>}
-            <button type="button" onClick={() => { addProject(); setMenuOpen(false); }}>프로젝트 추가</button>
-            {project && !project.projectless && <><hr /><button type="button" className="danger" onClick={() => { void deleteProject(project); setMenuOpen(false); }}>현재 프로젝트를 목록에서 삭제</button></>}
+          ? <button type="button" disabled={bulkDeleting} onClick={closeChatSelection}>{t("취소")}</button>
+          : <><button type="button" className="chat-search-toggle" aria-label={t("대화 검색")} onClick={() => setSearchOpen(true)}><Search size={20} aria-hidden="true" /></button><ActionMenu className="mobile-list-more" label={t("목록 메뉴")} trigger={<Ellipsis size={20} aria-hidden="true" />}>
+            {!!(chats as Json[]).length && <button type="button" onClick={() => setSelectingChats(true)}>{t("다중 선택")}</button>}
+            {!!sessionBackups?.length && <button type="button" aria-pressed={showBackups} onClick={() => setShowBackups((open) => !open)}>{showBackups ? t("백업 목록 숨기기") : t("백업 목록 보기 ({count})", { count: sessionBackups.length })}</button>}
+            <button type="button" onClick={() => { addProject(); setMenuOpen(false); }}>{t("프로젝트 추가")}</button>
+            {project && !project.projectless && <><hr /><button type="button" className="danger" onClick={() => { void deleteProject(project); setMenuOpen(false); }}>{t("현재 프로젝트를 목록에서 삭제")}</button></>}
           </ActionMenu></>}
       </div>
       {sessionActionStatus && <span className="session-action-status">{sessionActionStatus}</span>}
       {selectingChats && <div className="chat-bulk-actions">
-        <div><strong>{selectedChatIds.length}개 선택</strong><button type="button" disabled={bulkDeleting} onClick={toggleAllChats}>{allChatsSelected ? "전체 해제" : unloadedChatCount ? "불러온 채팅 선택" : "전체 선택"}</button></div>
-        <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(false)}>{bulkDeleting ? "처리 중…" : "선택 삭제"}</button>
-        <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(true)}>{bulkDeleting ? "처리 중…" : "선택 백업 후 삭제"}</button>
+        <div><strong>{t("{count}개 선택", { count: selectedChatIds.length })}</strong><button type="button" disabled={bulkDeleting} onClick={toggleAllChats}>{allChatsSelected ? t("전체 해제") : unloadedChatCount ? t("불러온 채팅 선택") : t("전체 선택")}</button></div>
+        <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(false)}>{bulkDeleting ? t("처리 중…") : t("선택 삭제")}</button>
+        <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(true)}>{bulkDeleting ? t("처리 중…") : t("선택 백업 후 삭제")}</button>
       </div>}
       {renderActiveChatsGroup(true)}
       {chatGroups.map((group) => <div className="chat-group" key={group.key}>
@@ -1748,15 +1749,15 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
         </button>
         {!collapsedGroups[group.key] && <>
           {group.worktreePath && <div className="chat-group-actions">{createTargets.map((target) => (
-            <button key={target.key} title={`새 ${target.label} 채팅`} disabled={groupBusy === `${target.provider}:${group.worktreePath}`} onClick={() => { void createChatInGroup(group, target.provider, target.accountId).then(() => setMenuOpen(false)); }}>+ {target.shortLabel}</button>
+            <button key={target.key} title={t("새 {provider} 채팅", { provider: target.label })} disabled={groupBusy === `${target.provider}:${group.worktreePath}`} onClick={() => { void createChatInGroup(group, target.provider, target.accountId).then(() => setMenuOpen(false)); }}>+ {target.shortLabel}</button>
           ))}</div>}
-          {!group.chats.length && <p className="chat-group-empty" title={group.worktreePath || ""}>채팅 없는 작업공간입니다.</p>}
+          {!group.chats.length && <p className="chat-group-empty" title={group.worktreePath || ""}>{t("채팅 없는 작업공간입니다.")}</p>}
           {group.chats.map((chat: Json) => renderChatItem(chat, true))}
           {!group.worktreePath && <MoreChats remaining={unloadedChatCount} load={loadMoreChats} />}
         </>}
       </div>)}
-      {showBackups && !!sessionBackups?.length && <h4>백업</h4>}
-      {showBackups && sessionBackups?.map((backup: Json) => <article className="backup-item" key={backup.id}><b>{backup.auto ? "[자동] " : ""}{backup.title}</b><span>{providerMeta(backup.provider).label} · {formatBackupTime(backup.backedUpAt)}</span><div className="backup-item-actions"><button disabled={backup.chatExists} onClick={() => void handleRestore(backup.id)}>{backup.chatExists ? "복원됨" : "복원"}</button><button className="danger" onClick={() => void handleDeleteBackup(backup.id)}>삭제</button></div></article>)}
+      {showBackups && !!sessionBackups?.length && <h4>{t("백업")}</h4>}
+      {showBackups && sessionBackups?.map((backup: Json) => <article className="backup-item" key={backup.id}><b>{backup.auto ? `${t("[자동]")} ` : ""}{backup.title}</b><span>{providerMeta(backup.provider).label} · {formatBackupTime(backup.backedUpAt)}</span><div className="backup-item-actions"><button disabled={backup.chatExists} onClick={() => void handleRestore(backup.id)}>{backup.chatExists ? t("복원됨") : t("복원")}</button><button className="danger" onClick={() => void handleDeleteBackup(backup.id)}>{t("삭제")}</button></div></article>)}
     </aside></>}
     {subagentOpen && user?.role === "admin" && project && selectedChat && <SubagentManager
       project={project}

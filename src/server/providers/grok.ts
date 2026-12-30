@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { phrase } from "../../shared/i18n";
 import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO, QuestionStep } from "./provider";
 import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
@@ -486,7 +487,7 @@ export class GrokAdapter implements ProviderAdapter {
   readonly collectModelOptions = collectGrokModelOptions;
   // /usage show가 보여주는 한도는 플랜 주간 창 하나뿐이다(예: "Weekly limit (SuperGrok)").
   readonly usageWindowId = "weekly";
-  readonly usageWindowLabels = { weekly: "주간" };
+  readonly usageWindowLabels = { weekly: phrase("주간") };
   readonly cliVersionCommand = { command: "grok", args: ["--version"] };
   readonly cliUpdateCommand = { command: "grok", args: ["update"] };
   readonly historyRoot = path.join(os.homedir(), ".grok", "sessions");

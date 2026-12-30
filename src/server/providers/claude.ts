@@ -8,6 +8,7 @@ import { answerClaudeQuestion, readClaudeQuestion } from "./claude-question";
 import { questionHint } from "./screen-question";
 import os from "node:os";
 import path from "node:path";
+import { phrase } from "../../shared/i18n";
 import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO, QuestionStep } from "./provider";
 import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
@@ -988,7 +989,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   readonly collectModelOptions = collectClaudeModelOptions;
   readonly usageWindowId = "session";
   readonly usageResetWindowIds = ["session", "weekly_all"];
-  readonly usageWindowLabels = { session: "5시간", weekly_all: "주간" };
+  readonly usageWindowLabels = { session: phrase("5시간"), weekly_all: phrase("주간") };
   // Claude는 세션 초기화 뒤 첫 채팅 전까지 Current session 블록을 숨길 수 있다. 이전 양수
   // 예약 경계 뒤의 누락 자체를 새 세션 0%와 같은 초기화 증거로 처리한다.
   readonly transientUsageResetWindowIds = ["session"];

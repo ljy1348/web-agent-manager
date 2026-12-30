@@ -1,4 +1,4 @@
-import type { Catalog, Language, TextValues } from "../../shared/i18n";
+import type { Catalog, Language, LocalizedText, TextValues } from "../../shared/i18n";
 import { isLanguage, isLocalizedText, LANGUAGES, pickLanguage, translate } from "../../shared/i18n";
 
 // 이 기기에서 고른 언어. "auto"는 브라우저 언어를 따른다.
@@ -44,8 +44,14 @@ export const locale = LANGUAGES.find((item) => item.id === language)!.locale;
 if (typeof document !== "undefined" && document.documentElement) document.documentElement.lang = language;
 
 // 한국어 문장을 고른 언어로 바꾼다. 값은 "파일 {count}개"처럼 자리를 두고 넘긴다.
+// 같은 말이 뜻에 따라 다르게 번역되면 "수정||바꾼 날짜"처럼 뒤에 뜻을 적는다. 한국어 화면에는 앞부분만 나온다.
 export function t(text: string, values?: TextValues): string {
-  return translate(loaded.catalog, language, text, values);
+  return translate(loaded.catalog, language, Object.hasOwn(loaded.catalog, text) ? text : text.split("||")[0], values);
+}
+
+// 공용 코드나 서버가 한국어로 준 이름(phrase)을 고른 언어로 바꾼다. 번역에 없는 이름은 받은 그대로 보여준다.
+export function tLabel(label: string | LocalizedText): string {
+  return typeof label === "string" ? t(label) : t(label.text, label.values);
 }
 
 // 서버가 보낸 오류를 고른 언어로 바꾼다. 옛 버전 서버나 번역에 없는 문장은 받은 그대로 보여준다.

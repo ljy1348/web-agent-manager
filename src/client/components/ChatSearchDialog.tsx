@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { ApiError } from "../api";
 import { useComputerApi } from "../computer-scope";
 import { useDialogHistory } from "../lib/dialog-history";
+import { formatDate, t } from "../lib/i18n";
 
 interface SearchHit { messageId: string; role: "user" | "assistant"; createdAt: string; snippet: string }
 interface SearchResult { chatId: number; title: string; provider: string; projectId: number; projectName: string; updatedAt: string; titleMatch: boolean; count: number; hits: SearchHit[] }
@@ -39,7 +40,7 @@ function Marked({ text, terms }: { text: string; terms: string[] }): React.React
 function shortDate(value: string): string {
   const date = new Date(value.includes("T") ? value : `${value.replace(" ", "T")}Z`);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString("ko-KR", { month: "long", day: "numeric", ...(date.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) });
+  return formatDate(date, { month: "long", day: "numeric", ...(date.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) });
 }
 
 // 지난 대화 내용에서 글을 찾고, 고르면 그 자리로 이동하는 창(#162).
@@ -84,8 +85,8 @@ export function ChatSearchDialog({ project, providerLabel, onClose, onOpen }: {
         setData(null);
         // 이전 버전 컴퓨터는 이 주소를 채팅 번호로 알아듣고 400이나 404로 답한다.
         setError(caught instanceof ApiError && [400, 404].includes(caught.status)
-          ? "이 컴퓨터의 WAM이 대화 검색을 지원하지 않습니다. 새 버전으로 업데이트해주세요."
-          : caught instanceof Error ? caught.message : "검색하지 못했습니다.");
+          ? t("이 컴퓨터의 WAM이 대화 검색을 지원하지 않습니다. 새 버전으로 업데이트해주세요.")
+          : caught instanceof Error ? caught.message : t("검색하지 못했습니다."));
       } finally {
         if (active) setSearching(false);
       }
@@ -96,18 +97,18 @@ export function ChatSearchDialog({ project, providerLabel, onClose, onOpen }: {
   }, [text, longEnough, projectId]);
 
   const terms = data?.terms ?? [];
-  const status = error ? "" : !text ? "질문과 답변에서 찾습니다. 두 글자부터 찾을 수 있습니다."
-    : !longEnough ? "두 글자 이상 입력하세요."
-    : searching && !data ? "찾는 중…"
-    : data && !data.results.length ? (data.indexing ? "지난 대화를 읽는 중입니다. 찾으면 바로 보여드립니다." : "찾은 대화가 없습니다.")
-    : data?.indexing ? "지난 대화를 읽는 중이라 결과가 더 나올 수 있습니다."
-    : data?.truncated ? "결과가 많아 최근 것만 보여줍니다. 낱말을 더 넣어 좁혀보세요." : "";
+  const status = error ? "" : !text ? t("질문과 답변에서 찾습니다. 두 글자부터 찾을 수 있습니다.")
+    : !longEnough ? t("두 글자 이상 입력하세요.")
+    : searching && !data ? t("찾는 중…")
+    : data && !data.results.length ? (data.indexing ? t("지난 대화를 읽는 중입니다. 찾으면 바로 보여드립니다.") : t("찾은 대화가 없습니다."))
+    : data?.indexing ? t("지난 대화를 읽는 중이라 결과가 더 나올 수 있습니다.")
+    : data?.truncated ? t("결과가 많아 최근 것만 보여줍니다. 낱말을 더 넣어 좁혀보세요.") : "";
   return createPortal(<div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) dismiss(); }}>
     <section className="repository-project-dialog chat-search-dialog" role="dialog" aria-modal="true" aria-labelledby="chat-search-title">
-      <header><h2 id="chat-search-title">대화 검색</h2><button type="button" className="icon-button" aria-label="닫기" onClick={() => dismiss()}><X size={18} aria-hidden="true" /></button></header>
+      <header><h2 id="chat-search-title">{t("대화 검색")}</h2><button type="button" className="icon-button" aria-label={t("닫기")} onClick={() => dismiss()}><X size={18} aria-hidden="true" /></button></header>
       <div className="chat-search-form">
-        <input ref={inputRef} type="search" enterKeyHint="search" aria-label="찾을 말" placeholder="찾을 말" maxLength={200} value={query} onChange={(event) => setQuery(event.target.value)} />
-        {project && <label><input type="checkbox" checked={projectOnly} onChange={(event) => setProjectOnly(event.target.checked)} /><span>{project.name}에서만 찾기</span></label>}
+        <input ref={inputRef} type="search" enterKeyHint="search" aria-label={t("찾을 말")} placeholder={t("찾을 말")} maxLength={200} value={query} onChange={(event) => setQuery(event.target.value)} />
+        {project && <label><input type="checkbox" checked={projectOnly} onChange={(event) => setProjectOnly(event.target.checked)} /><span>{t("{name}에서만 찾기", { name: project.name })}</span></label>}
       </div>
       {error && <div className="error" role="alert">{error}</div>}
       <p className="chat-search-status" role="status">{status}</p>
@@ -118,9 +119,9 @@ export function ChatSearchDialog({ project, providerLabel, onClose, onOpen }: {
             <span>{result.projectName} · {providerLabel(result.provider)} · {shortDate(result.hits[0]?.createdAt || result.updatedAt)}</span>
           </button>
           {result.hits.map((hit) => <button type="button" className="chat-search-hit" key={hit.messageId} onClick={() => dismiss(() => onOpen(result.chatId, hit.messageId))}>
-            <b>{hit.role === "user" ? "나" : providerLabel(result.provider)}</b><span><Marked text={hit.snippet} terms={terms} /></span>
+            <b>{hit.role === "user" ? t("나") : providerLabel(result.provider)}</b><span><Marked text={hit.snippet} terms={terms} /></span>
           </button>)}
-          {result.count > result.hits.length && <small>이 채팅에 {result.count - result.hits.length}곳 더 있음</small>}
+          {result.count > result.hits.length && <small>{t("이 채팅에 {count}곳 더 있음", { count: result.count - result.hits.length })}</small>}
         </article>)}
       </div>
     </section>

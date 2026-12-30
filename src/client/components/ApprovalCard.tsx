@@ -3,10 +3,11 @@ import { approvalActions, approvalContent, interactiveQuestionPayload, outsideRe
 import { isWriteInOption } from "../../shared/prompt-input";
 import { MessageBody } from "../lib/attachments";
 import type { Json } from "../types";
+import { t } from "../lib/i18n";
 
 // 관리자가 아니면 권한 요청을 보기만 한다.
 export const CanAnswerApprovals = createContext(true);
-const VIEW_ONLY_NOTE = <p className="approval-note">관리자만 답할 수 있습니다.</p>;
+const VIEW_ONLY_NOTE = <p className="approval-note">{t("관리자만 답할 수 있습니다.")}</p>;
 
 // 요청에 든 값 하나를 보여준다. 칸보다 길면 뒤가 더 있다는 것을 알리고 펼칠 수 있게 한다.
 function ApprovalField({ name, value }: { name: string; value: string }): React.ReactElement {
@@ -16,7 +17,7 @@ function ApprovalField({ name, value }: { name: string; value: string }): React.
   return <>
     {name && <span className="approval-field">{name}</span>}
     <pre className={open ? "open" : ""}>{value}</pre>
-    {long && <button type="button" className="approval-more" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "접기" : `전체 펼치기 (${lines > 5 ? `${lines}줄` : `${value.length}자`})`}</button>}
+    {long && <button type="button" className="approval-more" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? t("접기") : lines > 5 ? t("전체 펼치기 ({count}줄)", { count: lines }) : t("전체 펼치기 ({count}자)", { count: value.length })}</button>}
   </>;
 }
 
@@ -38,7 +39,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
 
   const dismiss = (): void => {
     setError("");
-    void decide(item.id, "dismiss").catch((caught: any) => setError(caught?.message || "닫지 못했습니다."));
+    void decide(item.id, "dismiss").catch((caught: any) => setError(caught?.message || t("닫지 못했습니다.")));
   };
 
   if (planReview) {
@@ -46,7 +47,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
       setError("");
       setSubmitting(true);
       void decide(item.id, decision, feedback)
-        .catch((caught: any) => setError(caught?.message || "계획 결정을 전달하지 못했습니다."))
+        .catch((caught: any) => setError(caught?.message || t("계획 결정을 전달하지 못했습니다.")))
         .finally(() => setSubmitting(false));
     };
     return <article className="approval approval-plan">
@@ -57,20 +58,20 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
       <div className="approval-plan-body">
         <MessageBody content={planReview.plan} />
       </div>
-      {planReview.extra?.map(({ name, value }) => <ApprovalField key={name} name={`함께 승인되는 값 · ${name}`} value={value} />)}
+      {planReview.extra?.map(({ name, value }) => <ApprovalField key={name} name={t("함께 승인되는 값 · {name}", { name })} value={value} />)}
       {canAnswer ? <><textarea
         className="approval-plan-feedback"
         rows={2}
         value={planFeedback}
         onChange={(event) => setPlanFeedback(event.target.value)}
-        placeholder="수정할 부분이 있으면 입력하고 '수정 요청'을 누르세요 (선택)"
+        placeholder={t("수정할 부분이 있으면 입력하고 '수정 요청'을 누르세요 (선택)")}
       />
       {error && <p className="approval-error">{error}</p>}
       <div className="approval-question-buttons">
-        <button type="button" className="primary" disabled={submitting} onClick={() => act("accept")}>계획 승인 · 실행</button>
-        <button type="button" disabled={submitting} onClick={() => act("decline", planFeedback.trim() || "계획을 수정해서 다시 제안해주세요.")}>수정 요청</button>
-        <button type="button" className="danger" disabled={submitting} onClick={() => act("cancel", planFeedback.trim() || undefined)}>취소</button>
-        <button type="button" disabled={submitting} onClick={dismiss} title="목록에서 정리합니다. AI가 아직 기다리는 중이면 거부로 전달합니다">닫기</button>
+        <button type="button" className="primary" disabled={submitting} onClick={() => act("accept")}>{t("계획 승인 · 실행")}</button>
+        <button type="button" disabled={submitting} onClick={() => act("decline", planFeedback.trim() || t("계획을 수정해서 다시 제안해주세요."))}>{t("수정 요청")}</button>
+        <button type="button" className="danger" disabled={submitting} onClick={() => act("cancel", planFeedback.trim() || undefined)}>{t("취소")}</button>
+        <button type="button" disabled={submitting} onClick={dismiss} title={t("목록에서 정리합니다. AI가 아직 기다리는 중이면 거부로 전달합니다")}>{t("닫기")}</button>
       </div></> : VIEW_ONLY_NOTE}
     </article>;
   }
@@ -111,7 +112,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
           answers[key] = picked;
         });
         void decide(item.id, "accept", JSON.stringify({ answers }))
-          .catch((caught: any) => setError(caught?.message || "답변을 보내지 못했습니다."))
+          .catch((caught: any) => setError(caught?.message || t("답변을 보내지 못했습니다.")))
           .finally(() => setSubmitting(false));
         return;
       }
@@ -124,7 +125,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
         // 글로만 답하는 질문
         if (!q.options.length) {
           void decide(item.id, "accept", JSON.stringify({ customText: typed }))
-            .catch((caught: any) => setError(caught?.message || "답변을 보내지 못했습니다."))
+            .catch((caught: any) => setError(caught?.message || t("답변을 보내지 못했습니다.")))
             .finally(() => setSubmitting(false));
           return;
         }
@@ -132,23 +133,23 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
           const selectedIndexes = (selections[0] ?? []).filter((index) => index !== otherOpt?.index);
           if (!selectedIndexes.length && !typed) {
             setSubmitting(false);
-            setError("선택지를 고르거나 직접 입력해 주세요.");
+            setError(t("선택지를 고르거나 직접 입력해 주세요."));
             return;
           }
           void decide(item.id, "accept", JSON.stringify({ selectedIndexes, ...(typed ? { customText: typed } : {}) }))
-            .catch((caught: any) => setError(caught?.message || "선택을 전달하지 못했습니다."))
+            .catch((caught: any) => setError(caught?.message || t("선택을 전달하지 못했습니다.")))
             .finally(() => setSubmitting(false));
           return;
         }
         const selectedIndex = chosenIndex || (typed && otherOpt?.index ? otherOpt.index : undefined);
         if (!selectedIndex) {
           setSubmitting(false);
-          setError("선택지를 골라주세요.");
+          setError(t("선택지를 골라주세요."));
           return;
         }
         const isOtherSelected = Boolean(otherOpt && selectedIndex === otherOpt.index);
         void decide(item.id, "accept", JSON.stringify({ selectedIndex, ...(isOtherSelected && typed ? { customText: typed } : {}) }))
-          .catch((caught: any) => setError(caught?.message || "선택을 전달하지 못했습니다."))
+          .catch((caught: any) => setError(caught?.message || t("선택을 전달하지 못했습니다.")))
           .finally(() => setSubmitting(false));
         return;
       }
@@ -158,20 +159,20 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
         if (!picked.length) return null;
         return `${question.question}\n→ ${picked.join(", ")}`;
       }).filter(Boolean);
-      if (customText.trim()) lines.push(`추가 의견: ${customText.trim()}`);
+      if (customText.trim()) lines.push(t("추가 의견: {text}", { text: customText.trim() }));
       void decide(item.id, "decline", lines.join("\n\n"))
-        .catch((caught: any) => setError(caught?.message || "답변을 보내지 못했습니다."))
+        .catch((caught: any) => setError(caught?.message || t("답변을 보내지 못했습니다.")))
         .finally(() => setSubmitting(false));
     };
 
     return <article className="approval approval-question">
-      <b>{item.provider} · 질문{questions.length > 1 ? ` (${questions.length}개)` : ""}</b>
+      <b>{item.provider} · {questions.length > 1 ? t("질문 ({count}개)", { count: questions.length }) : t("질문")}</b>
       {questions.map((question, index) => {
         const picked = selections[index] ?? [];
         return <div className="approval-question-block" key={question.id ?? index}>
           <p className="approval-question-text">
             {question.header ? `[${question.header}] ` : ""}{question.question}
-            {question.multiSelect && <span className="approval-multiselect-hint"> (복수 선택 가능)</span>}
+            {question.multiSelect && <span className="approval-multiselect-hint"> {t("(복수 선택 가능)")}</span>}
           </p>
           {question.options.length > 0 && <div className="approval-question-options">
             {question.options.map((option) => {
@@ -196,19 +197,19 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
             type={question.isSecret ? "password" : "text"}
             value={perQuestionText[index] ?? ""}
             onChange={(event) => setPerQuestionText((current) => ({ ...current, [index]: event.target.value }))}
-            placeholder={question.isSecret ? "민감한 값 입력" : "직접 입력"}
+            placeholder={question.isSecret ? t("민감한 값 입력") : t("직접 입력")}
           />}
         </div>;
       })}
       {canAnswer ? <>{mode !== "codex_user_input" && <input
         value={customText}
         onChange={(event) => setCustomText(event.target.value)}
-        placeholder={mode === "terminal_menu" && !questions[0].options.length ? "답변 입력" : mode === "terminal_menu" ? "직접 입력(Other 선택 시 전달할 텍스트, 선택 사항)" : "직접 입력(선택지에 없는 답변이나 추가 의견 — 그냥 넘어가려면 '스킵'처럼 적어서 보내면 된다)"}
+        placeholder={mode === "terminal_menu" && !questions[0].options.length ? t("답변 입력") : mode === "terminal_menu" ? t("직접 입력(Other 선택 시 전달할 텍스트, 선택 사항)") : t("직접 입력(선택지에 없는 답변이나 추가 의견 — 그냥 넘어가려면 '스킵'처럼 적어서 보내면 된다)")}
       />}
       {error && <p className="approval-error">{error}</p>}
       <div className="approval-question-buttons">
-        <button type="button" className="primary" onClick={submit} disabled={!canSubmit || submitting}>{submitting ? "전송 중…" : "답변 전송"}</button>
-        <button type="button" disabled={submitting} onClick={dismiss} title="목록에서 정리합니다. AI가 아직 기다리는 중이면 취소로 전달합니다">닫기</button>
+        <button type="button" className="primary" onClick={submit} disabled={!canSubmit || submitting}>{submitting ? t("전송 중…") : t("답변 전송")}</button>
+        <button type="button" disabled={submitting} onClick={dismiss} title={t("목록에서 정리합니다. AI가 아직 기다리는 중이면 취소로 전달합니다")}>{t("닫기")}</button>
       </div></> : VIEW_ONLY_NOTE}
     </article>;
   }
@@ -218,15 +219,15 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
   return <article className="approval">
     <b>{item.provider}{content.title ? ` · ${content.title}` : ""}</b>
     {content.fields.map(({ name, value }, index) => <ApprovalField key={index} name={name} value={value} />)}
-    {canAnswer && content.session.length > 0 && approvalActions(item).some((action) => action.decision === "acceptForSession") && <p className="approval-note">세션 허용을 누르면 이 채팅에서 {content.session.join(" · ")}</p>}
-    {canAnswer && !!outside?.folders.length && <p className="approval-note">계속 허용하면 이 채팅에서 묻지 않습니다: {outside.folders.join(", ")}</p>}
-    {canAnswer && outside && <p className="approval-note">모든 폴더를 허용하면 이 채팅은 다른 폴더의 파일도 묻지 않고 읽고 고칩니다. 상세 정보에서 끌 수 있습니다.</p>}
-    {canAnswer && outside?.worktree && <p className="approval-note">옮기면 답변이 끝난 뒤 이 폴더에서 이어집니다: {outside.worktree}</p>}
-    {content.incomplete && <p className="approval-note warning">요청 전체를 읽지 못했습니다. 허용하려면 터미널에서 내용을 확인하고 직접 답해 주세요.</p>}
+    {canAnswer && content.session.length > 0 && approvalActions(item).some((action) => action.decision === "acceptForSession") && <p className="approval-note">{t("세션 허용을 누르면 이 채팅에서 {permissions}", { permissions: content.session.join(" · ") })}</p>}
+    {canAnswer && !!outside?.folders.length && <p className="approval-note">{t("계속 허용하면 이 채팅에서 묻지 않습니다: {folders}", { folders: outside.folders.join(", ") })}</p>}
+    {canAnswer && outside && <p className="approval-note">{t("모든 폴더를 허용하면 이 채팅은 다른 폴더의 파일도 묻지 않고 읽고 고칩니다. 상세 정보에서 끌 수 있습니다.")}</p>}
+    {canAnswer && outside?.worktree && <p className="approval-note">{t("옮기면 답변이 끝난 뒤 이 폴더에서 이어집니다: {folder}", { folder: outside.worktree })}</p>}
+    {content.incomplete && <p className="approval-note warning">{t("요청 전체를 읽지 못했습니다. 허용하려면 터미널에서 내용을 확인하고 직접 답해 주세요.")}</p>}
     {error && <p className="approval-error">{error}</p>}
     {canAnswer ? <div>
-      {approvalActions(item).map((action) => <button key={action.decision} className={action.className} onClick={() => { setError(""); void decide(item.id, action.decision).catch((caught: any) => setError(caught?.message || "처리하지 못했습니다.")); }}>{action.label}</button>)}
-      <button type="button" onClick={dismiss} title="목록에서 정리합니다. AI가 아직 기다리는 중이면 취소로 전달합니다">닫기</button>
+      {approvalActions(item).map((action) => <button key={action.decision} className={action.className} onClick={() => { setError(""); void decide(item.id, action.decision).catch((caught: any) => setError(caught?.message || t("처리하지 못했습니다."))); }}>{action.label}</button>)}
+      <button type="button" onClick={dismiss} title={t("목록에서 정리합니다. AI가 아직 기다리는 중이면 취소로 전달합니다")}>{t("닫기")}</button>
     </div> : VIEW_ONLY_NOTE}
   </article>;
 }

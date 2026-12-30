@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { fillText, isLocalizedText, pickLanguage, translate, type Catalog, type Translation } from "../src/shared/i18n";
@@ -7,36 +9,45 @@ import en from "../src/shared/locales/en";
 import ja from "../src/shared/locales/ja";
 import zhCN from "../src/shared/locales/zh-CN";
 import { errorBody, TextError } from "../src/server/core/text-error";
-import { resolveLanguage, serverText, t } from "../src/client/lib/i18n";
+import { resolveLanguage, serverText, t, tLabel } from "../src/client/lib/i18n";
+import { withNodes } from "../src/client/lib/text-nodes";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const CATALOGS: Record<string, Catalog> = { en, ja, "zh-CN": zhCN };
 const HANGUL = /[가-힣]/;
+// 모두 옮긴 화면 폴더. 여기 있는 파일은 t를 가져오지 않아도 직접 쓴 한국어를 찾는다.
+const TRANSLATED_FOLDERS = [
+  "src/client/components",
+  "src/client/features/browser",
+  "src/client/features/chat",
+  "src/client/features/shell",
+];
 
 function sources(folder: string): string[] {
   return fs.readdirSync(path.join(ROOT, folder), { recursive: true, encoding: "utf8" })
     .filter((name) => /\.tsx?$/.test(name)).map((name) => path.join(folder, name));
 }
 
-// 코드에서 번역할 문구(t, TextError의 첫 값)와, 옮긴 파일에 직접 쓴 한국어를 찾는다.
+// 코드에서 번역할 문구(t, phrase, TextError의 첫 값)와, 옮긴 파일에 직접 쓴 한국어를 찾는다.
 function scan(file: string, text = fs.readFileSync(path.join(ROOT, file), "utf8")): { used: string[]; problems: string[] } {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-  const migrated = source.statements.some((node) => ts.isImportDeclaration(node) && /(?:^|\/)i18n$/.test((node.moduleSpecifier as ts.StringLiteral).text)
+  const translates = source.statements.some((node) => ts.isImportDeclaration(node) && /(?:^|\/)i18n$/.test((node.moduleSpecifier as ts.StringLiteral).text)
     && !!node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings) && node.importClause.namedBindings.elements.some((item) => item.name.text === "t"));
+  const migrated = translates || TRANSLATED_FOLDERS.some((folder) => file.startsWith(path.join(folder, path.sep)));
   const used: string[] = [];
   const problems: string[] = [];
   const at = (node: ts.Node): string => `${file}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
   const visit = (node: ts.Node): void => {
     const callee = ts.isCallExpression(node) || ts.isNewExpression(node) ? node.expression.getText() : "";
-    if ((ts.isCallExpression(node) && callee === "t" && migrated) || (ts.isNewExpression(node) && callee === "TextError")) {
+    if ((ts.isCallExpression(node) && ((callee === "t" && translates) || callee === "phrase")) || (ts.isNewExpression(node) && callee === "TextError")) {
       const [first, ...rest] = (node as ts.CallExpression | ts.NewExpression).arguments ?? [];
       if (first && ts.isStringLiteralLike(first)) used.push(first.text);
       else problems.push(`${at(node)} 번역할 문구는 값을 끼우지 않은 문장이어야 합니다`);
       rest.forEach(visit);
       return;
     }
-    // 개발자가 보는 콘솔 기록은 번역하지 않는다.
-    if (/^console\./.test(callee)) return;
+    // 개발자가 보는 콘솔과 서버 기록은 번역하지 않는다.
+    if (/^(?:console|log)\.|^logChatTrace$/.test(callee)) return;
     if (migrated && (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node) || ts.isJsxText(node)) && HANGUL.test(node.text)) problems.push(`${at(node)} 직접 쓴 한국어: ${node.text.trim()}`);
     ts.forEachChild(node, visit);
   };
@@ -81,6 +92,29 @@ describe("여러 언어 바탕(#280)", () => {
     expect(result.used).toEqual(["저장"]);
     expect(result.problems).toHaveLength(5);
     expect(scan("sample.tsx", code.replace(/^.*\n/, "")).problems).toEqual([]);
+    expect(scan("shared.ts", 'const a = phrase("쉬움"); const b = "그대로";')).toEqual({ used: ["쉬움"], problems: [] });
+  });
+
+  it("다 옮긴 폴더는 t를 가져오지 않은 파일도 검사하고, 목록의 폴더가 실제로 있다", () => {
+    const code = "const a = <p>본문</p>;";
+    expect(scan(path.join(TRANSLATED_FOLDERS[0], "sample.tsx"), code).problems).toHaveLength(1);
+    expect(scan(path.join("src/client/other", "sample.tsx"), code).problems).toEqual([]);
+    for (const folder of TRANSLATED_FOLDERS) expect(sources(folder).length, folder).toBeGreaterThan(0);
+  });
+
+  it("뜻이 다른 같은 말은 || 뒤에 뜻을 적어 나누고, 한국어 화면에는 앞부분만 보인다", () => {
+    expect(t("삭제||파일 상태")).toBe("삭제");
+    expect([en["삭제"], en["삭제||파일 상태"]]).toEqual(["Delete", "Deleted"]);
+    // 번역이 없어도 뜻풀이가 화면에 나오지 않는다.
+    expect(t("없는 문구||설명")).toBe("없는 문구");
+    expect(tLabel("보통")).toBe("보통");
+    expect(tLabel({ text: "{tool} 전체", values: { tool: "Bash" } })).toBe("Bash 전체");
+  });
+
+  it("번역한 문장의 자리에 화면 요소를 순서와 상관없이 넣는다", () => {
+    const html = (text: string): string => renderToStaticMarkup(createElement("p", null, withNodes(text, { link: createElement("a", null, "L"), scope: "S" })));
+    expect(html("{link}에서 {scope}을 고릅니다")).toBe("<p><a>L</a>에서 S을 고릅니다</p>");
+    expect(html("Choose {scope} in {link}.")).toBe("<p>Choose S in <a>L</a>.</p>");
   });
 
   it("브라우저 언어 순서에서 지원하는 첫 언어를 고르고, 없으면 영어다", () => {

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { codexSendNowKey, codexOpenElsewhere, readCodexCliQueue, type CliSendNowKey } from "./cli-queue";
 import type { OpenElsewhere } from "../../shared/cross-session";
+import { phrase } from "../../shared/i18n";
 import { answerCodexQuestion, readCodexQuestion } from "./codex-question";
 import { questionHint } from "./screen-question";
 import os from "node:os";
@@ -956,7 +957,7 @@ export class CodexAdapter implements ProviderAdapter {
   // 주간이 아니라 이 창을 써야 한다. 주간 창은 상세 카드와 별도 초기화 알림 대상으로 남긴다.
   readonly usageWindowId = "five_hour";
   readonly usageResetWindowIds = ["five_hour", "weekly"];
-  readonly usageWindowLabels = { five_hour: "5시간", weekly: "주간" };
+  readonly usageWindowLabels = { five_hour: phrase("5시간"), weekly: phrase("주간") };
   readonly cliVersionCommand = { command: "codex", args: ["--version"] };
   // 업데이트할 때마다 설치 방식(Volta · npm · standalone)을 다시 확인해 알맞은 명령을 돌려준다(#198, #340).
   get cliUpdateCommand(): ProviderLaunch {

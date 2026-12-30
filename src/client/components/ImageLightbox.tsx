@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Download, FolderOpen, Minus, Plus, RotateCcw, X } from "lucide-react";
 import { useDialogHistory } from "../lib/dialog-history";
+import { t } from "../lib/i18n";
 
 export const MIN_IMAGE_ZOOM = 1;
 export const MAX_IMAGE_ZOOM = 6;
@@ -354,17 +355,17 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
   if (typeof document === "undefined") return null;
 
   const zoomPercent = Math.round(view.scale * 100);
-  const content = <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={alt || "이미지 미리보기"}>
+  const content = <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={alt || t("이미지 미리보기")}>
     <div className="image-lightbox-bar">
-      <span className="image-lightbox-title" title={alt || ""}>{alt || "이미지"}</span>
+      <span className="image-lightbox-title" title={alt || ""}>{alt || t("이미지")}</span>
       <div className="image-lightbox-actions">
-        <button type="button" onClick={() => stepZoom(1 / 1.35)} disabled={view.scale <= MIN_IMAGE_ZOOM} aria-label="축소" title="축소"><Minus size={16} aria-hidden="true" /></button>
-        <button type="button" className="image-lightbox-zoom-label" onClick={() => setView({ scale: 1, x: 0, y: 0 })} aria-label="원래 크기" title="원래 크기">{zoomPercent}%</button>
-        <button type="button" onClick={() => stepZoom(1.35)} disabled={view.scale >= MAX_IMAGE_ZOOM} aria-label="확대" title="확대"><Plus size={16} aria-hidden="true" /></button>
-        {view.scale > 1 && <button type="button" onClick={() => setView({ scale: 1, x: 0, y: 0 })} aria-label="확대 초기화" title="확대 초기화"><RotateCcw size={15} aria-hidden="true" /></button>}
-        {onOpenInFiles && <button type="button" onClick={onOpenInFiles} aria-label="파일 탭에서 열기" title="파일 탭에서 열기"><FolderOpen size={16} aria-hidden="true" /></button>}
-        {downloadUrl && <a href={downloadUrl} download aria-label="이미지 다운로드" title="이미지 다운로드"><Download size={16} aria-hidden="true" /></a>}
-        <button type="button" onClick={onClose} aria-label="닫기" title="닫기"><X size={18} aria-hidden="true" /></button>
+        <button type="button" onClick={() => stepZoom(1 / 1.35)} disabled={view.scale <= MIN_IMAGE_ZOOM} aria-label={t("축소")} title={t("축소")}><Minus size={16} aria-hidden="true" /></button>
+        <button type="button" className="image-lightbox-zoom-label" onClick={() => setView({ scale: 1, x: 0, y: 0 })} aria-label={t("원래 크기")} title={t("원래 크기")}>{zoomPercent}%</button>
+        <button type="button" onClick={() => stepZoom(1.35)} disabled={view.scale >= MAX_IMAGE_ZOOM} aria-label={t("확대")} title={t("확대")}><Plus size={16} aria-hidden="true" /></button>
+        {view.scale > 1 && <button type="button" onClick={() => setView({ scale: 1, x: 0, y: 0 })} aria-label={t("확대 초기화")} title={t("확대 초기화")}><RotateCcw size={15} aria-hidden="true" /></button>}
+        {onOpenInFiles && <button type="button" onClick={onOpenInFiles} aria-label={t("파일 탭에서 열기")} title={t("파일 탭에서 열기")}><FolderOpen size={16} aria-hidden="true" /></button>}
+        {downloadUrl && <a href={downloadUrl} download aria-label={t("이미지 다운로드")} title={t("이미지 다운로드")}><Download size={16} aria-hidden="true" /></a>}
+        <button type="button" onClick={onClose} aria-label={t("닫기")} title={t("닫기")}><X size={18} aria-hidden="true" /></button>
       </div>
     </div>
     <div
@@ -393,7 +394,7 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
         style={{ transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.scale})` }}
       />
     </div>
-    <div className="image-lightbox-hint" aria-hidden="true">두 손가락으로 확대·축소 또는 두 번 탭</div>
+    <div className="image-lightbox-hint" aria-hidden="true">{t("두 손가락으로 확대·축소 또는 두 번 탭")}</div>
   </div>;
 
   return createPortal(content, document.body);

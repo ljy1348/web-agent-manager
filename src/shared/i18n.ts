@@ -33,6 +33,11 @@ export function pickLanguage(preferred: readonly string[]): Language {
   return "en";
 }
 
+// 서버나 공용 코드에 한국어로 적어 두고 화면에서 바꿔 보일 짧은 이름을 표시한다. 값은 그대로다.
+export function phrase<const T extends string>(text: T): T {
+  return text;
+}
+
 // 문장의 {이름} 자리에 값을 넣는다. 값이 없는 자리는 그대로 남겨 빠뜨린 것이 보이게 한다.
 export function fillText(text: string, values: TextValues = {}): string {
   return text.replace(/\{(\w+)\}/g, (slot, name: string) => (Object.hasOwn(values, name) ? String(values[name]) : slot));

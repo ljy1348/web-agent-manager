@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { phrase } from "../../shared/i18n";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { agyForkOrigin, agyTranscriptFile, findAgyFork, agyWorkspaceUri, relocateAgyWorkspace } from "./antigravity-fork";
@@ -557,7 +558,7 @@ export class AntigravityAdapter implements ProviderAdapter {
   readonly usageSettlesDown = true;
   // agy는 Gemini 모델과 Claude·GPT 모델에 5시간·주간 한도를 따로 둔다(`agy usage --json` 실측).
   readonly usageResetWindowIds = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
-  readonly usageWindowLabels = { "gemini-5h": "Gemini 5시간", "gemini-weekly": "Gemini 주간", "3p-5h": "Claude·GPT 5시간", "3p-weekly": "Claude·GPT 주간" };
+  readonly usageWindowLabels = { "gemini-5h": phrase("Gemini 5시간"), "gemini-weekly": phrase("Gemini 주간"), "3p-5h": phrase("Claude·GPT 5시간"), "3p-weekly": phrase("Claude·GPT 주간") };
   readonly cliVersionCommand = { command: "agy", args: ["--version"] };
   readonly cliUpdateCommand = { command: "agy", args: ["update"] };
   readonly historyRoot = path.join(os.homedir(), ".gemini", "antigravity-cli", "brain");

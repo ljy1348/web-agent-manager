@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { ArrowUp, Folder, FolderGit2, FolderPlus, FolderSearch } from "lucide-react";
 import { api, ApiError, InterruptedResponseError } from "../api";
+import { t } from "../lib/i18n";
 
 interface FolderEntry { name: string; path: string; git: boolean; project: string | null }
 interface FolderPlace { kind: "home" | "projects" | "root" | "recent"; path: string }
@@ -10,9 +11,9 @@ const SUGGEST_DELAY_MS = 250;
 
 // 바로 가기 단추에 적을 이름. 드라이브와 최근 폴더는 경로로 구분한다.
 function placeLabel(place: FolderPlace): string {
-  if (place.kind === "home") return "홈";
-  if (place.kind === "projects") return "프로젝트 폴더";
-  if (place.kind === "root") return place.path === "/" ? "최상위" : place.path;
+  if (place.kind === "home") return t("홈");
+  if (place.kind === "projects") return t("프로젝트 폴더");
+  if (place.kind === "root") return place.path === "/" ? t("최상위") : place.path;
   return place.path.split(/[\\/]/).filter(Boolean).pop() || place.path;
 }
 
@@ -22,7 +23,7 @@ async function loadFolders(path: string, hidden = false): Promise<FolderListing>
     return await api(`/folders?path=${encodeURIComponent(path)}${hidden ? "&hidden=1" : ""}`);
   } catch (error) {
     // 옛 버전은 모르는 주소에 화면 HTML을 돌려줘, 다시 물어도 읽을 수 없는 응답이 된다.
-    if (error instanceof InterruptedResponseError || (error instanceof ApiError && error.status === 404)) throw new Error("이 컴퓨터의 web-agent-manager를 업데이트해야 폴더를 고를 수 있습니다. 경로는 직접 입력할 수 있습니다.");
+    if (error instanceof InterruptedResponseError || (error instanceof ApiError && error.status === 404)) throw new Error(t("이 컴퓨터의 web-agent-manager를 업데이트해야 폴더를 고를 수 있습니다. 경로는 직접 입력할 수 있습니다."));
     throw error;
   }
 }
@@ -61,7 +62,7 @@ export function FolderField({ label, value, onChange }: { label: string; value: 
       const next = await loadFolders(path).catch((caught) => { if (fallback && path) return loadFolders(""); throw caught; });
       if (current === request.current) setListing(next);
     } catch (caught) {
-      if (current === request.current) setError(caught instanceof Error ? caught.message : "폴더를 불러오지 못했습니다.");
+      if (current === request.current) setError(caught instanceof Error ? caught.message : t("폴더를 불러오지 못했습니다."));
     } finally {
       if (current === request.current) setLoading(false);
     }
@@ -86,7 +87,7 @@ export function FolderField({ label, value, onChange }: { label: string; value: 
       const created = await api("/folders", { method: "POST", body: JSON.stringify({ parent: listing.path, name: newName }) });
       await show(created.path);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "폴더를 만들지 못했습니다.");
+      setError(caught instanceof Error ? caught.message : t("폴더를 만들지 못했습니다."));
       setLoading(false);
     }
   }
@@ -96,18 +97,18 @@ export function FolderField({ label, value, onChange }: { label: string; value: 
     <div className="folder-field-row">
       <input id={id} list={`${id}-suggestions`} value={value} onChange={(event) => { setTyped(true); onChange(event.target.value); }} required autoCapitalize="off" autoCorrect="off" spellCheck={false} />
       <datalist id={`${id}-suggestions`}>{suggestions.map((path) => <option key={path} value={path} />)}</datalist>
-      <button type="button" onClick={toggle} aria-expanded={open}><FolderSearch size={16} aria-hidden="true" />{open ? "닫기" : "폴더 고르기"}</button>
+      <button type="button" onClick={toggle} aria-expanded={open}><FolderSearch size={16} aria-hidden="true" />{open ? t("닫기") : t("폴더 고르기")}</button>
     </div>
-    {open && <div className="folder-browser" role="group" aria-label="폴더 고르기" aria-busy={loading}>
+    {open && <div className="folder-browser" role="group" aria-label={t("폴더 고르기")} aria-busy={loading}>
       {listing && <>
         <div className="folder-places">{listing.places.map((place) => <button type="button" key={`${place.kind}:${place.path}`} title={place.path} className={place.path === listing.path ? "active" : ""} onClick={() => void show(place.path)}>{placeLabel(place)}</button>)}</div>
         <div className="folder-current">
-          <button type="button" className="icon-button" aria-label="위 폴더로" title="위 폴더로" disabled={!listing.parent || loading} onClick={() => void show(listing.parent!)}><ArrowUp size={16} /></button>
+          <button type="button" className="icon-button" aria-label={t("위 폴더로")} title={t("위 폴더로")} disabled={!listing.parent || loading} onClick={() => void show(listing.parent!)}><ArrowUp size={16} /></button>
           <span>{listing.path}</span>
         </div>
       </>}
       {error && <div className="error" role="alert">{error}</div>}
-      {!listing && loading && <p className="folder-empty">불러오는 중…</p>}
+      {!listing && loading && <p className="folder-empty">{t("불러오는 중…")}</p>}
       {listing && <>
         <ul className="folder-list">
           {listing.folders.map((folder) => <li key={folder.path}>
@@ -115,18 +116,18 @@ export function FolderField({ label, value, onChange }: { label: string; value: 
               {folder.git ? <FolderGit2 size={17} aria-hidden="true" /> : <Folder size={17} aria-hidden="true" />}
               <span>{folder.name}</span>
               {folder.git && <small>Git</small>}
-              {folder.project && <small className="registered" title={folder.project}>등록됨</small>}
+              {folder.project && <small className="registered" title={folder.project}>{t("등록됨")}</small>}
             </button>
-            <button type="button" className="folder-choose" aria-label={`${folder.name} 선택`} onClick={() => choose(folder.path)}>선택</button>
+            <button type="button" className="folder-choose" aria-label={t("{name} 선택", { name: folder.name })} onClick={() => choose(folder.path)}>{t("선택||단추")}</button>
           </li>)}
-          {!listing.folders.length && <li className="folder-empty">안에 폴더가 없습니다.</li>}
+          {!listing.folders.length && <li className="folder-empty">{t("안에 폴더가 없습니다.")}</li>}
         </ul>
-        {listing.truncated && <p className="folder-empty">폴더가 많아 일부만 보입니다. 찾는 폴더가 없으면 경로를 직접 입력해 주세요.</p>}
+        {listing.truncated && <p className="folder-empty">{t("폴더가 많아 일부만 보입니다. 찾는 폴더가 없으면 경로를 직접 입력해 주세요.")}</p>}
         <div className="folder-actions">
           {newName === null
-            ? <button type="button" onClick={() => setNewName("")}><FolderPlus size={16} aria-hidden="true" />새 폴더</button>
-            : <><input aria-label="새 폴더 이름" placeholder="새 폴더 이름" value={newName} autoFocus maxLength={120} onChange={(event) => setNewName(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void createFolder(); } }} /><button type="button" disabled={!newName.trim() || loading} onClick={() => void createFolder()}>만들기</button></>}
-          <button type="button" className="primary" onClick={() => choose(listing.path)}>지금 폴더 선택</button>
+            ? <button type="button" onClick={() => setNewName("")}><FolderPlus size={16} aria-hidden="true" />{t("새 폴더")}</button>
+            : <><input aria-label={t("새 폴더 이름")} placeholder={t("새 폴더 이름")} value={newName} autoFocus maxLength={120} onChange={(event) => setNewName(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void createFolder(); } }} /><button type="button" disabled={!newName.trim() || loading} onClick={() => void createFolder()}>{t("만들기")}</button></>}
+          <button type="button" className="primary" onClick={() => choose(listing.path)}>{t("지금 폴더 선택")}</button>
         </div>
       </>}
     </div>}
