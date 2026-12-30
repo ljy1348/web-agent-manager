@@ -3,7 +3,7 @@ import { turnOutcome } from "../src/server/services/verification-tasks";
 
 const said = (content: string, kind = "message", role = "assistant") => ({ role, kind, content });
 
-// 네 공급자가 턴의 끝을 남기는 방법이 달라도 같은 결과를 준다(#339).
+// 공급자마다 기록을 읽는 시험은 각 공급자의 기록 시험에 있다. 여기서는 읽은 메시지로 결과를 정하는 것만 본다(#339).
 describe("턴의 결과", () => {
   it("끝난 턴의 마지막 답을 주고, 아직이거나 한도를 기다리면 주지 않는다", () => {
     expect(turnOutcome([said("먼저 보겠습니다"), said("끝냈습니다")], true, false)).toEqual({ answer: "끝냈습니다" });

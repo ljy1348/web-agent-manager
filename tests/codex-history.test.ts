@@ -349,6 +349,16 @@ describe("Codex 세션 기록 파싱", () => {
     expect(session?.turnEndedAt).toBe("2026-07-06T13:37:10.000Z");
   });
 
+  it("사용자가 멈춘 턴은 진행 글을 답으로 보지 않고, 이어서 끝낸 턴은 답으로 본다 (#339)", () => {
+    const user = (text: string, second: number) => ({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] }, timestamp: `2026-12-29T12:00:0${second}.000Z` });
+    const said = (text: string, second: number) => ({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text }] }, timestamp: `2026-12-29T12:00:0${second}.000Z` });
+    const records = [{ type: "session_meta", payload: { id: "stop", cwd: "/workspace/sample" }, timestamp: "2026-12-29T12:00:00.000Z" }, user("계획해", 1), said("먼저 구조를 살펴보겠습니다", 2),
+      { type: "event_msg", payload: { type: "turn_aborted", turn_id: "t1", reason: "interrupted" }, timestamp: "2026-12-29T12:00:03.000Z" }];
+    const stopped = new CodexAdapter().parseHistoryFile(writeHistory(records)); expect(stopped).toMatchObject({ turnEndedAt: "2026-12-29T12:00:03.000Z", turnInterrupted: true });
+    const done = new CodexAdapter().parseHistoryFile(writeHistory([...records, user("계속", 4), said("계획입니다", 5), { type: "event_msg", payload: { type: "task_complete", turn_id: "t2" }, timestamp: "2026-12-29T12:00:06.000Z" }]));
+    expect(done).toMatchObject({ turnEndedAt: "2026-12-29T12:00:06.000Z", turnInterrupted: false });
+  });
+
   it("event_msg의 error와 turn_aborted 사유도 턴 종료와 오류 메시지로 기록한다 (#339)", () => {
     const file = writeHistory([
       { type: "session_meta", payload: { id: "err-session", cwd: "/workspace/sample" }, timestamp: "2026-12-29T12:00:00.000Z" },

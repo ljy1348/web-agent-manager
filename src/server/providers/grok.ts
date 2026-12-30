@@ -76,40 +76,40 @@ function readSessionSummary(directory: string): Record<string, unknown> | null {
 
 // events.jsonl의 turn_started·turn_ended 횟수와 마지막 시각을 읽는다. Grok은 chat_history.jsonl에 stop_reason 같은
 // 턴 종료 표시를 남기지 않아, "응답이 실제로 끝났는지"를 알 수 있는 곳은 이 이벤트뿐이다.
-function readGrokTurnEvents(directory: string): { lastEndedAt: string | null; endedCount: number; lastStartedAt: string | null } {
+function readGrokTurnEvents(directory: string): { lastEndedAt: string | null; endedCount: number; lastStartedAt: string | null; interrupted: boolean } {
   let raw: string;
   try {
     raw = fs.readFileSync(path.join(directory, EVENTS_FILE), "utf8");
   } catch {
-    return { lastEndedAt: null, endedCount: 0, lastStartedAt: null };
+    return { lastEndedAt: null, endedCount: 0, lastStartedAt: null, interrupted: false };
   }
   let lastEndedAt: string | null = null;
   let lastStartedAt: string | null = null;
   let endedCount = 0;
+  let interrupted = false;
   for (const line of raw.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed || !trimmed.includes("turn_")) continue;
     try {
       const record = JSON.parse(trimmed) as Record<string, unknown>;
       if (typeof record.ts !== "string") continue;
-      if (record.type === "turn_ended") { lastEndedAt = record.ts; endedCount += 1; }
+      if (record.type === "turn_ended") { lastEndedAt = record.ts; endedCount += 1; interrupted = record.outcome === "cancelled" || record.outcome === "interrupted"; }
       else if (record.type === "turn_started") lastStartedAt = record.ts;
     } catch {
       continue;
     }
   }
-  return { lastEndedAt, endedCount, lastStartedAt };
+  return { lastEndedAt, endedCount, lastStartedAt, interrupted };
 }
 
 // 지금 턴이 끝났으면 마지막 종료 시각을, 진행 중이면 null을 돌려준다. turn_started가 있으면 마지막 시작이 마지막 종료보다
 // 뒤인지로 판정한다 — 대화 압축(compaction)으로 chat_history의 사람 발화가 요약에 흡수돼 줄어들면, 발화 수와 종료 수를
 // 비교하는 방식은 진행 중인 턴을 끝난 것으로 오판했다(실사용: 위임 중간 문장을 완료로 가져가고 Grok을 종료). 옛 기록처럼
 // turn_started가 없으면 사람 발화 수보다 종료가 적을 때 진행 중으로 보는 기존 방식을 쓴다.
-function currentGrokTurnEndedAt(directory: string, userCount: number): string | null {
-  const { lastEndedAt, endedCount, lastStartedAt } = readGrokTurnEvents(directory);
-  if (!lastEndedAt) return null;
-  if (lastStartedAt) return Date.parse(lastStartedAt) > Date.parse(lastEndedAt) ? null : lastEndedAt;
-  return userCount > endedCount ? null : lastEndedAt;
+function currentGrokTurn(directory: string, userCount: number): { turnEndedAt: string | null; turnInterrupted: boolean } {
+  const { lastEndedAt, endedCount, lastStartedAt, interrupted } = readGrokTurnEvents(directory);
+  const running = !lastEndedAt || (lastStartedAt ? Date.parse(lastStartedAt) > Date.parse(lastEndedAt) : userCount > endedCount);
+  return { turnEndedAt: running ? null : lastEndedAt, turnInterrupted: !running && interrupted };
 }
 
 // Grok 숫자 필드가 유한한 0 이상일 때만 채팅 공통 usage로 가져온다.
@@ -321,7 +321,7 @@ function parseGrokHistory(directory: string): HistorySession | null {
     updatedAt,
     messages,
     model: typeof summary?.current_model_id === "string" ? summary.current_model_id : null,
-    turnEndedAt: currentGrokTurnEndedAt(directory, messages.filter((message) => message.role === "user").length),
+    ...currentGrokTurn(directory, messages.filter((message) => message.role === "user").length),
     ...readGrokBackgroundWork(directory),
     tokenEvents,
     displayTitle: generatedTitle || sessionSummary || null,

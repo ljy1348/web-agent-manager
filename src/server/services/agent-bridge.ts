@@ -857,7 +857,7 @@ export class AgentBridge {
     let index = messages.length - 1;
     while (index >= 0 && !(messages[index].role === "user" && Date.parse(messages[index].createdAt) >= from && deliveredPromptMatches(messages[index].content, prompt.trim()))) index -= 1;
     if (index < 0) return null;
-    return turnOutcome(messages.slice(index + 1), Boolean(session?.turnEndedAt && Date.parse(session.turnEndedAt) >= Date.parse(messages[index].createdAt)), Boolean(session?.limitNotice));
+    return turnOutcome(messages.slice(index + 1), Boolean(session?.turnEndedAt && Date.parse(session.turnEndedAt) >= Date.parse(messages[index].createdAt)), Boolean(session?.limitNotice || session?.turnInterrupted));
   }
 
   // 맡긴 작업, 다른 컴퓨터의 시험, 뒤에서 도는 서브 에이전트가 남아 있으면 아직 끝난 것이 아니다.

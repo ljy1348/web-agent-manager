@@ -179,6 +179,7 @@ interface CodexHistoryState extends BackgroundTaskState {
   model: string | null;
   turnEndedAt: string | null;
   limitNotice?: string | null;
+  turnInterrupted?: boolean;
   currentTurnId: string | null;
   messages: HistoryMessage[];
   tokenEvents: HistoryTokenEvent[];
@@ -294,6 +295,7 @@ function applyCodexHistoryRecord(
       const failure = payload.error && typeof payload.error === "object" ? payload.error as Record<string, unknown> : null;
       const abortedReason = payloadType === "turn_aborted" && typeof payload.reason === "string" && payload.reason.trim() && payload.reason.trim() !== "interrupted" ? payload.reason.trim() : "";
       const reason = codexErrorReason(payload.error) || abortedReason;
+      state.turnInterrupted = payloadType === "turn_aborted" && !reason;
       state.limitNotice = reason && failure?.codex_error_info === "usage_limit_exceeded" && !/workspace|spend cap/i.test(reason) ? reason : null;
       if (reason) pushCodexError(state, `${String(payload.turn_id ?? fallbackId(line))}:error`, reason, state.turnEndedAt);
     }
@@ -654,6 +656,7 @@ function parseCodexHistory(file: string, endByteOffset?: number): HistorySession
     model: state.model,
     turnEndedAt: state.turnEndedAt,
     limitNotice: state.turnEndedAt ? state.limitNotice ?? null : null,
+    turnInterrupted: Boolean(state.turnEndedAt && state.turnInterrupted),
     currentTurnId: state.currentTurnId,
     lastCumulativeTokens: state.lastCumulativeTokens,
     tokenEvents: state.tokenEvents,
@@ -673,6 +676,7 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     model: previous.model ?? null,
     turnEndedAt: previous.turnEndedAt ?? null,
     limitNotice: previous.limitNotice ?? null,
+    turnInterrupted: previous.turnInterrupted,
     currentTurnId: previous.currentTurnId ?? [...previous.messages].reverse().find((item) => item.turnId)?.turnId ?? null,
     messages: [...previous.messages],
     tokenEvents: [...(previous.tokenEvents ?? [])],
@@ -697,6 +701,7 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     model: state.model,
     turnEndedAt: state.turnEndedAt,
     limitNotice: state.turnEndedAt ? state.limitNotice ?? null : null,
+    turnInterrupted: Boolean(state.turnEndedAt && state.turnInterrupted),
     currentTurnId: state.currentTurnId,
     lastCumulativeTokens: state.lastCumulativeTokens,
     tokenEvents: state.tokenEvents,

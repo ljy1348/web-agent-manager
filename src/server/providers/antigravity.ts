@@ -206,16 +206,16 @@ function isMeaningfulStep(record: TranscriptRecord): boolean {
 // 지금 턴이 끝났으면 종료 시각을, 진행 중이면 null을 돌려준다.
 // 도구 없이 끝난 답변이나 오류가 마지막이면 끝난 것이다. 사용자가 중간에 취소하면 그런 단계 없이 멈추므로,
 // 요약 DB가 마지막 단계 이후에 유휴(IDLE)로 바뀌었는지도 본다.
-function turnEndedAt(records: TranscriptRecord[], summary: AgySummary | undefined): string | null {
+function turnEnd(records: TranscriptRecord[], summary: AgySummary | undefined): { turnEndedAt: string | null; turnInterrupted: boolean } {
   const steps = records.filter(isMeaningfulStep);
   const last = steps.at(-1);
-  if (!last) return null;
+  if (!last) return { turnEndedAt: null, turnInterrupted: false };
   const lastAt = recordTime(last);
-  if (last.type === "ERROR_MESSAGE") return lastAt;
-  if (last.type === "PLANNER_RESPONSE" && last.status === "DONE" && !hasToolCalls(last)) return lastAt;
+  if (last.type === "ERROR_MESSAGE") return { turnEndedAt: lastAt, turnInterrupted: false };
+  if (last.type === "PLANNER_RESPONSE" && last.status === "DONE" && !hasToolCalls(last)) return { turnEndedAt: lastAt, turnInterrupted: false };
   if (summary && summary.status === "CASCADE_RUN_STATUS_IDLE" && !summary.notFullyIdle && summary.lastModifiedAt && lastAt
-    && Date.parse(summary.lastModifiedAt) >= Date.parse(lastAt)) return lastAt;
-  return null;
+    && Date.parse(summary.lastModifiedAt) >= Date.parse(lastAt)) return { turnEndedAt: lastAt, turnInterrupted: true };
+  return { turnEndedAt: null, turnInterrupted: false };
 }
 
 // 뒤에서 도는 서브 에이전트와 명령의 시작과 종료를 짝지어 남은 것을 추린다(#108·#137).
@@ -363,7 +363,7 @@ function parseTranscript(file: string): HistorySession | null {
     updatedAt,
     messages,
     model,
-    turnEndedAt: turnEndedAt(records, summary),
+    ...turnEnd(records, summary),
     // 뒤에서 도는 작업은 원래 대화에 남으므로 이 대화의 기록만 본다.
     ...backgroundWork(own),
     tokenEvents,

@@ -143,7 +143,7 @@ describe("Antigravity 기록 파싱", () => {
       { summary: { id: "idle-before", status: "CASCADE_RUN_STATUS_IDLE", lastModified: "2026-12-17 09:54:04.000000000+00:00" }, records: cancelled },
       { summary: { id: "not-fully-idle", status: "CASCADE_RUN_STATUS_IDLE", notFullyIdle: 1, lastModified: "2026-12-17 09:54:10.000000000+00:00" }, records: cancelled },
     ]);
-    expect(adapter.parseHistoryFile(transcripts[0])?.turnEndedAt).toBe("2026-12-17T09:54:06.000Z");
+    expect(adapter.parseHistoryFile(transcripts[0])).toMatchObject({ turnEndedAt: "2026-12-17T09:54:06.000Z", turnInterrupted: true });
     expect(adapter.parseHistoryFile(transcripts[1])?.turnEndedAt).toBeNull();
     expect(adapter.parseHistoryFile(transcripts[2])?.turnEndedAt).toBeNull();
   });
