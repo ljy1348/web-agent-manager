@@ -308,6 +308,11 @@ export class CdpElementHandle {
     return callFunctionOnObject<R, Arg>(this.session, this.objectId, fn, arg);
   }
 
+  // 이 요소를 가리키는 번호. 같은 요소면 언제 물어도 같다.
+  async nodeId(): Promise<number> {
+    return (await this.session.send<{ node: { backendNodeId: number } }>("DOM.describeNode", { objectId: this.objectId })).node.backendNodeId;
+  }
+
   // 이 요소에서 다른 요소를 찾는다. 없으면 null이다.
   async find<Arg = undefined>(fn: (element: Element, arg: Arg) => Element | null, arg?: Arg): Promise<CdpElementHandle | null> {
     const { result } = await this.session.send<{ result?: { objectId?: string } }>("Runtime.callFunctionOn", { objectId: this.objectId, functionDeclaration: `function() { return (${inPage(fn)})(this, ${JSON.stringify(arg)}); }`, returnByValue: false });
