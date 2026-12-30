@@ -697,7 +697,7 @@ export class RealtimeHub {
       if (client.browserChatId !== chatId) this.releaseBrowser(client);
       client.browserChatId = chatId;
       this.resetFrames(client);
-      this.browserHandlers?.view(chatId, { width: Number(message.width), height: Number(message.height), scale: Number(message.scale) });
+      this.browserHandlers?.view(chatId, { width: Number(message.width), height: Number(message.height), scale: Number(message.scale), touch: message.touch === true });
     }
     if (client.browserChatId !== chatId) return;
     if (message.type === "browser_leave") this.releaseBrowser(client);

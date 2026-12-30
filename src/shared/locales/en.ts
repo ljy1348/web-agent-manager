@@ -4276,5 +4276,6 @@ export default {
   "훅 파일이나 디렉터리를 추가합니다.": "Add a hook file or folder.",
   "훅을 보고 관리합니다.": "See and manage hooks.",
   "휴대폰": "Phone",
+  "휴대폰 (내 화면)": "Phone (my screen)",
   "휴대폰 폭에서도 화면이 깨지지 않는다": "The layout holds up at phone width",
 } satisfies Catalog;

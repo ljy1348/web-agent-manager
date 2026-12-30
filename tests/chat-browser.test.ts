@@ -865,8 +865,11 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     const tab = await context.newPage(); expect(await agent(tab)).toMatch(/Android.*Mobile/); await tab.close();
     await service.command(1, "device", undefined, "tablet"); expect(await agent()).toMatch(/Android/); expect(await agent()).not.toMatch(/Mobile/);
     await service.command(1, "device", undefined, "fit"); await vi.waitFor(async () => expect(await page.title()).toBe("PC용"), { timeout: 5_000 }); expect(await agent()).toBe(before); expect(posted).toBe(1);
-    // 휴대폰에서 보고 있으면 그 칸을 꽉 채운다.
-    await service.view(1, { width: 384, height: 640, scale: 1 }); await service.command(1, "device", undefined, "phone"); await until(() => frames.at(-1)?.width === 384 && frames.at(-1)!.height === 640);
+    // 휴대폰에서 보고 있으면 390이 아니라 그 휴대폰의 크기로 꽉 채우고, 가로로 돌리거나 다른 휴대폰으로 봐도 따라간다.
+    await service.command(1, "device", undefined, "phone");
+    for (const [width, height] of [[360, 560], [430, 800], [820, 330]]) { await service.view(1, { width, height, scale: 1, touch: true }); await until(() => frames.at(-1)?.width === width && frames.at(-1)!.height === height); }
+    // 같은 폭이라도 PC에서 보면 정해 둔 휴대폰 크기다.
+    await service.view(1, { width: 820, height: 600, scale: 1, touch: false }); await until(() => frames.at(-1)?.width === 390 && frames.at(-1)!.height === 844);
   }, 40_000);
 
   it("개발 중인 로컬 페이지는 크기를 바꿔도 다시 열지 않아 채우던 내용이 남는다 (#370)", async () => {
@@ -879,6 +882,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await service.open(1, `${local}/names`, 1); await service.view(1, { width: 900, height: 700, scale: 1 }); const { page } = (service as any).sessions.get(1);
     await page.evaluate(() => { document.body.style.cssText = "height:9000px;background:linear-gradient(red,blue)"; });
     await service.command(1, "device", undefined, "phone"); await until(() => frames.at(-1)?.width === 390); await vi.waitFor(async () => expect(await page.evaluate(() => visualViewport!.scale)).toBeLessThan(0.5), { timeout: 5_000 });
+    // 줄어 보이는 것이 장면에도 나타난 뒤에 굴린다.
+    await until(() => (service as any).sessions.get(1).pageScale < 0.5);
     service.input(1, { kind: "wheel", x: 100, y: 300, dx: 0, dy: 120 }); await until(() => (frames.at(-1)?.scrollY ?? 0) > 100);
     const seen = await page.evaluate(() => { const { scale, height } = visualViewport!; return { moved: scrollY * scale, max: (document.scrollingElement!.scrollHeight - height) * scale }; });
     expect(Math.abs(seen.moved - 120)).toBeLessThan(2); expect(Math.abs(frames.at(-1)!.scrollY! - 120)).toBeLessThan(2); expect(Math.abs(frames.at(-1)!.scrollMax! - seen.max)).toBeLessThan(2);

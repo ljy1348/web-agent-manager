@@ -12,9 +12,9 @@ function problemLine({ kind, text, url, count }: BrowserProblem): string {
 }
 
 // 메뉴 안에서 페이지를 볼 크기를 고른다(#292).
-export function BrowserSizeSelect({ device, onDevice }: { device: BrowserDevice; onDevice: (device: BrowserDevice) => void }): React.ReactElement {
+export function BrowserSizeSelect({ touch, device, onDevice }: { touch: boolean; device: BrowserDevice; onDevice: (device: BrowserDevice) => void }): React.ReactElement {
   return <label className="browser-size"><span>{t("화면 크기")}</span><select value={device} onChange={(event) => onDevice(event.target.value as BrowserDevice)}>
-    <option value="fit">{t("칸에 맞춤")}</option><option value="phone">{t("휴대폰")} 390</option><option value="tablet">{t("태블릿")} 820</option><option value="desktop">PC 1440</option>
+    <option value="fit">{t("칸에 맞춤")}</option><option value="phone">{touch ? t("휴대폰 (내 화면)") : `${t("휴대폰")} 390`}</option><option value="tablet">{t("태블릿")} 820</option><option value="desktop">PC 1440</option>
   </select></label>;
 }
 

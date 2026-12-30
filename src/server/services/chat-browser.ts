@@ -1473,9 +1473,9 @@ function withCurrentRules(sites: SavedSites): SavedSites {
   return { ...rest, rules: SITE_RULES, signedIn: [...new Set(sites.signedIn.map(siteOfHost))], ...(items.length ? { imported: Object.fromEntries(kept), legacy: Object.fromEntries(items.map(([name, item]) => [name, names.has(name) ? null : item.credential ?? null])) } : {}) };
 }
 
-function clampViewport({ width, height, scale }: BrowserViewport): BrowserViewport {
+function clampViewport({ width, height, scale, touch }: BrowserViewport): BrowserViewport {
   const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, Math.round(value) || min));
-  return { width: clamp(width, 320, 1_920), height: clamp(height, 240, 1_400), scale: Math.round(Math.min(2, Math.max(1, Number(scale) || 1)) * 4) / 4 };
+  return { width: clamp(width, 320, 1_920), height: clamp(height, 240, 1_400), scale: Math.round(Math.min(2, Math.max(1, Number(scale) || 1)) * 4) / 4, touch };
 }
 
 // WAM에서 따로 받은 언어가 없으면 서버 로케일을 보되, 비어 있거나 POSIX이면 WAM 기본 언어(한국어)를 쓴다.

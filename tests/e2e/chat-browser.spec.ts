@@ -416,19 +416,21 @@ test("휴대폰에서 굴리면 새 장면을 기다리지 않고 손가락을 �
     return canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
   }), { ...size, max: MAX });
   await painter.close();
-  let y = 1_000; let wheels = 0; const clicks: string[] = [];
+  let y = 1_000; let viewed: Json = {}; let wheels = 0; const clicks: string[] = [];
   try {
     await open(page, 384, 800, RUNNING, (socket) => {
       const show = (): void => { const at = Math.round(y / 10); setTimeout(() => socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: 1, id: 1, data: shots[at], ...size, scrollY: at * 10, scrollMax: MAX } })), 150); };
       socket.onMessage((text) => {
         const message = JSON.parse(String(text)) as Json;
-        if (message.type === "browser_view") show();
+        if (message.type === "browser_view") { viewed = message; show(); }
         if (message.type === "browser_input" && message.input.kind === "mouse") clicks.push(message.input.type);
         if (message.type === "browser_input" && message.input.kind === "wheel") { wheels += 1; setTimeout(() => { y = Math.max(0, Math.min(MAX, y + message.input.dy)); show(); }, 150); }
       });
     });
     await page.getByRole("button", { name: "브라우저", exact: true }).click();
     const screen = page.getByRole("img", { name: "브라우저 화면" }); await expect(screen).toBeVisible(); await page.waitForTimeout(400);
+    // 휴대폰에서 보면 그 화면의 크기와 터치 기기임을 알려, 390이 아니라 그 휴대폰에 맞춘다(#370).
+    expect(viewed).toMatchObject({ width: 384, touch: true }); await page.getByRole("button", { name: "브라우저 메뉴" }).click(); await expect(page.getByLabel("화면 크기").locator("option")).toHaveText(["칸에 맞춤", "휴대폰 (내 화면)", "태블릿 820", "PC 1440"]); await page.keyboard.press("Escape");
     const box = (await screen.boundingBox())!; const cdp = await context.newCDPSession(page);
     const finger = (type: string, at?: number) => cdp.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints: at === undefined ? [] : [{ x: 200, y: box.y + at }] });
     // 그림의 왼쪽 끝 한 줄에서 지금 보이는 띠가 시작하는 자리와 머리글의 높이를 읽는다.

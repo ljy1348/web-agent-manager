@@ -1,7 +1,8 @@
 import type { LocalizedText } from "./i18n";
 
 // 채팅 옆 브라우저(#288)를 화면과 서버가 함께 쓰는 형식.
-export interface BrowserViewport { width: number; height: number; scale: number }
+// touch는 휴대폰이나 태블릿에서 보고 있는지다. 그때는 정해 둔 크기 대신 그 기기의 크기를 쓴다(#370).
+export interface BrowserViewport { width: number; height: number; scale: number; touch?: boolean }
 
 // 페이지를 어떤 화면 크기로 볼지. fit은 보고 있는 칸에 맞춘다(#292).
 export type BrowserDevice = "fit" | "phone" | "tablet" | "desktop";

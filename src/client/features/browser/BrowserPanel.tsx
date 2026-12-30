@@ -109,7 +109,7 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
       const width = Math.round(element.clientWidth); const height = Math.round(element.clientHeight);
       if (width < 50 || height < 50 || size === `${width}x${height}`) return;
       size = `${width}x${height}`;
-      send({ type: "browser_view", width, height, scale: window.devicePixelRatio });
+      send({ type: "browser_view", width, height, scale: window.devicePixelRatio, touch: touchScreen() });
     };
     const receive = (event: MessageEvent): void => {
       if (typeof event.data !== "string" || !event.data.startsWith('{"type":"browser_frame"')) return;
@@ -342,7 +342,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
       </form>
       {running && <button type="button" className="icon-button" aria-label={t("직접 조작")} title={state!.paused ? t("AI가 다시 쓸 수 있게 하기") : t("AI의 조작을 멈추고 직접 쓰기")} aria-pressed={state!.paused} onClick={() => void command(state!.paused ? "resume" : "pause")}><Hand size={17} aria-hidden="true" /></button>}
       <ActionMenu label={t("브라우저 메뉴")} trigger={<Ellipsis size={18} aria-hidden="true" />}>
-        {running && state!.device && <BrowserSizeSelect device={state!.device} onDevice={(device) => void run("command", { command: "device", device })} />}
+        {running && state!.device && <BrowserSizeSelect touch={touchScreen()} device={state!.device} onDevice={(device) => void run("command", { command: "device", device })} />}
         {running && !attached && state!.site && <button type="button" onClick={mark}>{state!.signedIn ? t("로그인한 사이트 표시 지우기") : t("로그인한 사이트로 표시")}</button>}
         <button type="button" onClick={() => setImporting(true)}>{t("쓰던 브라우저에서 가져오기")}</button>
         {!attached && <><button type="button" disabled={busy} onClick={() => attach("chrome")}>{t("쓰던 {name}에 연결", { name: "Chrome" })}</button><button type="button" disabled={busy} onClick={() => attach("msedge")}>{t("쓰던 {name}에 연결", { name: "Edge" })}</button></>}
