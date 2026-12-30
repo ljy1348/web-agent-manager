@@ -970,6 +970,8 @@ CREATE TABLE IF NOT EXISTS delegations (
   status TEXT NOT NULL CHECK(status IN ('pending', 'sent', 'failed')),
   error TEXT,
   baseline_message_count INTEGER NOT NULL DEFAULT 0,
+  -- 전달하기 직전에 세션에 남아 있던 앞선 턴의 종료 시각
+  baseline_turn_end TEXT,
   result_json TEXT,
   completed_at TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -2426,6 +2428,9 @@ export function openDatabase(config: AppConfig): AppDatabase {
   }
   if (!delegationColumns.some((column) => column.name === "baseline_message_count")) {
     database.exec("ALTER TABLE delegations ADD COLUMN baseline_message_count INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!delegationColumns.some((column) => column.name === "baseline_turn_end")) {
+    database.exec("ALTER TABLE delegations ADD COLUMN baseline_turn_end TEXT");
   }
   if (!delegationColumns.some((column) => column.name === "result_json")) {
     database.exec("ALTER TABLE delegations ADD COLUMN result_json TEXT");

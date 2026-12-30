@@ -3,9 +3,10 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_SKILL_NAMES } from "../src/server/services/agent-skill-installer";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
+import { GrokAdapter } from "../src/server/providers/grok";
 import type { ProviderAdapter } from "../src/server/providers/provider";
 import { AgentBridge } from "../src/server/services/agent-bridge";
 import { installProjectAgentSkills } from "../src/server/services/agent-skill-installer";
@@ -1287,6 +1288,33 @@ describe("로컬 에이전트 브리지", () => {
     }
   });
 
+  it("Grok 기록에 메시지의 시각이 없어도 이번 턴이 끝난 것을 알고, 서버를 다시 켜도 이어진다 (#359)", async () => {
+    // 실제 Grok 기록 파일을 파서로 읽는다. 메시지의 시각에는 기록을 읽은 때가 들어온다.
+    const directory = createRoot("wam-bridge-grok-session-"); const file = path.join(directory, "chat_history.jsonl"); const at = (offset: number): string => new Date(Date.now() + offset).toISOString();
+    const lines = (name: string, records: unknown[]): void => fs.writeFileSync(path.join(directory, name), records.map((record) => JSON.stringify(record)).join("\n"));
+    const user = (text: string, index: number) => ({ type: "user", prompt_index: index, content: `<user_query>\n${text}\n</user_query>` }); const said = (content: string) => ({ type: "assistant", content });
+    const chat: unknown[] = [user("앞선 일", 0), said("앞선 답")]; const events: unknown[] = [{ ts: at(-60_000), type: "turn_started" }, { ts: at(-50_000), type: "turn_ended", outcome: "completed" }];
+    const save = (): void => { lines("chat_history.jsonl", chat); lines("events.jsonl", events); }; fs.writeFileSync(path.join(directory, "summary.json"), JSON.stringify({ info: { id: "g1", cwd: directory } })); save();
+    const dataDir = createRoot("wam-bridge-grok-data-"); const database = createDatabase(dataDir);
+    database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(createRoot("wam-bridge-grok-project-"));
+    for (const id of [1, 2]) database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file, busy) VALUES (?, 1, 'grok', ?, 'running', '작업', ?, 0)").run(id, `t${id}`, file);
+    const open = (name: string) => new AgentBridge({
+      database, adapters: [{ id: "grok", displayLabel: "Grok" }] as unknown as ProviderAdapter[], historyCache: { get: () => new GrokAdapter().parseHistoryFile(file) } as unknown as HistoryCache, socketPath: path.join(dataDir, name),
+      sessions: { start: () => undefined, sendPrompt: async (_chatId: number, text: string) => { chat.push(user(text, 1), said("살펴보겠습니다.")); save(); return text; } } as never,
+    });
+    const since = at(-1_000); await open("a.sock").execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "확인하세요.", idempotencyKey: "grok-restart" } });
+    // 서버를 다시 켠 뒤다. 시작 기록이 늦어 앞선 턴의 끝만 보여도 이번 턴의 끝으로 여기지 않는다.
+    const bridge = open("b.sock"); const finished = () => (bridge as any).finishedTurn(2, (database.prepare("SELECT history_prompt AS text FROM delegations").get() as { text: string }).text, since);
+    expect(await bridge.settleOpenDelegations()).toBe(0); expect(finished()).toBeNull();
+    events.push({ ts: at(0), type: "turn_started" }); save(); expect(await bridge.settleOpenDelegations()).toBe(0); expect(finished()).toBeNull();
+    chat.push(said("문제없습니다.")); events.push({ ts: at(10), type: "turn_ended", outcome: "completed" }); save(); await new Promise((resolve) => { setTimeout(resolve, 30); });
+    expect(finished()).toEqual({ answer: "문제없습니다." });
+    // 한도를 기록에 남기지 않는 공급자라 화면을 확인할 시간을 준 뒤에 정한다.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 5 * 60_000 }); try { expect(await bridge.settleOpenDelegations()).toBe(1); } finally { vi.useRealTimers(); }
+    expect(JSON.parse((database.prepare("SELECT result_json FROM delegations").get() as { result_json: string }).result_json).response).toBe("문제없습니다.");
+    database.close();
+  });
+
   it("멈춘 자식에게 이어서 시키면 새 답을 돌려주고, 목표 반복도 멈춘 턴의 진행 글을 쓰지 않는다 (#339)", async () => {
     const now = (offset: number): string => new Date(Date.now() + offset).toISOString();
     const dataDir = createRoot("wam-bridge-redirect-data-"); const database = createDatabase(dataDir); const messages: unknown[] = [];
@@ -1297,14 +1325,16 @@ describe("로컬 에이전트 브리지", () => {
       sessions: { start: () => undefined, sendPrompt: async (_chatId: number, text: string) => { messages.push({ id: "u", role: "user", kind: "text", content: text, createdAt: now(-60_000) }); return text; } } as never,
     });
     await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "확인하세요.", idempotencyKey: "redirect" } });
+    const finished = () => (bridge as any).finishedTurn(2, (database.prepare("SELECT history_prompt AS text FROM delegations").get() as { text: string }).text, now(-60_000));
     // 서브 에이전트를 돌린 첫 턴은 끝났고, 결과를 정리하던 턴을 멈췄다.
     messages.push({ id: "e", role: "assistant", kind: "turn_end", content: "", createdAt: now(-25 * 60_000) }, { id: "p", role: "assistant", kind: "text", content: "먼저 훑어보겠습니다.", createdAt: now(-40_000) }, { id: "x", role: "user", kind: "text", content: "[Request interrupted by user]", createdAt: now(-30_000) }, { id: "m", role: "user", kind: "text", content: "!ls", createdAt: now(-25_000) }, { id: "o", role: "system", kind: "local_command", content: "<bash-stdout>a.txt</bash-stdout>", createdAt: now(-25_000) });
-    expect((bridge as any).finishedTurn(2, "확인하세요.", now(-60_000))).toBeNull();
+    expect(finished()).toBeNull();
     expect(await bridge.settleOpenDelegations()).toBe(0);
     messages.push({ id: "u2", role: "user", kind: "text", content: "다른 파일을 보세요.", createdAt: now(-20_000) }, { id: "p2", role: "assistant", kind: "text", content: "그 파일을 열어 보겠습니다.", createdAt: now(-15_000) });
     // 앞선 턴의 끝이 있어도, 새로 시작한 턴의 진행 글은 답이 아니다.
-    expect(await bridge.settleOpenDelegations()).toBe(0); expect((bridge as any).finishedTurn(2, "확인하세요.", now(-60_000))).toBeNull();
+    expect(await bridge.settleOpenDelegations()).toBe(0); expect(finished()).toBeNull();
     messages.push({ id: "a", role: "assistant", kind: "text", content: "문제없습니다.", createdAt: now(-10_000) }, { id: "e2", role: "assistant", kind: "turn_end", content: "", createdAt: now(-10_000) });
+    expect(finished()).toEqual({ answer: "문제없습니다." });
     expect(await bridge.settleOpenDelegations()).toBe(1);
     expect(JSON.parse((database.prepare("SELECT result_json FROM delegations").get() as { result_json: string }).result_json).response).toBe("문제없습니다.");
     database.close();

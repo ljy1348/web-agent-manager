@@ -149,6 +149,7 @@ interface BridgeDelegation {
   error: string | null;
   created_at: string;
   baseline_message_count: number;
+  baseline_turn_end: string | null;
   result_json: string | null;
   completed_at: string | null;
   limit_state: string | null;
@@ -180,8 +181,6 @@ const COMMAND_HOLD_MS = 10 * 60_000;
 
 export class AgentBridge {
   private readonly adapterById: Map<Provider, ProviderAdapter>;
-  // 전달 직전 세션의 턴 종료 시각. 이후 값이 바뀌어야 이번 위임 턴이 끝난 것이다.
-  private readonly turnEndedAtAtDelivery = new Map<string, string | null>();
   private server?: net.Server;
   private readonly connections = new Set<net.Socket>();
   private settleTimer?: NodeJS.Timeout;
@@ -877,7 +876,8 @@ export class AgentBridge {
     while (index >= 0 && !(messages[index].role === "user" && Date.parse(messages[index].createdAt) >= from && deliveredPromptMatches(messages[index].content, prompt.trim()))) index -= 1;
     if (index < 0) return null;
     const after = messages.slice(index + 1);
-    return turnOutcome(sinceInterrupt(after).rest, Boolean(session?.turnEndedAt && Date.parse(session.turnEndedAt) >= Date.parse(messages[index].createdAt)), Boolean(session?.limitNotice || interruptedAt(after, session)));
+    // 메시지의 시각과 견주지 않는다. Grok은 기록을 읽은 때라 끝난 때보다 늘 늦다.
+    return turnOutcome(sinceInterrupt(after).rest, Boolean(session?.turnEndedAt && Date.parse(session.turnEndedAt) >= Date.parse(since)), Boolean(session?.limitNotice || interruptedAt(after, session)));
   }
 
   // 맡긴 작업, 다른 컴퓨터의 시험, 뒤에서 도는 서브 에이전트가 남아 있으면 아직 끝난 것이 아니다.
@@ -897,15 +897,12 @@ export class AgentBridge {
   }
 
   // 이번 위임 프롬프트에 대한 턴이 끝난 시각. 아직이면 null이다. Claude는 메시지로, 나머지는 세션의 종료 시각으로 끝을 남긴다.
-  private delegationTurnEndedAt(delegationId: string, session: HistorySession | null, promptAt: string, resultMessages: HistoryMessage[], stop: LimitStop | null): string | null {
+  private delegationTurnEndedAt(session: HistorySession | null, before: string | null, resultMessages: HistoryMessage[], stop: LimitStop | null): string | null {
     const end = [...resultMessages].reverse().find((message) => message.role === "assistant" && (message.kind === "turn_end" || message.kind === "turn_error"));
     if (end) return end.createdAt;
     const current = session?.turnEndedAt ?? null;
-    if (!current) return null;
-    if (stop) return current !== stop.turnEndedAt ? current : null;
-    // 재시작으로 전달 시점의 기준을 잃었으면 프롬프트 시각과 비교한다. 같은 자식을 다시 쓰면 앞선 턴의 종료 시각이 남아 있다.
-    if (!this.turnEndedAtAtDelivery.has(delegationId)) return Date.parse(current) < Date.parse(promptAt) ? null : current;
-    return current !== this.turnEndedAtAtDelivery.get(delegationId) ? current : null;
+    // 같은 자식을 다시 쓰면 앞선 턴의 종료 시각이 남아 있다. 전달하기 직전(before)이나 한도로 멈춘 때와 달라져야 이번 턴이 끝난 것이다.
+    return current !== (stop ? stop.turnEndedAt : before) ? current : null;
   }
 
   // 현재 세션 문맥을 만료 시각이 있는 불변 스냅샷으로 저장한다.
@@ -1093,7 +1090,6 @@ export class AgentBridge {
       this.dependencies.database.prepare("UPDATE delegations SET status = 'sent', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(id);
       writeAudit(this.dependencies.database, null, "agent.delegate", "chat", target.id, { delegationId: id, sourceChatId: validSourceChatId });
     } catch (error) {
-      this.turnEndedAtAtDelivery.delete(id);
       this.dependencies.database.prepare(
         "UPDATE delegations SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
       ).run(error instanceof Error ? error.message : String(error), id);
@@ -1105,9 +1101,8 @@ export class AgentBridge {
   // 위임 대상에게 메시지를 넣고, 완료 판정이 이 메시지 뒤의 턴만 보도록 기준을 새로 잡는다.
   private async deliverFollowUp(delegationId: string, targetChatId: number, text: string, allowed?: () => boolean): Promise<void> {
     const session = this.historySession(this.resolveChat({ chatId: targetChatId }));
-    this.dependencies.database.prepare("UPDATE delegations SET history_prompt = ?, baseline_message_count = ?, limit_state = NULL WHERE id = ?")
-      .run(text, session?.messages.length ?? 0, delegationId);
-    this.turnEndedAtAtDelivery.set(delegationId, session?.turnEndedAt ?? null);
+    this.dependencies.database.prepare("UPDATE delegations SET history_prompt = ?, baseline_message_count = ?, baseline_turn_end = ?, limit_state = NULL WHERE id = ?")
+      .run(text, session?.messages.length ?? 0, session?.turnEndedAt ?? null, delegationId);
     const delivered = await this.dependencies.sessions.sendPrompt(targetChatId, text, null, { allowed });
     // 긴 메시지는 첨부 참조문으로 바뀌어 들어가므로 실제로 기록에 남는 문구로 고친다.
     if (typeof delivered === "string" && delivered !== text) {
@@ -1158,7 +1153,7 @@ export class AgentBridge {
   private async resolveDelegationResult(delegationId: string): Promise<unknown | null> {
     const delegation = this.dependencies.database.prepare(`
       SELECT id, source_chat_id, target_chat_id, prompt, history_prompt, status, error, created_at,
-             baseline_message_count, result_json, completed_at, limit_state, reviewer, automatic
+             baseline_message_count, baseline_turn_end, result_json, completed_at, limit_state, reviewer, automatic
       FROM delegations WHERE id = ?
     `).get(delegationId) as BridgeDelegation | undefined;
     if (!delegation) throw new Error("작업 전달 기록을 찾을 수 없습니다.");
@@ -1191,7 +1186,7 @@ export class AgentBridge {
     const response = interrupted ? undefined : [...fresh].reverse().find((message) => message.role === "assistant" && message.kind !== "turn_error" && message.content.trim());
     // 공급자가 요청을 막는 등 오류로 끝났으면 앞의 진행 설명을 답으로 여기지 않게 이유를 함께 돌려준다(#257, #339).
     const failure = turnError(fresh);
-    const turnEnd = promptIndex >= 0 ? this.delegationTurnEndedAt(delegationId, session, added[promptIndex].createdAt, fresh, stop) : null;
+    const turnEnd = promptIndex >= 0 ? this.delegationTurnEndedAt(session, delegation.baseline_turn_end, fresh, stop) : null;
     // 멈춘 턴이면 앞선 턴의 끝이 아니라 멈춘 때가 끝이다. 세션에 끝을 남기는 공급자는 이번 위임의 끝인지 확인된 때만 쓴다.
     const endedAt = promptIndex >= 0 && interrupted && (turnEnd || !session?.turnEndedAt) ? interrupted : turnEnd;
     const limit = endedByLimit(endedAt ? session! : {}, fresh);
@@ -1215,7 +1210,6 @@ export class AgentBridge {
         SET result_json = ?, completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `).run(JSON.stringify(result), delegationId);
-      this.turnEndedAtAtDelivery.delete(delegationId);
       // 같은 자식에게 이어서 시킬 수 있도록 터미널을 바로 닫지 않는다(#100). 쉬는 자식은 IdleChatReaper가 유예 뒤 닫는다.
       return this.getDelegation({ delegationId });
     }
@@ -1226,14 +1220,12 @@ export class AgentBridge {
       this.dependencies.database.prepare(`
         UPDATE delegations SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
       `).run(interrupted ? "작업이 중간에 멈춰 답을 받지 못했습니다. 이어서 시키려면 같은 채팅에 다시 맡기세요." : "응답 없이 턴이 종료되었습니다.", delegationId);
-      this.turnEndedAtAtDelivery.delete(delegationId);
       return this.getDelegation({ delegationId });
     }
     if (!chat.busy && ["stopped", "error"].includes(chat.status)) {
       this.dependencies.database.prepare(`
         UPDATE delegations SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
       `).run(`대상 채팅이 ${chat.status} 상태로 종료됐습니다.`, delegationId);
-      this.turnEndedAtAtDelivery.delete(delegationId);
       return this.getDelegation({ delegationId });
     }
     return null;
@@ -1303,7 +1295,6 @@ export class AgentBridge {
         route_json = (SELECT route_json FROM delegations WHERE target_chat_id = ? AND route_json IS NOT NULL ORDER BY rowid LIMIT 1) WHERE id = ?`).run(chatId, delegationId);
       database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ?").run(chatId);
     })();
-    this.turnEndedAtAtDelivery.delete(delegationId);
   }
 
   // 이 채팅을 대상으로 한 최근 위임을 찾아, 부모 ID가 없어도 조상 체인을 잇는다.
