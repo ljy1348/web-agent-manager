@@ -422,6 +422,8 @@ describe("파일 API", () => {
 
     const stale = await startFileApi(database, true, false);
     expect(isAgentControlFile(path.join(root, "메모", "settings.json"))).toBe(true);
+    // 파일 링크는 가리키는 파일의 이름으로 봐야 안다.
+    if (CAN_LINK) { fs.symlinkSync(path.join(root, ".claude/settings.json"), path.join(root, "메모.json")); expect(isAgentControlFile(path.join(root, "메모.json"))).toBe(true); expect((await save(stale, "메모.json")).status).toBe(403); }
     // agy는 .agents의 옛 이름 폴더도 읽는다.
     for (const file of [".agent/rules/a.md", "_agents/skills/a/SKILL.md", "_agent/hooks.json", "_AGENTS/mcp_config.json"]) expect(isAgentControlFile(path.join(root, file)), file).toBe(true);
     expect(isAgentControlFile(path.join(root, "src/agents/a.md"))).toBe(false);
