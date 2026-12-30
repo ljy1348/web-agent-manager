@@ -37,6 +37,7 @@ import { QuickPromptMenu } from "./QuickPromptMenu";
 import { useComposerOpen } from "../../use-composer-open";
 import { MAIN_COMPUTER, type OtherComputerChat } from "../../use-other-computer-chats";
 import { fixUnreachableOffset, observeScrollOffset } from "../../lib/scroll-offset";
+import { useTextHold } from "../../lib/text-hold";
 import { effectiveChatViewMode } from "../../lib/chat-view-mode";
 import { preloadDetail } from "../../lib/detail-views";
 import { useDialogHistory } from "../../lib/dialog-history";
@@ -813,6 +814,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     }
     return null;
   }, [busy, visibleMessages]);
+  const textHold = useTextHold(scrollParent);
   const rowVirtualizer = useVirtualizer({
     count: visibleMessages.length,
     getScrollElement: () => scrollParent.current,
@@ -821,9 +823,15 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     getItemKey: (index) => visibleMessages[index]?.id ?? index,
     // 앞이나 뒤에 메시지가 붙어도 지금 읽던 메시지를 같은 자리에 둔다(#132).
     anchorTo: "end",
+    // 글을 고르는 동안에는 맨 아래에 있어도 자라는 답변을 따라가지 않는다(#374).
+    scrollEndThreshold: textHold.holding ? -1 : 1,
+    rangeExtractor: (range) => textHold.withHeldRows(range, visibleMessages.map((item: Json) => String(item.id))),
     observeElementOffset: observeScrollOffset,
     initialMeasurementsCache: scrollState.prevChatId === (selectedChat?.id ?? null) ? scrollState.measurements : undefined,
   });
+  rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = textHold.holding ? (row) => {
+    const held = textHold.heldRow(); return held !== null && row.index < visibleMessages.findIndex((item: Json) => String(item.id) === held);
+  } : undefined;
   useEffect(() => () => { scrollState.measurements = rowVirtualizer.measurementsCache; }, [rowVirtualizer]);
   // 목록 높이가 화면에 반영된 뒤에 재야 하므로 그릴 때마다 확인한다.
   useLayoutEffect(() => fixUnreachableOffset(rowVirtualizer));
@@ -922,8 +930,10 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   // 맨 아래로 맞춘다. 전체 높이를 넘기면 브라우저가 실제 최대치(scrollHeight - clientHeight)로 줄여, 그 시점에
   // 알려진 끝까지 정확히 이동한다.
   function settleToBottom(): void {
-    settleTo(() => rowVirtualizer.getTotalSize());
+    settleTo(() => textHold.isHolding() ? null : rowVirtualizer.getTotalSize());
   }
+  // 고른 글을 놓으면 그사이 밀린 만큼 다시 따라간다. 위로 올려 읽던 중이면 그대로 둔다.
+  useEffect(() => { if (!textHold.holding && !scrollState.userScrolled && scrollParent.current) settleToBottom(); }, [textHold.holding]);
   // 모바일(삼성 인터넷 등)에서 스크롤 중 브라우저 주소창이 접히거나 나타나면, 채팅 화면이 쓰는
   // 100dvh(동적 뷰포트 높이) 컨테이너 자체의 실제 픽셀 높이가 바뀐다. 이미 "맨 아래"로 스크롤해둔
   // 상태였다면 스크롤 위치(scrollTop)는 그대로인데 컨테이너만 커져서, 그 차이만큼 아래쪽에 빈 여백이
@@ -1550,8 +1560,9 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
         ? <section className="terminal-panel terminal-panel-full" aria-label={t("채팅 터미널")}><div className="terminal-panel-head"><span>{t("채팅 터미널")}</span><small>{t("현재 CLI 세션에 직접 입력합니다")}</small></div>{selectedChat ? <TerminalPanel chat={selectedChat} socket={socket} /> : <div className="terminal-empty">{t("채팅을 선택하세요.")}</div>}</section>
         : <div className="conversation">{loadingMore ? <div className="load-more-indicator">{t("이전 메시지 불러오는 중…")}</div> : catchUpNotice()}<div className="messages" ref={scrollParent} onScroll={handleMessagesScroll} onWheel={cancelAutomaticScroll} onTouchStart={(event) => { messagesTouchY.current = event.touches[0].clientY; cancelAutomaticScroll(); }} onTouchMove={collapseComposerOnScroll} onPointerDown={cancelAutomaticScroll}>
           {emptyNotice()}
-          <div style={{ height: rowVirtualizer.getTotalSize(), position: "relative", width: "100%" }}>
-            {rowVirtualizer.getVirtualItems().map((virtualRow) => <div key={visibleMessages[virtualRow.index].id} data-index={virtualRow.index} className={visibleMessages[virtualRow.index].id === focusedMessageId ? "message-focused" : undefined} ref={rowVirtualizer.measureElement} style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${virtualRow.start}px)` }}>
+          {/* 줄을 절대 위치로 띄우면, 글을 고르다 여백에 닿았을 때 브라우저가 가장 위의 줄을 골라 화면이 끌려 올라간다(#374). 빈 자리는 줄의 여백으로 채운다. */}
+          <div className="message-rows" style={{ height: rowVirtualizer.getTotalSize() }}>
+            {rowVirtualizer.getVirtualItems().map((virtualRow, order, rows) => <div key={visibleMessages[virtualRow.index].id} data-index={virtualRow.index} data-row-key={visibleMessages[virtualRow.index].id} className={visibleMessages[virtualRow.index].id === focusedMessageId ? "message-focused" : undefined} ref={rowVirtualizer.measureElement} style={{ marginTop: virtualRow.start - (rows[order - 1]?.end ?? 0) }}>
               {visibleMessages[virtualRow.index].id === firstNewId && <div className="new-reply-line" role="separator"><span>{t("여기부터 새 답변")}</span></div>}
               {visibleMessages[virtualRow.index].kind === "tool_steps" ? <ToolSteps
                 row={visibleMessages[virtualRow.index] as ToolStepRow}

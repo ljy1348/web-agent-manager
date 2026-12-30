@@ -536,7 +536,9 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 .terminal-host { min-height: 0; background: #0b1110; padding: 7px; overflow: auto; }
 
 .conversation { display: flex; flex: 1; min-height: 0; flex-direction: column; }
-.messages { flex: 1; min-height: 0; overflow: auto; overflow-x: hidden; padding: 18px; background: #f7f9f7; }
+/* 읽던 자리는 목록 라이브러리가 맞추므로 브라우저가 함께 맞추지 않게 한다. */
+.messages { flex: 1; min-height: 0; overflow: auto; overflow-x: hidden; overflow-anchor: none; padding: 18px; background: #f7f9f7; }
+.message-rows, .message-rows > div { display: flow-root; }
 .message.user.is-active-turn { border-color: #86c7a0; box-shadow: 0 0 0 1px rgba(45, 134, 89, 0.14); }
 .message.user.is-queued { border-style: dashed; border-color: #93c5fd; background: #f4f8ff; opacity: 0.92; }
 .message.user.is-sending { border-style: dashed; border-color: #cbd5e1; opacity: 0.88; }
