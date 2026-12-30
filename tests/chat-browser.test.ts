@@ -615,15 +615,27 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     frames.length = 0; await service.view(1, { width: 800, height: 500, scale: 1 }); await until(() => frames.length > 0); await new Promise((resolve) => setTimeout(resolve, 800)); expect(frames.some((frame) => frame.still)).toBe(false);
   }, 90_000);
 
-  it("무거운 페이지를 찍는 동안 다른 사이트로 넘어가도 화면이 멈추지 않는다 (#364)", async () => {
-    await service.open(1, `${local}/text`, 1); const { page } = (service as any).sessions.get(1); await service.view(1, { width: 500, height: 800, scale: 2 }); await until(() => frames.at(-1)?.still);
+  it("무거운 페이지를 찍는 동안 다른 페이지로 넘어가거나 확인창이 떠도 화면이 멈추거나 확대된 채 남지 않는다 (#364)", async () => {
+    await service.open(1, `${local}/text`, 1); const session = (service as any).sessions.get(1); const { page } = session; await service.view(1, { width: 500, height: 800, scale: 2 });
     const other = new URL("/text", local); other.hostname = other.hostname === "localhost" ? "127.0.0.1" : "localhost"; const send = vi.spyOn(page.mainSession, "send"); const shots = (): number => send.mock.calls.filter(([method]) => method === "Page.captureScreenshot").length;
-    for (const wait of [20, 80, 200]) {
+    // 누른 뒤 먼저 오는 작은 장면. 선명한 그림은 배율을 새로 정해 찍으므로, 배율이 남은 것은 작은 장면에만 보인다.
+    const small = async (): Promise<string> => {
+      await until(() => frames.at(-1)?.still); const count = frames.length; service.input(1, { kind: "mouse", type: "move", x: 300, y: 700, button: "left", clicks: 1 }); await page.evaluate(() => { document.body.style.background = "#cde"; });
+      await until(() => frames.length > count + 1 && frames.at(-1)!.still); return frames.slice(count).filter((frame) => !frame.still).at(-1)!.data;
+    };
+    const shootHeavy = async (wait: number): Promise<void> => {
       await page.goto(`${local}/text`); await page.evaluate(() => { document.body.innerHTML = `<style>i{display:inline-block;width:60px;height:40px;filter:blur(1px) drop-shadow(0 0 6px #176);box-shadow:0 0 30px 8px #f80;background:conic-gradient(red,blue,lime,red)}</style>${"<i></i>".repeat(4_000)}`; });
       const taken = shots(); service.input(1, { kind: "mouse", type: "move", x: 50 + wait, y: 200, button: "left", clicks: 1 }); await page.evaluate(() => { document.body.style.background = "#fed"; }); await vi.waitFor(() => { if (shots() === taken) throw new Error("아직"); }, { timeout: 20_000, interval: 5 });
-      await new Promise((resolve) => setTimeout(resolve, wait)); const before = frames.length; await page.goto(other.href, { timeout: 30_000 }); const arrived = Date.now();
-      await until(() => frames.length > before && frames.at(-1)!.still); expect(Date.now() - arrived).toBeLessThan(5_000); expect(await page.evaluate(() => [window.innerWidth, location.hostname])).toEqual([500, other.hostname]);
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    };
+    await page.goto(other.href); const good = await small(); frames.length = 0;
+    for (const [target, wait] of [[other.href, 20], [other.href, 200], [`${local}/text`, 20], [`${local}/text`, 200]] as const) {
+      await shootHeavy(wait); const before = frames.length; await page.goto(target, { timeout: 30_000 }); const arrived = Date.now(); await until(() => frames.length > before && frames.at(-1)!.still); expect(Date.now() - arrived).toBeLessThan(5_000);
+      expect(await small() === good, `${target} ${wait}ms`).toBe(true);
     }
+    await shootHeavy(20); await page.evaluate(() => { setTimeout(() => alert("찍는 중"), 0); }); await until(() => session.dialog); await new Promise((resolve) => setTimeout(resolve, 2_000)); await service.answerDialog(1, true, undefined);
+    const { length } = frames; await page.goto(other.href); await until(() => frames.length > length && frames.at(-1)!.still); expect(await small() === good).toBe(true);
+    expect(await page.evaluate(() => window.innerWidth)).toBe(500); expect(new Set(frames.map((frame) => frame.width))).toEqual(new Set([500]));
   }, 90_000);
 
   outside("승인을 기다리는 사이 사용자가 값을 고치면 실행하지 않고 다시 묻는다 (#308)", async () => {

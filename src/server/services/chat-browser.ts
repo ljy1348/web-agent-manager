@@ -421,6 +421,8 @@ export class ChatBrowserService {
         return this.read(session, chatId, false);
       }
       if (action === "set_device") {
+        // 화면을 찍는 중이면 크기를 나중에 바꾸므로, 옛 크기의 화면을 돌려주지 않게 먼저 기다린다.
+        if (!await page.sized(ACTION_TIMEOUT_MS)) throw new Error("페이지가 멈춰 있어 화면 크기를 바꾸지 못했습니다. 잠시 뒤 다시 하세요.");
         await this.resize(session, parseDevice(params.device));
         return this.read(session, chatId, true);
       }
@@ -957,6 +959,7 @@ export class ChatBrowserService {
       this.publish(session);
     });
     page.on("load", () => this.publish(session));
+    page.on("sizelost", () => { if (session.page === page) void this.cast(session).catch(() => undefined); });
     page.on("close", () => {
       if (session.stopping || session.page !== page || this.sessions.get(session.projectId) !== session) return;
       const next = session.launched.pages().at(-1);

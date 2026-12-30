@@ -9,6 +9,9 @@ import { isLocalPage } from "./browser-rules";
 const log = createLogger("browser-cdp");
 
 const DEFAULT_TIMEOUT_MS = 20_000;
+const DAY_MS = 24 * 60 * 60_000;
+// 크롬이 이만큼 답하지 않으면 찍기를 포기한다. 새 문서로 넘어갔으면 답이 오지 않는 일이 많아 조금만 더 기다린다.
+const SHOT_LIMIT_MS = 20_000; const SHOT_MOVED_MS = 300; const SHOT_CHECK_MS = 50;
 const KEY_CODES: Record<string, { code: string; keyCode: number; text?: string }> = {
   Enter: { code: "Enter", keyCode: 13, text: "\r" },
   Tab: { code: "Tab", keyCode: 9 },
@@ -670,6 +673,8 @@ export class CdpPage extends EventEmitter {
   private closed = false;
   private openerTargetId?: string;
   private domLoaded = true;
+  // 메인 틀이 새 문서로 넘어간 횟수와 확인창이 떠 있는지
+  private documents = 0; private dialogOpen = false;
   private readonly domLoadWaiters = new Set<() => void>();
   private cleanUAOverride: Record<string, unknown> | null = null;
 
@@ -797,6 +802,7 @@ export class CdpPage extends EventEmitter {
       }
       this.forgetRefs(id);
       if (isMain && id === this.mainFrameId) {
+        this.documents += 1; this.dialogOpen = false;
         this.domLoaded = false;
         void this.syncRuntimeMode(url);
       }
@@ -833,11 +839,12 @@ export class CdpPage extends EventEmitter {
       this.markLoaded();
     });
     session.on("Page.javascriptDialogOpening", (params: { type: string; message: string }) => {
-      const dialog = new CdpDialog(session, params.type, params.message);
+      const dialog = new CdpDialog(session, params.type, params.message); this.dialogOpen = true;
       for (const wake of [...this.domLoadWaiters]) { this.domLoadWaiters.delete(wake); wake(); }
       this.emit("dialog", dialog);
       this.context.emit("dialog", dialog);
     });
+    session.on("Page.javascriptDialogClosed", () => { this.dialogOpen = false; });
     session.on("Network.requestWillBeSent", (params: { requestId: string; frameId?: string; type?: string; request: { url: string; method: string } }) => {
       const record = { url: params.request.url, method: params.request.method, frameId: params.frameId ?? this.mainFrameId, isNav: params.type === "Document" };
       this.requests.set(params.requestId, record);
@@ -1129,8 +1136,18 @@ export class CdpPage extends EventEmitter {
     return ms === Infinity ? done : within(done, ms).catch(() => false);
   }
 
+  // 찍기의 답이 오면 true, 더 기다려도 소용없으면 false다. 다른 사이트로 넘어가면 답이 오지 않고(같은 사이트면 온다), 확인창이 떠 있으면 닫은 뒤에 온다.
+  private async answered(shot: Promise<unknown>): Promise<boolean> {
+    const document = this.documents; let done = false; const reply = shot.then(() => { done = true; }, () => { done = true; });
+    for (let left = SHOT_LIMIT_MS; !done && left > 0; left -= this.dialogOpen ? 0 : SHOT_CHECK_MS) {
+      if (this.documents !== document) left = Math.min(left, SHOT_MOVED_MS);
+      await Promise.race([reply, sleep(SHOT_CHECK_MS)]);
+    }
+    return done;
+  }
+
   // clip은 지금 보이는 화면의 좌표다. density를 주면 화면 배율과 상관없이 보이는 크기의 그 배수로 그린다(1이면 크기 그대로).
-  // timeout이 지나면 부른 쪽만 먼저 끝난다. 크롬이 답하거나 다른 문서로 넘어갈 때까지는 다음 일을 시작하지 않는다.
+  // timeout이 지나면 부른 쪽만 먼저 끝난다. 크롬이 크기를 되돌리거나 우리가 되돌릴 때까지는 다음 일을 시작하지 않는다.
   screenshot({ type: format = "png", quality, density, clip, timeout = DEFAULT_TIMEOUT_MS, ready = timeout, cancelled }: ScreenshotOptions = {}): Promise<Buffer> {
     let wanted = true;
     const turn = this.exclusive(async () => {
@@ -1141,17 +1158,19 @@ export class CdpPage extends EventEmitter {
         return { left: shown?.pageLeft ?? window.scrollX, top: shown?.pageTop ?? window.scrollY, width: zoom === 1 ? window.innerWidth : shown!.width, height: zoom === 1 ? window.innerHeight : shown!.height, zoom, ratio: window.devicePixelRatio };
       }), ready) : null;
       const area = clip ?? (view && { x: 0, y: 0, width: view.width, height: view.height });
-      const { cast, mainSession } = this; await cast?.pause();
-      // 찍는 도중 다른 문서로 넘어가면 크롬이 끝내 답하지 않을 때가 있다.
-      let left!: (event: { frame: { parentId?: string } }) => void; const moved = new Promise<never>((_resolve, reject) => { left = ({ frame }) => { if (!frame.parentId) reject(new Error("찍는 동안 다른 페이지로 넘어갔습니다.")); }; });
-      mainSession.on("Page.frameNavigated", left);
-      try {
-        const { data } = await Promise.race([moved, mainSession.send<{ data: string }>("Page.captureScreenshot", {
-          format, optimizeForSpeed: true, ...(format === "jpeg" && quality !== undefined ? { quality } : {}),
-          ...(view && area ? { clip: { ...area, x: area.x + view.left, y: area.y + view.top, scale: density ? density * view.zoom / view.ratio : 1 } } : {}),
-        })]);
-        return Buffer.from(data, "base64");
-      } finally { mainSession.off("Page.frameNavigated", left); await cast?.resume(); }
+      const { cast } = this; await cast?.pause();
+      const shot = this.mainSession.send<{ data: string }>("Page.captureScreenshot", {
+        format, optimizeForSpeed: true, ...(format === "jpeg" && quality !== undefined ? { quality } : {}),
+        ...(view && area ? { clip: { ...area, x: area.x + view.left, y: area.y + view.top, scale: density ? density * view.zoom / view.ratio : 1 } } : {}),
+      }, DAY_MS);
+      // 답이 왔으면 성공이든 실패든 크롬이 크기를 되돌린 뒤다.
+      if (await this.answered(shot)) await cast?.resume();
+      else {
+        // 답 없이 끝나면 찍느라 바꾼 배율이 새 페이지에 남는다. 직접 되돌리고, 장면은 크기를 다시 맞춘 뒤에 켜게 한다.
+        await this.mainSession.send("Emulation.clearDeviceMetricsOverride").catch(() => undefined);
+        this.emit("sizelost"); throw new Error("크롬이 화면을 찍지 못했습니다.");
+      }
+      return Buffer.from((await shot).data, "base64");
     });
     return within(turn, timeout).finally(() => { wanted = false; });
   }
