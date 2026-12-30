@@ -26,14 +26,20 @@ const TABLET_WIDTH_MIN = 600;
 export function deviceKind(device: BrowserDevice): DeviceKind { return device === "phone" || device === "tablet" ? device : null; }
 
 // 페이지 안에서 돌며 지금 굴러간 위치를 화면의 픽셀로 읽는다(#369). wait면 방금 보낸 휠이 그려진 뒤에 읽는다.
-// other는 그 자리의 안쪽 칸과 가로로 굴러간 양이고, inside는 안쪽 틀 위라 굴러갔는지 알 수 없다는 뜻이다.
-export async function probeScroll({ x, y, wait }: { x: number; y: number; wait: boolean }): Promise<{ y: number; max: number; other: number; inside: boolean; scale: number; changes: boolean }> {
-  if (wait) await Promise.race([new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))), new Promise((done) => setTimeout(done, 150))]);
+// other는 그 자리의 안쪽 칸과 가로로 굴러간 양이고, inside는 안쪽 틀 위라 굴러갔는지 알 수 없다는 뜻이다. 페이지가 바빠 다시 그리지 못했으면 drawn이 false다.
+export async function probeScroll({ x, y, wait }: { x: number; y: number; wait: boolean }): Promise<{ y: number; max: number; other: number; inside: boolean; scale: number; changes: boolean; drawn: boolean }> {
+  const drawn = !wait || await Promise.race([new Promise<boolean>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))), new Promise<boolean>((done) => setTimeout(() => done(false), 150))]);
   const root = document.scrollingElement; const scale = window.visualViewport?.scale ?? 1; const focused = document.activeElement;
-  let other = window.scrollX; const at = document.elementFromPoint(x / scale, y / scale);
-  for (let item = at; item && item !== root; item = item.parentElement) other += item.scrollTop + item.scrollLeft;
+  let other = window.scrollX; let at = document.elementFromPoint(x / scale, y / scale);
+  // 웹 컴포넌트 안에서 굴러가는 칸도 본다.
+  while (at?.shadowRoot) {
+    const inner: Element | null = at.shadowRoot.elementFromPoint(x / scale, y / scale);
+    if (!inner || inner === at) break;
+    at = inner;
+  }
+  for (let item = at; item && item !== root; item = item.assignedSlot ?? item.parentElement ?? (item.getRootNode() as ShadowRoot).host ?? null) other += item.scrollTop + item.scrollLeft;
   return {
-    y: window.scrollY * scale, max: root ? (root.scrollHeight - root.clientHeight) * scale : 0, other, inside: at?.tagName === "IFRAME", scale,
+    y: window.scrollY * scale, max: root ? (root.scrollHeight - root.clientHeight) * scale : 0, other, inside: at?.tagName === "IFRAME" || at?.tagName === "FRAME", scale, drawn,
     changes: focused?.tagName === "IFRAME" || focused instanceof HTMLInputElement && focused.type === "number",
   };
 }

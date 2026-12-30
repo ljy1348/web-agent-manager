@@ -118,9 +118,8 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
       if (event.data.startsWith('{"type":"browser_scroll"')) {
         const { payload } = JSON.parse(event.data) as { payload: BrowserScroll & { chatId: number } };
         if (payload.chatId !== chatId) return;
-        follow.current.settle(payload, performance.now());
-        // 아무것도 굴러가지 않는 곳이면 미끄러지지 않는다.
-        if (!payload.moved) glide.current.stop();
+        // 내가 굴린 것이 아무것도 움직이지 않았으면 미끄러지지 않는다.
+        if (follow.current.settle(payload, performance.now()) && payload.moved === false) glide.current.stop();
         return;
       }
       if (!event.data.startsWith('{"type":"browser_frame"')) return;

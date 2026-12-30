@@ -44,14 +44,17 @@ export class ScrollFollow {
     return false;
   }
 
-  // 휠 하나를 처리한 뒤의 위치를 들었다. 다른 화면이 굴린 것이면 버린다.
-  settle({ id, page, from, y, max }: BrowserScroll, now: number): void {
-    const at = this.waiting.findIndex((item) => item.id === id);
-    if (at < 0 || page !== this.page) return;
-    this.max = max;
-    const wanted = this.walk(from, this.waiting.splice(0, at + 1));
-    if (Math.abs(y - from) >= ARRIVED) this.trusted = true; else if (Math.abs(wanted - from) >= ARRIVED) this.trusted = false;
-    this.settled = y; this.settledAt = now;
+  // 휠에 대한 답을 들었다. 다른 화면이 굴린 것이거나 다른 문서의 것이면 버리고 false를 준다.
+  settle({ ids, page, moved, at }: BrowserScroll, now: number): boolean {
+    const last = this.waiting.map((item) => ids.includes(item.id)).lastIndexOf(true);
+    if (last < 0 || page !== this.page) return false;
+    const done = this.waiting.splice(0, last + 1); this.settledAt = now;
+    // 페이지가 바빠 아직 모르면 굴린 만큼 간 것으로 보고, 다르면 뒤에 오는 장면을 따른다. 처리하지 못한 것이면 그 자리다.
+    if (!at) { if (moved === null) this.settled = this.walk(this.settled, done); else this.trusted = false; return true; }
+    this.max = at.max; const wanted = Math.abs(this.walk(at.from, done) - at.from);
+    // 굴린 만큼 바로 움직이는 페이지만 믿는다. 스스로 부드럽게 굴리는 페이지는 조금씩 따라와서, 먼저 밀면 그림이 뒤로 물러난다.
+    if (wanted >= ARRIVED) this.trusted = Math.abs(at.y - at.from) >= wanted / 2;
+    this.settled = at.y; return true;
   }
 
   // 지금 그림을 위로 밀 양(원격 페이지의 픽셀)

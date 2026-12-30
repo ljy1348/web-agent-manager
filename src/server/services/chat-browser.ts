@@ -61,6 +61,9 @@ const BROWSER_MEMORY = 700 * 1024 * 1024;
 const MAX_SNAPSHOT_CHARS = 40_000;
 const NAMED_KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "Space"]);
 
+// 처리를 기다리는 휠. 합친 것은 번호를 모두 들고 있다가 함께 답한다(#369).
+interface QueuedWheel { x: number; y: number; dx: number; dy: number; ids: number[] }
+
 // imported는 쓰던 브라우저에서 받은 사이트다. credential이 있으면 브라우저가 꺼져 있어 아직 넣지 못했다(#290).
 // legacy는 예전 규칙으로 받아 지금 규칙으로는 나눌 수 없는 이름과 남은 보관함 번호다. 브라우저를 켤 때 지울 쿠키를 골라 지문만 removed로 옮긴다. removed는 다음에 켰을 때 그 쿠키가 하나도 없으면 없앤다. signedOut은 넓게 저장된 로그인 표시에서 사용자가 끈 사이트다.
 interface SavedSites { rules?: number; language?: Language; signedIn: string[]; signedOut?: string[]; cookieCredential?: string; imported?: Record<string, { at: string; from?: string; credential?: string }>; legacy?: Record<string, string | null>; removed?: string[] }
@@ -87,7 +90,7 @@ interface Session {
   leastWidth?: number;
   device: BrowserDevice;
   // 아직 처리를 시작하지 않은 휠. 이어서 온 휠을 여기에 합친다(#369).
-  queuedWheel: Extract<BrowserInput, { kind: "wheel" }> | null;
+  queuedWheel: QueuedWheel | null;
   // 숨은 채로 그리게 한 연결(#355)
   behind: CDPSession | null;
   frameAck: (() => void) | null;
@@ -194,7 +197,7 @@ export class ChatBrowserService {
     const fresh = !this.sessions.has(projectId) && !this.starting.has(projectId);
     const session = await this.ensure(projectId);
     // 휴대폰이나 태블릿에서 새로 켜면 처음부터 그 기기에 맞는 페이지를 연다. 이미 켜져 있던 것은 다른 사람이 보고 있을 수 있어 그대로 둔다(#370).
-    if (fresh && (device === "phone" || device === "tablet")) { session.device = device; await this.fitDevice(session); }
+    if (fresh && (device === "phone" || device === "tablet")) { session.device = device; await this.cast(session); }
     writeAudit(this.dependencies.database, userId, "browser.open", "chat", String(chatId), target ? { site: siteOf(target) } : {});
     if (target) await this.navigate(session, target);
     return this.publish(session);
@@ -381,13 +384,20 @@ export class ChatBrowserService {
     this.touch(session);
     session.lastTouchedAt = Date.now();
     if (input.kind !== "mouse" || input.type !== "move") session.lastUserInputAt = session.lastTouchedAt;
-    if (input.kind !== "wheel" && (input.kind !== "mouse" || input.type !== "move")) session.userInputs += 1;
+    // 줄에 서 있는 동안 문서를 다시 열지 않게 받자마자 만진 것으로 적는다(#370).
+    if (input.kind !== "wheel" && (input.kind !== "mouse" || input.type !== "move")) {
+      session.userInputs += 1;
+      // 떼는 것은 누른 뒤에 넘어온 새 문서에 올 수 있어 빼고, 누를 때 적는다.
+      if (input.kind !== "mouse" || input.type === "down") session.page.document.touched = true;
+    }
+    const enqueue = (run: () => Promise<void>): void => { session.inputPending += 1; session.inputQueue = session.inputQueue.then(run).catch(() => undefined).finally(() => { session.inputPending -= 1; }); };
+    if (input.kind !== "wheel") { session.queuedWheel = null; enqueue(() => this.applyInput(session, input)); return; }
     // 앞의 휠이 그려지기를 기다리는 동안 온 휠은 하나로 합친다. 서버가 바빠도 밀리지 않는다(#369).
-    const queued = session.queuedWheel;
-    if (input.kind === "wheel" && queued) { Object.assign(queued, { x: input.x, y: input.y, dx: queued.dx + input.dx, dy: queued.dy + input.dy, id: input.id ?? queued.id }); return; }
-    const next = session.queuedWheel = input.kind === "wheel" ? { ...input } : null;
-    session.inputPending += 1;
-    session.inputQueue = session.inputQueue.then(() => this.applyInput(session, next ?? input)).catch(() => undefined).finally(() => { session.inputPending -= 1; });
+    const { x, y, dx, dy, id } = input; const ids = id === undefined ? [] : [id]; const queued = session.queuedWheel;
+    if (queued) { Object.assign(queued, { x, y, dx: queued.dx + dx, dy: queued.dy + dy, ids: [...queued.ids, ...ids] }); return; }
+    const wheel: QueuedWheel = session.queuedWheel = { x, y, dx, dy, ids };
+    // 줄에서 꺼낸 휠에는 더 합치지 않는다.
+    enqueue(() => { if (session.queuedWheel === wheel) session.queuedWheel = null; return this.applyWheel(session, wheel); });
   }
 
   // ── 에이전트가 쓰는 동작 ──
@@ -967,7 +977,7 @@ export class ChatBrowserService {
       if (frame !== page.mainFrame()) return;
       session.notice = session.standing;
       // 새 창의 첫 문서는 기기를 바꾸기 전에 요청이 나갔을 수 있다(#370).
-      if (session.page === page && this.misfits(session)) void this.cast(session).catch(() => undefined);
+      if (session.page === page && this.fitting(session) === "reopen") this.refit(session);
       if (Date.now() < session.loginUntil) {
         this.markSignedIn(session, page.url());
         // 다음 저장 전에 창을 닫아도 방금 한 로그인이 남게 한다.
@@ -1037,22 +1047,26 @@ export class ChatBrowserService {
     this.publish(session);
   }
 
-  // 보고 있는 문서가 고른 크기와 다른 기기로 열렸는지. 개발 중인 로컬 화면은 채우던 내용을 지키려고 크기만 바꾼다(#370).
-  private misfits(session: Session): boolean {
-    const { document } = session.page; const url = session.page.url();
-    return document.device !== deviceKind(session.device) && !document.leaving && /^https?:/.test(url) && !isLocalPage(url);
+  // 보고 있는 문서를 고른 크기에 어떻게 맞출지 정한다(#370). 다시 열지, 안내만 할지는 여기서만 판단한다.
+  // 개발 중인 로컬 화면은 채우던 내용을 지키려고 크기만 바꾼다. 만진 문서와 폼을 보낸 결과, 연 창과 이어진 창, 만졌는지 알 수 없는 사용자의 브라우저는 다시 열면 잃을 것이 있어 그대로 둔다.
+  private fitting(session: Session): "fits" | "reopen" | "keep" {
+    const { page } = session; const { document } = page; const url = page.url();
+    if (document.device === deviceKind(session.device) || !/^https?:/.test(url) || isLocalPage(url)) return "fits";
+    return session.launched.attached || page.tied || document.touched || document.posted || document.stuck ? "keep" : "reopen";
   }
 
-  // 고른 크기에 맞는 기기로 사이트에 알리고, 다르게 열린 문서는 다시 연다. 크기를 바꾼 때뿐 아니라 탭을 옮기거나 확인창이 닫힌 뒤에도 부른다.
-  // 쓰던 내용이나 폼을 보낸 결과가 있으면 다시 열지 않고 describe가 새로고침하라고 알린다. 연결한 사용자의 브라우저는 만졌는지 알 수 없어 다시 열지 않는다.
+  // 고른 크기에 맞는 기기로 사이트에 알리고, 다시 열어도 되는 문서면 다시 연다. 크기를 바꾼 때뿐 아니라 탭을 옮기거나 확인창이 닫힌 뒤에도 부른다.
   private async fitDevice(session: Session): Promise<void> {
     const { page } = session; const kind = deviceKind(session.device);
     session.context.device = kind;
     if (session.dialog) return;
-    await this.untilDialog(session, page.setDevice(kind));
-    if (session.dialog || !this.misfits(session) || session.launched.attached || !await page.canReopen().catch(() => false)) return;
+    await this.untilDialog(session, page.setDevice(kind).then(() => page.learnPosted()));
+    if (session.dialog || this.fitting(session) !== "reopen") return;
     await this.untilDialog(session, page.reopen());
   }
+
+  // 크기와 기기를 다시 맞추고, 바뀐 안내를 화면에 알린다.
+  private refit(session: Session): void { void this.cast(session).then(() => { this.publish(session); }).catch(() => undefined); }
 
   private async applyViewport(session: Session): Promise<CDPSession> {
     const { page } = session;
@@ -1201,7 +1215,7 @@ export class ChatBrowserService {
     await start().catch(async () => { await new Promise((resolve) => setTimeout(resolve, FRAME_CHECK_MS * 2)); await start(); });
   }
 
-  private async applyInput(session: Session, input: BrowserInput): Promise<void> {
+  private async applyInput(session: Session, input: Exclude<BrowserInput, { kind: "wheel" }>): Promise<void> {
     const { page } = session;
     if (session.dialog) return;
     if (input.kind === "mouse") {
@@ -1209,25 +1223,31 @@ export class ChatBrowserService {
       await page.mouse.move(input.x, input.y, input.type === "up" ? input.button : input.held);
       if (input.type === "down") await page.mouse.down(input.x, input.y, { button: input.button, clickCount: input.clicks });
       else if (input.type === "up") await page.mouse.up(input.x, input.y, { button: input.button, clickCount: input.clicks });
-    } else if (input.kind === "wheel") {
-      if (session.queuedWheel === input) session.queuedWheel = null;
-      await page.mouse.move(input.x, input.y);
-      const at = { x: input.x, y: input.y };
-      const before = await page.evaluate(probeScroll, { ...at, wait: false }).catch(() => null);
-      // 숫자 칸을 고른 채로 돌리면 화면이 내려가지 않고 값이 바뀐다. 안쪽 틀은 알 수 없어 바뀐 것으로 본다.
-      if (before?.changes ?? true) session.userInputs += 1;
-      // 크롬은 휠의 양을 페이지의 단위로 쓴다. 줄어 보이는 페이지도 손가락만큼 움직이게 나눈다(#370).
-      const scale = before?.scale ?? 1; const document = page.documentKey();
-      await page.mouse.wheel(input.x, input.y, input.dx / scale, input.dy / scale);
-      if (input.id === undefined || !before) return;
-      // 화면이 먼저 밀어 둔 그림을 맞추도록 실제로 어디까지 굴러갔는지 알린다(#369). 다음 휠이 섞이면 위치가 어느 휠까지인지 알 수 없으므로 그려질 때까지 기다린다.
-      const after = await page.evaluate(probeScroll, { ...at, wait: true });
-      this.dependencies.transport.browserScroll(session.viewers, { id: input.id, page: document, from: before.y, y: after.y, max: after.max, moved: after.inside || after.y !== before.y || after.other !== before.other });
     } else {
       await this.noteLogin(session);
       if (input.kind === "text") await page.keyboard.insertText(input.text);
       else await page.keyboard.press([...input.modifiers, input.key].join("+"));
     }
+  }
+
+  // 휠을 굴리고, 화면이 먼저 밀어 둔 그림을 맞추도록 실제로 어디까지 굴러갔는지 알린다(#369).
+  // 처리하지 못했어도 받은 번호에는 반드시 답한다. 답이 없으면 화면은 아직 굴러가는 중으로 본다.
+  private async applyWheel(session: Session, { x, y, dx, dy, ids }: QueuedWheel): Promise<void> {
+    const { page } = session; let answer: Omit<BrowserScroll, "ids"> = { page: page.documentKey(), moved: false };
+    const roll = async (): Promise<void> => {
+      await page.mouse.move(x, y);
+      const before = await page.evaluate(probeScroll, { x, y, wait: false }).catch(() => null);
+      // 숫자 칸을 고른 채로 돌리면 화면이 내려가지 않고 값이 바뀐다. 안쪽 틀은 알 수 없어 바뀐 것으로 본다.
+      if (before?.changes ?? true) { session.userInputs += 1; page.document.touched = true; }
+      // 크롬은 휠의 양을 페이지의 단위로 쓴다. 줄어 보이는 페이지도 손가락만큼 움직이게 나눈다(#370).
+      const scale = before?.scale ?? 1; answer = { page: page.documentKey(), moved: null };
+      await page.mouse.wheel(x, y, dx / scale, dy / scale);
+      if (!ids.length || !before) return;
+      // 다음 휠이 섞이면 위치가 어느 휠까지인지 알 수 없으므로 그려질 때까지 기다린다. 페이지가 바빠 아직 그리지 못했으면 모르는 것으로 둔다.
+      const after = await page.evaluate(probeScroll, { x, y, wait: true }); const changed = after.y !== before.y || after.other !== before.other;
+      if (changed || after.drawn) answer = { ...answer, moved: changed || (after.inside ? null : false), at: { from: before.y, y: after.y, max: after.max } };
+    };
+    try { if (!session.dialog) await this.untilDialog(session, roll()); } finally { if (ids.length) this.dependencies.transport.browserScroll(session.viewers, { ids, ...answer }); }
   }
 
   // 사용자가 비밀번호를 넣은 사이트를 기억해 에이전트가 읽기 전에 물어보게 한다. 값은 보지 않는다.
@@ -1278,7 +1298,7 @@ export class ChatBrowserService {
     session.dialog = null;
     await (accept ? pending.dialog.accept(text) : pending.dialog.dismiss()).catch(() => undefined);
     // 확인창이 떠 있어 미룬 기기 바꾸기를 이어서 한다.
-    if (!session.dialog && this.misfits(session)) void this.cast(session).catch(() => undefined);
+    if (!session.dialog && (session.page.device !== deviceKind(session.device) || this.fitting(session) === "reopen")) this.refit(session);
   }
 
   private describe(projectId: number, session?: Session): BrowserState {
@@ -1293,7 +1313,7 @@ export class ChatBrowserService {
       paused: session.paused, agentChatId: session.agentChatId,
       approval: approval && !approval.decision && approval.expiresAt > Date.now() ? { id: approval.id, chatId: approval.chatId, chatTitle: approval.chatTitle, kind: approval.kind, ...(approval.lasting ? { lasting: true } : {}), site: approval.site, summary: approval.summary, summaryText: approval.summaryText } : null,
       dialog: session.dialog ? { type: session.dialog.dialog.type(), message: session.dialog.dialog.message().slice(0, 1_000) } : null,
-      notice: session.notice ?? (this.misfits(session) ? phrase("새로고침하면 고른 화면 크기에 맞는 페이지가 열립니다. 쓰던 내용이 사라질 수 있어 저절로 열지 않았습니다.") : null), device: session.device, problems: this.problems.list(session.page).length, attached: session.launched.attached,
+      notice: session.notice ?? (this.fitting(session) === "keep" ? phrase("새로고침하면 고른 화면 크기에 맞는 페이지가 열립니다. 쓰던 내용이 사라질 수 있어 저절로 열지 않았습니다.") : null), device: session.device, problems: this.problems.list(session.page).length, attached: session.launched.attached,
     };
   }
 

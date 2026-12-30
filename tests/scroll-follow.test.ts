@@ -6,7 +6,7 @@ import { Glide, ScrollFollow } from "../src/client/features/browser/scroll-follo
 describe("새 장면을 기다리지 않고 먼저 밀기", () => {
   const frame = (scrollY: number, page = "a") => ({ height: 800, scrollY, page });
   const send = (follow: ScrollFollow, dy: number, now: number): number => { follow.add(dy); return follow.flush(now); };
-  const settle = (follow: ScrollFollow, id: number, from: number, y: number, now: number, max = 5_000): void => follow.settle({ id, page: "a", from, y, max, moved: true }, now);
+  const settle = (follow: ScrollFollow, id: number, from: number, y: number, now: number, max = 5_000): void => { follow.settle({ ids: [id], page: "a", moved: true, at: { from, y, max } }, now); };
   // 페이지가 굴러가는 것을 한 번 들은 상태로 만든다.
   function ready(at = 1_000, max = 5_000): ScrollFollow { const follow = new ScrollFollow(); follow.frame(frame(at - 10)); settle(follow, send(follow, 10, 0), at - 10, at, 0, max); follow.frame(frame(at)); expect(follow.shift(0)).toBe(0); return follow; }
 
@@ -36,6 +36,20 @@ describe("새 장면을 기다리지 않고 먼저 밀기", () => {
     const lost = ready(); send(lost, 100, 10); expect(lost.shift(4_000)).toBe(0);
   });
 
+  it("합쳐서 처리한 휠의 답은 내 번호까지 모두 끝난 것으로 보고, 아직 모른다는 답에는 그림을 그대로 둔다", () => {
+    // 다른 화면의 번호가 섞여 있고, 마지막 번호가 남의 것이어도 내 것을 찾는다.
+    const both = ready(); const first = send(both, 60, 10); const second = send(both, 40, 20); const theirs = second + 5e12;
+    expect(both.settle({ ids: [first, second, theirs], page: "a", moved: true, at: { from: 1_000, y: 1_100, max: 5_000 } }, 60)).toBe(true); expect([both.pending, both.shift(60)]).toEqual([0, 100]);
+    expect(both.settle({ ids: [theirs], page: "a", moved: false }, 70)).toBe(false); expect(both.shift(70)).toBe(100);
+    // 페이지가 바빠 아직 모르면 되돌리지 않고, 다음 손짓도 따라간다. 확인창이 떠 처리하지 못했으면 그 자리로 되돌린다.
+    const busy = ready(); busy.settle({ ids: [send(busy, 100, 10)], page: "a", moved: null }, 20); expect(busy.shift(30)).toBe(100); send(busy, 50, 40); expect(busy.shift(50)).toBe(150);
+    const refused = ready(); refused.settle({ ids: [send(refused, 100, 10)], page: "a", moved: false }, 20); expect(refused.shift(30)).toBe(0);
+  });
+
+  it("스스로 부드럽게 굴러가는 페이지에서는 먼저 밀지 않는다", () => {
+    const smooth = ready(); settle(smooth, send(smooth, 100, 10), 1_000, 1_020, 40); expect(smooth.shift(40)).toBe(0); smooth.add(100); expect(smooth.shift(50)).toBe(0);
+  });
+
   it("페이지의 처음과 끝을 넘지 않고, 빈칸이 화면의 4분의 1을 넘지 않는다", () => {
     const top = ready(20); top.add(-300); expect(top.shift(10)).toBe(-20); expect(top.ended(-1)).toBe(true); expect(top.ended(1)).toBe(false);
     // 맨 위에서 가로로만 굴리는 것은 끝이 아니다.
@@ -49,7 +63,7 @@ describe("새 장면을 기다리지 않고 먼저 밀기", () => {
     const moved = ready(); send(moved, 100, 10); expect(moved.frame(frame(300, "b"))).toBe(true); expect(moved.shift(20)).toBe(0); moved.add(50); expect(moved.shift(30)).toBe(0);
     const old = ready(); old.frame({ height: 800 }); old.add(100); expect(old.shift(10)).toBe(0);
     // 다른 화면이 굴린 것과 앞 문서의 답은 버린다.
-    const other = ready(); const id = send(other, 100, 10); settle(other, id + 5e12, 1_000, 3_000, 20); other.settle({ id, page: "z", from: 0, y: 0, max: 0, moved: true }, 20); expect(other.shift(20)).toBe(100);
+    const other = ready(); const id = send(other, 100, 10); settle(other, id + 5e12, 1_000, 3_000, 20); expect(other.settle({ ids: [id], page: "z", moved: true, at: { from: 0, y: 0, max: 0 } }, 20)).toBe(false); expect(other.shift(20)).toBe(100);
   });
 
   it("다 굴러간 뒤 페이지가 스스로 옮기면 그것을 따른다", () => {

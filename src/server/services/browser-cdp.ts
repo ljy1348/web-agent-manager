@@ -85,8 +85,8 @@ const MAX_OPENED = 50;
 const REOPEN_WAIT_MS = 3_000;
 // 사이트에 알리는 기기. null이면 이 컴퓨터의 브라우저 그대로다.
 export type DeviceKind = "phone" | "tablet" | null;
-// 문서를 어떤 기기로 열었는지, 폼을 보내 열었는지(모르면 null), 그 뒤 만졌는지, 다시 열려고 떠나는 중인지(#370)
-interface OpenedDocument { device: DeviceKind; posted: boolean | null; touched: boolean; leaving: boolean }
+// 문서를 어떤 기기로 열었는지, 폼을 보내 열었는지(모르면 null), 그 뒤 만졌는지, 다시 열어 봤지만 그대로였는지(#370)
+interface OpenedDocument { device: DeviceKind; posted: boolean | null; touched: boolean; stuck: boolean }
 
 interface FrameTree {
   frame: { id: string; url: string };
@@ -576,7 +576,7 @@ export class CdpLocator {
       await options?.check?.(field);
       await this.page.waitForPaint(frame);
       await this.page.wake();
-      const before = await read();
+      const before = await read(); this.page.document.touched = true;
       const typed = await field.evaluate((el, value) => {
         const input = el as HTMLInputElement | HTMLTextAreaElement; const box = el as HTMLElement;
         const isInput = el instanceof HTMLInputElement; const isText = isInput || el instanceof HTMLTextAreaElement;
@@ -688,11 +688,14 @@ export class CdpPage extends EventEmitter {
   private documents = 0; private dialogOpen = false;
   private readonly domLoadWaiters = new Set<() => void>();
   private userAgent: Record<string, unknown> | null = null;
-  private device: DeviceKind = null;
-  private readonly tied: boolean;
+  // 다음에 여는 문서에 알릴 기기
+  device: DeviceKind = null;
+  // 연 창과 이어진 새 창인지. 로그인이나 결제 창이면 한 번만 쓰는 주소일 수 있다.
+  readonly tied: boolean;
+  private reopening = false;
   // 뒤로 가서 되살아난 문서도 알아보도록 연 번호(loaderId)로 적어 둔다.
   private readonly opened = new Map<string, OpenedDocument>();
-  document: OpenedDocument = { device: null, posted: null, touched: false, leaving: false };
+  document: OpenedDocument = { device: null, posted: null, touched: false, stuck: false };
 
   // 사용자와 에이전트가 함께 쓴다. 앞서 옮긴 자리를 기억하지 않고 누를 때마다 좌표를 받는다.
   readonly mouse: {
@@ -772,28 +775,25 @@ export class CdpPage extends EventEmitter {
     this.device = device;
   }
 
-  // 다시 열어도 잃을 것이 없는지. 만졌거나 폼을 보내 연 문서는 다시 열면 쓰던 내용이나 결과가 사라진다.
-  async canReopen(): Promise<boolean> {
+  // 붙기 전에 열려 요청을 보지 못한 문서면, 방문 기록에 남은 여는 방법으로 폼을 보낸 결과인지 알아 둔다. 알 수 없으면 그런 것으로 본다.
+  async learnPosted(): Promise<void> {
     const { document } = this;
-    if (document.touched) return false;
-    if (document.posted !== null) return !document.posted;
-    // 붙기 전에 열린 문서라 요청을 보지 못했다. 로그인이나 결제 창처럼 연 창과 이어진 새 창은 한 번만 쓰는 주소일 수 있다. 나머지는 방문 기록에 남은 여는 방법을 본다.
-    if (this.tied) return false;
-    const { currentIndex, entries } = await this.mainSession.send<{ currentIndex: number; entries: Array<{ transitionType: string }> }>("Page.getNavigationHistory");
-    return entries[currentIndex]?.transitionType !== "form_submit";
+    if (document.posted !== null) return;
+    const history = await this.mainSession.send<{ currentIndex: number; entries: Array<{ transitionType: string }> }>("Page.getNavigationHistory").catch(() => null);
+    document.posted = !history || history.entries[history.currentIndex]?.transitionType === "form_submit";
   }
 
   // 바꾼 기기로 지금 문서를 다시 연다. 저장해 둔 앞 기기용 페이지를 쓰지 않게 새로 받는다.
-  // 새 문서로 바뀌는 순간에는 크롬이 장면 보내기 같은 명령을 거절하므로 바뀔 때까지 기다린다. 사이트가 느리면 오래 붙잡지 않는다.
+  // 새 문서로 바뀌는 순간에는 크롬이 장면 보내기 같은 명령을 거절하므로 바뀔 때까지 기다린다. 사이트가 느리거나 내려받기로 끝나면 오래 붙잡지 않고 표시만 남긴다.
   async reopen(): Promise<void> {
-    this.document.leaving = true; this.domLoaded = false;
-    let moved!: (frame: CdpFrame) => void;
-    const arrived = new Promise<void>((resolve) => { moved = (frame) => { if (frame === this.mainFrame()) resolve(); }; });
+    const from = this.document; this.reopening = true; this.domLoaded = false;
+    let moved!: () => void;
+    const arrived = new Promise<void>((resolve) => { moved = () => { if (this.document !== from) resolve(); }; });
     this.on("framenavigated", moved);
     try {
       await this.mainSession.send("Page.reload", { ignoreCache: true });
       await Promise.race([arrived, sleep(REOPEN_WAIT_MS)]);
-    } finally { this.off("framenavigated", moved); }
+    } finally { this.off("framenavigated", moved); this.reopening = false; from.stuck = this.document === from; }
   }
 
   // 로컬 개발 페이지에서만 Runtime.enable을 켜 오류를 수집하고, 외부 사이트에서는 꺼서 봇 탐지를 피한다.
@@ -856,7 +856,7 @@ export class CdpPage extends EventEmitter {
       if (isMain && id === this.mainFrameId) {
         this.documents += 1; this.dialogOpen = false;
         // 요청을 보지 못한 문서는 원래 기기로 열린 것으로 본다. 우리가 다시 연 것이면 바꾼 기기로 열린 것이다.
-        this.document = this.opened.get(loaderId ?? "") ?? { device: this.document.leaving ? this.device : null, posted: null, touched: false, leaving: false };
+        this.document = this.opened.get(loaderId ?? "") ?? { device: this.reopening ? this.device : null, posted: null, touched: false, stuck: false };
         this.domLoaded = false;
         void this.syncRuntimeMode(url);
       }
@@ -903,7 +903,7 @@ export class CdpPage extends EventEmitter {
       const record = { url: params.request.url, method: params.request.method, frameId: params.frameId ?? this.mainFrameId, isNav: params.type === "Document" };
       this.requests.set(params.requestId, record);
       if (isMain && record.isNav && record.frameId === this.mainFrameId && params.loaderId) {
-        this.opened.set(params.loaderId, { device: this.device, posted: record.method !== "GET", touched: false, leaving: false });
+        this.opened.set(params.loaderId, { device: this.device, posted: record.method !== "GET", touched: false, stuck: false });
         if (this.opened.size > MAX_OPENED) this.opened.delete(this.opened.keys().next().value!);
       }
       this.emit("request", this.wrapRequest(record));

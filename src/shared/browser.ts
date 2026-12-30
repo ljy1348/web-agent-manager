@@ -86,8 +86,9 @@ export type BrowserInput =
   | { kind: "text"; text: string }
   | { kind: "key"; key: string; modifiers: string[] };
 
-// 휠 하나를 처리하기 전후에 페이지가 굴러간 위치와 끝. page는 그 문서의 이름이고, moved는 안쪽 칸까지 보아 무엇이든 굴러갔는지다(#369).
-export interface BrowserScroll { id: number; page: string; from: number; y: number; max: number; moved: boolean }
+// 휠에 대한 답(#369). 받은 번호마다 반드시 한 번 답한다. 합쳐서 처리한 것은 번호를 모두 담는다. page는 그 문서의 이름이다.
+// moved는 안쪽 칸까지 보아 무엇이든 굴러갔는지이고, null이면 아직 모른다. at은 처리하기 전후의 위치와 끝이며, 읽지 못했으면 없다.
+export interface BrowserScroll { ids: number[]; page: string; moved: boolean | null; at?: { from: number; y: number; max: number } }
 
 const KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 const MODIFIERS = new Set(["Shift", "Alt", "ControlOrMeta"]);

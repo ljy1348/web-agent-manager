@@ -424,7 +424,7 @@ test("휴대폰에서 굴리면 새 장면을 기다리지 않고 손가락을 �
         const message = JSON.parse(String(text)) as Json;
         if (message.type === "browser_view") { viewed = message; show(); }
         if (message.type === "browser_input" && message.input.kind === "mouse") clicks.push(message.input.type);
-        if (message.type === "browser_input" && message.input.kind === "wheel") { wheels += 1; setTimeout(() => { const from = y; y = Math.max(0, Math.min(MAX, y + message.input.dy)); show(); const now = y; setTimeout(() => socket.send(JSON.stringify({ type: "browser_scroll", payload: { chatId: 1, id: message.input.id, page: "a", from, y: now, max: MAX, moved: now !== from } })), 130); }, 150); }
+        if (message.type === "browser_input" && message.input.kind === "wheel") { wheels += 1; setTimeout(() => { const from = y; y = Math.max(0, Math.min(MAX, y + message.input.dy)); show(); const now = y; setTimeout(() => socket.send(JSON.stringify({ type: "browser_scroll", payload: { chatId: 1, ids: [message.input.id], page: "a", moved: now !== from, at: { from, y: now, max: MAX } } })), 130); }, 150); }
       });
     });
     await page.getByRole("button", { name: "브라우저", exact: true }).click();
