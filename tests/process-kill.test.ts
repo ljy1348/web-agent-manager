@@ -265,7 +265,8 @@ describe("프로세스 종료 API 안전장치", () => {
     await expect(response.json()).resolves.toEqual({
       status: "completed", provider: "codex", previousVersion: "codex-cli 1.0.0", currentVersion: "codex-cli 2.0.0", restartedMonitorCount: 2, warnings: [],
     });
-    expect(updateCalls.map(({ command, args }) => ({ command, args }))).toEqual([{ command: "codex", args: ["update"] }]);
+    // 윈도우에서 Volta로 설치한 codex는 Volta로 업데이트한다.
+    expect([{ command: "codex", args: ["update"] }, ...(process.platform === "win32" ? [{ command: "volta", args: ["install", "@openai/codex@latest"] }] : [])]).toContainEqual({ command: updateCalls[0].command, args: updateCalls[0].args }); expect(updateCalls).toHaveLength(1);
     expect(usageRestarts).toEqual(["codex"]);
 
     const runtime = await fetch(`http://127.0.0.1:${port}/runtime`);

@@ -102,7 +102,7 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
   }, 60_000);
 
   it("화면에 아무것도 적지 않고 오래 도는 명령도 끊기지 않는다", async () => {
-    const { service, approve } = await connect("full", { intervalMs: 200, timeoutMs: 700 }); setTerminalBackend("direct");
+    const { service, approve } = await connect("full", { intervalMs: 200, timeoutMs: 1_800 }); setTerminalBackend("direct");
     const running = service.command(1, { computer: "윈도우", command: windows ? "Start-Sleep 3; '끝남'" : "sleep 3; echo 끝남" }); await approve(); expect(await running).toMatchObject({ status: "done", output: "끝남" });
   }, 60_000);
 

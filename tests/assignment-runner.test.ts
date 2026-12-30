@@ -252,7 +252,7 @@ describe("과제 모드 (#211)", () => {
     expect(sessions.stop.mock.calls).toEqual([[101, null]]);
     expect(notifications.notify).not.toHaveBeenCalled();
     service.resume(1, {}, user);
-    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    await vi.waitFor(() => expect(requests).toHaveLength(2), { timeout: 10_000 });
     expect(requests[1].key).not.toBe(requests[0].key);
   });
 

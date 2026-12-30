@@ -23,11 +23,11 @@ function createHarness(commitCount: number): { database: AppDatabase; repoPath: 
   git(["init", "-q"]);
   git(["config", "user.email", "test@example.com"]);
   git(["config", "user.name", "test"]);
-  for (let index = 1; index <= commitCount; index += 1) {
-    fs.writeFileSync(path.join(repoPath, "log.txt"), `${index}\n`);
-    git(["add", "log.txt"]);
-    git(["commit", "-q", "-m", `커밋 ${index}`]);
-  }
+  // 커밋마다 git을 두 번씩 켜면 Windows에서 1분 넘게 걸려, 한 번에 넣는다.
+  const data = (text: string): string => `data ${Buffer.byteLength(text)}\n${text}\n`;
+  const commits = Array.from({ length: commitCount }, (_, at) => `commit refs/heads/main\ncommitter test <test@example.com> ${1_700_000_000 + at} +0000\n${data(`커밋 ${at + 1}`)}M 100644 inline log.txt\n${data(`${at + 1}\n`)}`);
+  execFileSync("git", ["fast-import", "--quiet"], { cwd: repoPath, input: commits.join("\n") });
+  git(["symbolic-ref", "HEAD", "refs/heads/main"]); git(["reset", "-q", "--hard"]);
 
   const dataDir = path.join(root, "data");
   fs.mkdirSync(dataDir, { recursive: true });

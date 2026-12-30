@@ -229,7 +229,7 @@ describe("Git blob/diff는 파일 API와 같은 민감 경로 정책을 따른�
   });
 
   it("Git 명령이 실패했을 때의 문구에도 원격 주소의 토큰을 남기지 않는다", async () => {
-    const failure = await run("sh", ["-c", "echo \"fatal: could not read Password for 'https://ghp_leakedtoken@example.test'\" >&2; exit 1"], os.tmpdir()).catch((error: Error & { stderr: string }) => error) as Error & { stderr: string };
+    const failure = await run(process.execPath, ["-e", "console.error(\"fatal: could not read Password for 'https://ghp_leakedtoken@example.test'\"); process.exit(1)"], os.tmpdir()).catch((error: Error & { stderr: string }) => error) as Error & { stderr: string };
     expect(failure.message).toContain("could not read Password for 'https://example.test'");
     expect(`${failure.message}${failure.stderr}`).not.toContain("ghp_leakedtoken");
   });
