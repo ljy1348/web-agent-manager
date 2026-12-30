@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../../api";
 import type { ConnectedComputer } from "../federation/FederationSettingsCard";
 import { AuthTerminal } from "../terminal/AuthTerminal";
@@ -32,6 +32,26 @@ function statusLabel(status: AuthStatus | undefined): { text: string; ready: boo
 // gh·Codex 인증을 연결 컴퓨터에 복사하고, Claude 등은 대상 컴퓨터의 로그인 터미널을 원격으로 띄우는 카드(#138).
 export function CredentialSyncCard({ nodes }: { nodes: ConnectedComputer[] }): React.ReactElement {
   const [nodeId, setNodeId] = useState(nodes[0]?.id ?? "");
+  const [refreshed, setRefreshed] = useState(0);
+  const node = nodes.find((item) => item.id === nodeId);
+  useEffect(() => { if (!nodes.some((item) => item.id === nodeId)) setNodeId(nodes[0]?.id ?? ""); }, [nodes, nodeId]);
+
+  return <article className="card provider-settings-card credential-sync-card">
+    <div className="card-top"><span>{t("인증 동기화")}</span></div>
+    <p className="muted">{t("연결 컴퓨터의 CLI 로그인을 맞춥니다. 로그인 값은 WAM 서버끼리만 전달되고 화면·기록에 남지 않습니다. 기본 계정만 대상이며, 추가 계정 슬롯은 각 컴퓨터에서 로그인하세요.")}</p>
+    {nodes.length > 0 && !/^https:|\/\/100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(node?.base_url ?? "https:") && <p className="project-transfer-warning credential-sync-http">{t("⚠ {computer}은(는) 암호화되지 않은 HTTP 주소로 연결되어 있습니다. 신뢰할 수 있는 네트워크에서만 복사하세요.", { computer: node?.name ?? "" })}</p>}
+    <div className="server-log-filters">
+      <label>{t("대상 컴퓨터")}<select value={nodeId} onChange={(event) => setNodeId(event.target.value)}>
+        {nodes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select></label>
+      <div className="slack-settings-actions"><button type="button" onClick={() => setRefreshed((count) => count + 1)}>{t("상태 새로고침")}</button></div>
+    </div>
+    <NodeCredentials key={nodeId} nodeId={nodeId} nodeName={node?.name ?? t("대상 컴퓨터")} refreshed={refreshed} />
+  </article>;
+}
+
+// 고른 컴퓨터 하나의 로그인 상태와 원격 로그인. 컴퓨터를 바꾸면 새로 그려, 앞 컴퓨터의 상태와 늦은 응답이 섞이지 않는다.
+function NodeCredentials({ nodeId, nodeName, refreshed }: { nodeId: string; nodeName: string; refreshed: number }): React.ReactElement {
   const [local, setLocal] = useState<AuthStatus[]>();
   const [remote, setRemote] = useState<AuthStatus[]>();
   const [remoteError, setRemoteError] = useState("");
@@ -39,22 +59,17 @@ export function CredentialSyncCard({ nodes }: { nodes: ConnectedComputer[] }): R
   const [socket, setSocket] = useState<WebSocket | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
-  // 컴퓨터를 바꾼 뒤 늦게 온 앞 컴퓨터의 상태를 버리려고 지금 고른 것을 둔다.
-  const selected = useRef(nodeId); selected.current = nodeId;
-  const nodeName = nodes.find((node) => node.id === nodeId)?.name ?? t("대상 컴퓨터");
 
-  useEffect(() => { if (!nodes.some((node) => node.id === nodeId)) setNodeId(nodes[0]?.id ?? ""); }, [nodes, nodeId]);
   const load = useCallback(async (): Promise<void> => {
     void api("/cli-auth").then((data) => setLocal(data?.providers)).catch(() => setLocal(undefined));
     if (!nodeId) return;
     try {
       const data = await api(`/federation/nodes/${encodeURIComponent(nodeId)}/api/cli-auth`);
-      if (selected.current !== nodeId) return;
       if (!Array.isArray(data?.providers)) throw new Error(t("인증 동기화를 지원하지 않는 WAM 버전입니다."));
       setRemote(data.providers); setRemoteError("");
-    } catch (error: any) { if (selected.current !== nodeId) return; setRemote(undefined); setRemoteError(error?.message || t("대상 컴퓨터의 로그인 상태를 불러오지 못했습니다.")); }
+    } catch (error: any) { setRemote(undefined); setRemoteError(error?.message || t("대상 컴퓨터의 로그인 상태를 불러오지 못했습니다.")); }
   }, [nodeId]);
-  useEffect(() => { setLoginProvider(null); void load(); }, [load]);
+  useEffect(() => { void load(); }, [load, refreshed]);
 
   // 원격 로그인 중에만 대상 컴퓨터의 실시간 연결을 이 WAM을 거쳐 연다. 로그인이 끝나면 상태를 다시 읽는다.
   useEffect(() => {
@@ -108,16 +123,7 @@ export function CredentialSyncCard({ nodes }: { nodes: ConnectedComputer[] }): R
     void load();
   }
 
-  return <article className="card provider-settings-card credential-sync-card">
-    <div className="card-top"><span>{t("인증 동기화")}</span></div>
-    <p className="muted">{t("연결 컴퓨터의 CLI 로그인을 맞춥니다. 로그인 값은 WAM 서버끼리만 전달되고 화면·기록에 남지 않습니다. 기본 계정만 대상이며, 추가 계정 슬롯은 각 컴퓨터에서 로그인하세요.")}</p>
-    {nodes.length > 0 && !/^https:|\/\/100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(nodes.find((node) => node.id === nodeId)?.base_url ?? "https:") && <p className="project-transfer-warning credential-sync-http">{t("⚠ {computer}은(는) 암호화되지 않은 HTTP 주소로 연결되어 있습니다. 신뢰할 수 있는 네트워크에서만 복사하세요.", { computer: nodeName })}</p>}
-    <div className="server-log-filters">
-      <label>{t("대상 컴퓨터")}<select value={nodeId} onChange={(event) => setNodeId(event.target.value)}>
-        {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
-      </select></label>
-      <div className="slack-settings-actions"><button type="button" disabled={busy} onClick={() => void load()}>{t("상태 새로고침")}</button></div>
-    </div>
+  return <>
     {remoteError && <p className="server-log-status" role="alert">{remoteError}</p>}
     <div className="provider-settings-backups">
       {rows().map((row) => {
@@ -138,5 +144,5 @@ export function CredentialSyncCard({ nodes }: { nodes: ConnectedComputer[] }): R
       <div className="slack-settings-actions"><button type="button" onClick={() => void stopLogin()}>{defaultStatus(remote, loginProvider)?.running ? t("로그인 중단") : t("로그인 터미널 닫기")}</button></div>
     </div>}
     {status && <p className="attachment-status provider-settings-status" aria-live="polite">{status}</p>}
-  </article>;
+  </>;
 }
