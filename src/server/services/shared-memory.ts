@@ -27,7 +27,11 @@ export function containsSecret(text: string): boolean { return SECRET_PATTERNS.s
 // 에이전트에게 넘기는 화면 글에서 알아볼 수 있는 비밀값을 가린다(#313).
 export function maskSecrets(text: string): string {
   const keys = text.replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*-----|$)/g, "[가림]");
-  return SECRET_PATTERNS.slice(1).reduce((masked, pattern) => masked.replace(new RegExp(pattern.source, `${pattern.flags}g`), "[가림]"), keys);
+  // 터미널이나 파일의 앞부분과 함께 시작 줄이 사라진 개인키도 가린다.
+  const safe = keys.includes("PRIVATE KEY-----")
+    ? keys.replace(/(?:^[A-Za-z0-9+/=]+\r?\n)+-----END [^-\n]*PRIVATE KEY-----/gm, "[가림]")
+    : keys;
+  return SECRET_PATTERNS.slice(1).reduce((masked, pattern) => masked.replace(new RegExp(pattern.source, `${pattern.flags}g`), "[가림]"), safe);
 }
 
 

@@ -412,12 +412,10 @@ export class ChatShellService {
     for (const row of this.rows()) if (!panes.has(row.tmux_name) && !this.exists(row)) this.forget(row);
   }
 
+  // 잘린 개인키까지 함께 가린 뒤 요청한 줄 수만 남긴다.
   private read(row: ShellRow, shells: ShellInfo[], lines: unknown): AgentShellResult {
     const count = clamp(lines, 1, MAX_LINES, DEFAULT_LINES);
-    // 여러 줄짜리 비밀값의 앞부분만 잘려 나가면 알아볼 수 없으므로 전체를 가린 뒤에 자른다.
-    // 개인키의 첫 줄이 그보다 앞에 있으면 끝 줄을 보고 가린다.
-    const text = this.text(row, MAX_LINES).replace(/(?:^[A-Za-z0-9+/=]+\n)+(?=-----END [A-Z ]*PRIVATE KEY-----)/gm, "[가림]\n");
-    const content = maskSecrets(text).split("\n").slice(-count).join("\n").slice(-MAX_CONTENT);
+    const content = maskSecrets(this.text(row, MAX_LINES)).split("\n").slice(-count).join("\n").slice(-MAX_CONTENT);
     return {
       terminal: row.number, command: shells.find((item) => item.id === row.id)?.command ?? null, content,
       terminals: shells.map(({ number, cwd, command }) => ({ terminal: number, cwd, command })),

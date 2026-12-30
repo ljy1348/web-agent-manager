@@ -6,7 +6,8 @@ const text = (index: number, lines = 3): Record<string, unknown> => ({
   content: Array.from({ length: lines }, (_, line) => `[${index}-${line}] 결제 버튼을 빠르게 누르면 요청이 두 번 나가서 서버에서도 한 번 더 확인합니다.`).join("\n\n"),
 });
 
-async function open(page: Page) {
+// 긴 대화의 응답을 준비하고 같은 답변을 늘리거나 새 답변을 보낼 수 있게 한다.
+async function open(page: Page, provider = "claude") {
   const state = { all: Array.from({ length: 60 }, (_, index) => text(index)), socket: undefined as WebSocketRoute | undefined, busy: 1 };
   await page.routeWebSocket("**/ws", (socket) => { state.socket = socket; });
   await page.route("**/api/**", async (route) => {
@@ -14,12 +15,12 @@ async function open(page: Page) {
     const responses: Record<string, unknown> = {
       "/api/chats/1/messages": { messages: state.all, hasMore: false, queuedPrompts: [] },
       "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin" }, csrfToken: "ui-test" },
-      "/api/providers": { providers: [{ id: "claude", label: "Claude", usageWindowId: "five_hour", supportsPermissionMode: true }] },
+      "/api/providers": { providers: [{ id: provider, label: provider, usageWindowId: "five_hour", supportsPermissionMode: true }] },
       "/api/projects": { projects: [{ id: 1, name: "shop-web", path: "/workspace/shop-web" }] },
-      "/api/chats": { chats: [{ id: 1, project_id: 1, provider: "claude", status: "running", title: "긴 대화", busy: state.busy }, { id: 2, project_id: 1, provider: "claude", status: "running", title: "다른 대화", busy: 0 }] },
+      "/api/chats": { chats: [{ id: 1, project_id: 1, provider, status: "running", title: "긴 대화", busy: state.busy }, { id: 2, project_id: 1, provider, status: "running", title: "다른 대화", busy: 0 }] },
       "/api/chats/2/messages": { messages: Array.from({ length: 40 }, (_, index) => ({ ...text(index), id: `n${index}`, content: `[다른 ${index}] ${"다른 대화의 글입니다. ".repeat(12)}` })), hasMore: false, queuedPrompts: [] },
       "/api/projects/1/session-backups": { backups: [] }, "/api/projects/1/agent-delegations": { delegations: [] },
-      "/api/models/claude": { options: { provider: "claude", models: [], efforts: [] } }, "/api/approvals": { approvals: [] },
+      [`/api/models/${provider}`]: { options: { provider, models: [], efforts: [] } }, "/api/approvals": { approvals: [] },
       "/api/usage": { usage: [] }, "/api/system": { latest: null }, "/api/runtime": {}, "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false },
     };
     await route.fulfill({ json: url.pathname in responses ? responses[url.pathname] : {} });
@@ -37,6 +38,7 @@ async function open(page: Page) {
 
 // 글자가 화면의 어디에 있는지 읽는다.
 async function place(page: Page, label: string) { return (await page.locator(".messages p", { hasText: label }).first().boundingBox())!; }
+// 브라우저가 실제로 선택한 글을 읽는다.
 const selection = (page: Page): Promise<string> => page.evaluate(() => document.getSelection()!.toString());
 
 test("맨 아래에서 글을 고르는 동안 답변이 자라거나 새로 와도 고른 부분이 달라지지 않는다 (#374)", async ({ page }) => {
@@ -137,7 +139,164 @@ test("대화 밖까지 끌어 고르며 굴러가도 가운데 글이 빠지지 
 test("대화 아래로 끌어 고른 뒤 온 새 답변은 섞이지 않고, 옛 글을 올려 보아도 줄을 쌓지 않는다 (#374)", async ({ page }) => {
   const { push } = await open(page); const list = page.locator(".conversation .messages"); const box = (await list.boundingBox())!; const from = await place(page, "[59-1]");
   await page.mouse.move(from.x + 4, from.y + 8); await page.mouse.down(); await page.mouse.move(from.x + 60, box.y + box.height - 20, { steps: 5 }); await page.mouse.move(from.x + 60, box.y + box.height + 30, { steps: 5 }); await page.mouse.up();
-  const picked = await selection(page); expect(picked).toContain("[59-2]"); await push(text(61, 6)); await page.waitForTimeout(600); expect(await selection(page)).toBe(picked);
+  const picked = await selection(page); expect(picked).toContain("[59-2]");
+  await push({ ...text(59), content: text(59).content + " 같은 문단의 다음 문장입니다." }); expect(await selection(page)).toBe(picked);
+  await push(text(59, 12)); expect(await selection(page)).toBe(picked);
+  await push(text(61, 6)); await page.waitForTimeout(600); expect(await selection(page)).toBe(picked);
   await list.hover(); for (let step = 0; step < 12; step += 1) { await page.mouse.wheel(0, -600); await page.waitForTimeout(40); } await page.waitForTimeout(300);
   expect(await list.locator("[data-row-key]").count()).toBeLessThan(40); expect(await selection(page)).toBe(picked);
+});
+
+test("같은 줄에서 다시 여백까지 고르면 전의 긴 선택이 섞이지 않는다 (#374)", async ({ page }) => {
+  await open(page, "codex");
+  const list = page.locator(".conversation .messages"); const box = (await list.boundingBox())!;
+  // 같은 곳에서 시작해 첫 번째만 크게 올린다.
+  const drag = async (scroll: boolean): Promise<string> => {
+    const from = await place(page, "[59-2]");
+    await page.mouse.move(from.x + 200, from.y + 8); await page.mouse.down();
+    await page.mouse.move(from.x + 100, box.y - 30, { steps: 12 });
+    if (scroll) { await list.evaluate((el) => { el.scrollTop -= 4000; }); await page.waitForTimeout(400); }
+    await page.mouse.up();
+    return selection(page);
+  };
+  const long = await drag(true);
+  expect(long).toContain("[45-");
+  await page.evaluate(() => document.getSelection()!.removeAllRanges());
+  await list.evaluate((el) => { el.scrollTop = el.scrollHeight; }); await expect(page.getByText("[59-2]")).toBeInViewport();
+  const short = await drag(false);
+  expect(short).toContain("[58-"); expect(short).not.toContain("[45-");
+});
+
+test("양 끝이 모두 줄 밖인 선택도 화면을 벗어난 뒤 그대로 복사된다 (#374)", async ({ page, context }) => {
+  const { push } = await open(page, "grok");
+  const list = page.locator(".messages");
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await list.evaluate((element) => {
+    const rows = element.querySelector(".message-rows")!;
+    document.getSelection()!.setBaseAndExtent(element, element.childNodes.length, rows, rows.childNodes.length - 3);
+  });
+  await expect.poll(() => selection(page)).toContain("[57-0]");
+  const picked = await selection(page);
+  expect(picked).toContain("[59-2]"); expect(picked).not.toContain("[56-");
+  await list.evaluate((el) => { el.scrollTop = 0; }); await expect(page.getByText("[0-0]")).toBeInViewport();
+  await push(text(59, 12)); expect(await selection(page)).toBe(picked);
+  await page.keyboard.press("Control+c");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(picked);
+});
+
+test("휴대폰에서 포인터를 놓는 신호 없이 손잡이로 대화 밖까지 늘린 선택도 고정된다 (#374)", async ({ page }) => {
+  const { push } = await open(page, "antigravity");
+  await page.setViewportSize({ width: 384, height: 720 });
+  const list = page.locator(".messages");
+  await expect(page.getByText("[59-2]")).toBeInViewport();
+  // 기기가 직접 손잡이를 처리할 때와 같이 선택 변경만 전달한다.
+  await page.locator('[data-row-key="m59"] p').nth(1).evaluate((p) => {
+    document.getSelection()!.setBaseAndExtent(p.firstChild!, 0, p.firstChild!, 6);
+  });
+  await expect.poll(() => selection(page)).toBe("[59-1]");
+  await list.evaluate((el) => document.getSelection()!.extend(el.parentNode!, el.parentNode!.childNodes.length));
+  await expect.poll(() => selection(page)).toContain("[59-2]");
+  const picked = await selection(page);
+  await push(text(59, 12)); await push(text(60)); expect(await selection(page)).toBe(picked);
+  // 대화 바깥에서 본문으로 고르는 방향도 확인한다.
+  await list.evaluate((el) => {
+    const text = el.querySelector('[data-row-key="m59"] p')!.firstChild!;
+    document.getSelection()!.setBaseAndExtent(el.parentNode!, 0, text, 6);
+  });
+  await expect.poll(() => selection(page)).toContain("[58-1]");
+  const backwards = await selection(page);
+  await list.evaluate((el) => { el.scrollTop = 0; }); await expect(page.getByText("[0-0]")).toBeInViewport();
+  expect(await selection(page)).toBe(backwards);
+});
+
+test("답변을 고른 채 Home을 누르면 위에 머물고, 선택을 푼 뒤 End로 내려가면 다시 따라간다 (#374)", async ({ page }) => {
+  const { push } = await open(page); const list = page.locator(".messages");
+  await list.focus(); const from = await place(page, "[59-1]");
+  await page.mouse.move(from.x + 4, from.y + 8); await page.mouse.down(); await page.mouse.move(from.x + 190, from.y + 8, { steps: 5 }); await page.mouse.up();
+  expect(await selection(page)).toContain("59-1]");
+  const growing = push(text(59, 14));
+  await page.getByText("[59-13]").waitFor({ state: "attached" });
+  await page.keyboard.press("Home"); await growing;
+  await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeLessThanOrEqual(1);
+  await expect(page.getByText("[0-0]")).toBeInViewport(); await push(text(60));
+  await expect(page.getByText("[0-0]")).toBeInViewport();
+  await page.evaluate(() => document.getSelection()!.removeAllRanges());
+  await list.focus(); await page.keyboard.press("End"); await expect(page.getByText("[60-2]")).toBeInViewport();
+  await push(text(61)); await expect(page.getByText("[61-2]")).toBeInViewport();
+});
+
+test.describe("터치가 있는 휴대폰 화면", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test("길게 누르는 동안 답변이 자라도 누른 글이 움직이지 않는다 (#374)", async ({ page }) => {
+    const { push } = await open(page);
+    await page.setViewportSize({ width: 384, height: 720 });
+    await expect(page.getByText("[59-2]")).toBeInViewport();
+    const from = await place(page, "[59-1]");
+    const touch = await page.context().newCDPSession(page);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from.x + 80, y: from.y + 8 }] });
+    await page.waitForTimeout(650);
+    await push(text(59, 10));
+    expect(Math.abs((await place(page, "[59-1]")).y - from.y)).toBeLessThanOrEqual(1);
+    // 리눅스 Chrome에는 휴대폰의 낱말 선택 메뉴가 없어 터치가 유지된 상태에서 브라우저로 한 낱말을 고른다.
+    await page.locator('[data-row-key="m59"] p').nth(1).evaluate((p) => {
+      const selection = document.getSelection()!;
+      selection.collapse(p.firstChild!, p.textContent!.indexOf("결제"));
+      selection.modify("extend", "forward", "word");
+    });
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect.poll(() => selection(page)).toContain("결제");
+    const picked = await selection(page);
+    await push(text(60)); expect(await selection(page)).toBe(picked);
+    await page.screenshot({ path: "artifacts/374-touch.png" });
+  });
+});
+
+test("선택을 다른 줄로 옮긴 뒤 앞줄 높이가 달라져도 새로 고른 줄이 제자리에 남는다 (#374)", async ({ page }) => {
+  await open(page);
+  // 선택을 해제하지 않고 옆 문단을 바로 고른다.
+  const pick = (id: number) => page.locator(`[data-row-key="m${id}"] p`).nth(1).evaluate((p) => {
+    document.getSelection()!.setBaseAndExtent(p.firstChild!, 0, p.firstChild!, 6);
+  });
+  await pick(58); await expect.poll(() => selection(page)).toBe("[58-1]");
+  await page.waitForTimeout(100);
+  await pick(59); await expect.poll(() => selection(page)).toBe("[59-1]");
+  const before = await place(page, "[59-1]");
+  await page.locator('[data-row-key="m58"]').evaluate((row) => { row.style.paddingBottom = "60px"; });
+  await page.waitForTimeout(400);
+  expect(Math.abs((await place(page, "[59-1]")).y - before.y)).toBeLessThanOrEqual(1);
+});
+
+test("창 밖에서 마우스를 놓고 돌아오면 멈췄던 따라가기가 풀린다 (#374)", async ({ page }) => {
+  const { push } = await open(page); const from = await place(page, "[59-1]");
+  await page.locator('[data-row-key="m59"] p').nth(1).dispatchEvent("pointerdown", { pointerType: "mouse", button: 0, buttons: 1, clientX: from.x + 10, clientY: from.y + 8 });
+  await push(text(59, 16));
+  expect(Math.abs((await place(page, "[59-1]")).y - from.y)).toBeLessThanOrEqual(1);
+  await page.mouse.move(from.x + 80, from.y + 8);
+  await expect(page.getByText("[59-15]")).toBeInViewport();
+});
+
+test("입력창이 커져 고른 글이 가려지면 스크롤 입력 없이도 미룬 답변을 따라간다 (#374)", async ({ page }) => {
+  const { push } = await open(page);
+  const from = await place(page, "[59-1]");
+  await page.mouse.move(from.x + 2, from.y + 8); await page.mouse.down();
+  await page.mouse.move(from.x + 200, from.y + 8, { steps: 5 }); await page.mouse.up();
+  const picked = await selection(page); expect(picked).toContain("59-1]");
+  await push(text(59, 20));
+  await expect(page.getByText("[59-19]")).not.toBeInViewport();
+  await page.locator("form.composer").evaluate((form) => { form.style.minHeight = "300px"; });
+  await expect(page.getByText("[59-19]")).toBeInViewport();
+  expect(await selection(page)).toBe(picked);
+});
+
+test("글을 보내면 선택을 바로 풀고 내가 보낸 글까지 따라간다 (#374)", async ({ page }) => {
+  const { push, finish } = await open(page); await finish();
+  await page.locator("form.composer textarea").fill("다음 답변을 부탁합니다.");
+  await page.locator('[data-row-key="m58"] p').nth(1).evaluate((p) => {
+    document.getSelection()!.setBaseAndExtent(p.firstChild!, 0, p.firstChild!, 6);
+  });
+  await push(text(59, 20)); expect(await selection(page)).toBe("[58-1]");
+  // 마우스로 다른 곳을 눌러 먼저 선택을 풀지 않고, 폼의 전송 동작만 실행한다.
+  await page.locator("form.composer").evaluate((form: HTMLFormElement) => form.requestSubmit());
+  await expect.poll(() => selection(page)).toBe("");
+  await expect(page.locator(".messages").getByText("다음 답변을 부탁합니다.")).toBeInViewport();
 });

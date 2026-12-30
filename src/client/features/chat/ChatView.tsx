@@ -817,7 +817,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
   const textHold = useTextHold(scrollParent, `${selectedChat?.id ?? ""} ${terminalMode}`);
   scrollState.releaseText = textHold.release;
   const frozen = textHold.isFrozen();
-  const listScrollTop = useRef(-1);
+  const listScrollTop = useRef<number | null>(null);
   const rowVirtualizer = useVirtualizer({
     count: visibleMessages.length,
     getScrollElement: () => scrollParent.current,
@@ -833,15 +833,16 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
     rangeExtractor: (range) => textHold.withHeldRows(range, visibleMessages.map((item: Json) => String(item.id))),
     observeElementOffset: observeScrollOffset,
     // 목록이 스스로 옮긴 자리를 적어, 사람이 굴린 것과 구별한다.
-    scrollToFn: (offset, options, instance) => { elementScroll(offset, options, instance); listScrollTop.current = scrollParent.current?.scrollTop ?? -1; },
+    scrollToFn: (offset, options, instance) => {
+      const element = scrollParent.current;
+      const before = element?.scrollTop;
+      elementScroll(offset, options, instance);
+      if (element && before !== element.scrollTop) listScrollTop.current = element.scrollTop;
+    },
     initialMeasurementsCache: scrollState.prevChatId === (selectedChat?.id ?? null) ? scrollState.measurements : undefined,
   });
   // 잡고 있는 줄이 보이면, 그 위의 줄이 늘거나 줄어도 그 줄이 제자리에 있게 맞춘다. 보이지 않으면 평소대로 맞춘다.
-  const heldIndex = frozen ? textHold.heldRows().map((key) => visibleMessages.findIndex((item: Json) => String(item.id) === key)).find((index) => {
-    const row = rowVirtualizer.measurementsCache[index]; const top = rowVirtualizer.scrollOffset ?? 0;
-    return row && row.end > top && row.start < top + (rowVirtualizer.scrollRect?.height ?? 0);
-  }) : undefined;
-  rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = heldIndex === undefined ? undefined : (row) => row.index < heldIndex;
+  rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = frozen ? (row) => row.index < (textHold.anchorIndex() ?? 0) : undefined;
   useEffect(() => () => { scrollState.measurements = rowVirtualizer.measurementsCache; }, [rowVirtualizer]);
   // 목록 높이가 화면에 반영된 뒤에 재야 하므로 그릴 때마다 확인한다.
   useLayoutEffect(() => fixUnreachableOffset(rowVirtualizer));
@@ -859,6 +860,17 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
     settleTokenRef.current += 1;
     programmaticScrollRef.current = 0;
   }
+  // 줄을 재며 높이가 바뀌면 브라우저의 키보드 스크롤 애니메이션이 중간에서 멈출 수 있다.
+  function handleMessagesKeyDown(event: React.KeyboardEvent<HTMLDivElement>): void {
+    if (event.defaultPrevented || event.target !== event.currentTarget || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (!["Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+    cancelAutomaticScroll();
+    if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      event.currentTarget.scrollTop = event.key === "Home" ? 0 : event.currentTarget.scrollHeight;
+    }
+  }
+  // 사람이 움직인 경우에만 따라가기를 바꾸고 이전 글을 불러온다.
   function handleMessagesScroll(): void {
     const element = scrollParent.current;
     if (!element) return;
@@ -868,7 +880,10 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
     const nearBottom = remaining < 24 && !hasNewerMessages;
     wasNearBottomRef.current = nearBottom;
     // 글을 고르는 동안 목록이 자리를 맞춘 것은 사람이 위로 올린 것이 아니다(#374).
-    if (textHold.isFrozen() && Math.abs(element.scrollTop - listScrollTop.current) < 1) { if (nearBottom) scrollState.userScrolled = false; return; }
+    const adjusted = listScrollTop.current;
+    listScrollTop.current = null;
+    textHold.check();
+    if (adjusted !== null && Math.abs(element.scrollTop - adjusted) < 1 && textHold.isFrozen()) { if (nearBottom) scrollState.userScrolled = false; return; }
     if (programmaticScrollRef.current <= 0) {
       // 하단까지 내려온 사용자는 다시 최신 응답 추적 상태로 전환한다. 예전에는 실제 스크롤 이벤트가
       // 한 번이라도 발생하면 영구히 true가 되어, 답변을 기다리며 맨 아래에 있어도 새 응답을 따라가지 않았다.
@@ -942,6 +957,8 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
   // 맨 아래로 맞춘다. 전체 높이를 넘기면 브라우저가 실제 최대치(scrollHeight - clientHeight)로 줄여, 그 시점에
   // 알려진 끝까지 정확히 이동한다.
   function settleToBottom(): void {
+    // 미룰 때는 자동 스크롤을 시작하지 않아야 Home 등으로 움직인 자리가 남는다.
+    if (textHold.isFrozen()) { missedBottomRef.current = true; return; }
     settleTo(() => {
       // 글을 고르는 중이면 미뤄 두고, 놓은 뒤에 이어서 한다(#374).
       missedBottomRef.current = textHold.isFrozen(); if (missedBottomRef.current) return null;
@@ -962,6 +979,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
     const element = scrollParent.current;
     if (!element) return;
     const observer = new ResizeObserver(() => {
+      textHold.check();
       if (wasNearBottomRef.current) settleToBottom();
     });
     observer.observe(element);
@@ -970,6 +988,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
   // 채팅을 바꿨거나 맨 아래를 보고 있었으면 맨 아래를 따라간다. 과거를 읽는 중이면 아무것도 하지 않는다.
   // 앞에 붙은 이전 메시지만큼 위치를 맞추는 일은 목록 라이브러리(anchorTo)가 한다(#132).
   useEffect(() => {
+    textHold.check();
     if (!visibleMessages.length) { prevChatId.current = selectedChat?.id ?? null; return; }
     if (messageFocus && messageFocus.chatId === selectedChat?.id && scrollState.focusNonce !== messageFocus.nonce) {
       scrollState.focusNonce = messageFocus.nonce;
@@ -978,7 +997,6 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
     }
     const chatChanged = prevChatId.current !== (selectedChat?.id ?? null);
     if (chatChanged) scrollState.userScrolled = false;
-    textHold.check();
     if (chatChanged || wasNearBottomRef.current || !scrollState.userScrolled) {
       settleToBottom();
     }
@@ -1585,10 +1603,11 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
       </div>}
       {terminalMode
         ? <section className="terminal-panel terminal-panel-full" aria-label={t("채팅 터미널")}><div className="terminal-panel-head"><span>{t("채팅 터미널")}</span><small>{t("현재 CLI 세션에 직접 입력합니다")}</small></div>{selectedChat ? <TerminalPanel chat={selectedChat} socket={socket} /> : emptyNotice()}</section>
-        : <div className="conversation">{loadingMore ? <div className="load-more-indicator">{t("이전 메시지 불러오는 중…")}</div> : catchUpNotice()}<div className="messages" ref={scrollParent} onScroll={handleMessagesScroll} onWheel={cancelAutomaticScroll} onTouchStart={(event) => { messagesTouchY.current = event.touches[0].clientY; cancelAutomaticScroll(); }} onTouchMove={collapseComposerOnScroll} onPointerDown={cancelAutomaticScroll}>
+        : <div className="conversation">{loadingMore ? <div className="load-more-indicator">{t("이전 메시지 불러오는 중…")}</div> : catchUpNotice()}<div className="messages" ref={scrollParent} onScroll={handleMessagesScroll} onWheel={cancelAutomaticScroll} onTouchStart={(event) => { messagesTouchY.current = event.touches[0].clientY; cancelAutomaticScroll(); }} onTouchMove={collapseComposerOnScroll} onPointerDown={cancelAutomaticScroll} tabIndex={0} onKeyDown={handleMessagesKeyDown}>
           {emptyNotice()}
           {/* 줄을 절대 위치로 띄우면, 글을 고르다 여백에 닿았을 때 브라우저가 가장 위의 줄을 골라 화면이 끌려 올라간다(#374). 빈 자리는 줄의 여백으로 채운다. */}
-          <div className="message-rows" style={{ height: rowVirtualizer.getTotalSize() }}>
+          {/* 실측 전에 줄이 커져도 아래 여백까지 함께 내려가야 앞줄이 늘어난 만큼 바로 스크롤할 수 있다. */}
+          <div className="message-rows" style={{ minHeight: rowVirtualizer.getTotalSize() }}>
             {rowVirtualizer.getVirtualItems().map((virtualRow, order, rows) => <div key={visibleMessages[virtualRow.index].id} data-index={virtualRow.index} data-row-key={visibleMessages[virtualRow.index].id} className={visibleMessages[virtualRow.index].id === focusedMessageId ? "message-focused" : undefined} ref={rowVirtualizer.measureElement} style={{ marginTop: virtualRow.start - (rows[order - 1]?.end ?? 0) }}>
               {visibleMessages[virtualRow.index].id === firstNewId && <div className="new-reply-line" role="separator"><span>{t("여기부터 새 답변")}</span></div>}
               {visibleMessages[virtualRow.index].kind === "tool_steps" ? <ToolSteps

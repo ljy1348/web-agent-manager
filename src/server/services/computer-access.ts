@@ -310,6 +310,14 @@ export class ComputerAccessService {
       socket = await this.dependencies.federation.openSocket(computer.id);
       const marker = crypto.randomBytes(6).toString("hex"); const windows = /^[a-z]:[\\/]|^\\\\/i.test(shell.cwd);
       let last = 0; let closed = "";
+      // 시작 줄이나 전송 표시가 화면 밖으로 밀려나도 셸 인사말·전송용 글자와 명령 출력을 구별한다.
+      const begin = `WAM-BEGIN ${marker}`; const data = `WAM-DATA ${marker}`;
+      let phase: OutputPhase = "idle"; let pending = "";
+      // 표시가 두 조각으로 나뉘거나 터미널이 앞줄을 다시 그려도 이전 단계로 돌아가지 않는다.
+      const observe = (text: string): void => {
+        if (text.includes(data)) phase = "data";
+        else if (phase === "idle" && text.includes(begin)) phase = "running";
+      };
       socket.on("message", (raw) => {
         let type = ""; let payload: { shellId?: string; data?: unknown; cols?: unknown; rows?: unknown; message?: string } = {};
         // 옛 버전이나 고장 난 컴퓨터가 보낸 글 때문에 메인이 꺼지지 않게 한다.
@@ -318,7 +326,14 @@ export class ComputerAccessService {
         if (type !== "shell_output" || payload.shellId !== shell.id) return;
         if (typeof payload.data !== "string") return;
         if (Number.isInteger(payload.cols) && Number.isInteger(payload.rows)) screen.resize(Number(payload.cols), Number(payload.rows));
-        screen.write(payload.data); last = Date.now();
+        const chunk = payload.data;
+        screen.write(chunk, () => {
+          if (phase === "data") return;
+          const received = pending + chunk;
+          observe(received);
+          pending = received.slice(-begin.length);
+        });
+        last = Date.now();
       });
       socket.on("close", () => { closed ||= "연결이 끊겼습니다."; }); socket.on("error", () => { closed ||= "연결이 끊겼습니다."; });
       const send = (message: object): void => socket!.send(JSON.stringify({ shellId: shell.id, ...message }));
@@ -330,15 +345,19 @@ export class ComputerAccessService {
       if (!closed) { last = 0; send({ type: "shell_input", data: windows ? "Set-PSReadLineOption -HistorySaveStyle SaveNothing\r" : " export HISTFILE=/dev/null\r" }); await ready(); }
       if (closed) throw new Error(`${computer.name}: ${closed} 명령은 실행하지 않았습니다.`);
       this.assertWanted(job);
-      // 보내기 전의 화면이 맨 위에 그대로 있으면 아직 시작하지 않은 것이다. 셸의 인사말을 결과로 읽지 않는다.
-      const idle = screen.logicalText().trimEnd();
-      job.output = () => { const text = screen.logicalText(); return idle && text.startsWith(idle) && !text.includes(`WAM-BEGIN ${marker}`) ? { text: "" } : between(text, marker); };
+      // 셸 인사말이나 다시 그린 프롬프트는 시작 표시가 없으므로 결과에 넣지 않는다.
+      const read = (): CommandOutput => {
+        const text = screen.logicalText();
+        observe(text);
+        return between(text, marker, phase);
+      };
+      job.output = read;
       send({ type: "shell_input", data: `${windows ? "" : " "}${wrap(job.command, marker, windows)}\r` });
       const until = Date.now() + job.seconds * 1_000;
       while (!closed && Date.now() < until) {
         await pause(200);
-        const { ended, code, text, omitted = 0 } = between(screen.logicalText(), marker);
-        if (ended) return result = { status: "done", computer: computer.name, exitCode: code, ...clean(text, omitted) };
+        const { ended, code, text, omitted, issue } = read();
+        if (ended) return result = { status: "done", computer: computer.name, exitCode: code, ...clean(text, omitted), ...(issue && { omitted: "unknown", message: issue }) };
       }
       const { message: cut = "", ...output } = partial(job);
       if (closed) return result = { status: "unknown", computer: computer.name, ...output, message: `${closed} 명령이 끝났는지는 확인하지 못했습니다. ${cut}`.trim() };
@@ -358,7 +377,9 @@ function partial(job: Job): { output: string } & Result { const { text, omitted 
 // 비밀값을 가리고 뒤쪽만 남기며, 뺀 것이 있으면 함께 알린다.
 function clean(text: string, omitted = 0): { output: string } & Result {
   const masked = maskSecrets(text);
-  return { output: masked.slice(-MAX_CONTENT), ...shortened(omitted + Math.max(0, masked.length - MAX_CONTENT)) };
+  let start = Math.max(0, masked.length - MAX_CONTENT);
+  if (start && /[\uDC00-\uDFFF]/.test(masked[start])) start++;
+  return { output: masked.slice(start), ...shortened(omitted + Buffer.byteLength(masked.slice(0, start))) };
 }
 
 // 앞부분을 뺐으면 알린다. 말없이 빼면 나눠 받은 파일이 깨진 까닭을 알 수 없다(#375).
@@ -371,38 +392,62 @@ function shortened(omitted: number): Result {
 // tmux는 대체 화면 높이(200줄)를 넘는 앞 출력을 밀어내므로, POSIX 셸은 실행 중 화면 출력과 함께 끝난 뒤 뒤쪽 48KB를 base64(165줄 이내)로 한 번 더 찍는다.
 export function wrap(command: string, marker: string, windows: boolean): string {
   const encoded = Buffer.from(command, "utf8").toString("base64");
-  if (windows) return `[Console]::OutputEncoding=[Text.Encoding]::UTF8;('WAM-'+'BEGIN ${marker}');$global:LASTEXITCODE=0;try{& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')))) 2>&1|Out-String -Width 390 -Stream}catch{$global:LASTEXITCODE=1;$_|Out-String -Stream};('WAM-'+'END ${marker} '+$LASTEXITCODE)`;
-  return `/bin/sh -c 'export PAGER=cat GIT_PAGER=cat; f=$(mktemp "\${TMPDIR:-/tmp}/wam-cmd-XXXXXX") || exit 1; trap "rm -f \\"$f\\" \\"$f.rc\\"" EXIT HUP INT TERM; printf "WAM-%s\\n" "BEGIN ${marker}"; { "$(command -v bash || echo sh)" -c "$(printf %s ${encoded} | base64 -d)" </dev/null 2>&1; printf %s "$?" >"$f.rc"; } | tee "$f"; rc=$(cat "$f.rc" 2>/dev/null); n=$(wc -c 2>/dev/null <"$f" | tr -d " "); printf "\\nWAM-%s %s\\n" "DATA ${marker}" "$n"; tail -c ${TAIL_BYTES} "$f" 2>/dev/null | base64 | tr -d "\\r\\n" | fold -w 390; printf "\\nWAM-%s %s\\n" "END ${marker}" "$rc"'`;
+  if (windows) return `[Console]::OutputEncoding=[Text.Encoding]::UTF8;('WAM-'+'BEGIN ${marker}');$global:LASTEXITCODE=0;try{& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')))) 2>&1|Out-String -Width 390 -Stream}catch{$global:LASTEXITCODE=1;$_|Out-String -Stream};('WAM-'+'END ${marker} '+$LASTEXITCODE+' screen!')`;
+  // 3번으로 화면에 쓰고 4번으로 명령의 종료값만 받는다. 별도 파일 없이 tee의 성공 여부도 따로 안다.
+  const script = [
+    'export PAGER=cat GIT_PAGER=cat',
+    `finish() { printf "\\nWAM-%s %s %s!\\n" "END ${marker}" "$1" "$2"; exit; }`,
+    `printf "WAM-%s\\n" "BEGIN ${marker}"`,
+    'f=$(mktemp "${TMPDIR:-/tmp}/wam-cmd-XXXXXX") || finish 1 screen',
+    'trap "rm -f \\"\\$f\\"" EXIT HUP INT TERM',
+    'exec 3>&1',
+    `rc=$( { { "$(command -v bash || echo sh)" -c "$(printf %s ${encoded} | base64 -d)" </dev/null 3>&- 4>&- 2>&1; printf %s "$?" >&4; } | tee "$f" >&3; } 4>&1 ) || finish "\${rc:-1}" failed`,
+    '[ -f "$f" ] || finish "$rc" screen',
+    'n=$(wc -c <"$f") || finish "$rc" failed',
+    `printf "\\nWAM-%s\\n" "DATA ${marker}"`,
+    `tail -c ${TAIL_BYTES} "$f" 2>/dev/null | base64 | tr -d "\\r\\n" | fold -w 390`,
+    'finish "$rc" "$((n + 0))"',
+  ];
+  return `/bin/sh -c '${script.join("; ")}'`;
 }
 
-// 화면 글에서 명령의 결과만 꺼낸다.
-export function between(text: string, marker: string): { text: string; ended: boolean; code: number | null; omitted?: number } {
-  const end = new RegExp(`^WAM-END ${marker} ?(-?\\d*)`, "m").exec(text);
-  const code = end?.[1] ? Number(end[1]) : null;
-  if (end) {
-    const beforeEnd = text.slice(0, end.index);
-    const dataAt = beforeEnd.lastIndexOf(`WAM-DATA ${marker}`);
-    // 명령이 임시 폴더를 비워 따로 적어 둔 결과가 없으면 크기도 없다. 그때는 화면에 남은 글을 쓴다.
-    const total = /^\S+ \S+ (\d+)/.exec(beforeEnd.slice(Math.max(0, dataAt)))?.[1];
-    if (dataAt >= 0 && total) {
-      const nl = beforeEnd.indexOf("\n", dataAt);
-      const b64 = (nl >= 0 ? beforeEnd.slice(nl + 1) : "").replace(/\s+/g, "");
-      return { text: Buffer.from(b64, "base64").toString("utf8").trim(), ended: true, code, omitted: Math.max(0, Number(total) - TAIL_BYTES) };
-    }
-    const shown = dataAt >= 0 ? beforeEnd.slice(0, dataAt) : beforeEnd;
-    const start = shown.lastIndexOf(`WAM-BEGIN ${marker}`);
-    const rest = start < 0 ? shown : shown.slice(shown.indexOf("\n", start) + 1 || shown.length);
-    // 시작 표시가 화면 기록에서 밀려났으면 얼마나 빠졌는지 알 수 없다.
-    return { text: rest.trim(), ended: true, code, ...(start < 0 ? { omitted: Infinity } : {}) };
+type OutputPhase = "idle" | "running" | "data";
+interface CommandOutput { text: string; ended: boolean; code: number | null; omitted?: number; issue?: string }
+
+// 끝 표시에 적힌 원본 크기와 정확히 일치할 때만 전송용 글자를 명령 결과로 푼다.
+function decodeOutput(encoded: string, total: number): Pick<CommandOutput, "text" | "omitted"> | null {
+  const data = encoded.replace(/\s+/g, "");
+  const bytes = Buffer.from(data, "base64");
+  if (bytes.length !== Math.min(total, TAIL_BYTES) || bytes.toString("base64") !== data) return null;
+  let start = 0;
+  if (total > TAIL_BYTES) while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
+  return { text: bytes.subarray(start).toString("utf8").trim(), omitted: total - bytes.length + start };
+}
+
+// 시작 전, 실행 중, 화면으로 끝난 명령, 별도로 결과를 보낸 명령을 구분한다.
+export function between(text: string, marker: string, phase: OutputPhase = "idle"): CommandOutput {
+  const end = new RegExp(`^WAM-END ${marker} (-?\\d+) (screen|failed|\\d+)!`, "m").exec(text);
+  const code = end ? Number(end[1]) : null;
+  const before = text.slice(0, end?.index);
+  const data = `WAM-DATA ${marker}`;
+  const at = before.lastIndexOf(data);
+  const mode = end?.[2];
+  if (mode && mode !== "screen" && mode !== "failed") {
+    const output = at < 0 ? null : decodeOutput(before.slice(at + data.length), Number(mode));
+    if (output) return { ...output, ended: true, code };
+    // 전송 중 앞줄이 밀려난 경우 남은 base64 조각을 명령의 출력으로 돌려주지 않는다.
+    return { ended: true, code, text: "", issue: "터미널에서 명령 결과를 온전히 받지 못했습니다. 파일에 저장한 뒤 더 작게 나눠 받으세요." };
   }
-  const start = text.lastIndexOf(`WAM-BEGIN ${marker}`);
-  if (start < 0) {
-    // 입력한 줄이 아직 보이면 시작하기 전이다. 그것까지 밀려났거나 결과를 다시 찍는 중이면 앞부분이 빠진 것이다.
-    const again = text.lastIndexOf(`WAM-DATA ${marker}`); const shown = again >= 0 ? text.slice(0, again).trim() : text.includes(marker) ? "" : text.trim();
-    return { text: shown, ended: false, code: null, ...(shown || again >= 0 ? { omitted: Infinity } : {}) };
+  const shown = at < 0 ? before : before.slice(0, at);
+  const begin = `WAM-BEGIN ${marker}`;
+  const start = shown.lastIndexOf(begin);
+  const issue = mode === "failed" ? "명령 결과를 임시 파일에 저장하지 못해 터미널에 남은 내용만 보여줍니다." : undefined;
+  if (!end && at < 0) {
+    if (phase === "data") return { text: "", ended: false, code: null, omitted: Infinity };
+    if (phase === "idle" && start < 0) return { text: "", ended: false, code: null };
   }
-  const nl = text.indexOf("\n", start);
-  const rest = nl < 0 ? "" : text.slice(nl + 1);
-  const dataAt = rest.indexOf(`WAM-DATA ${marker}`);
-  return { text: (dataAt >= 0 ? rest.slice(0, dataAt) : rest).trim(), ended: false, code: null };
+  return {
+    ended: Boolean(end), code, text: (start < 0 ? shown : shown.slice(start + begin.length)).trim(),
+    ...(start < 0 && { omitted: Infinity }), ...(issue && { issue }),
+  };
 }

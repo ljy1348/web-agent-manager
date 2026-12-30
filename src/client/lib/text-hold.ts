@@ -1,116 +1,163 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { defaultRangeExtractor, type Range } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, type Range as ListRange } from "@tanstack/react-virtual";
 
-// 놓은 뒤 이만큼은 그대로 둔다. 두 번 눌러 낱말을 고르는 사이에 글이 움직이지 않게 한다.
-const RELEASE_MS = 400;
+// 두 번 눌러 낱말을 고르는 사이에는 글을 옮기지 않는다.
+const DOUBLE_CLICK_MS = 400;
 
-export interface TextHold {
-  // 화면을 멈춰야 하는지. 고른 글이 보이지 않으면 선택은 남아 있어도 화면은 평소대로 움직인다.
-  isFrozen: () => boolean;
-  // 마지막으로 본 isFrozen의 답. 바뀌면 다시 그린다.
-  frozen: boolean;
-  // 제자리에 둘 줄의 후보. 방금 누른 줄이 먼저고, 그다음이 고른 글의 시작과 끝이다.
-  heldRows: () => string[];
-  // 보이는 줄에 골라 둔 줄을 더한다. 문서에서 빠지면 선택이 풀리고 복사한 글에서도 빠진다.
-  withHeldRows: (range: Range, keys: string[]) => number[];
-  // 줄이 지워져 선택이 사라졌을 수 있을 때 다시 본다. 알려 주지 않는 브라우저가 있다.
-  check: () => void;
-  // 글을 보내는 것처럼 다른 일을 시작했다. 고른 것을 풀고 바로 놓는다.
-  release: () => void;
-}
-
-// 그 자리가 속한 줄의 번호. 줄 밖이면 null이다.
-function rowKeyOf(node: Node | null): string | null {
-  return (node instanceof Element ? node : node?.parentElement)?.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey ?? null;
-}
-
-// 위쪽으로 골랐는지.
-function isBackward(selection: Selection): boolean {
+// 선택 방향과 관계없이 대화의 글과 겹치는 범위만 읽는다.
+function selected(box: HTMLElement | null) {
+  const selection = box?.ownerDocument.getSelection();
+  if (!box || !selection?.rangeCount || selection.isCollapsed) return null;
   const range = selection.getRangeAt(0);
-  return range.startContainer !== selection.anchorNode || range.startOffset !== selection.anchorOffset;
+  if (!range.intersectsNode(box)) return null;
+  const rows = [...box.querySelectorAll<HTMLElement>("[data-row-key]")].filter((row) => range.intersectsNode(row));
+  return rows.length ? { selection, range, rows } : null;
 }
 
-// 사용자가 이 상자의 글을 누르고 있거나 골라 두었는지 본다. 그동안에는 화면을 저절로 옮기지 않는다(#374).
-// owner는 상자에 보이는 대화다. 바뀌면 고른 것도 끝난 것으로 본다.
-export function useTextHold(box: RefObject<HTMLElement | null>, owner: string): TextHold {
+// 여백에서 끝났다면 선택에 실제로 든 첫 글자나 마지막 글자에 맞춘다. 줄 전체를 잡으면 새 문단까지 들어온다.
+function boundary(range: Range, rows: HTMLElement[], start: boolean): [Node, number] {
+  const node = start ? range.startContainer : range.endContainer;
+  const offset = start ? range.startOffset : range.endOffset;
+  if (node instanceof Text && rows.some((row) => row.contains(node))) return [node, offset];
+  for (const row of start ? rows : [...rows].reverse()) {
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, {
+      acceptNode: (text) => range.intersectsNode(text) && text.textContent?.trim() && text.parentElement?.getClientRects().length
+        ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT,
+    });
+    const text = start ? walker.firstChild() : walker.lastChild();
+    if (text instanceof Text) return [text, start ? 0 : text.length];
+  }
+  return [node, offset];
+}
+
+// 브라우저가 쓰는 선택 방향을 유지해 휴대폰 손잡이와 Shift 선택도 같은 끝에서 이어지게 한다.
+function settle({ selection, range, rows }: NonNullable<ReturnType<typeof selected>>): void {
+  const first = boundary(range, rows, true);
+  const last = boundary(range, rows, false);
+  if (first[0] === range.startContainer && last[0] === range.endContainer) return;
+  const forward = selection.anchorNode === range.startContainer && selection.anchorOffset === range.startOffset;
+  if (forward) selection.setBaseAndExtent(...first, ...last);
+  else selection.setBaseAndExtent(...last, ...first);
+}
+
+// 같은 문단에 글을 덧붙이면 React가 텍스트를 다시 써서 브라우저의 선택 위치가 0으로 돌아간다.
+// 화면을 갱신하는 동안만 원래 글자 위치를 보관한다.
+function preserveOffsets(box: HTMLElement | null): (() => void) | undefined {
+  const selection = box?.ownerDocument.getSelection();
+  if (!selection || selection.isCollapsed) return;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  if (!(anchorNode instanceof Text && focusNode instanceof Text && box?.contains(anchorNode) && box.contains(focusNode))) return;
+  const first = anchorNode.data.slice(0, anchorOffset);
+  const last = focusNode.data.slice(0, focusOffset);
+  return () => {
+    if (anchorNode !== selection.anchorNode || focusNode !== selection.focusNode) return;
+    if (selection.anchorOffset === anchorOffset && selection.focusOffset === focusOffset) return;
+    if (anchorNode.data.startsWith(first) && focusNode.data.startsWith(last)) {
+      selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+    }
+  };
+}
+
+// 브라우저의 선택 범위 하나로 문서에 남길 줄과 화면에서 제자리에 둘 줄을 정한다(#374).
+export function useTextHold(box: RefObject<HTMLElement | null>, owner: string) {
   const [frozen, setFrozen] = useState(false);
-  // held가 잡고 있는지의 유일한 값이고 frozen은 멈춰야 하는지를 화면에 알리는 사본이다. touched는 마지막으로 누른 자리이고, 놓은 뒤에는 freshUntil까지만 쓴다.
-  const state = useRef({ held: false, pressed: false, touched: null as Node | null, freshUntil: 0, timer: undefined as ReturnType<typeof setTimeout> | undefined, reach: null as { inner: string; above: boolean; key: string } | null });
-  const selected = (): Selection | null => {
-    const selection = document.getSelection();
-    return selection && !selection.isCollapsed && box.current?.contains(selection.anchorNode) ? selection : null;
+  const pressed = useRef<HTMLElement | null>(null);
+  const click = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const restore = preserveOffsets(box.current);
+  useLayoutEffect(() => { restore?.(); });
+
+  // 고른 글이 보이는 경우에만 화면을 붙든다. 양 끝이 화면 밖이어도 가운데 줄을 쓸 수 있다.
+  const anchor = (): HTMLElement | null => {
+    const element = box.current;
+    if (!element) return null;
+    const picked = selected(element);
+    if (!picked) return pressed.current ?? (click.current === undefined ? null : element);
+    const view = element.getBoundingClientRect();
+    const rect = picked.range.getBoundingClientRect();
+    if (rect.bottom <= view.top || rect.top >= view.bottom) return null;
+    return picked.rows.find((row) => {
+      const bounds = row.getBoundingClientRect();
+      return bounds.bottom > view.top && bounds.top < view.bottom;
+    }) ?? null;
   };
-  const touched = (): Node | null => state.current.pressed || Date.now() < state.current.freshUntil ? state.current.touched : null;
-  const isFrozen = (): boolean => {
-    if (!state.current.held) return false;
-    const range = selected()?.getRangeAt(0).getBoundingClientRect(); const view = box.current?.getBoundingClientRect();
-    return touched() !== null || Boolean(range && view && range.bottom > view.top && range.top < view.bottom) || (!range && state.current.timer !== undefined);
+  // 목록이 높이를 맞추는 바로 그때 보이는 줄을 읽는다.
+  const anchorIndex = (): number | undefined => {
+    const index = anchor()?.closest<HTMLElement>("[data-index]")?.dataset.index;
+    return index === undefined ? undefined : Number(index);
   };
-  const sync = (): void => setFrozen(isFrozen());
-  const set = (held: boolean): void => {
-    clearTimeout(state.current.timer); state.current.timer = undefined; state.current.held = held; if (!held) { state.current.pressed = false; state.current.freshUntil = 0; }
-    sync();
+  // 답변을 따라갈 수 있는지 화면을 움직이기 직전에 확인한다.
+  const isFrozen = (): boolean => anchor() !== null;
+  // 선택이나 대화 상자 크기가 바뀌면 따라가기 상태도 갱신한다.
+  const check = (): void => setFrozen(isFrozen());
+  // 두 번 누르기를 기다리던 일을 취소한다.
+  const clearClick = (): void => { clearTimeout(click.current); click.current = undefined; };
+  // 전송하거나 채팅이 바뀌면 다른 곳의 선택은 건드리지 않고 즉시 놓는다.
+  const release = (): void => {
+    clearClick(); pressed.current = null;
+    selected(box.current)?.selection.removeAllRanges();
+    setFrozen(false);
   };
-  const check = (): void => {
-    if (state.current.pressed || selected()) { set(true); return; }
-    // 답변이 자라는 동안 거듭 불려도 처음 놓은 때부터 센다.
-    if (state.current.held) state.current.timer ??= setTimeout(() => set(false), RELEASE_MS);
-    sync();
-  };
-  // 머리말이나 입력창까지 끌어 놓은 끝을 마지막으로 닿은 줄로 옮긴다. 밖에 두면 그 뒤에 새로 그린 줄까지 고른 것이 된다.
-  const settleEnd = (): void => {
-    const selection = selected(); if (!selection) return;
-    const { anchorNode, anchorOffset, focusNode, focusOffset } = selection; const kept = rowKeyOf(anchorNode) !== null;
-    if (kept === (rowKeyOf(focusNode) !== null)) return;
-    const range = selection.getRangeAt(0); const rows = [...box.current!.querySelectorAll("[data-row-key]")].filter((row) => range.intersectsNode(row));
-    const above = isBackward(selection) === kept; const row = above ? rows[0] : rows.at(-1); if (!row) return;
-    const offset = above ? 0 : row.childNodes.length;
-    if (kept) selection.setBaseAndExtent(anchorNode!, anchorOffset, row, offset); else selection.setBaseAndExtent(row, offset, focusNode!, focusOffset);
-  };
-  useEffect(() => {
-    const down = (event: PointerEvent): void => {
-      if (event.pointerType !== "mouse" || event.button !== 0 || !box.current?.contains(event.target as Node)) return;
-      state.current.pressed = true; state.current.touched = event.target as Node; check();
-    };
-    let later: ReturnType<typeof setTimeout> | undefined;
-    const up = (): void => {
-      if (!state.current.pressed) return;
-      state.current.pressed = false; state.current.freshUntil = Date.now() + RELEASE_MS; settleEnd(); check();
-      clearTimeout(later); later = setTimeout(sync, RELEASE_MS + 10);
-    };
-    // 고른 글이 화면을 벗어나거나 돌아오는 때다.
-    const scrolled = (): void => { if (state.current.held) sync(); };
-    // 입력창이 초점을 잃는 것도 blur라서, 창이 가려진 것만 놓은 것으로 본다.
-    const blur = (event: Event): void => { if (event.target === window) up(); };
-    document.addEventListener("selectionchange", check); document.addEventListener("pointerdown", down, true);
-    window.addEventListener("pointerup", up, true); window.addEventListener("pointercancel", up, true); window.addEventListener("blur", blur); document.addEventListener("scroll", scrolled, true);
-    return () => {
-      clearTimeout(state.current.timer); clearTimeout(later); document.removeEventListener("scroll", scrolled, true); document.removeEventListener("selectionchange", check); document.removeEventListener("pointerdown", down, true);
-      window.removeEventListener("pointerup", up, true); window.removeEventListener("pointercancel", up, true); window.removeEventListener("blur", blur);
-    };
-  }, []);
-  const heldRows = (): string[] => {
-    const selection = selected();
-    return [touched(), selection?.anchorNode, selection?.focusNode].map((node) => rowKeyOf(node ?? null)).filter((key) => key !== null);
-  };
-  // 끝이 줄 밖이면(누르고 있거나 손가락으로 고를 때) 그쪽으로 가장 멀리 보였던 줄까지를 고른 것으로 본다.
-  const reached = (inner: number, above: boolean, shown: number[], keys: string[]): number => {
-    const last = state.current.reach; const edge = (above ? shown[0] : shown.at(-1)) ?? inner;
-    const before = last && last.inner === keys[inner] && last.above === above ? keys.indexOf(last.key) : -1;
-    const far = above ? Math.min(inner, edge, before < 0 ? edge : before) : Math.max(inner, edge, before);
-    state.current.reach = { inner: keys[inner], above, key: keys[far] };
-    return far;
-  };
-  const withHeldRows = (range: Range, keys: string[]): number[] => {
-    const shown = defaultRangeExtractor(range); const selection = selected(); if (!selection) return shown;
-    let [from, to] = [selection.anchorNode, selection.focusNode].map((node) => keys.indexOf(rowKeyOf(node) ?? ""));
-    if (from < 0 && to < 0) return shown;
-    if (from < 0) from = reached(to, !isBackward(selection), shown, keys); else if (to < 0) to = reached(from, isBackward(selection), shown, keys);
-    const rows = new Set(shown); for (let index = Math.min(from, to); index <= Math.max(from, to); index += 1) rows.add(index);
-    return [...rows].sort((a, b) => a - b);
-  };
-  const release = (): void => { if (!state.current.held) return; selected()?.removeAllRanges(); set(false); };
-  // 새 대화의 자리를 맞추기 전에 놓는다.
   useLayoutEffect(() => release, [owner]);
-  return { frozen, isFrozen, heldRows, withHeldRows, check, release };
+  useEffect(() => {
+    const element = box.current;
+    if (!element) return;
+    // 포인터 신호가 없는 손잡이 끌기나 키보드 선택도 여기서 바로 끝을 맞춘다.
+    const changed = (): void => {
+      const picked = selected(element);
+      if (picked && !pressed.current) { clearClick(); settle(picked); }
+      check();
+    };
+    // 스크롤바를 제외한 본문에서 글을 고르기 전부터 화면을 멈춘다.
+    const down = (event: PointerEvent): void => {
+      if (event.button !== 0 || !(event.target instanceof HTMLElement)) return;
+      const bounds = element.getBoundingClientRect();
+      if (event.clientX >= bounds.left + element.clientLeft + element.clientWidth) return;
+      clearClick(); pressed.current = event.target; check();
+    };
+    // 낱말을 고르려고 한 번만 누른 경우에만 잠시 기다린다.
+    const up = (event: Event): void => {
+      if (!pressed.current) return;
+      pressed.current = null;
+      if (event.type === "pointerup" && !selected(element)) {
+        click.current = setTimeout(() => { click.current = undefined; check(); }, DOUBLE_CLICK_MS);
+      }
+      changed();
+    };
+    // 창 밖에서 놓은 뒤 다시 들어온 경우에도 누름을 끝낸다.
+    const moved = (event: PointerEvent): void => { if (!event.buttons) up(event); };
+    element.addEventListener("pointerdown", down);
+    document.addEventListener("selectionchange", changed);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
+    window.addEventListener("pointermove", moved, true);
+    window.addEventListener("blur", up);
+    return () => {
+      clearClick();
+      element.removeEventListener("pointerdown", down);
+      document.removeEventListener("selectionchange", changed);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+      window.removeEventListener("pointermove", moved, true);
+      window.removeEventListener("blur", up);
+    };
+  }, [owner]);
+
+  // 보이는 줄과 고른 구간만 남긴다. 바깥으로 끌고 있는 끝은 지금 그릴 줄까지만 따라간다.
+  const withHeldRows = (range: ListRange, keys: string[]): number[] => {
+    const shown = defaultRangeExtractor(range);
+    const picked = selected(box.current);
+    if (!picked) return shown;
+    const { rows, selection } = picked;
+    let first = keys.indexOf(rows[0].dataset.rowKey!);
+    let last = keys.indexOf(rows.at(-1)!.dataset.rowKey!);
+    if (first < 0 || last < 0) return shown;
+    if (pressed.current && !rows.some((row) => row.contains(selection.focusNode))) {
+      if (selection.focusNode === picked.range.startContainer && selection.focusOffset === picked.range.startOffset) first = Math.min(last, shown[0]);
+      else last = Math.max(first, shown.at(-1)!);
+    }
+    const kept = new Set(shown);
+    for (let i = first; i <= last; i++) kept.add(i);
+    return [...kept].sort((a, b) => a - b);
+  };
+  return { frozen, isFrozen, anchorIndex, withHeldRows, check, release };
 }

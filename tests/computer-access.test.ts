@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -16,11 +17,20 @@ import { between, ComputerAccessService, wrap } from "../src/server/services/com
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { setTerminalBackend } from "../src/server/services/direct-terminal";
 import { authenticateFederationAgent, createFederationAgentToken, FederationService } from "../src/server/services/federation";
+import { TerminalScreen } from "../src/server/services/terminal-screen";
 import { RealtimeHub } from "../src/server/services/realtime";
 
 const windows = process.platform === "win32"; const hasTmux = spawnSync("tmux", ["-V"]).status === 0;
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); setTerminalBackend("tmux"); });
+
+// 시험마다 별도 tmux 소켓을 써서 다른 세션에 영향을 주지 않는다.
+function useTestTerminal(backend: "tmux" | "direct"): void {
+  const saved = { TMUX: process.env.TMUX, TMUX_TMPDIR: process.env.TMUX_TMPDIR };
+  delete process.env.TMUX; process.env.TMUX_TMPDIR = fs.mkdtempSync(path.join(os.tmpdir(), "wam-at-"));
+  cleanups.push(() => { fs.rmSync(process.env.TMUX_TMPDIR!, { recursive: true, force: true }); for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+  setTerminalBackend(backend);
+}
 
 // 윈도우의 임시 폴더는 짧은 이름(RUNNER~1)일 수 있어, 셸이 보여 주는 긴 이름으로 맞춘다.
 function folder(): { root: string; config: AppConfig; database: ReturnType<typeof openDatabase> } {
@@ -44,7 +54,7 @@ async function connect(access = "full", heartbeat?: { intervalMs: number; timeou
   app.get("/api/system/summary", (_request, response) => response.json(machine));
   app.get("/api/chats/1", (_request, response) => response.json({ chat: { id: 1, project_id: 1, title: "멈춘 채팅", worktree_path: null } }));
   app.get("/api/projects", (_request, response) => response.json({ projects: [{ id: 1, name: "a", path: moved.path || path.join(pc.root, "작업 폴더") }] }));
-  app.get("/api/chats/1/terminal-screen", (_request, response) => response.json({ screen: `The 'gpt' model is not supported\nTOKEN=ghp_${"a1".repeat(18)}` }));
+  app.get("/api/chats/1/terminal-screen", (_request, response) => response.json({ screen: `The 'gpt' model is not supported\nTOKEN=ghp_${"a1".repeat(18)}\nQUJDREVGRw==\r\n-----END OPENSSH PRIVATE KEY-----` }));
   app.get("/api/logs/server", (request, response) => response.json({ lines: [`찾은 말 ${request.query.q}, ${request.query.date}`] }));
   cleanups.push(async () => { shells.shutdown(); realtime.close(); server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
   const main = folder(); const vault = new CredentialVault(main.database, main.root); const federation = new FederationService(main.database, vault, "http://10.0.0.1:1"); cleanups.push(() => federation.close());
@@ -60,18 +70,14 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
   it("그쪽 AI를 거치지 않고 채팅 화면과 기록을 읽고, 비밀값은 가린다", async () => {
     const { service } = await connect();
     expect(String((await service.read({ computer: "윈도우", view: "chats" })).content)).toBe(JSON.stringify({ id: 1, title: "멈춘 채팅", project: "a", provider: "codex", status: "running", busy: true, error: null }));
-    const { content } = await service.read({ computer: "윈도우", view: "screen", chatId: 1 }); expect(content).toContain("model is not supported"); expect(content).not.toContain("ghp_");
+    const { content } = await service.read({ computer: "윈도우", view: "screen", chatId: 1 }); expect(content).toContain("model is not supported"); expect(content).not.toContain("ghp_"); expect(content).not.toContain("QUJDREVGRw");
     expect((await service.read({ computer: "윈도우", view: "log", search: "update&x=1", date: "2026-12-29" })).content).toContain("찾은 말 update&x=1, 2026-12-29");
     await expect(service.read({ computer: "윈도우", view: "screen" })).rejects.toThrow("채팅 번호"); await expect(service.read({ computer: "윈도우", view: "../x" })).rejects.toThrow("view는");
     await expect(service.read({ computer: "윈도우", view: "activity" })).rejects.toThrow("윈도우:");
   });
 
   for (const backend of ["direct", "tmux"] as const) it.skipIf(backend === "tmux" && (!hasTmux || windows))(`허용하면 명령을 실행해 결과와 끝난 값을 주고, 연 터미널은 닫는다 (${backend})`, async () => {
-    const saved = { TMUX: process.env.TMUX, TMUX_TMPDIR: process.env.TMUX_TMPDIR };
-    // 쓰고 있는 tmux를 건드리지 않는다.
-    delete process.env.TMUX; process.env.TMUX_TMPDIR = fs.mkdtempSync(path.join(os.tmpdir(), "wam-at-"));
-    cleanups.push(() => { fs.rmSync(process.env.TMUX_TMPDIR!, { recursive: true, force: true }); for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
-    setTerminalBackend(backend);
+    useTestTerminal(backend);
     const { service, shells, approve, pc, main } = await connect(); const mine = shells.create(1, 1).shells[0];
     const command = windows ? "'한글 결과'; (Get-Location).Path; 1..300 | ForEach-Object { \"줄 $_\" }; cmd /c exit 3" : "echo '한글 결과'; pwd; seq -f '줄 %g' 300; exit 3";
     const running = service.command(1, { computer: "윈도우", command }); await approve("always");
@@ -200,24 +206,104 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
   });
 
   // 말없이 빼면 나눠 받은 파일이 깨진 까닭을 알 수 없다(#375).
-  it.skipIf(process.platform === "win32")("긴 결과의 앞부분을 빼면 얼마나 뺐는지 알리고, 안내한 크기로 나누면 빠지지 않는다", async () => {
-    const { service, approve } = await connect(); const run = (bytes: number): Promise<any> => service.command(1, { computer: "윈도우", command: `head -c ${bytes} /dev/zero | tr '\\0' a | fold -w 1000` });
+  for (const backend of ["direct", "tmux"] as const) it.skipIf(windows || (backend === "tmux" && !hasTmux))(`긴 결과의 앞부분을 빼면 얼마나 뺐는지 알리고, 안내한 크기로 나누면 빠지지 않는다 (${backend})`, async () => {
+    useTestTerminal(backend);
+    const { service, approve } = await connect();
+    // 지정한 바이트 수만큼 줄바꿈을 넣어 보낸다.
+    const run = (bytes: number): Promise<any> => service.command(1, { computer: "윈도우", command: `head -c ${bytes} /dev/zero | tr '\\0' a | fold -w 1000` });
     const long = run(50_000); await approve("always"); const cut = await long; expect(cut).toMatchObject({ status: "done", omitted: 2_049, message: expect.stringContaining("2,049") }); expect(cut.output.replace(/\s/g, "").length).toBeLessThan(48_000);
     const whole = await run(40_000); expect(whole.omitted).toBeUndefined(); expect(whole.message).toBeUndefined(); expect(whole.output.replace(/\s/g, "")).toHaveLength(40_000);
-    // 많이 찍고 끝나지 않은 명령은 남은 뒤쪽을 주고, 임시 파일을 지운 명령도 끝난 것으로 안다.
+    // 많이 찍고 끝나지 않은 명령은 남은 뒤쪽을 준다.
     const stuck: any = await service.command(1, { computer: "윈도우", command: "seq -f '줄 %g' 12000; sleep 30", timeoutSeconds: 4 }); expect(stuck.status).toBe("timeout"); expect(stuck.output).toContain("줄 12000"); expect(stuck.omitted).toBe("unknown"); expect(stuck.message).toContain("앞부분");
-    const wiped: any = await service.command(1, { computer: "윈도우", command: "echo 지웠습니다; rm -f $(ls -t \"${TMPDIR:-/tmp}\"/wam-cmd-* | head -1)" }); expect(wiped).toMatchObject({ status: "done", exitCode: 0, output: "지웠습니다" });
+    const key = await service.command(1, { computer: "윈도우", command: "echo '-----BEGIN OPENSSH PRIVATE KEY-----'; echo QUJDREVGRw==; echo '-----END OPENSSH PRIVATE KEY-----'; head -c 47940 /dev/zero | tr '\\0' a" });
+    expect(key.omitted).toBeGreaterThan(0); expect(key.output).toContain("[가림]"); expect(key.output).not.toContain("QUJDREVGRw");
   }, 60_000);
 
-  it("입력한 줄이 화면에 보여도 결과로 읽지 않는다", () => {
+  it.skipIf(windows)("임시 파일 생성·쓰기 실패를 빈 성공으로 보지 않고 파일이 사라져도 종료값을 받는다 (#375)", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-wrap-"));
+    cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    // 시험 전용 폴더 안에서 실제 셸에 명령을 넣고 화면에 나온 줄을 읽는다.
+    const run = (command: string, tmpdir = root) => {
+      const line = wrap(command, "test", false);
+      const result = spawnSync("/bin/sh", ["-c", `${line} 2>&1`], { encoding: "utf8", env: { ...process.env, TMPDIR: tmpdir, PATH: `${root}:${process.env.PATH}` } });
+      return between(result.stdout, "test");
+    };
+    expect(run("echo 실행안됨", path.join(root, "missing"))).toMatchObject({ ended: true, code: 1, text: expect.stringContaining("mktemp") });
+    expect(run("echo 지웠습니다; rm -f \"$TMPDIR\"/wam-cmd-*; exit 3")).toMatchObject({ ended: true, code: 3, text: "지웠습니다" });
+    expect(run("true")).toEqual({ ended: true, code: 0, text: "", omitted: 0 });
+    // 디스크에 한 바이트도 적지 못한 tee를 시험 폴더에서만 대신한다.
+    fs.writeFileSync(path.join(root, "tee"), "#!/bin/sh\ncat\necho 'write failed' >&2\nexit 1\n", { mode: 0o755 });
+    expect(run("echo 남은글")).toMatchObject({ ended: true, text: "남은글\nwrite failed", issue: expect.stringContaining("저장하지 못해") });
+  });
+
+  it("작은 대체 화면에서 결과의 시작이 밀리거나 전송이 잘리면 인코딩 조각을 주지 않는다 (#375)", async () => {
+    const screen = new TerminalScreen({ cols: 100, rows: 30 });
+    cleanups.push(() => screen.dispose());
+    const data = Buffer.from("x".repeat(30000)).toString("base64").match(/.{1,390}/g)!.join("\r\n");
+    await new Promise<void>((done) => screen.write(`\x1b[?1049hWAM-DATA test\r\n${data}\r\nWAM-END test 0 30000!\r\n`, done));
+    expect(screen.logicalText()).not.toContain("WAM-DATA");
+    for (const shown of [screen.logicalText(), "WAM-DATA test\nYWJj\nWAM-END test 0 4!", "WAM-DATA test\nYW?Jj\nWAM-END test 0 3!"]) {
+      expect(between(shown, "test")).toMatchObject({ text: "", ended: true, code: 0, issue: expect.stringContaining("온전히") });
+    }
+  });
+
+  it("결과가 한글 중간에서 잘리면 다음 글자부터 주고 건너뛴 바이트도 센다 (#375)", () => {
+    const source = Buffer.from("한".repeat(16000) + "a");
+    const result = between(`WAM-DATA test\n${source.subarray(-48000).toString("base64")}\nWAM-END test 0 48001!`, "test");
+    expect(result.omitted).toBe(3); expect(result.text).toBe("한".repeat(15999) + "a");
+  });
+
+  it("셸의 늦은 인사말은 빼고, 실행 중인 긴 출력은 작업 번호와 누락 안내를 함께 준다 (#375)", async () => {
+    setTerminalBackend("direct");
+    const { service, federation, approve } = await connect();
+    const socket = new EventEmitter();
+    let shell = ""; let marker = "";
+    // 시작 전에는 화면을 비웠다가 셸 배너를 다시 그린다.
+    const show = (data: string): void => { socket.emit("message", JSON.stringify({ type: "shell_output", payload: { shellId: shell, data } })); };
+    // 터미널을 열고 명령을 넘기는 순서대로 화면 응답을 보낸다.
+    const send = (raw: string): void => {
+      const msg = JSON.parse(raw);
+      shell = msg.shellId;
+      marker = /BEGIN ([0-9a-f]+)/.exec(msg.data ?? "")?.[1] ?? "";
+      show(marker ? "\x1bc늦은 인사말\r\nPS> 일부 입력" : "");
+    };
+    vi.spyOn(federation, "openSocket").mockResolvedValue(Object.assign(socket, { send, close: () => socket.emit("close") }) as unknown as Awaited<ReturnType<typeof federation.openSocket>>);
+    const running = service.command(1, { computer: "윈도우", command: "echo hello", timeoutSeconds: 180 });
+    await vi.waitFor(() => expect(service.approval(1)).not.toBeNull());
+    const job = service.approval(1)!.id;
+    await approve(); await vi.waitFor(() => expect(marker).not.toBe(""), 8000);
+    // 중간 조회 하나가 기다리는 45초만 앞당긴다.
+    const read = async () => {
+      vi.useFakeTimers();
+      try {
+        const pending = service.command(1, { job });
+        await vi.advanceTimersByTimeAsync(45_000);
+        return await pending;
+      } finally { vi.useRealTimers(); }
+    };
+    const idle = await read();
+    expect(idle).toMatchObject({ status: "running", job, output: "" }); expect(idle.omitted).toBeUndefined();
+    show(`\r\nWAM-BEGIN ${marker}\r\n한글`);
+    await vi.waitFor(async () => expect((await read()).output).toBe("한글"));
+    show("\x1bc" + "한".repeat(60002));
+    await vi.waitFor(async () => {
+      const result = await read();
+      expect(result).toMatchObject({ status: "running", job, omitted: "unknown", message: expect.stringContaining("앞부분") });
+      expect(result.output).toHaveLength(60000);
+    });
+    show(`\r\nWAM-DA`); show(`TA ${marker}\r\nYWJj\r\n\x1bcYWJj`);
+    await vi.waitFor(async () => expect(await read()).toMatchObject({ status: "running", output: "", omitted: "unknown" }));
+    show(`\x1bcWAM-BEGIN ${marker}\r\n${"한".repeat(60002)}\r\nWAM-END ${marker} 0 screen!\r\n`);
+    expect(await running).toMatchObject({ status: "done", omitted: 6, message: expect.stringContaining("6바이트") });
+  }, 20_000);
+
+  it("입력 줄과 시작 전 화면을 무시하고 시작을 본 뒤에만 밀려난 결과를 알린다", () => {
     const id = crypto.randomBytes(6).toString("hex");
     for (const os of [true, false]) { const line = wrap("echo '안녕'\necho 2", id, os); expect(line).not.toMatch(/[\n안]/); expect(between(`PS> ${line}`, id)).toEqual({ text: "", ended: false, code: null }); }
-    expect(between(`입력\nWAM-BEGIN ${id}\n결과\n둘\nWAM-END ${id} 1\nPS>`, id)).toEqual({ text: "결과\n둘", ended: true, code: 1 });
-    // 시작 표시가 화면에서 밀려났으면 남은 글을 주고 앞부분이 빠졌다고 알린다(#375).
-    expect(between("줄 200\n줄 201", id)).toEqual({ text: "줄 200\n줄 201", ended: false, code: null, omitted: Infinity });
-    expect(between(`줄 200\nWAM-DATA ${id} 9\n7KSE`, id)).toEqual({ text: "줄 200", ended: false, code: null, omitted: Infinity });
-    expect(between(`줄 200\nWAM-END ${id} 0`, id)).toEqual({ text: "줄 200", ended: true, code: 0, omitted: Infinity });
-    // 명령이 임시 파일을 지워 따로 적어 둔 결과가 없으면 화면의 글을 쓴다.
-    expect(between(`WAM-BEGIN ${id}\n지웠습니다\nWAM-DATA ${id} \n\nWAM-END ${id} 0`, id)).toEqual({ text: "지웠습니다", ended: true, code: 0 });
+    expect(between(`입력\nWAM-BEGIN ${id}\n결과\n둘\nWAM-END ${id} 1 screen!\nPS>`, id)).toEqual({ text: "결과\n둘", ended: true, code: 1 });
+    expect(between("인사말\n긴 입력 앞부분", id)).toEqual({ text: "", ended: false, code: null });
+    expect(between("줄 200\n줄 201", id, "running")).toEqual({ text: "줄 200\n줄 201", ended: false, code: null, omitted: Infinity });
+    expect(between(`줄 200\nWAM-DATA ${id}\n7KSE`, id)).toEqual({ text: "줄 200", ended: false, code: null, omitted: Infinity });
+    expect(between(`줄 200\nWAM-END ${id} 0 screen!`, id)).toEqual({ text: "줄 200", ended: true, code: 0, omitted: Infinity });
   });
 });
