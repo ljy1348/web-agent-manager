@@ -95,7 +95,8 @@ interface Dependencies {
   sessions: Partial<Pick<SessionManager, "stop" | "deliverPromptIfRunning">>;
   notifications?: Notifier;
   finishedTurn(chatId: number, prompt: string, since: string): TurnOutcome | null;
-  hasOpenWork(chatId: number): boolean;
+  // since를 주면 그 뒤에 띄운 명령의 결과도 기다린다(#359).
+  hasOpenWork(chatId: number, since?: string | null): boolean;
   startVerification(request: VerificationRequest): Promise<unknown>;
   verificationStatus(delegationId: string): Promise<unknown>;
   // 다른 컴퓨터에서 연 확인 채팅을 닫는다.
@@ -721,7 +722,7 @@ export class SecurityScanService {
     const { database } = this.dependencies;
     if (["stopped", "stopping", "error"].includes(status)) return this.finish(row, "stopped", "채팅이 종료되어 고치기를 멈췄습니다.");
     const queued = database.prepare("SELECT 1 FROM chat_prompt_queue q WHERE q.chat_id = ? AND q.status IN ('queued', 'sending') AND NOT EXISTS (SELECT 1 FROM chat_prompt_queue_pauses p WHERE p.chat_id = q.chat_id)").get(row.chat_id);
-    if (!isChatIdle(database, row.chat_id) || queued || this.dependencies.hasOpenWork(row.chat_id)) { if (row.idle_since) this.update(row, { idle_since: null }); return; }
+    if (!isChatIdle(database, row.chat_id) || queued || this.dependencies.hasOpenWork(row.chat_id, row.prompt_at)) { if (row.idle_since) this.update(row, { idle_since: null }); return; }
     const fixing = this.findings(row).filter((item) => item.retest === "fixing");
     if (!row.prompt_at) {
       const prompt = fixPrompt(fixing, row.round, this.settings(row).code); const { cwd } = await scanPlace(workspace, this.dependencies.scanFolder);

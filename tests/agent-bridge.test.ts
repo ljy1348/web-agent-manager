@@ -563,6 +563,45 @@ describe("로컬 에이전트 브리지", () => {
     database.close();
   });
 
+  // Codex는 턴이 끝난 뒤에 도는 명령을 기록에 남기지 않는다.
+  it.each(["claude", "grok", "antigravity"])("%s 자식이 뒤에서 도는 명령을 기다리며 남긴 중간 보고를 나눠 맡긴 작업의 결과로 받지 않는다 (#359)", async (provider) => {
+    const dataDir = createRoot("web-agent-manager-bridge-command-data-"); const database = createDatabase(dataDir);
+    database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(createRoot("web-agent-manager-bridge-command-project-"));
+    for (const [id, name] of [[1, "codex"], [2, provider]]) database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file, busy) VALUES (?, 1, ?, ?, 'running', 't', ?, 0)").run(id, name, `c${id}`, `${id}.jsonl`);
+    const at = (ago: number): string => new Date(Date.now() - ago).toISOString();
+    const child = { messages: [] as Array<Record<string, string>>, turnEndedAt: null as string | null, backgroundCommands: [] as Array<{ id: string; label: string; startedAt: string }>, backgroundEnds: {} as Record<string, string> };
+    const say = (content: string, ago: number): void => { child.messages.push({ id: `a${child.messages.length}`, role: "assistant", kind: provider === "claude" ? "turn_end" : "text", content, createdAt: at(ago) }); if (provider !== "claude") child.turnEndedAt = at(ago); };
+    const bridge = new AgentBridge({
+      database, adapters: ["claude", "codex", "grok", "antigravity"].map((id) => ({ id, displayLabel: id })) as unknown as ProviderAdapter[],
+      historyCache: { get: (_adapter: unknown, file: string) => file === "2.jsonl" ? child : { messages: [], turnEndedAt: null } } as unknown as HistoryCache,
+      sessions: { start: () => undefined, sendPrompt: async (_chatId: number, text: string) => {
+        child.messages.push({ id: `u${child.messages.length}`, role: "user", kind: "message", content: text, createdAt: at(60_000) });
+        database.prepare("UPDATE delegations SET created_at = datetime('now', '-70 seconds') WHERE status = 'pending'").run();
+        child.backgroundCommands = [{ id: "test", label: "npm test", startedAt: at(50_000) }]; say("시험을 돌려 두고 결과를 기다립니다.", 40_000);
+        return text;
+      } } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
+      socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
+    });
+    // 메인이 나눠 맡긴 작업과 같은 모양의 요청. 사람이 볼 답이면(noQuestions 없음) 기다리지 않는다.
+    const send = async (key: string, noQuestions: boolean): Promise<string> => (await bridge.receiveExternal({ targetChatId: 2, prompt: `고쳐 주세요 ${key}`, idempotencyKey: key, parentLabel: "메인", depth: 1, noQuestions }) as { delegation: { id: string } }).delegation.id;
+    const view = async (id: string) => await bridge.externalStatus(id) as { delegation: { completed_at: string | null; attention: string | null }; result: { response: string } | null };
+    expect((await view(await send("direct", false))).result).toMatchObject({ response: "시험을 돌려 두고 결과를 기다립니다.", stillRunning: ["npm test"] });
+
+    const id = await send("auto", true);
+    expect((await view(id)).delegation).toMatchObject({ completed_at: null, attention: "subagents" });
+    // 명령이 막 끝나 이어서 답하기 전과 답하는 동안에도 기다린다.
+    child.backgroundCommands = []; child.backgroundEnds = { test: at(1_000) }; expect((await view(id)).result).toBeNull();
+    child.backgroundEnds = { test: at(20_000) }; database.prepare("UPDATE chats SET busy = 1 WHERE id = 2").run(); expect((await view(id)).result).toBeNull();
+    say("최종: 시험을 통과했습니다.", 6_000); database.prepare("UPDATE chats SET busy = 0 WHERE id = 2").run();
+    expect((await view(id)).result).toMatchObject({ response: "최종: 시험을 통과했습니다." });
+
+    // 이어서 시킨 요청에는 자동 표시가 없어도 같은 채팅이면 따른다. 끝나지 않는 명령은 10분만 기다린다.
+    const next = await send("follow", false); expect((await view(next)).result).toBeNull();
+    child.messages.at(-1)!.createdAt = at(11 * 60_000); child.messages.at(-2)!.createdAt = at(12 * 60_000); child.backgroundCommands[0].startedAt = at(11.5 * 60_000); if (provider !== "claude") child.turnEndedAt = at(11 * 60_000);
+    expect((await view(next)).result).toMatchObject({ stillRunning: ["npm test"] });
+    database.close();
+  });
+
   it.each(["claude", "codex", "grok", "antigravity"])("%s 자식이 다른 컴퓨터의 시험을 시작하고 남긴 중간 보고를 결과로 받지 않는다 (#306)", async (provider) => {
     const dataDir = createRoot("web-agent-manager-bridge-test-data-"); const database = createDatabase(dataDir);
     database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(createRoot("web-agent-manager-bridge-test-project-"));

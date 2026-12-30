@@ -2448,6 +2448,10 @@ export function openDatabase(config: AppConfig): AppDatabase {
   if (!delegationColumns.some((column) => column.name === "reviewer")) {
     database.exec("ALTER TABLE delegations ADD COLUMN reviewer INTEGER NOT NULL DEFAULT 0");
   }
+  // 답을 사람이나 부모가 아니라 WAM이 바로 쓰는 위임인지. 뒤에서 도는 명령의 결과까지 기다린다(#359).
+  if (!delegationColumns.some((column) => column.name === "automatic")) {
+    database.exec("ALTER TABLE delegations ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0");
+  }
   if (!(database.prepare("PRAGMA table_info(remote_delegations)").all() as Array<{ name: string }>).some((column) => column.name === "limited_until")) {
     database.exec("ALTER TABLE remote_delegations ADD COLUMN limited_until TEXT");
   }

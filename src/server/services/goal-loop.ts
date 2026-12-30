@@ -61,7 +61,8 @@ interface Dependencies {
   getDelegation(delegationId: string): unknown;
   // 이 글에 대한 턴이 끝났으면 마지막 답이나 오류를, 아직이면 null을 준다.
   finishedTurn(chatId: number, prompt: string, since: string): TurnOutcome | null;
-  hasOpenWork(chatId: number): boolean;
+  // since를 주면 그 뒤에 띄운 명령의 결과도 기다린다(#359).
+  hasOpenWork(chatId: number, since?: string | null): boolean;
   validateProvider(provider: unknown): asserts provider is Provider;
   defaultJudge(provider: Provider): Provider;
   now?: () => number;
@@ -130,7 +131,7 @@ export class GoalLoopService {
     if (["stopped", "stopping", "error"].includes(chat.status)) return this.finish(row.id, "stopped", "채팅이 종료되어 멈췄습니다.");
     if (this.limited(row.chat_id) || (row.phase === "judging" && row.judge_chat_id && this.limited(row.judge_chat_id))) return this.finish(row.id, "usage", "사용량 한도에 걸려 멈췄습니다.");
     if (row.phase === "judging") return this.judge(row);
-    if (!isChatIdle(database, row.chat_id) || this.hasQueued(row.chat_id) || this.dependencies.hasOpenWork(row.chat_id)) { if (row.idle_since) this.update(row.id, { idle_since: null }); return; }
+    if (!isChatIdle(database, row.chat_id) || this.hasQueued(row.chat_id) || this.dependencies.hasOpenWork(row.chat_id, row.phase === "working" ? row.prompt_at : null)) { if (row.idle_since) this.update(row.id, { idle_since: null }); return; }
     if (row.phase === "sending") {
       const round = row.round + 1; const prompt = workPrompt({ ...row, round });
       // 보내는 도중 서버가 꺼져도 같은 글을 두 번 보내지 않게 먼저 적는다.
@@ -156,12 +157,12 @@ export class GoalLoopService {
       if (!this.update(row.id, { delegation_id: sent.delegation.id, judge_chat_id: sent.delegation.target_chat_id })) await this.dependencies.sessions.stop?.(sent.delegation.target_chat_id, null);
       return;
     }
-    const { delegation, result } = this.dependencies.getDelegation(row.delegation_id) as { delegation: { status: string; error: string | null }; result: { response?: string } | null };
+    const { delegation, result } = this.dependencies.getDelegation(row.delegation_id) as { delegation: { status: string; error: string | null; attention?: string | null }; result: { response?: string } | null };
     if (delegation.status === "failed") return this.finish(row.id, "failed", `평가하지 못했습니다. ${delegation.error ?? ""}`.trim());
     if (delegation.status !== "completed") {
       // 평가 채팅이 꺼지거나 답 없이 쉬고 있으면 끝없이 기다리지 않는다. 권한 요청은 사용자가 답할 때까지 기다린다.
       const active = this.dependencies.database.prepare("SELECT 1 FROM chats c WHERE c.id = ? AND (c.status = 'starting' OR (c.status = 'running' AND c.busy = 1) OR EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending'))").get(row.judge_chat_id);
-      if (active) { if (row.idle_since) this.update(row.id, { idle_since: null }); }
+      if (active || delegation.attention === "subagents") { if (row.idle_since) this.update(row.id, { idle_since: null }); }
       else if (!row.idle_since) this.update(row.id, { idle_since: this.timestamp() });
       else if (this.now() - Date.parse(row.idle_since) > STALL_MS) this.finish(row.id, "failed", "평가하던 채팅이 답을 끝내지 않고 멈췄습니다.");
       return;

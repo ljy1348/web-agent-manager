@@ -40,7 +40,8 @@ interface Dependencies {
   sessions: Partial<Pick<SessionManager, "stop" | "deliverPromptIfRunning" | "sendPrompt">>;
   notifications?: Notifier;
   finishedTurn(chatId: number, prompt: string, since: string): TurnOutcome | null;
-  hasOpenWork(chatId: number): boolean;
+  // since를 주면 그 뒤에 띄운 명령의 결과도 기다린다(#359).
+  hasOpenWork(chatId: number, since?: string | null): boolean;
   // 커밋한 코드를 새 폴더에 받아 확인할 채팅을 연다. 같은 키로 다시 부르면 이미 연 것을 돌려준다.
   startVerification(request: VerificationRequest): Promise<unknown>;
   verificationStatus(delegationId: string): Promise<unknown>;
@@ -166,7 +167,7 @@ export class AssignmentService {
     if (row.phase === "verify") return this.verify(row, chat.workspace);
     if (this.now() >= Date.parse(row.deadline_at)) return this.finish(row.id, "expired", "마감 시각이 지났습니다. 채팅이 하던 일은 끊지 않았습니다.");
     // 한도에 걸리면 풀릴 때까지 기다린다. 한도 알림은 따로 가고, 풀리면 채팅이 이어서 한다.
-    if (!isChatIdle(database, row.chat_id) || this.hasQueued(row.chat_id) || this.dependencies.hasOpenWork(row.chat_id)) {
+    if (!isChatIdle(database, row.chat_id) || this.hasQueued(row.chat_id) || this.dependencies.hasOpenWork(row.chat_id, row.step === "working" ? row.prompt_at : null)) {
       if (row.idle_since) this.update(row.id, { idle_since: null });
       return this.remind(row, Boolean(chat.busy));
     }
