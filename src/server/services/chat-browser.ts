@@ -464,6 +464,8 @@ export class ChatBrowserService {
         // 잠깐 보는 크기라 사용자가 고른 크기를 바꾸지 않는다. fit은 사용자의 크기로 돌아간다.
         const wanted = parseDevice(params.device); session.agentDevice = wanted === "fit" ? null : wanted;
         await this.resize(session);
+        // 다른 곳으로 가는 중이었으면 새 페이지가 온 뒤에 읽는다.
+        await this.untilDialog(session, page.waitForLoadState("domcontentloaded", { timeout: ACTION_TIMEOUT_MS }).catch(() => undefined));
         const result = await this.read(session, chatId, true);
         // 크기만 바뀐 옛 페이지를 새 크기의 페이지로 알고 판단하지 않게 한다.
         return page.fitting(deviceKind(shownDevice(session))) === "fits" ? result : { ...result, sizeNotice: "크기만 바꿨고 페이지는 앞 기기용 그대로입니다. 사이트가 이 기기에 주는 페이지를 보려면 그 주소를 다시 여세요. 채우던 내용이 있으면 사라집니다." };
@@ -511,6 +513,7 @@ export class ChatBrowserService {
     const perform = async (run: () => Promise<unknown>): Promise<AgentBrowserResult> => {
       await this.assertAsRead(session, chatId);
       this.assertUnchanged(session, page, url);
+      if (page.renewing()) throw new Error("고른 화면 크기에 맞게 페이지를 다시 여는 중입니다. 다시 읽고 시도해 주세요.");
       // 누르거나 넣은 뒤에는 앞서 읽은 화면과 받아 둔 허용을 쓰지 않는다. 글은 넣다가 실패해도 이미 바뀌었을 수 있지만, 거절한 것은 넣지 않은 것이다.
       const acted = (): void => { session.userInputs += 1; };
       return this.finish(session, chatId, run().then(acted, (error: unknown) => { if (action === "type" && !refused) acted(); throw error; }));

@@ -89,7 +89,7 @@ const USED_WAIT_MS = 1_000;
 // 사이트에 알리는 기기. null이면 이 컴퓨터의 브라우저 그대로다.
 export type DeviceKind = "phone" | "tablet" | null;
 // 문서를 어떤 기기로 열었는지, 폼을 보내 열었는지(모르면 null), 그 뒤 만졌는지, 기기에 맞게 다시 연 적이 있는지(#370)
-interface OpenedDocument { device: DeviceKind; posted: boolean | null; touched: boolean; renewed: boolean }
+interface OpenedDocument { device: DeviceKind; posted: boolean | null; touched: boolean; renewed: boolean; unused?: boolean }
 
 interface FrameTree {
   frame: { id: string; url: string };
@@ -802,9 +802,14 @@ export class CdpPage extends EventEmitter {
     await this.setDevice(device);
     if (this.device !== device || this.fitting(device) !== "renew") return;
     const { document } = this;
-    // 크롬 창에서 직접 누르거나 쓴 것은 WAM을 거치지 않으므로 페이지에 묻는다. 바빠서 답하지 못하면 다 열린 뒤(load) 다시 판단한다.
-    const [used] = await Promise.all([within(this.evaluate(() => navigator.userActivation?.hasBeenActive ?? false), USED_WAIT_MS).catch(() => null), this.learnPosted()]);
-    if (used === null) return;
+    // 크롬 창에서 직접 누르거나 쓴 것은 WAM을 거치지 않으므로 페이지에 묻는다. 바빠서 답이 늦으면 답이 왔을 때 다시 판단한다.
+    const asked = this.evaluate(() => navigator.userActivation?.hasBeenActive ?? false); asked.catch(() => undefined);
+    const known = document.unused; document.unused = undefined;
+    const [used] = await Promise.all([known ? false : within(asked, USED_WAIT_MS).catch(() => null), this.learnPosted()]);
+    if (used === null) {
+      void asked.then((late) => { if (late) document.touched = true; else document.unused = true; this.emit("stayed"); }, () => undefined);
+      return;
+    }
     if (used) document.touched = true;
     // 기다리는 동안 다른 기기로 또 바꿨거나 다른 곳으로 갔으면 그쪽이 한다. 판단한 뒤에는 기다리는 일 없이 바로 연다.
     if (this.document === document && this.device === device && this.fitting(device) === "renew") this.renew();

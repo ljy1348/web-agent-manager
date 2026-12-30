@@ -74,9 +74,9 @@ const SPECIAL_KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "
 // 손가락으로 쓰는 화면인지. 이때는 페이지의 입력칸을 눌러도 자판이 뜨지 않아 따로 쓰는 칸이 필요하다.
 const touchScreen = (): boolean => window.matchMedia("(pointer: coarse)").matches;
 // 보고 있는 기기의 종류. 채팅 옆 칸은 태블릿에서도 좁으므로 칸이 아니라 화면으로 정한다(#370).
-// 접는 휴대폰을 펼쳐도 그대로 휴대폰으로 보고 칸을 채우도록 처음 본 것을 쓴다.
-let firstKind: "phone" | "tablet" | undefined;
-const touchKind = (): "phone" | "tablet" | null => !touchScreen() ? null : firstKind ??= Math.min(window.screen.width, window.screen.height) < 600 ? "phone" : "tablet";
+// 접는 휴대폰은 펼치면 화면이 넓어지므로, 한 번이라도 휴대폰으로 보았으면 계속 휴대폰으로 본다.
+let phoneSeen = false;
+const touchKind = (): "phone" | "tablet" | null => !touchScreen() ? null : (phoneSeen ||= Math.min(window.screen.width, window.screen.height) < 600) ? "phone" : "tablet";
 
 // 주소는 사이트 이름부터 보이게 줄인다. 안전하지 않은 http는 그대로 드러낸다(#364).
 const shortAddress = (url: string): string => url.replace(/^https:\/\/(www\.)?/, "").replace(/^([^/?#]+)\/$/, "$1");
