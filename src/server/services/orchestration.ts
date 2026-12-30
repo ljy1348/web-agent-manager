@@ -616,7 +616,7 @@ export class OrchestrationService {
         const route = task.route_json ? JSON.parse(task.route_json) as WorkRouteResult : null;
         const open = task.status === "running" ? question.get(task.delegation_id, task.delegation_id) as { id: string; question: string } | undefined : undefined;
         return {
-          key: task.key, title: task.title, status: task.status, dependsOn: dependencies(task), attempt: task.attempt, note: task.note, error: task.error, messageText: savedText(task.message_text), branch: task.branch,
+          key: task.key, title: task.title, status: task.status, dependsOn: dependencies(task), attempt: task.attempt, note: task.note, error: task.error, messageText: savedText(task.message_text, task.error || task.note), branch: task.branch,
           computer: task.attempt ? task.node_name ?? phrase("이 컴퓨터") : null, nodeId: task.node_id, chatId: task.chat_id, provider: route?.provider ?? null, providerLabel: route?.providerLabel ?? null, model: route?.modelLabel ?? null, account: route?.accountLabel ?? null, reasons: route?.reasons ?? [], reasonTexts: route?.reasonTexts,
           question: open ?? null, result: task.result ? task.result.slice(0, resultLength) : null, startedAt: task.started_at, completedAt: task.completed_at,
         };

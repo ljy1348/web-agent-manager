@@ -102,7 +102,7 @@ export class PrWatchService {
   get(chatId: number): PrWatchView {
     const row = this.row(chatId);
     if (!row) return { enabled: false, prNumber: null, manual: false, url: "", title: "", maxRounds: DEFAULT_PR_ROUNDS, rounds: 0, state: "waiting", detail: "", bots: DEFAULT_REVIEW_BOTS, checkedAt: null };
-    return { enabled: Boolean(row.enabled), prNumber: row.pr_number, manual: Boolean(row.manual), url: row.pr_url, title: row.pr_title, maxRounds: row.max_rounds, rounds: row.rounds, state: row.state, detail: row.detail, detailText: savedText(row.detail_text), bots: row.bots ? JSON.parse(row.bots) as string[] : DEFAULT_REVIEW_BOTS, checkedAt: row.checked_at };
+    return { enabled: Boolean(row.enabled), prNumber: row.pr_number, manual: Boolean(row.manual), url: row.pr_url, title: row.pr_title, maxRounds: row.max_rounds, rounds: row.rounds, state: row.state, detail: row.detail, detailText: savedText(row.detail_text, row.detail), bots: row.bots ? JSON.parse(row.bots) as string[] : DEFAULT_REVIEW_BOTS, checkedAt: row.checked_at };
   }
 
   // 켜면 횟수를 처음부터 세고 바로 한 번 확인한다. PR 번호를 비우면 이 채팅의 브랜치로 찾는다.

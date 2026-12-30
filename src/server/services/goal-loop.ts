@@ -211,6 +211,6 @@ export class GoalLoopService {
   }
 
   private view(row: GoalRow): GoalView {
-    return { id: row.id, goal: row.goal, criteria: row.criteria, judgeProvider: row.judge_provider, maxRounds: row.max_rounds, round: row.round, status: row.status, phase: row.phase, judgeChatId: row.judge_chat_id, verdict: row.verdict.slice(0, 4_000), detail: row.detail, detailText: savedText(row.detail_text), createdAt: row.created_at, endedAt: row.ended_at };
+    return { id: row.id, goal: row.goal, criteria: row.criteria, judgeProvider: row.judge_provider, maxRounds: row.max_rounds, round: row.round, status: row.status, phase: row.phase, judgeChatId: row.judge_chat_id, verdict: row.verdict.slice(0, 4_000), detail: row.detail, detailText: savedText(row.detail_text, row.detail), createdAt: row.created_at, endedAt: row.ended_at };
   }
 }

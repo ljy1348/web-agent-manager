@@ -126,7 +126,7 @@ export class AssignmentService {
       const times = input.addMinutes ? parseTimes({ minutes: input.addMinutes }, this.now()) : null;
       if (!times && Date.parse(latest.deadline_at) <= this.now()) throw new TextError("마감 시각이 지났습니다. 시간을 늘려 이어서 해주세요.");
       const verifying = latest.phase === "verify";
-      database.prepare(`UPDATE assignment_runs SET status = 'running', step = ?, checks_json = '[]', idle_since = NULL, prompt_at = NULL, commit_asks = 0, detail = '', ended_at = NULL${times ? ", deadline_at = ?, wrap_up_at = ?, reminded = 0" : ""} WHERE id = ? AND status <> 'running'`)
+      database.prepare(`UPDATE assignment_runs SET status = 'running', step = ?, checks_json = '[]', idle_since = NULL, prompt_at = NULL, commit_asks = 0, detail = '', detail_text = NULL, ended_at = NULL${times ? ", deadline_at = ?, wrap_up_at = ?, reminded = 0" : ""} WHERE id = ? AND status <> 'running'`)
         .run(verifying ? "working" : "sending", ...(times ? [this.timestamp(times.deadlineAt), this.timestamp(times.wrapUpAt)] : []), latest.id);
     }
     writeAudit(database, user.id, "chat.assignment.resume", "chat", chatId, { assignmentId: latest.id, phase: latest.phase });
@@ -337,7 +337,7 @@ export class AssignmentService {
   private view(row: AssignmentRow): AssignmentView {
     return {
       id: row.id, task: row.task, settings: this.settings(row), startedAt: row.started_at, deadlineAt: row.deadline_at, wrapUpAt: row.wrap_up_at, phase: row.phase, step: row.step, status: row.status, round: row.round,
-      plan: row.plan, checks: this.checks(row).map(({ place, name, state, chatId, verdict, report }) => ({ place, name, state, chatId, verdict, report })), report: row.report, summary: row.summary, detail: row.detail, detailText: savedText(row.detail_text), endedAt: row.ended_at,
+      plan: row.plan, checks: this.checks(row).map(({ place, name, state, chatId, verdict, report }) => ({ place, name, state, chatId, verdict, report })), report: row.report, summary: row.summary, detail: row.detail, detailText: savedText(row.detail_text, row.detail), endedAt: row.ended_at,
     };
   }
 }

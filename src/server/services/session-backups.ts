@@ -546,7 +546,7 @@ export class SessionBackupService {
     if (existing) {
       this.database.prepare("UPDATE chats SET preset_config_json = ?, preset_version_id = ? WHERE id = ? AND preset_config_json IS NULL").run(preset, presetVersion, existing.id);
       this.database.prepare(`
-        UPDATE chats SET project_id = ?, title = ?, history_file = ?, model = ?, status = 'stopped', last_error = NULL, updated_at = ?
+        UPDATE chats SET project_id = ?, title = ?, history_file = ?, model = ?, status = 'stopped', last_error = NULL, last_error_text = NULL, updated_at = ?
         WHERE id = ?
       `).run(project.id, title, historyFile, model, updatedAt, existing.id);
       return this.database.prepare("SELECT * FROM chats WHERE id = ?").get(existing.id) as Record<string, unknown>;

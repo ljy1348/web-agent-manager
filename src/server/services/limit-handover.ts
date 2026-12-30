@@ -73,7 +73,7 @@ export class LimitHandoverService {
     const row = database.prepare("SELECT * FROM limit_handovers WHERE chat_id = ?").get(chatId) as HandoverRow | undefined;
     const next = row?.next_chat_id ? database.prepare("SELECT id, title, provider, account_id FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(row.next_chat_id) as { id: number; title: string | null; provider: Provider; account_id: number | null } | undefined : undefined;
     return {
-      enabled: Boolean(row?.enabled), provider: row?.provider ?? null, accountId: row?.account_id ?? null, detail: row?.detail ?? "", detailText: savedText(row?.detail_text),
+      enabled: Boolean(row?.enabled), provider: row?.provider ?? null, accountId: row?.account_id ?? null, detail: row?.detail ?? "", detailText: savedText(row?.detail_text, row?.detail),
       waiting: Boolean(database.prepare("SELECT 1 FROM rate_limit_waits WHERE chat_id = ?").get(chatId)),
       next: next ? { chatId: next.id, title: next.title ?? "", label: this.label(next.provider, this.dependencies.accounts.resolveForChat(next.provider, next.account_id)) } : null,
     };
@@ -242,7 +242,7 @@ export class LimitHandoverService {
 
   private setDetail(row: WaitingRow, message: Message): void {
     const { detail, detail_text } = storedDetail(message);
-    if (row.detail !== detail) this.dependencies.database.prepare("UPDATE limit_handovers SET detail = ?, detail_text = ? WHERE chat_id = ?").run(detail, detail_text, row.chat_id);
+    if (row.detail !== detail || row.detail_text !== detail_text) this.dependencies.database.prepare("UPDATE limit_handovers SET detail = ?, detail_text = ? WHERE chat_id = ?").run(detail, detail_text, row.chat_id);
   }
 
   private label(provider: Provider, account: AgentAccountRecord): string {

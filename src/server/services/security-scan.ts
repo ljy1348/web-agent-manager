@@ -887,7 +887,7 @@ export class SecurityScanService {
     const notes = JSON.parse(row.notes_json) as Message[];
     return {
       id: row.id, status: row.status, phase: row.phase, settings, findings: this.findings(row).sort((left, right) => SEVERITIES.indexOf(left.severity) - SEVERITIES.indexOf(right.severity)), overview: row.overview,
-      notes: notes.map(plainText), noteTexts: notes, repeat: row.repeat === 1, round: row.round, detail: row.detail, detailText: savedText(row.detail_text), createdAt: row.created_at, endedAt: row.ended_at, tasks: this.tasks(row).map(({ name, provider, state, place, chatId, declined, error, attention }) => ({ name, provider, state, place, chatId, declined, error: plainText(error), attention })),
+      notes: notes.map(plainText), noteTexts: notes, repeat: row.repeat === 1, round: row.round, detail: row.detail, detailText: savedText(row.detail_text, row.detail), createdAt: row.created_at, endedAt: row.ended_at, tasks: this.tasks(row).map(({ name, provider, state, place, chatId, declined, error, attention }) => ({ name, provider, state, place, chatId, declined, error: plainText(error), attention })),
     };
   }
 }

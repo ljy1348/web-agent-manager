@@ -189,17 +189,20 @@ describe("여러 언어 바탕(#280)", () => {
     const done = joinTexts([phrase("취약점을 찾지 못했습니다."), phrase("검사 {count}개는 끝내지 못했습니다.", { count: 2 })]);
     const row = storedDetail(done);
     expect(row.detail).toBe("취약점을 찾지 못했습니다. 검사 2개는 끝내지 못했습니다.");
-    const saved = savedText(row.detail_text)!;
+    const saved = savedText(row.detail_text, row.detail)!;
     expect(plainText(saved)).toBe(row.detail);
     expect(translate(en, "en", saved.text, saved.values)).toBe("No vulnerabilities were found. 2 scans did not finish.");
     // 값이 없는 문장은 글만 저장하고, 옛 행이나 망가진 행은 없는 것으로 본다.
     expect(storedDetail("채팅을 지워 멈췄습니다.")).toEqual({ detail: "채팅을 지워 멈췄습니다.", detail_text: null });
-    expect([savedText(null), savedText("{"), savedText('{"text":1}')]).toEqual([undefined, undefined, undefined]);
+    expect([savedText(null, "가"), savedText("{", "가"), savedText('{"text":1}', "가")]).toEqual([undefined, undefined, undefined]);
+    // 이유만 비우거나 옛 버전이 이유만 고쳤으면 남은 틀을 쓰지 않는다. 길어서 자른 이유는 그대로 쓴다.
+    expect([savedText(row.detail_text, ""), savedText(row.detail_text, "다른 이유")]).toEqual([undefined, undefined]);
+    const long = storedDetail(phrase("이유: {reason}", { reason: "가".repeat(600) })); expect(savedText(long.detail_text, long.detail)).toBeDefined(); expect(long.detail_text!.length).toBeLessThan(600);
   });
 
   it("상태 글은 DB의 JSON 그대로도 읽고, 틀이 없으면 받은 글을 보인다", () => {
     const { detail, detail_text } = storedDetail(phrase("{name}가 꺼졌습니다.", { name: "Codex" }));
-    expect(serverLabel("옛 글", detail_text)).toBe(detail);
+    expect([serverLabel(detail, detail_text), serverLabel(null, detail_text), serverLabel("나중에 바뀐 글", detail_text)]).toEqual([detail, detail, "나중에 바뀐 글"]);
     expect([serverLabel("받은 글", null), serverLabel("받은 글", "{"), serverLabel(null)]).toEqual(["받은 글", "받은 글", ""]);
     expect(serverLabels(["한 줄"], [phrase("{port}번 포트", { port: 22 }), "둘째 줄"])).toEqual(["22번 포트", "둘째 줄"]);
     expect(serverLabels(["한 줄"], undefined)).toEqual(["한 줄"]);

@@ -1,5 +1,5 @@
 import type { Catalog, Language, LocalizedText, TextValues } from "../../shared/i18n";
-import { isLanguage, isLocalizedText, LANGUAGES, pickLanguage, translate } from "../../shared/i18n";
+import { isLanguage, isLocalizedText, LANGUAGES, pickLanguage, plainText, translate } from "../../shared/i18n";
 
 // 이 기기에서 고른 언어. "auto"는 브라우저 언어를 따른다.
 export type LanguageChoice = Language | "auto";
@@ -61,10 +61,13 @@ export function serverText(body: { error?: unknown; errorText?: unknown }): stri
 }
 
 // 서버가 보낸 상태나 이유를 고른 언어로 바꾼다. text는 값이 낀 문장의 틀과 값이고, 옛 버전 서버는 보내지 않는다.
-// DB에 저장한 JSON 그대로도 받는다.
+// DB에 저장한 JSON 그대로도 받는다. 이때 두 칸이 다른 문장이면 앞의 이유가 남은 것이라 틀을 쓰지 않는다.
 export function serverLabel(label: unknown, text?: unknown): string {
   let errorText = text;
-  if (typeof text === "string") try { errorText = JSON.parse(text); } catch { errorText = undefined; }
+  if (typeof text === "string") try {
+    errorText = JSON.parse(text);
+    if (!isLocalizedText(errorText) || !plainText(errorText).startsWith(String(label ?? ""))) errorText = undefined;
+  } catch { errorText = undefined; }
   return serverText({ error: label, errorText }) ?? "";
 }
 

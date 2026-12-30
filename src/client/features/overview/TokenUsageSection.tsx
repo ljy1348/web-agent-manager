@@ -3,6 +3,7 @@ import { Check, Copy } from "lucide-react";
 import { useComputerApi } from "../../computer-scope";
 import { copyText } from "../../lib/clipboard";
 import { formatNumber, t, tLabel } from "../../lib/i18n";
+import { phrase } from "../../../shared/i18n";
 import { withNodes } from "../../lib/text-nodes";
 import { compactTokenCount } from "../../lib/token-usage";
 import type { Json } from "../../types";
@@ -24,11 +25,15 @@ function totals(row: Json): Totals {
   return { fresh, input: Math.max(0, fresh - written - output), written, output, reused, replies: count(row.messageCount), cost: typeof row.cost === "number" ? row.cost : null };
 }
 
+// 서버가 이름을 모를 때 적는 글만 번역한다. 프로젝트나 계정 이름은 사용자가 지은 것이다.
+const UNNAMED: string[] = [phrase("알 수 없는 프로젝트"), phrase("계정 미상"), phrase("모델 미상")];
+const nameOf = (label: string): string => UNNAMED.includes(label) ? tLabel(label) : label;
+
 // 서버가 준 줄을 화면에 보일 값으로 바꾼다. 날짜는 최근 순서, 나머지는 새로 쓴 양이 많은 순서다.
 export function usageRows(data: Json | null, groupBy: string): UsageRow[] {
   const rows = (Array.isArray(data?.rows) ? data.rows : []).map((row: Json): UsageRow => ({
-    ...totals(row), key: String(row.key), label: groupBy === "chat" ? String(row.label || "-") : String(row.label || "-").split(" · ").map(tLabel).join(" · "), detail: String(row.detail || ""), deleted: Boolean(row.deleted),
-    children: (Array.isArray(row.children) ? row.children : []).map((child: Json) => ({ ...totals(child), key: String(child.key), label: tLabel(String(child.label || "-")) })),
+    ...totals(row), key: String(row.key), label: groupBy === "chat" ? String(row.label || "-") : String(row.label || "-").split(" · ").map(nameOf).join(" · "), detail: String(row.detail || ""), deleted: Boolean(row.deleted),
+    children: (Array.isArray(row.children) ? row.children : []).map((child: Json) => ({ ...totals(child), key: String(child.key), label: nameOf(String(child.label || "-")) })),
   }));
   return groupBy === "day" ? rows : rows.sort((left: UsageRow, right: UsageRow) => right.fresh - left.fresh);
 }
