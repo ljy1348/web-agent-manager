@@ -465,7 +465,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "web_agent_manager_computer_command",
-    description: "연결된 다른 컴퓨터에서 명령을 직접 실행하고 결과를 받습니다. 새 터미널을 열어 실행하고 닫으므로 사용자가 쓰는 터미널은 바뀌지 않습니다. 윈도우는 PowerShell, 맥과 리눅스는 bash입니다. 처음에는 사용자가 채팅에서 허용해야 하며, status가 waiting_for_user나 running이면 같은 요청을 다시 불러 결과를 받습니다. 여러 에이전트가 함께 불러도 되며, 그 컴퓨터가 감당할 만큼 동시에 실행하고 나머지는 차례를 기다립니다. 삭제·종료·설치처럼 되돌리기 어려운 일은 사용자가 시킨 때에만 합니다. 비밀번호와 토큰은 읽지 않습니다.",
+    description: "연결된 다른 컴퓨터에서 명령을 직접 실행하고 결과를 받습니다. 새 터미널을 열어 실행하고 닫으므로 사용자가 쓰는 터미널은 바뀌지 않습니다. 윈도우는 PowerShell, 맥과 리눅스는 bash입니다. 처음에는 사용자가 채팅에서 허용해야 하며, status가 waiting_for_user나 running이면 그 답의 job을 넣어 다시 불러 결과를 받습니다. job으로 부르면 명령을 다시 실행하지 않습니다. 여러 에이전트가 함께 불러도 되며, 그 컴퓨터가 감당할 만큼 동시에 실행하고 나머지는 차례를 기다립니다. 삭제·종료·설치처럼 되돌리기 어려운 일은 사용자가 시킨 때에만 합니다. 비밀번호와 토큰은 읽지 않습니다.",
     inputSchema: {
       type: "object",
       properties: {
@@ -473,6 +473,7 @@ const TOOL_DEFINITIONS = [
         command: { type: "string", minLength: 1, maxLength: 4000, description: "실행할 명령. 여러 줄도 됩니다." },
         chatId: { type: "integer", minimum: 1, description: "그 컴퓨터의 채팅 번호. 그 채팅의 작업 폴더에서 실행합니다. 비우면 최근 채팅의 폴더입니다." },
         timeoutSeconds: { type: "integer", minimum: 1, maximum: 600, description: "이 시간 안에 끝나지 않으면 멈춥니다. 기본 60." },
+        job: { type: "string", minLength: 1, maxLength: 80, description: "앞서 받은 작업 번호. 넣으면 새로 실행하지 않고 그 명령의 결과를 받습니다. computer와 command는 앞과 같게 적습니다." },
       },
       required: ["computer", "command"],
       additionalProperties: false,

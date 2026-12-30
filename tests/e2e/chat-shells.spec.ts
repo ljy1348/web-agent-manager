@@ -103,6 +103,16 @@ test("AI가 넣으려는 글을 패널을 열지 않아도 보고 정한다", as
   await expect(card).toBeHidden(); expect(log.calls).toEqual(["POST shells/approval once"]);
 });
 
+test("요청이 여럿이면 답한 자리에 바로 뜬 다음 명령을 함께 눌러 허용하지 않는다 (#363)", async ({ page }) => {
+  const { log, push } = await open(page, 1440, 900, { ...EMPTY, shells: [shell(1, "ssh")] });
+  push({ ...log.state, approval: APPROVAL }); const card = page.locator(".browser-request"); const allow = card.getByRole("button", { name: "한 번 허용" });
+  // 첫 카드는 바로 누를 수 있고, 바뀐 카드는 잠시 뒤에 누를 수 있다.
+  await expect(card).toContainText("payment-service"); await expect(allow).toBeEnabled({ timeout: 300 });
+  push({ ...log.state, approval: { ...APPROVAL, id: "a2", input: "rm -rf build ⏎" } }); await expect(card).toContainText("rm -rf build");
+  expect(await allow.isDisabled()).toBe(true); expect(log.calls).toEqual([]);
+  await expect(allow).toBeEnabled(); await allow.click(); await expect(card).toBeHidden(); expect(log.calls).toEqual(["POST shells/approval once"]);
+});
+
 test("휴대폰에서는 메뉴에서 전체 화면으로 열고 뒤로가기로 접는다", async ({ page }) => {
   const { log, push } = await open(page, 390, 844, { ...EMPTY, shells: [shell(1), shell(2), shell(3)] });
   await page.getByRole("button", { name: "채팅 메뉴" }).click();

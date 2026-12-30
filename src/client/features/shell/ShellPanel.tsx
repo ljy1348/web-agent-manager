@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Bot, Plus, SquareTerminal, X } from "lucide-react";
 import type { ShellState } from "../../../shared/shells";
 import { api } from "../../api";
@@ -44,6 +44,12 @@ export function ShellRequests({ chatId, state, onState }: { chatId: number; stat
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const approval = state?.approval ?? null;
+  // 요청이 여럿이면 답한 자리에 다음 카드가 바로 뜬다. 두 번 눌러 읽지 않은 명령까지 허용하지 않게 잠시 막는다(#363).
+  const [fresh, setFresh] = useState(false); const seen = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const next = Boolean(approval && seen.current); seen.current = approval?.id ?? null; setFresh(next);
+    const timer = next ? window.setTimeout(() => setFresh(false), 700) : 0; return () => window.clearTimeout(timer);
+  }, [approval?.id]);
   useEffect(() => { if (approval) setError(""); }, [approval?.id]);
   useEffect(() => { setError(""); }, [chatId]);
   // 허용했지만 넣지 못하면 요청은 끝나므로, 카드가 없어도 이유를 보인다.
@@ -58,7 +64,7 @@ export function ShellRequests({ chatId, state, onState }: { chatId: number; stat
       {approval.place && <small className="shell-request-place">{approval.place}</small>}
       <code className="shell-request-input">{approval.input}</code>
       {approval.command && <small>{t("지금 {command} 실행 중", { command: approval.command })}</small>}</p>
-      <div><button type="button" disabled={busy} onClick={() => void decide("deny")}>{t("거절")}</button><button type="button" disabled={busy} title={approval.computer ? t("이 채팅은 이 컴퓨터에 묻지 않고 명령합니다") : t("이 채팅은 이 터미널에 묻지 않고 입력합니다")} onClick={() => void decide("always")}>{t("계속 허용")}</button><button type="button" className="primary" disabled={busy} onClick={() => void decide("once")}>{t("한 번 허용")}</button></div>
+      <div><button type="button" disabled={busy || fresh} onClick={() => void decide("deny")}>{t("거절")}</button><button type="button" disabled={busy || fresh} title={approval.computer ? t("이 채팅은 이 컴퓨터에 묻지 않고 명령합니다") : t("이 채팅은 이 터미널에 묻지 않고 입력합니다")} onClick={() => void decide("always")}>{t("계속 허용")}</button><button type="button" className="primary" disabled={busy || fresh} onClick={() => void decide("once")}>{t("한 번 허용")}</button></div>
     </div>
     {error && <p className="browser-error">{error}</p>}
   </div>;

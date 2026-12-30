@@ -119,6 +119,37 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     machine.cpu = { cores: 16, percent: 0 }; machine.memory = { available: 2.5 * 1024 ** 3 }; expect(await slots()).toBe(2);
   });
 
+  it("허용한 뒤나 다른 에이전트가 결과를 받아 간 뒤에 작업 번호로 와도 다시 실행하지 않는다 (#363)", async () => {
+    const { service, pc } = await connect(); setTerminalBackend("direct"); const file = path.join(pc.root, "작업 폴더", "횟수"); const { jobs } = service as unknown as { jobs: Map<string, { expiresAt: number; state: string }> };
+    const request = { computer: "윈도우", command: windows ? "Add-Content 횟수 'x'; '했음'" : "echo x >> 횟수; echo 했음" }; const collect = vi.spyOn(service as any, "collect");
+    // 허용을 기다리다 돌아간 에이전트
+    collect.mockResolvedValueOnce({ status: "waiting_for_user" }); const { job } = await service.command(1, request); expect(jobs.has(String(job))).toBe(true);
+    service.decide(1, job, "always", 1); await vi.waitFor(() => expect(jobs.get(String(job))?.state).toBe("done"), 20_000);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+    try {
+      // 다른 에이전트가 번호 없이 먼저 받아 가도 번호로 다시 받는다.
+      expect(await service.command(1, request)).toMatchObject({ status: "done", output: "했음", note: expect.stringContaining("11분 전") });
+      expect(await service.command(1, { ...request, job })).toMatchObject({ status: "done", output: "했음" }); expect(fs.readFileSync(file, "utf8").trim()).toBe("x");
+    } finally { vi.mocked(Date.now).mockRestore(); }
+    await expect(service.command(1, { ...request, job: "없는 번호" })).rejects.toThrow("이미 실행되었을 수"); await expect(service.command(2, { ...request, job })).rejects.toThrow();
+    // 결과를 받은 뒤 번호 없이 부르면 새로 실행한다.
+    expect(await service.command(1, request)).toMatchObject({ status: "done" }); expect(fs.readFileSync(file, "utf8").trim().split(/\s+/)).toEqual(["x", "x"]);
+  }, 60_000);
+
+  it("차례를 기다리는 동안 채팅을 멈추거나 도구가 끊기면 시작하지 않고, 기록에 실패해도 다음 명령은 돈다 (#363)", async () => {
+    const { service, main, approve } = await connect(); setTerminalBackend("direct"); const { database } = main;
+    database.exec("INSERT OR IGNORE INTO projects(id, name, path) VALUES (1, 'a', '/a')"); database.exec("INSERT OR IGNORE INTO chats(id, project_id, provider, title, tmux_name, status) VALUES (1, 1, 'codex', 'm', 'm1', 'running')");
+    const say = (name: string, wait = 0): string => windows ? `Start-Sleep ${wait}; '${name}'` : `sleep ${wait}; echo ${name}`; const count = (): unknown => (database.prepare("SELECT COUNT(*) AS count FROM audit_logs WHERE action = 'computer.command'").get() as { count: number }).count;
+    const first = service.command(1, { computer: "윈도우", command: say("가", 3) }); await approve("always"); const gone = new AbortController();
+    const second = service.command(1, { computer: "윈도우", command: say("나") }); const third = service.command(1, { computer: "윈도우", command: say("다") }, gone.signal);
+    await vi.waitFor(() => expect((service as unknown as { lanes: Map<string, { queue: unknown[] }> }).lanes.get("pc")?.queue).toHaveLength(2)); gone.abort(); await third;
+    database.exec("UPDATE chats SET status = 'stopped' WHERE id = 1");
+    expect(await first).toMatchObject({ status: "done", output: "가" }); expect(await second).toMatchObject({ status: "stopped" }); expect(count()).toBe(1);
+    database.exec("CREATE TRIGGER full BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(ABORT, '디스크 부족'); END");
+    expect(await service.command(1, { computer: "윈도우", command: say("라") })).toMatchObject({ status: "failed", message: expect.stringContaining("디스크 부족") });
+    database.exec("DROP TRIGGER full"); expect(await service.command(1, { computer: "윈도우", command: say("마") })).toMatchObject({ status: "done", output: "마" });
+  }, 60_000);
+
   it("실행한 명령을 그 컴퓨터의 셸 기록에 남기지 않는다 (#350)", async () => {
     const { service, approve, pc } = await connect(); setTerminalBackend("direct"); const file = path.join(pc.root, "기록"); const { SHELL, HISTFILE } = process.env;
     cleanups.push(() => { for (const [key, value] of Object.entries({ SHELL, HISTFILE })) if (value === undefined) delete process.env[key]; else process.env[key] = value; });

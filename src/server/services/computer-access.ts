@@ -13,9 +13,11 @@ import { TextError } from "../core/text-error";
 const REQUEST_TIMEOUT_MS = 20_000;
 const APPROVAL_WAIT_MS = 25_000;
 const APPROVAL_LIFE_MS = 10 * 60_000;
-// 받아 가지 않은 결과를 두는 시간. 지나면 같은 명령을 새 요청으로 본다.
-const RESULT_LIFE_MS = 10 * 60_000;
-// 도구 호출 하나가 결과를 기다리는 시간. 더 걸리는 명령은 같은 요청을 다시 불러 받는다.
+// 실행한 명령의 결과를 두는 시간. 작업 번호를 받은 에이전트가 늦게 와도 다시 실행하지 않게 넉넉히 둔다.
+const RESULT_LIFE_MS = 24 * 60 * 60_000;
+// 실행할 자리가 없으면 이 간격으로 다시 본다.
+const SLOT_RETRY_MS = 5_000;
+// 도구 호출 하나가 결과를 기다리는 시간. 더 걸리는 명령은 작업 번호로 다시 불러 받는다.
 const RESULT_WAIT_MS = 45_000;
 const DEFAULT_SECONDS = 60;
 const MAX_SECONDS = 600;
@@ -30,9 +32,10 @@ const READY_MS = 15_000;
 export const COMPUTER_VIEWS = ["status", "chats", "screen", "messages", "log", "activity"] as const;
 type Result = Record<string, unknown>;
 interface Computer { id: string; name: string }
-interface Job { approval: ShellApproval; computer: Computer; command: string; chatId: number; chat: number; folder: string; seconds: number; signature: string; state: "waiting" | "queued" | "running" | "done"; expiresAt: number; output: () => string; result: Result | null; finished: Promise<void>; finish: (result: Result) => void }
+interface Job { approval: ShellApproval; computer: Computer; command: string; chatId: number; chat: number; folder: string; seconds: number; signature: string; state: "waiting" | "queued" | "running" | "done"; expiresAt: number; delivered: boolean; promised: boolean; callers: number; live: boolean; ranAt: number | null; output: () => string; result: Result | null; finished: Promise<void>; finish: (result: Result) => void }
+// delivered는 결과를 받아 간 요청이 있는지, promised는 나중에 다시 부르라고 답한 적이 있는지, callers는 지금 기다리는 요청 수, live는 요청할 때 채팅이 살아 있었는지, ranAt은 실행을 시작한 때다.
 // 컴퓨터마다 실행 중인 수와 차례를 기다리는 명령. 새 터미널이 어느 것인지 알 수 있게 여는 일은 하나씩 한다.
-interface Lane { running: number; advancing: boolean; queue: Job[]; opening: Promise<unknown> }
+interface Lane { running: number; advancing: boolean; queue: Job[]; opening: Promise<unknown>; retry?: ReturnType<typeof setTimeout> }
 
 export interface ComputerAccessDependencies {
   database: AppDatabase;
@@ -78,6 +81,13 @@ export class ComputerAccessService {
     const { database } = this.dependencies;
     if (!Number.isInteger(chatId) || chatId < 1) throw new Error("요청한 채팅을 확인할 수 없습니다.");
     if (isReadOnlyChat(database, chatId)) throw new Error("읽기 전용 채팅은 다른 컴퓨터에 명령할 수 없습니다.");
+    this.sweep();
+    // 작업 번호를 주면 그 명령의 결과만 준다. 결과가 없어졌어도 새로 실행하지 않는다.
+    if (params.job !== undefined) {
+      const job = this.jobs.get(String(params.job));
+      if (!job || job.chatId !== chatId) throw new Error("그 작업 번호의 결과가 없습니다. 오래되었거나 서버가 다시 켜졌습니다. 명령이 이미 실행되었을 수 있으니, 새로 실행하기 전에 그 컴퓨터의 상태를 먼저 확인하세요.");
+      return this.deliver(job, signal);
+    }
     const command = typeof params.command === "string" ? params.command.replace(/\r\n?/g, "\n").trim() : "";
     // 보이지 않는 글자가 섞이면 사용자가 허용한 글과 실행되는 글이 달라진다.
     if (!command || command.length > MAX_COMMAND || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(command.replace(/[\n\t]/g, ""))) throw new Error(`명령은 보이지 않는 글자가 없는 ${MAX_COMMAND}자 이하여야 합니다.`);
@@ -86,25 +96,27 @@ export class ComputerAccessService {
     const seconds = Math.min(MAX_SECONDS, Math.max(1, Number(params.timeoutSeconds) || DEFAULT_SECONDS));
     const signature = JSON.stringify([computer.id, chat, command]);
     if (signal?.aborted) throw new Error("도구의 연결이 끊겨 실행하지 않았습니다.");
-    this.sweep();
-    const key = `${chatId} ${signature}`;
-    let job = this.jobs.get(key);
-    // 이 요청이 오기 전에 끝나 있던 결과다. 새로 실행한 것으로 알지 않게 밝힌다.
-    if (job?.state === "done") return { ...await this.deliver(key, job, signal), note: "앞서 보낸 같은 명령의 결과이며 다시 실행하지 않았습니다. 새로 실행하려면 한 번 더 부르세요." };
-    if (!job) {
+    // 번호 없이 온 같은 요청은, 그 명령이 아직 끝나지 않았거나 결과를 아무도 받지 못했을 때만 앞의 것으로 본다.
+    const find = (): Job | undefined => [...this.jobs.values()].find((job) => job.chatId === chatId && job.signature === signature && !job.delivered);
+    let job = find();
+    if (job) {
+      const { ranAt } = job; const done = job.state === "done"; const result = await this.deliver(job, signal);
+      // 이 요청이 오기 전에 끝나 있던 결과다. 새로 실행한 것으로 알지 않게 밝힌다.
+      return done && ranAt ? { ...result, note: `${Math.round((Date.now() - ranAt) / 60_000)}분 전에 실행한 같은 명령의 결과이며 다시 실행하지 않았습니다. 새로 실행하려면 한 번 더 부르세요.` } : result;
+    } else {
       // 어디에서 실행할지 먼저 정해 카드에 보이고, 허용한 그 자리에서만 실행한다.
       const target = await this.target(computer, chat);
       if (signal?.aborted) throw new Error("도구의 연결이 끊겨 실행하지 않았습니다.");
       // 확인하는 사이 같은 채팅의 다른 요청이 먼저 들어왔으면 처음부터 다시 본다.
-      if (this.jobs.has(key)) return this.command(chatId, params, signal);
-      job = this.enqueue(key, { chatId, computer, command, chat: target.chat, folder: target.folder, seconds, signature }, target.place);
+      if (find()) return this.command(chatId, params, signal);
+      job = this.enqueue({ chatId, computer, command, chat: target.chat, folder: target.folder, seconds, signature }, target.place);
       if (this.allowed.has(`${chatId} ${computer.id}`)) this.run(job);
       else {
         this.dependencies.changed(chatId);
         void this.dependencies.notifications?.notify(`computer-command:${job.approval.id}`, "approval_requested", `${computer.name}에서 명령 실행 승인 필요`, { push: { title: "다른 컴퓨터 명령 승인 필요", body: `${computer.name}: ${command.slice(0, 100)}`, chatId } }).catch(() => undefined);
       }
     }
-    return this.deliver(key, job, signal);
+    return this.deliver(job, signal);
   }
 
   // 채팅에 띄울 승인 요청. 여럿이면 먼저 온 것부터 하나씩 보인다.
@@ -116,9 +128,9 @@ export class ComputerAccessService {
   private sweep(): void {
     const now = Date.now();
     for (const [key, job] of this.jobs) {
-      if (job.state === "waiting" && job.expiresAt < now) this.end(job, { status: "stopped", message: "사용자의 허용을 기다리는 시간이 지났습니다. 필요하면 다시 요청하세요." });
-      else if (job.state !== "done" || job.expiresAt >= now) continue;
-      this.jobs.delete(key);
+      if (job.expiresAt >= now) continue;
+      if (job.state === "waiting") this.end(job, { status: "stopped", message: "사용자의 허용을 기다리는 시간이 지나 실행하지 않았습니다. 필요하면 job 없이 다시 요청하세요." });
+      else if (job.state === "done") this.jobs.delete(key);
     }
   }
 
@@ -135,14 +147,14 @@ export class ComputerAccessService {
     return true;
   }
 
-  private enqueue(key: string, request: Pick<Job, "chatId" | "computer" | "command" | "chat" | "folder" | "seconds" | "signature">, place: string): Job {
+  private enqueue(request: Pick<Job, "chatId" | "computer" | "command" | "chat" | "folder" | "seconds" | "signature">, place: string): Job {
     let settle!: () => void; const finished = new Promise<void>((resolve) => { settle = resolve; });
     const job: Job = {
-      ...request, state: "waiting", expiresAt: Date.now() + APPROVAL_LIFE_MS, output: () => "", result: null, finished,
+      ...request, state: "waiting", expiresAt: Date.now() + APPROVAL_LIFE_MS, delivered: false, promised: false, callers: 0, live: this.isLive(request.chatId), ranAt: null, output: () => "", result: null, finished,
       approval: { id: crypto.randomUUID(), chatId: request.chatId, number: 0, command: null, kind: "run", input: request.command, computer: request.computer.name, place },
-      finish: (result) => { if (job.state === "done") return; job.state = "done"; job.expiresAt = Date.now() + RESULT_LIFE_MS; job.result = result; settle(); },
+      finish: (result) => { if (job.state === "done") return; job.state = "done"; job.expiresAt = Date.now() + (job.ranAt ? RESULT_LIFE_MS : APPROVAL_LIFE_MS); job.result = result; settle(); },
     };
-    this.jobs.set(key, job);
+    this.jobs.set(job.approval.id, job);
     return job;
   }
 
@@ -163,16 +175,33 @@ export class ComputerAccessService {
   private async advance(computer: Computer): Promise<void> {
     const lane = this.laneOf(computer.id);
     if (lane.advancing) return;
-    lane.advancing = true;
-    while (lane.queue.length) {
-      const slots = lane.running ? await this.slots(computer) : 1;
-      if (lane.running >= slots) break;
-      const job = lane.queue.shift()!; lane.running += 1; job.state = "running";
-      writeAudit(this.dependencies.database, null, "computer.command", "chat", String(job.chatId), { computer: computer.name, command: maskSecrets(job.command).slice(0, 1_000) });
-      void this.execute(job).then((result) => this.end(job, result), (error: unknown) => this.end(job, { status: "failed", message: error instanceof Error ? error.message : String(error) }))
-        .finally(() => { lane.running -= 1; void this.advance(computer); });
-    }
-    lane.advancing = false;
+    lane.advancing = true; clearTimeout(lane.retry);
+    try {
+      while (lane.queue.length) {
+        const slots = lane.running ? await this.slots(computer) : 1;
+        if (lane.running >= slots) break;
+        const job = lane.queue.shift()!;
+        // 차례를 기다리다 그만둔 명령이다.
+        if (job.state !== "queued") continue;
+        lane.running += 1; job.state = "running";
+        void this.perform(job).then((result) => this.end(job, result), (error: unknown) => this.end(job, { status: "failed", message: error instanceof Error ? error.message : String(error) }))
+          .finally(() => { lane.running -= 1; void this.advance(computer); });
+      }
+    } finally { lane.advancing = false; }
+    // 잠깐 바빠서 자리가 없던 것일 수 있다.
+    if (lane.queue.length) { lane.retry = setTimeout(() => void this.advance(computer), SLOT_RETRY_MS); lane.retry.unref(); }
+  }
+
+  // 차례가 된 명령을 기록하고 실행한다. 기다리는 사이 사용자가 채팅을 멈추거나 지웠으면 실행하지 않는다.
+  private async perform(job: Job): Promise<Result> {
+    if (job.live && !this.isLive(job.chatId)) return { status: "stopped", message: "차례를 기다리는 동안 채팅이 멈춰 실행하지 않았습니다." };
+    writeAudit(this.dependencies.database, null, "computer.command", "chat", String(job.chatId), { computer: job.computer.name, command: maskSecrets(job.command).slice(0, 1_000) });
+    job.ranAt = Date.now();
+    return this.execute(job);
+  }
+
+  private isLive(chatId: number): boolean {
+    return Boolean(this.dependencies.database.prepare("SELECT 1 FROM chats WHERE id = ? AND delete_requested_at IS NULL AND status NOT IN ('stopping', 'stopped')").get(chatId));
   }
 
   // 동시에 실행할 수. 코어의 절반까지 쓰되, 지금 비어 있는 코어와 메모리를 넘지 않는다. 사양을 모르면 하나씩 한다.
@@ -182,19 +211,31 @@ export class ComputerAccessService {
     return Math.max(1, Math.floor(Math.min(cores / 2, idle, (Number(memory?.available) || 0) / 1024 ** 3)));
   }
 
-  // 끝나기를 기다렸다가 결과를 준다. 도구의 연결이 끊겼으면 결과를 남겨 같은 요청이 다시 올 때 준다.
-  private async deliver(key: string, job: Job, signal?: AbortSignal): Promise<Result> {
+  // 끝나기를 기다렸다가 결과를 준다. 아직이면 작업 번호를 주어, 다음에는 명령이 아니라 번호로 찾게 한다.
+  private async deliver(job: Job, signal?: AbortSignal): Promise<Result> {
+    job.callers += 1;
+    const result = await this.collect(job, signal).finally(() => { job.callers -= 1; });
+    if (!signal?.aborted) {
+      if (result === job.result) { job.delivered = true; return result; }
+      job.promised = true;
+      return { ...result, job: job.approval.id };
+    }
+    // 도구의 연결이 끊겼다. 다시 오겠다는 요청도 기다리는 요청도 없고 아직 시작하지 않았으면 없던 일로 한다.
+    if (job.state === "queued" && !job.callers && !job.promised) { this.end(job, { status: "stopped", message: "도구의 연결이 끊겨 실행하지 않았습니다." }); this.jobs.delete(job.approval.id); }
+    return result;
+  }
+
+  private async collect(job: Job, signal?: AbortSignal): Promise<Result> {
     const wait = (ms: number): Promise<void> => new Promise((resolve) => {
       const done = (): void => { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); };
       const timer = setTimeout(done, ms); signal?.addEventListener("abort", done, { once: true }); void job.finished.then(done);
     });
     const until = Date.now() + APPROVAL_WAIT_MS;
     while (job.state === "waiting" && Date.now() < until && !signal?.aborted) await wait(250);
-    if (job.state === "waiting") return { status: "waiting_for_user", message: `${job.computer.name}에서 명령을 실행하려면 사용자의 허용이 필요합니다. 사용자에게 채팅의 승인 카드를 확인해 달라고 알리고, 허용하면 같은 요청을 다시 부르세요.` };
+    if (job.state === "waiting") return { status: "waiting_for_user", message: `${job.computer.name}에서 명령을 실행하려면 사용자의 허용이 필요합니다. 사용자에게 채팅의 승인 카드를 확인해 달라고 알리고, 허용하면 이 답의 job을 넣어 다시 부르세요.` };
     if (job.state !== "done") await wait(RESULT_WAIT_MS);
-    if (job.state === "queued") return { status: "running", computer: job.computer.name, output: "", message: "그 컴퓨터에서 앞선 명령들이 끝나기를 기다리고 있습니다. 같은 요청을 다시 부르면 이어서 기다립니다." };
-    if (!job.result) return { status: "running", computer: job.computer.name, output: clean(job.output()), message: "아직 실행 중입니다. 같은 요청을 다시 부르면 이어서 기다리며, 다시 실행하지 않습니다." };
-    if (!signal?.aborted && this.jobs.get(key) === job) this.jobs.delete(key);
+    if (job.state === "queued") return { status: "running", computer: job.computer.name, output: "", message: "그 컴퓨터에서 앞선 명령들이 끝나기를 기다리고 있습니다. 이 답의 job을 넣어 다시 부르면 이어서 기다립니다." };
+    if (!job.result) return { status: "running", computer: job.computer.name, output: clean(job.output()), message: "아직 실행 중입니다. 이 답의 job을 넣어 다시 부르면 이어서 기다리며, 다시 실행하지 않습니다." };
     return job.result;
   }
 
