@@ -9,7 +9,8 @@ const spawnSyncMock = vi.hoisted(() => vi.fn());
 const ptySpawnMock = vi.hoisted(() => vi.fn());
 let ptyExitCallback: ((event: { exitCode: number; signal?: number }) => void) | undefined;
 
-vi.mock("node:child_process", () => ({ spawnSync: spawnSyncMock }));
+// execFile은 윈도우에서 끝난 터미널의 콘솔 호스트를 찾을 때 쓴다.
+vi.mock("node:child_process", () => ({ spawnSync: spawnSyncMock, execFile: vi.fn() }));
 vi.mock("node-pty", () => ({ spawn: ptySpawnMock }));
 
 const { openDatabase } = await import("../src/server/core/database");
