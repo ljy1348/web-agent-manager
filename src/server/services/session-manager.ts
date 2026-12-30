@@ -263,6 +263,8 @@ export class SessionManager {
   private readonly slashCommands = new Map<number, { sentAt: number; clearBusy: boolean; worked: boolean }>();
   // 붙여넣기~Enter 직전 구간에 자동 승인 키("1" 등)가 끼어들지 않도록 보호하는 채팅 집합.
   private readonly promptPastingChats = new Set<number>();
+  // 보고 있는 화면이 원하는 줄 수. 터미널이 나중에 붙거나 CLI를 다시 켜도 이 크기로 시작한다(#358).
+  private readonly viewRows = new Map<number, number>();
 
   private sharedMemory?: { launchArgs(provider: Provider, projectId: number): string[] };
   private interruptListener?: (chatId: number) => void;
@@ -514,13 +516,13 @@ export class SessionManager {
       if (usesDirectTerminals()) {
         // tmux 없이 CLI를 PTY로 직접 띄운다. 이어지는 attach()가 같은 PTY를 터미널로 쓴다.
         try {
-          spawnDirectTerminal(chat.tmux_name, launch.command, launch.args, { cwd: chat.workspace_path, env: launchEnv, cols: DEFAULT_COLS, rows: DEFAULT_ROWS, newlineKey: launch.newlineKey });
+          spawnDirectTerminal(chat.tmux_name, launch.command, launch.args, { cwd: chat.workspace_path, env: launchEnv, cols: DEFAULT_COLS, rows: this.viewRows.get(chat.id) ?? DEFAULT_ROWS, newlineKey: launch.newlineKey });
           return { status: 0, stderr: "" };
         } catch (error) {
           return { status: 1, stderr: error instanceof Error ? error.message : String(error) };
         }
       }
-      return startTmuxSession(chat.tmux_name, { cwd: chat.workspace_path, env: launchEnv, cols: DEFAULT_COLS, rows: DEFAULT_ROWS, command: configuredExecutable(launch.command) ?? launch.command, args: launch.args });
+      return startTmuxSession(chat.tmux_name, { cwd: chat.workspace_path, env: launchEnv, cols: DEFAULT_COLS, rows: this.viewRows.get(chat.id) ?? DEFAULT_ROWS, command: configuredExecutable(launch.command) ?? launch.command, args: launch.args });
     };
     const result = this.credentialVault
       ? this.credentialVault.withMcpEnvironment(chat.provider, chat.project_id, `chat:${chat.id}:launch`, spawnTerminal)
@@ -1358,17 +1360,23 @@ export class SessionManager {
 
   // 터미널 화면을 보는 사람이 없어지면 기록 보기를 끝낸다. 그대로 두면 한도·승인·작업중 판정이 멈춘다(#172).
   private releaseTerminalView(chatId: number): void {
+    this.viewRows.delete(chatId);
     const terminal = this.terminals.get(chatId);
     if (terminal) this.leaveCopyMode(terminal);
   }
 
   // 데스크톱 패널 높이에 맞춰 PTY·tmux·서버 화면의 세로 행 수를 함께 바꾼다.
   resizeTerminal(chatId: number, rows: number): void {
+    const nextRows = Math.max(MIN_ROWS, Math.min(MAX_ROWS, Math.trunc(rows)));
+    this.viewRows.set(chatId, nextRows);
     const terminal = this.terminals.get(chatId);
     if (!terminal) return;
-    const nextRows = Math.max(MIN_ROWS, Math.min(MAX_ROWS, Math.trunc(rows)));
     if (nextRows !== terminal.rows) {
       this.leaveCopyMode(terminal);
+      // 줄 수가 바뀐 직후에는 CLI가 화면을 다시 그리는 중이라, 예약된 상태 판정을 미뤄 잘린 승인 화면을 읽지 않게 한다.
+      if (terminal.stateScanTimer) clearTimeout(terminal.stateScanTimer);
+      terminal.stateScanTimer = undefined;
+      terminal.lastStateScanAt = Date.now();
       terminal.rows = nextRows;
       terminal.screen?.resize(DEFAULT_COLS, nextRows);
       terminal.pty.resize(DEFAULT_COLS, nextRows);
@@ -1406,7 +1414,7 @@ export class SessionManager {
     const terminal = this.terminals.get(chatId);
     if (!terminal) return;
     const snapshot = terminal.screen?.ansiSnapshot();
-    if (snapshot) this.realtime.terminal(chatId, snapshot);
+    if (snapshot) this.realtime.terminal(chatId, snapshot, terminal.rows);
     if (usesDirectTerminals()) return;
     const clients = spawnSync("tmux", ["list-clients", "-t", exactTmuxTarget(terminal.tmuxName), "-F", "#{client_pid} #{client_tty}"], { encoding: "utf8" });
     const ownClient = clients.status === 0
@@ -1625,15 +1633,16 @@ export class SessionManager {
       this.setStatus(chat.id, "stopped", null);
       return;
     }
+    const rows = direct?.rows ?? this.viewRows.get(chat.id) ?? DEFAULT_ROWS;
     // 서버 클라이언트에 보이는 영역이 tmux 창과 정확히 같아야 화면 하단(승인 메뉴·상태줄)이 판정·웹 터미널에서
     // 잘리지 않는다(#235). 이전 서버가 데스크톱 패널 높이로 고정한 창이 남아 있거나 tmux 상태줄이 켜져 있으면,
-    // 커서를 숨긴 CLI는 tmux가 창 위쪽만 보여준다. 그래서 붙기 전에 상태줄을 끄고 창을 기본 크기로 맞춘다.
+    // 커서를 숨긴 CLI는 tmux가 창 위쪽만 보여준다. 그래서 붙기 전에 상태줄을 끄고 창을 보고 있는 화면의 줄 수(없으면 기본)로 맞춘다.
     if (!direct) {
       // set-option의 -t는 창 대상이라 세션 형식(`=이름`)은 tmux 3.4에서 "no such session"으로 실패한다(`=이름:`을 쓴다).
       const status = spawnSync("tmux", ["set-option", "-t", exactTmuxWindowTarget(chat.tmux_name), "status", "off"], { encoding: "utf8" });
       if (status.status !== 0) terminalLog.warn("tmux 상태줄을 끄지 못했습니다", { chatId: chat.id, error: status.stderr?.trim() || status.error?.message });
       try {
-        resizeTmuxWindow(chat.tmux_name, DEFAULT_COLS, DEFAULT_ROWS);
+        resizeTmuxWindow(chat.tmux_name, DEFAULT_COLS, rows);
       } catch (error) {
         terminalLog.warn("tmux 창 크기를 서버 터미널에 맞추지 못했습니다", { chatId: chat.id, error: error instanceof Error ? error.message : String(error) });
       }
@@ -1643,18 +1652,18 @@ export class SessionManager {
     const child = direct ?? pty.spawn("tmux", ["attach-session", "-t", exactTmuxTarget(chat.tmux_name)], {
       name: "xterm-256color",
       cols: DEFAULT_COLS,
-      rows: DEFAULT_ROWS,
+      rows,
       cwd: chat.workspace_path,
       env: { ...process.env, TERM: "xterm-256color" } as Record<string, string>,
     });
     const terminal: ManagedTerminal = {
       pty: child,
-      screen: new TerminalScreen({ cols: DEFAULT_COLS, rows: DEFAULT_ROWS, scrollback: 0 }),
+      screen: new TerminalScreen({ cols: DEFAULT_COLS, rows, scrollback: 0 }),
       buffer: "",
       approvalFingerprint: null,
       approvalCandidateFingerprint: null,
       tmuxName: chat.tmux_name,
-      rows: DEFAULT_ROWS,
+      rows,
     };
     this.terminals.set(chat.id, terminal);
     this.exits.delete(chat.id);
@@ -1674,7 +1683,7 @@ export class SessionManager {
     this.setStatus(chat.id, "running", null);
     child.onData((data) => {
       terminal.buffer = `${terminal.buffer}${data}`.slice(-120_000);
-      this.realtime.terminal(chat.id, data);
+      this.realtime.terminal(chat.id, data, terminal.rows);
       terminal.screen?.write(data, () => this.scheduleTerminalStateScan(chat, terminal));
     });
     child.onExit((event) => {

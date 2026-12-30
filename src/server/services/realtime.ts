@@ -21,6 +21,9 @@ interface ClientState {
   socket: WebSocket;
   user: AuthUser;
   terminalChatId: number | null;
+  // 이 화면이 원하는 채팅 터미널의 줄 수와 사람이 마지막으로 쓴 때(#358)
+  terminalRows?: number;
+  terminalUsedAt?: number;
   // 이 화면이 보고 있는 브라우저의 채팅(#288)
   browserChatId?: number | null;
   frames?: ViewerFrames;
@@ -69,6 +72,9 @@ const AUTH_REVALIDATE_INTERVAL_MS = 1_000;
 const TICKET_LIFE_MS = 10_000;
 // 지름길로 오가는 것은 터미널과 브라우저뿐이다. 나머지는 원래 연결을 쓴다.
 const DIRECT_MESSAGE = /^(?:shell_|terminal_|browser_|(?:un)?subscribe_terminal$)/;
+
+// 터미널이 묻는 말에 화면이 저절로 답한 것(위치·색·초점). 사람이 쓴 것이 아니라 크기를 정할 때 세지 않는다(#358).
+const TERMINAL_REPLY = /^(?:\x1b(?:\[[?>]?[\d;]*\$?[cnRtyIO]|[\]P][^\x07\x1b]*(?:\x07|\x1b\\)))+$/;
 
 // Origin의 호스트와 프로토콜이 실제 또는 프록시 외부 요청 주소와 같은지 확인한다.
 export function isSameOrigin(request: IncomingMessage, publicUrl?: string): boolean {
@@ -121,8 +127,9 @@ export class RealtimeHub {
   private inputHandler?: (chatId: number, data: string, user: AuthUser) => void;
   private subscribeHandler?: (chatId: number, user: AuthUser, rows?: number) => void;
   private scrollHandler?: (chatId: number, lines: number, user: AuthUser) => void;
-  private resizeHandler?: (chatId: number, rows: number, user: AuthUser) => void;
+  private resizeHandler?: (chatId: number, rows: number) => void;
   private releaseHandler?: (chatId: number) => void;
+  private terminalUsedAt = 0;
   private browserHandlers?: BrowserHandlers;
   private shellHandlers?: ShellHandlers;
   private authInputHandler?: (provider: string, data: string, user: AuthUser) => void;
@@ -182,7 +189,7 @@ export class RealtimeHub {
     inputHandler: (chatId: number, data: string, user: AuthUser) => void,
     subscribeHandler: (chatId: number, user: AuthUser, rows?: number) => void,
     scrollHandler?: (chatId: number, lines: number, user: AuthUser) => void,
-    resizeHandler?: (chatId: number, rows: number, user: AuthUser) => void,
+    resizeHandler?: (chatId: number, rows: number) => void,
     releaseHandler?: (chatId: number) => void,
   ): void {
     this.releaseHandler = releaseHandler;
@@ -307,9 +314,9 @@ export class RealtimeHub {
     return JSON.stringify({ type, payload: type === "system_metrics" ? withoutProcesses(payload as SystemSnapshot) : payload });
   }
 
-  // 특정 채팅 터미널을 구독한 클라이언트에 출력 데이터를 보낸다.
-  terminal(chatId: number, data: string): void {
-    const encoded = JSON.stringify({ type: "terminal_output", payload: { chatId, data } });
+  // 특정 채팅 터미널을 구독한 클라이언트에 출력 데이터를 보낸다. 줄 수가 다른 화면이 따라 그리게 크기도 싣는다(#358).
+  terminal(chatId: number, data: string, rows?: number): void {
+    const encoded = JSON.stringify({ type: "terminal_output", payload: { chatId, data, rows } });
     for (const client of [...this.clients]) {
       if (client.terminalChatId === chatId && this.isUsable(client)) this.screenSocket(client).send(encoded);
     }
@@ -417,7 +424,7 @@ export class RealtimeHub {
         client.lastActivityPersistedAt = client.lastSeenAt;
       }
       try {
-        const message = JSON.parse(raw.toString()) as { type?: string; chatId?: number; provider?: string; data?: string; lines?: number; rows?: number; cols?: number; shellId?: string };
+        const message = JSON.parse(raw.toString()) as { type?: string; chatId?: number; provider?: string; data?: string; lines?: number; rows?: number; cols?: number; shellId?: string; idleMs?: number };
         if (message.type === "direct_request" || message.type === "direct_start") { if (!direct) this.prepareDirect(client, message.type); return; }
         // 지름길로 옮긴 뒤 원래 연결로 늦게 온 터미널 요청은 옮기기 전의 것이다.
         if (direct ? !DIRECT_MESSAGE.test(message.type ?? "") : client.direct && DIRECT_MESSAGE.test(message.type ?? "")) return;
@@ -435,7 +442,9 @@ export class RealtimeHub {
           }
           if (client.terminalChatId !== message.chatId) this.releaseTerminal(client);
           client.terminalChatId = message.chatId!;
-          this.subscribeHandler?.(message.chatId!, user, Number.isInteger(message.rows) ? message.rows : undefined);
+          client.terminalRows = Number.isInteger(message.rows) ? message.rows : undefined;
+          this.markTerminalUse(client, message.idleMs);
+          this.subscribeHandler?.(message.chatId!, user, this.latestTerminalViewer(message.chatId!)?.terminalRows);
         }
         if (message.type === "unsubscribe_terminal" && client.terminalChatId === message.chatId) this.releaseTerminal(client);
         if (message.type === "terminal_input" && Number.isInteger(message.chatId) && typeof message.data === "string") {
@@ -443,6 +452,7 @@ export class RealtimeHub {
             socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 터미널에 입력할 수 있습니다." } }));
             return;
           }
+          if (!TERMINAL_REPLY.test(message.data)) this.useTerminal(client, message.chatId!);
           this.inputHandler?.(message.chatId!, message.data, user);
         }
         // 기록 스크롤은 화면을 되짚어 보는 읽기 동작이지만 결국 그 채팅의 tmux pane을 움직이므로
@@ -452,6 +462,7 @@ export class RealtimeHub {
             socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 터미널을 조작할 수 있습니다." } }));
             return;
           }
+          this.useTerminal(client, message.chatId!);
           this.scrollHandler?.(message.chatId!, message.lines!, user);
         }
         // 세로 리사이즈도 공유 tmux pane의 상태를 바꾸므로 터미널 입력과 같은 관리자 권한을 요구한다.
@@ -460,7 +471,11 @@ export class RealtimeHub {
             socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 터미널을 조작할 수 있습니다." } }));
             return;
           }
-          this.resizeHandler?.(message.chatId!, message.rows!, user);
+          if (client.terminalChatId !== message.chatId) return;
+          client.terminalRows = message.rows!;
+          this.markTerminalUse(client, message.idleMs);
+          // 다른 화면을 쓰는 중이면 그 줄 수로 다시 그려 준다.
+          this.resizeHandler?.(message.chatId!, this.latestTerminalViewer(message.chatId!)!.terminalRows!);
         }
         if (message.type?.startsWith("browser_") && Number.isInteger(message.chatId)) {
           if (user.role !== "admin" || client.temporary) {
@@ -596,12 +611,47 @@ export class RealtimeHub {
     this.browserHandlers?.unview(chatId);
   }
 
-  // 이 화면이 보던 터미널을 놓는다. 다른 화면도 보고 있지 않을 때만 알린다.
+  // 이 채팅의 터미널을 보는 화면 가운데 마지막으로 쓴 화면. 터미널은 이 화면의 줄 수를 따른다(#358).
+  private latestTerminalViewer(chatId: number): ClientState | undefined {
+    let latest: ClientState | undefined;
+    for (const client of this.clients) {
+      if (client.terminalChatId === chatId && client.terminalRows && (!latest || (client.terminalUsedAt ?? 0) > (latest.terminalUsedAt ?? 0))) latest = client;
+    }
+    return latest;
+  }
+
+  // 사람이 이 화면을 마지막으로 쓴 때를 적는다. 화면은 쓴 지 얼마나 됐는지(idleMs)를 보내므로, 저절로 다시 연결되거나
+  // 크기를 다시 잰 것만으로 다른 기기가 쓰는 크기를 뺏지 않고, 서버를 다시 켠 뒤에도 순서가 되살아난다.
+  private markTerminalUse(client: ClientState, idleMs?: number): void {
+    const idle = Number.isFinite(idleMs) ? Math.max(0, idleMs!) : 0;
+    const now = Date.now();
+    // 같은 순간에 두 화면을 썼으면 나중에 도착한 쪽을 뒤로 친다.
+    const usedAt = idle ? now - idle : this.terminalUsedAt = Math.max(now, this.terminalUsedAt + 1);
+    client.terminalUsedAt = Math.max(client.terminalUsedAt ?? 0, usedAt);
+  }
+
+  // 입력하거나 스크롤한 화면의 줄 수로 맞춘다. 이미 그 크기면 아무것도 하지 않는다.
+  private useTerminal(client: ClientState, chatId: number): void {
+    if (client.terminalChatId !== chatId || !client.terminalRows) return;
+    const before = this.latestTerminalViewer(chatId)?.terminalRows;
+    this.markTerminalUse(client);
+    if (before !== client.terminalRows) this.fitTerminal(chatId, client.terminalRows);
+  }
+
+  // 방금 끝난 터미널은 크기를 바꾸지 못한다. 그래도 입력 전달과 연결 정리는 이어 간다.
+  private fitTerminal(chatId: number, rows: number): void {
+    try { this.resizeHandler?.(chatId, rows); } catch { /* 다음에 붙을 때 이 줄 수를 쓴다 */ }
+  }
+
+  // 이 화면이 보던 터미널을 놓는다. 남은 화면이 있으면 그 줄 수로 되돌리고, 없으면 알린다.
   private releaseTerminal(client: ClientState): void {
-    const chatId = client.terminalChatId;
+    const { terminalChatId: chatId, terminalRows, terminalUsedAt = 0 } = client;
     client.terminalChatId = null;
-    if (chatId === null || [...this.clients].some((other) => other !== client && other.terminalChatId === chatId)) return;
-    this.releaseHandler?.(chatId);
+    client.terminalRows = client.terminalUsedAt = undefined;
+    if (chatId === null) return;
+    if (![...this.clients].some((other) => other !== client && other.terminalChatId === chatId)) { this.releaseHandler?.(chatId); return; }
+    const next = this.latestTerminalViewer(chatId);
+    if (next && terminalUsedAt >= (next.terminalUsedAt ?? 0) && next.terminalRows !== terminalRows) this.fitTerminal(chatId, next.terminalRows!);
   }
 
   private acceptProxy(socket: WebSocket, session: AuthenticatedSocketSession, nodeId: string): void {

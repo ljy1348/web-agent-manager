@@ -69,6 +69,24 @@ describe("터미널 기록 스크롤", () => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
+  it("줄 수를 바꾼 직후에는 예약된 상태 판정을 미뤄 다시 그리는 중인 화면을 읽지 않는다(#358)", () => {
+    vi.useFakeTimers();
+    const { dataDir, database, manager, chatId, terminal } = buildManager();
+    const internals = manager as unknown as { scheduleTerminalStateScan(chat: unknown, terminal: unknown): void; scanTerminalState(): void };
+    const scan = vi.spyOn(internals, "scanTerminalState").mockImplementation(() => undefined);
+    try {
+      internals.scheduleTerminalStateScan({ id: chatId }, terminal);
+      manager.resizeTerminal(chatId, 58);
+      internals.scheduleTerminalStateScan({ id: chatId }, terminal);
+      vi.advanceTimersByTime(400);
+      expect(scan).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(200);
+      expect(scan).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+    database.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
   it("비정상적으로 큰 행 요청은 상한으로 제한한다", () => {
     const { dataDir, database, manager, chatId, resize } = buildManager();
 
