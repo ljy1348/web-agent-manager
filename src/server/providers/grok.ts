@@ -385,8 +385,9 @@ function grokTrustPromptIndex(lines: string[]): number {
 }
 
 // 업데이트 질문 줄("Update now? [Y/n/d]")이 화면 마지막 줄에 떠 있으면 그 줄 번호를 돌려준다(#173).
-// TODO(#173): 실행 파일 문자열로만 확인한 문구다. 기본 설정은 백그라운드 자동 업데이트라 실제 화면을 재현하지 못했다.
-// 실측 화면을 얻으면 위아래 줄 구성과 응답 키(n+Enter)를 확인해 테스트 자료로 고정하고 이 TODO를 지운다.
+// 1.0.3 실행 파일에만 있는 문구이고 1.0.92와 1.0.116에는 없다. 지금 버전은 뒤에서 받아 두고 시작 화면에 ctrl+u를 안내할 뿐 막지 않는다(#179).
+// TODO(#179): 1.0.3을 기본 설치·npm·GitHub 릴리스와 자동 업데이트 켬·끔으로 켜 봐도 질문이 뜨지 않아 응답 키(n+Enter)는 확인하지 못했다.
+// 이 문구가 있는 옛 버전을 더 지원하지 않게 되면 이 판정을 지운다.
 function grokUpdatePromptIndex(lines: string[]): number {
   for (let index = lines.length - 1; index >= Math.max(0, lines.length - 6); index -= 1) {
     if (!lines[index].trim()) continue;
