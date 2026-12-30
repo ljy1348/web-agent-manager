@@ -17,8 +17,7 @@ import type { DirectTransport } from "./direct-transport";
 import { isTunnelSocket } from "./tunnel-uplink";
 import type { ShellState } from "../../shared/shells";
 import type { TestAccessService, TestScope } from "./test-access";
-import type { MirrorBody } from "./page-mirror";
-import { mirrorParts, mirrorRoom, MirrorViewer, type MirrorAudience } from "./mirror-viewer";
+import { MirrorViewer, type MirrorAudience, type MirrorBody } from "./mirror-viewer";
 import type { MirrorShot } from "../../shared/browser-mirror";
 import { parseBrowserInput, type BrowserInput, type BrowserScroll, type BrowserState, type BrowserViewport } from "../../shared/browser";
 
@@ -379,20 +378,20 @@ export class RealtimeHub {
 
   // 직접 그리는 화면에 바뀐 것을 보낸다(#376). 번호는 화면마다 따로 매겨, 건너뛴 화면이 스스로 알아차리게 한다.
   browserMirror(chatIds: ReadonlySet<number>, body: MirrorBody, audience: MirrorAudience): void {
-    const parts = mirrorParts(body); for (const viewer of this.mirrorViewers(chatIds)) viewer.send(parts, audience);
+    for (const viewer of this.mirrorViewers(chatIds)) viewer.send(body, audience);
   }
 
-  // 직접 그리는 화면이 다음 묶음을 받을 수 있는지. 느리거나 끊긴 화면은 떼어 놓고 센다.
-  mirrorRoom(chatIds: ReadonlySet<number>): boolean { return mirrorRoom(this.mirrorViewers(chatIds)); }
+  // 다음 묶음을 바로 받을 수 있는 화면이 하나라도 있는지. 느린 화면의 것은 그 화면의 줄에 쌓인다.
+  mirrorRoom(chatIds: ReadonlySet<number>): boolean { return this.mirrorViewers(chatIds).some((viewer) => viewer.ready); }
 
   // 직접 그리기를 켜고 끄는 것과 받았다는 답을 처리한다.
   private handleMirrorMessage(client: ClientState, chatId: number, message: Record<string, unknown>): void {
     if (message.type === "browser_mirror") {
-      client.mirror = message.on === true ? new MirrorViewer(chatId, (text) => this.screenSocket(client).send(text), () => this.screenSocket(client).bufferedAmount) : undefined;
+      client.mirror = message.on === true ? new MirrorViewer(chatId, (text) => this.screenSocket(client).send(text)) : undefined;
       if (client.mirror || ![...this.clients].some((other) => other.browserChatId === chatId && other.mirror)) this.browserHandlers?.mirror(chatId, Boolean(client.mirror));
     }
     if (message.type === "browser_mirror_ack" && client.mirror) {
-      // 느리거나 앱을 뒤로 보내 떼어 놓았던 화면이 돌아왔다. 그 화면에만 처음부터 준다.
+      // 느리거나 앱을 뒤로 보내 변화를 버렸던 화면이 돌아왔다. 그 화면에만 처음부터 준다.
       if (client.mirror.seen(Number(message.id))) this.browserHandlers?.mirror(chatId, true); else this.browserHandlers?.mirrorSeen(chatId);
     }
     if (message.type === "browser_shot" && client.mirror && typeof message.page === "string" && Array.isArray(message.nodes)) {

@@ -18,7 +18,7 @@ const HOME = (cdn: string): string => `<!doctype html><html lang=ko><head><meta 
 .row{height:80px;border-bottom:1px solid #ccc;display:flex;align-items:center;gap:8px} .inner{height:120px;overflow:auto;border:1px solid} .inner div{height:600px;background:linear-gradient(red,blue)} main{padding-top:60px}</style></head>
 <body><header id=head>머리글</header><main><p class=remote-style>다른 사이트의 스타일</p><p class=pad id=pad>여백</p>
 <input id=query placeholder="검색" onkeydown="if(event.key==='Enter')result.textContent='검색: '+this.value"><output id=live></output><p id=result></p>
-<input id=secret type=password placeholder="비밀번호"><label><input id=agree type=checkbox onchange="agreed.textContent=this.checked?'동의함':'안 함'">동의</label><b id=agreed></b>
+<input id=secret type=password placeholder="비밀번호"><input type=hidden id=token value="hidden-token"><label><input id=agree type=checkbox onchange="agreed.textContent=this.checked?'동의함':'안 함'">동의</label><b id=agreed></b>
 <select id=pick onchange="picked.textContent=this.value"><option>하나<option>둘<option>셋</select><b id=picked></b>
 <button id=more onclick="this.textContent='눌림 '+(++n)">누르기</button><a id=next href="/next">다음 <span>쪽</span></a><img id=photo src="/photo.png" alt="사진"><img srcset="/photo2.png 2x" id=dense>
 <div class=inner id=inner><div>안쪽</div></div><x-card id=card></x-card><canvas id=board width=200 height=80></canvas><ul id=list></ul><div id=end></div></main>
@@ -121,11 +121,11 @@ test("먼 회선에서도 손가락으로 굴리면 바로 움직이고, 원격�
 
 test("비밀번호는 화면으로 보내지 않고, 저절로 채워진 칸은 원격으로 보내지 않는다", async ({ browser }) => {
   test.setTimeout(60_000); const stage = await startStage(); const page = await phone(browser); const texts: string[] = [];
-  const send = stage.hub.browserMirror.bind(stage.hub); stage.hub.browserMirror = (ids, body, audience) => { texts.push("z" in body ? zlib.inflateRawSync(Buffer.from(body.z, "base64")).toString() : JSON.stringify(body)); send(ids, body, audience); };
+  const send = stage.hub.browserMirror.bind(stage.hub); stage.hub.browserMirror = (ids, body, audience) => { texts.push(body.zip ? zlib.inflateRawSync(Buffer.from(body.text, "base64")).toString() : body.text); send(ids, body, audience); };
   try {
     await stage.open(page, address, "phone"); const view = drawn(page); await expect(view.locator("#secret")).toBeVisible({ timeout: 20_000 });
     await stage.remote().evaluate("void (secret.value = 'remote-secret', secret.setAttribute('value', 'attr-secret'), query.value = '보이는 글')"); await expect(view.locator("#query")).toHaveValue("보이는 글");
-    expect(texts.join("\n")).not.toMatch(/remote-secret|attr-secret/); await expect(view.locator("#secret")).toHaveValue("");
+    expect(texts.join("\n")).not.toMatch(/remote-secret|attr-secret|hidden-token/); await expect(view.locator("#secret")).toHaveValue("");
     await expect(view.locator("#secret")).toHaveAttribute("autocomplete", "new-password");
     await view.locator("#secret").evaluate((el: HTMLInputElement) => { el.value = "wam-password"; el.dispatchEvent(new Event("input", { bubbles: true })); }); await page.waitForTimeout(300);
     expect(stage.inputs("edit")).toEqual([]); expect(await stage.remote().evaluate("secret.value")).toBe("remote-secret");

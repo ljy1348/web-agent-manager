@@ -13,7 +13,7 @@ const OUTSIDE = "shop.example"; let other: http.Server; let site: http.Server; l
 const page = (body: string): string => `<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width"><title>시험</title></head><body>${body}</body></html>`;
 const PAGES: Record<string, () => string> = {
   // 바깥 사이트가 이 컴퓨터의 것을 가리킨다. away는 자기 주소처럼 보이지만 이 컴퓨터로 넘긴다.
-  "/evil": () => page(`<style>div{width:20px;height:20px} #own{background:url(/own.png)} #direct{background:URL(http://127.0.0.1:${port}/inside.png)} #away{background:url(/away.png)} #own{font-family:mine} @font-face{font-family:mine;src:url(/own.ttf)} @font-face{font-family:inside;src:url(http://127.0.0.1:${port}/inside.ttf)} #direct{font-family:inside} </style><link rel=stylesheet href="${cdn}/mail"><link rel=stylesheet href="${cdn}/ok.css">
+  "/evil": () => page(`<style>div{width:20px;height:20px} #own{background:url(/own.png)} #direct{background:URL(http://127.0.0.1:${port}/inside.png)} #away{background:url(/away.png)} #own{font-family:mine} @font-face{font-family:mine;src:url(/own.ttf)} @font-face{font-family:inside;src:url(http://127.0.0.1:${port}/inside.ttf)} #direct{font-family:inside} </style><link rel=stylesheet href="${cdn}/mail"><link rel=stylesheet href="${cdn}/ok.css"><link rel=stylesheet href="${cdn}/away.css">
 <p id=ready>준비</p><div id=own>가</div><div id=direct>가</div><div id=away></div><p class=cross>스타일</p>
 <svg id=svg width=40 height=40><a href="#x"><set attributeName="href" to="/api/chats"/><rect width=10 height=10 fill="URL(/api/projects)" filter="u\\72l(/api/slack)"/></a><image href="/own.png" width=5 height=5></image></svg><p id=sneaky style="background:u\\72l(/api/usage);list-style:image-set('/api/system' 1x)" onclick="1" dark>숨은 주소</p><embed src="/api/runtime"><object data="/api/ntfy"></object>`),
   "/two": () => page(`<input id=query><output id=live></output><canvas id=board width=100 height=60></canvas><script>const c=board.getContext('2d');c.fillStyle='#0a0';c.fillRect(0,0,100,60);query.oninput=()=>{live.textContent=query.value};let n=0;setInterval(()=>{clock.textContent=++n},100)</script><b id=clock></b>`),
@@ -24,18 +24,27 @@ const PAGES: Record<string, () => string> = {
 <script>chat.onkeydown=(e)=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();const li=document.createElement('li');li.textContent=chat.value;said.append(li);chat.value=''}}</script>`),
   "/css": () => page(`<style id=own>@import url("${cdn}/deep.css") screen; #a{color:rgb(1,1,1)} #b{color:rgb(1,1,1)} #c{color:rgb(1,1,1)} @media (min-width:1px){#d{color:rgb(1,1,1)}}</style><link rel=stylesheet href="${cdn}/ok.css"><p id=a>a</p><p id=b>b</p><p id=c>c</p><p id=d>d</p><p id=e>e</p><p class=cross>다른 사이트</p><p class=deep>펼친 것</p><p class=deeper>더 펼친 것</p>
 <p id=tall style="height:2000px"></p>`),
+  // 이름표 안의 링크, 긴 모양, 큰 그림이 든 스타일, 떼었다 붙이는 요소, 늦게 오는 그림
+  "/parts": () => page(`<label id=terms><input type=checkbox id=agree><a id=link href="/late">이용약관</a> <span id=words>동의</span></label><svg id=chart width=300 height=100 viewBox="0 0 300 100"><path id=line fill=none stroke=red d="M0 50 ${Array.from({ length: 6_000 }, (_, at) => `L${(at / 20).toFixed(2)} ${50 + at % 40}`).join(" ")}"/></svg>
+<div id=wide style="width:210px;height:44px;background-image:url(data:image/png;base64,${PNG.toString("base64").replace(/=+$/, "")}${"A".repeat(90_000)})">배경</div><div id=box><p id=moved>처음 글</p></div><img id=photo src="/photo.png" width=40 height=40><img id=board><p style="height:4000px"></p><img id=slow src="/slow.svg" style="display:block;width:300px">
+<script>window.swap=()=>{const p=moved;p.remove();p.textContent='바뀐 글';p.className='new';setTimeout(()=>box.append(p),0)};window.flood=async(n)=>{const c=document.createElement('canvas');c.width=c.height=200;const x=c.getContext('2d');for(let i=1;i<=n;i++){const d=x.createImageData(200,200);for(let j=0;j<d.data.length;j++)d.data[j]=j%4===3?255:Math.random()*256;x.putImageData(d,0,0);board.src=c.toDataURL();board.title=i;await new Promise(r=>setTimeout(r,60))}}</script>`),
+  // 휠을 스스로 쓰는 지도와, 이어서 굴러가는 글
+  "/map": () => page(`<div id=map style="touch-action:none;width:300px;height:200px;background:#cde">0</div><div id=text style="height:3000px">글</div><script>let zoom=0;map.addEventListener('wheel',(e)=>{e.preventDefault();zoom+=e.deltaY;map.textContent=zoom},{passive:false})</script>`),
+  "/swap": () => page(`<div id=pad style="width:300px;height:200px;background:#ddd">누를 곳</div><b id=state>-</b><b id=ups>0</b><script>let ups=0;const wire=(el)=>{el.onmousedown=()=>{state.textContent='누름';const next=el.cloneNode(true);wire(next);el.replaceWith(next)}};wire(pad);document.addEventListener('mouseup',()=>{state.textContent='뗌';document.querySelector('#ups').textContent=++ups})</script>`),
   "/drag": () => page(`<div id=pad style="width:300px;height:200px;background:#ddd"></div><b id=state>-</b><script>pad.onmousedown=()=>{state.textContent='누름'};document.addEventListener('mouseup',()=>{state.textContent='뗌'})</script>`),
 };
 const asked: string[] = [];
 test.beforeAll(async () => {
   other = http.createServer((request, response) => {
-    asked.push(request.url!); const css = (text: string): void => void response.setHeader("content-type", "text/css").end(text);
+    asked.push(request.url!); if (request.url === "/away.css") return void response.writeHead(302, { location: `http://127.0.0.1:${port}/inside.css` }).end(); const css = (text: string): void => void response.setHeader("content-type", "text/css").end(text);
     if (request.url === "/ok.css") return css(`@import "deep.css"; .cross{color:rgb(0,100,200)}`); if (request.url === "/deep.css") return css(`@import url(deeper.css); .deep{color:rgb(3,30,60)}`); if (request.url === "/deeper.css") return css(".deeper{color:rgb(4,40,80)}");
     response.setHeader("content-type", "text/html").end("<p>비밀 편지</p>{}.cross{color:red}");
   });
   await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
   site = http.createServer((request, response) => {
     const url = request.url!; if (url === "/away.png") return void response.writeHead(302, { location: `http://127.0.0.1:${port}/inside.png` }).end();
+    if (url === "/inside.css") return void response.setHeader("content-type", "text/css").end("#ready{--inside:1;outline:3px solid rgb(1,2,3)}");
+    if (url === "/slow.svg") return void setTimeout(() => response.setHeader("content-type", "image/svg+xml").end('<svg xmlns="http://www.w3.org/2000/svg" width="60" height="6"/>'), 1_500);
     if (url.endsWith(".ttf")) return void response.setHeader("content-type", "font/ttf").setHeader("access-control-allow-origin", "*").end(FONT);
     if (url.endsWith(".png")) return void response.setHeader("content-type", "image/png").end(PNG);
     response.setHeader("content-type", "text/html; charset=utf-8").end((PAGES[url] ?? (() => page("없음")))());
@@ -53,6 +62,7 @@ test("바깥 페이지가 가리킨 이 컴퓨터의 자원은 보이지 않고,
     await stage.open(screen, `http://${OUTSIDE}:${port}/evil`, "phone"); const view = drawn(screen); await expect(view.locator("#ready")).toBeVisible({ timeout: 20_000 }); await expect(view.locator(".cross")).toHaveCSS("color", "rgb(0, 100, 200)");
     const status = (id: string): Promise<number | undefined> => view.locator(id).evaluate((el) => /url\("([^"]+)"\)/.exec(getComputedStyle(el).backgroundImage)?.[1] ?? "").then((url) => answers.get(url));
     await expect.poll(() => status("#own")).toBe(200); await expect.poll(() => status("#direct")).toBe(404); await expect.poll(() => status("#away")).toBe(404);
+    await expect(view.locator("#ready")).not.toHaveCSS("outline-color", "rgb(1, 2, 3)");
     // 글꼴도 페이지가 받은 것만 준다.
     const fonts = await view.locator("html").evaluate((el) => [...el.ownerDocument.styleSheets].flatMap((sheet) => [...sheet.cssRules]).filter((rule) => rule.cssText.startsWith("@font-face")).map((rule) => [/font-family: "?(\w+)/.exec(rule.cssText)![1], /url\("([^"]+)"\)/.exec(rule.cssText)?.[1] ?? ""]));
     const font = (name: string): number | undefined => answers.get(new URL(fonts.find(([family]) => family === name)![1], screen.url()).href); await expect.poll(() => font("mine")).toBe(200); await expect.poll(() => font("inside")).toBe(404);
@@ -77,11 +87,16 @@ test("다른 화면이 함께 보거나 답이 끊겨도, 쓰던 화면은 그�
     // 구멍 사진은 청한 화면에만 간다.
     await first.waitForTimeout(3_500); const before = count(stage.received, "browser_shot", second); await mine.locator("#board").tap(); await first.waitForTimeout(2_000); expect(count(stage.received, "browser_shot", second)).toBeLessThanOrEqual(before + 1);
     // 두 번째 화면이 답을 멈춰도 첫 화면은 이어 받는다.
-    stage.held.add(second); await first.waitForTimeout(2_500); const waits: number[] = [];
+    stage.hold(second); await first.waitForTimeout(2_500); const waits: number[] = [];
     for (let turn = 0; turn < 12; turn += 1) { const from = Date.now(); const seen = await mine.locator("#clock").textContent(); await expect(mine.locator("#clock")).not.toHaveText(seen!, { timeout: 5_000 }); waits.push(Date.now() - from); }
     console.log(`다른 화면이 끊긴 동안 새 모습이 온 간격 ${waits.join(", ")}ms`); expect(Math.max(...waits)).toBeLessThan(1_500);
     // 멈췄던 화면은 돌아오면 다시 맞는다.
-    const got = count(stage.received, "browser_mirror", second); await first.waitForTimeout(1_000); expect(count(stage.received, "browser_mirror", second)).toBe(got); stage.held.delete(second); await second.reload(); await second.getByRole("button", { name: "브라우저", exact: true }).click();
+    const got = count(stage.received, "browser_mirror", second); await first.waitForTimeout(1_000); expect(count(stage.received, "browser_mirror", second)).toBe(got);
+    // 붙잡힌 동안 쌓아 둘 수 있는 것보다 많이 바뀌면 버리고, 돌아온 뒤 지금 모습을 준다. 그때도 그리던 틀은 그대로다.
+    await second.evaluate(() => { (window as any).kept = document.querySelector("iframe.browser-page"); });
+    for (let turn = 0; turn < 4; turn += 1) { await stage.remote().evaluate(`void (live.title = Array.from({ length: 400 }, () => Math.random().toString(36).repeat(20).slice(0, 240)).map((text) => [...text].sort(() => Math.random() - 0.5).join('')).join('') + 'x'.repeat(${turn}), clock.title = Array.from({ length: 30000 }, () => Math.random().toString(36)).join(''))`); await first.waitForTimeout(300); }
+    await stage.remote().evaluate("void (live.title = '마지막')"); await expect(mine.locator("#live")).toHaveAttribute("title", "마지막"); stage.release(second); await expect(drawn(second).locator("#live")).toHaveAttribute("title", "마지막");
+    const now = await drawn(second).locator("#clock").textContent(); await expect(drawn(second).locator("#clock")).not.toHaveText(now!); expect(await second.evaluate(() => (window as any).kept === document.querySelector("iframe.browser-page:not(.waiting)"))).toBe(true);
     await expect(drawn(second).locator("#live")).toHaveText("쓰는 중", { timeout: 20_000 }); expect(await first.evaluate(() => (window as any).kept === document.querySelector("iframe.browser-page:not(.waiting)"))).toBe(true);
   } finally { await stage.close(); await first.context().close(); await second.context().close(); }
 });
@@ -102,8 +117,8 @@ test("압축해도 2MB를 넘는 페이지는 나누어 받아 그리고, 너무
     await stage.open(screen, `${address}/big`, "phone"); await expect(drawn(screen).locator("#end")).toBeAttached({ timeout: 40_000 }); const sizes = stage.received.filter((item) => item.type === "browser_mirror").map((item) => item.size); console.log(`큰 페이지 묶음 ${sizes.slice(0, 5).join(", ")}`);
     expect(sizes.reduce((sum, size) => sum + size, 0)).toBeGreaterThan(2_100_000); expect(Math.max(...sizes)).toBeLessThan(2 * 1024 * 1024); await expect(drawn(screen).locator("#top")).toBeVisible();
     await stage.service.open(1, `${address}/many`, 1); const picture = screen.getByRole("img", { name: "브라우저 화면" }); await expect(picture).toBeVisible({ timeout: 20_000 }); await expect(screen.locator(".browser-screen.direct")).toHaveCount(0);
-    // 그만둔 뒤에는 페이지를 다시 읽지 않는다.
-    await screen.waitForTimeout(1_500); expect(await stage.remote().evaluate("typeof __wamMirror")).toBe("undefined"); const mirror = [...(stage.service as any).sessions.values()][0].mirror; expect(mirror.context).toBeNull();
+    // 그만둔 뒤에는 페이지가 바뀌어도 묶음을 보내지 않는다.
+    await screen.waitForTimeout(1_500); const got = count(stage.received, "browser_mirror", screen); await stage.remote().evaluate("void (document.querySelector('h1').textContent = '바뀜')"); await screen.waitForTimeout(1_500); expect(count(stage.received, "browser_mirror", screen)).toBe(got);
     await stage.service.open(1, `${address}/late`, 1); await expect(drawn(screen).locator("#card")).toHaveText("본문", { timeout: 20_000 }); await expect(screen.locator(".browser-screen.direct")).toHaveCount(1);
   } finally { await stage.close(); await screen.context().close(); }
 });
@@ -157,5 +172,54 @@ test("틀 밖에서 놓은 마우스도 뗀 것으로 알린다", async ({ page:
     await mouse("mouseMoved", x, y, 0); await mouse("mousePressed", x, y); await expect(view.locator("#state")).toHaveText("누름"); await mouse("mouseMoved", x + 5, y + 5, 0); await expect(view.locator("#state")).toHaveText("뗌");
     // 맨 위로 굴리면 정확히 맨 위에 선다.
     await stage.service.open(1, `${address}/css`, 1); await expect(view.locator("#tall")).toBeAttached(); await screen.mouse.move(box.x + 50, box.y + 50); await screen.mouse.wheel(0, 700); await expect.poll(() => stage.remote().evaluate("scrollY")).toBeGreaterThan(300); await screen.mouse.wheel(0, -2_000); await expect.poll(() => stage.remote().evaluate("scrollY")).toBe(0);
+  } finally { await stage.close(); }
+});
+
+test("이름표 안의 링크, 긴 모양과 스타일, 떼었다 붙인 요소, 늦게 온 그림이 원본과 같다", async ({ browser }) => {
+  test.setTimeout(90_000); const stage = await startStage(); const screen = await phone(browser);
+  try {
+    await stage.open(screen, `${address}/parts`, "phone"); const view = drawn(screen); await expect(view.locator("#chart")).toBeVisible({ timeout: 20_000 }); const at = <T>(run: string): Promise<T> => stage.remote().evaluate(run) as Promise<T>;
+    const drawnLine = await view.locator("#line").evaluate((el) => (el as SVGPathElement).getTotalLength()); expect(Math.abs(drawnLine - await at<number>("line.getTotalLength()"))).toBeLessThan(1); expect(await at<number>("line.getAttribute('d').length")).toBeGreaterThan(20_000);
+    await expect(view.locator("#wide")).toHaveCSS("width", "210px"); await expect(view.locator("#wide")).toHaveCSS("background-image", /browser\/asset\//); await expect(view.locator("#photo")).toHaveJSProperty("naturalWidth", 1); await expect.poll(() => view.locator("#photo").evaluate((el: HTMLImageElement) => el.src.includes("/browser/asset/"))).toBe(true); 
+    // 원격이 늦게 받은 그림도 화면에 보이기 전부터 제 크기로 자리를 잡는다.
+    await expect.poll(() => at("slow.offsetHeight")).toBe(30); await expect.poll(() => view.locator("#slow").evaluate((el: HTMLElement) => el.offsetHeight)).toBe(30);
+    // 그림을 받다가 회선이 끊기면 잠깐 뒤 다시 받는다.
+    stage.refuse(1); await at("void (photo.src = '/away.png')"); await expect.poll(() => stage.refusals()).toBe(0); await expect.poll(() => view.locator("#photo").evaluate((el: HTMLImageElement) => el.src.includes("/browser/asset/") && el.naturalWidth)).toBe(1);
+    await at("swap()"); await expect(view.locator("#moved")).toHaveText("바뀐 글"); await expect(view.locator("#moved")).toHaveClass("new");
+    // 큰 그림을 계속 새로 만들어도 마지막 것이 보이고, 서버에는 이름만 남는다.
+    await at("flood(40)"); await expect(view.locator("#board")).toHaveAttribute("title", "40"); await expect.poll(() => view.locator("#board").evaluate((el: HTMLImageElement) => el.src.includes("/browser/asset/") && el.naturalWidth)).toBe(200);
+    const kept = [...(stage.service as any).sessions.values()][0].assets; expect([...kept.urls.values()].reduce((sum: number, url: any) => sum + url.length, 0)).toBeLessThan(20_000);
+    // 이름표의 글은 체크하고, 그 안의 링크는 원격에서만 열린다.
+    await view.locator("#words").tap(); await expect(view.locator("#agree")).toBeChecked(); await expect.poll(() => at("agree.checked")).toBe(true); await screen.waitForTimeout(200);
+    await screen.evaluate(() => { const seen = window as any; const frame = document.querySelector<HTMLIFrameElement>("iframe.browser-page")!; frame.addEventListener("load", () => { seen.left = true; }); });
+    await view.locator("#link").tap(); await expect(drawn(screen).locator("#card")).toHaveText("본문"); expect(await screen.evaluate(() => (window as any).left)).toBeUndefined();
+  } finally { await stage.close(); await screen.context().close(); }
+});
+
+test("느린 회선에서도 큰 페이지를 한 번만 받아 끝낸다", async ({ browser }) => {
+  // 1초에 250KB. 전체를 받는 데 10초 넘게 걸린다.
+  test.setTimeout(120_000); const stage = await startStage(50, "", 250_000); const screen = await phone(browser);
+  try {
+    const from = Date.now(); await stage.open(screen, `${address}/big`, "phone"); await expect(drawn(screen).locator("#end")).toBeAttached({ timeout: 80_000 }); const took = Date.now() - from; const size = (): number => stage.received.filter((item) => item.type === "browser_mirror").reduce((sum, item) => sum + item.size, 0); const whole = size();
+    console.log(`큰 페이지 ${Math.round(whole / 1_000)}KB를 ${took}ms에 받음`); expect(took).toBeGreaterThan(8_000);
+    await screen.evaluate(() => { (window as any).kept = document.querySelector("iframe.browser-page:not(.waiting)"); }); await screen.waitForTimeout(8_000); expect(size() - whole).toBeLessThan(100_000); expect(await screen.evaluate(() => (window as any).kept === document.querySelector("iframe.browser-page:not(.waiting)"))).toBe(true);
+    await stage.remote().evaluate("void (document.querySelector('#top').textContent = '바뀜')"); await expect(drawn(screen).locator("#top")).toHaveText("바뀜");
+  } finally { await stage.close(); await screen.context().close(); }
+});
+
+test("지도처럼 휠을 쓰는 곳은 원격에서 돌리고, 글 위에서는 이 기기가 바로 굴린다", async ({ page: screen }) => {
+  test.setTimeout(60_000); const stage = await startStage();
+  try {
+    await stage.open(screen, `${address}/map`); const view = drawn(screen); await expect(view.locator("#map")).toBeVisible({ timeout: 20_000 }); const map = (await view.locator("#map").boundingBox())!; const top = (): Promise<number> => view.locator("html").evaluate((el) => el.ownerDocument.defaultView!.scrollY);
+    await screen.mouse.move(map.x + 100, map.y + 100); await screen.mouse.wheel(0, 120); await screen.mouse.wheel(0, 120); await expect(view.locator("#map")).toHaveText("240"); expect(await top()).toBe(0);
+    await screen.waitForTimeout(600); await screen.mouse.move(map.x + 100, map.y + map.height + 60); await screen.mouse.wheel(0, 300); await expect.poll(top).toBeGreaterThan(200); await expect.poll(() => stage.remote().evaluate("scrollY")).toBeGreaterThan(200); await expect(view.locator("#map")).toHaveText("240");
+  } finally { await stage.close(); }
+});
+
+test("누르는 순간 요소가 새것으로 바뀌어도 뗀 것이 전해진다", async ({ page: screen }) => {
+  test.setTimeout(60_000); const stage = await startStage(150);
+  try {
+    await stage.open(screen, `${address}/swap`); const view = drawn(screen); await expect(view.locator("#pad")).toBeVisible({ timeout: 20_000 }); await screen.waitForTimeout(500);
+    await view.locator("#pad").click(); await expect(view.locator("#ups")).toHaveText("1"); await expect(view.locator("#state")).toHaveText("뗌");
   } finally { await stage.close(); }
 });

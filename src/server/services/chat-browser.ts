@@ -10,9 +10,9 @@ import { writeAudit } from "../core/audit";
 import { createLogger } from "../core/logger";
 import type { ServerCapacity } from "../core/server-capacity";
 import { StillFrames } from "./browser-still";
-import type { MirrorAudience } from "./mirror-viewer";
+import type { MirrorAudience, MirrorBody } from "./mirror-viewer";
 import { MirrorAssets, type MirrorAsset } from "./page-assets";
-import { PageMirror, type MirrorBody } from "./page-mirror";
+import { PageMirror } from "./page-mirror";
 import type { MirrorShot } from "../../shared/browser-mirror";
 import { isLanguage, pickLanguage, type Language, phrase, plainText } from "../../shared/i18n";
 import type { BrowserApp, BrowserApproval, BrowserChannel, BrowserDevice, BrowserInput, BrowserPick, MirrorInput, BrowserProblem, BrowserScroll, BrowserState, BrowserViewport } from "../../shared/browser";
@@ -57,6 +57,7 @@ const RENEWED_HOLD_MS = 700;
 const DIALOG_LIFE_MS = 2 * 60_000;
 const FRAME_GAP_MS = 30;
 // 크기를 바꾼 뒤 배치가 끝나기를 기다렸다가 장면의 크기를 확인한다.
+const MIRROR_REST_MS = 30_000;
 const FRAME_CHECK_MS = 100;
 // 창의 가장 좁은 폭으로 믿을 수 있는 한도. 크롬은 500이다. 이보다 넓으면 앞서 바꾼 크기가 아직 닿지 않은 것이다.
 const LEAST_WIDTH_MAX = 600;
@@ -111,6 +112,7 @@ interface Session {
   // 직접 그린 화면이 누르고 있는 자리. 누른 요소가 사라졌거나 문서가 바뀌었어도 뗄 수 있게 한다.
   pressing: { page: Page; x: number; y: number; button: "left" | "right" | "middle" } | null;
   // 직접 그리는 화면이 없어진 뒤 기록기를 끌 때까지
+  mirrorRest?: NodeJS.Timeout;
   // 마지막으로 로그인 칸인지 살핀 칸
   lookedField: { key: string; at: number };
   // 숨은 채로 그리게 한 연결(#355)
@@ -472,10 +474,17 @@ export class ChatBrowserService {
   // 장면을 받는 화면이 없어졌으면 멈춘다.
   private rest(session: Session): void { if (!this.needsFrames(session)) void this.cast(session).catch(() => undefined); }
 
-  // 보고 있는 탭을 옮긴다. 직접 그리는 화면이 없으면 멈춘다.
+  private stopMirror(session: Session): void { clearTimeout(session.mirrorRest); session.mirror?.stop(); session.mirror = null; }
+
+  // 보고 있는 탭을 옮긴다. 직접 그리는 화면이 한동안 없으면 멈춘다.
   private syncMirror(session: Session): void {
-    if (session.mirror?.page === session.page && session.mirrored.size) return;
-    session.mirror?.stop(); session.mirror = null;
+    clearTimeout(session.mirrorRest);
+    if (session.mirror?.page === session.page) {
+      // 회선이 바뀌거나 잠깐 끊긴 화면은 곧 돌아온다. 그때 쓰던 칸을 이어서 쓰게, 읽지는 않으면서 요소의 번호만 남겨 둔다.
+      if (!session.mirrored.size) { session.mirrorRest = setTimeout(() => this.stopMirror(session), MIRROR_REST_MS); session.mirrorRest.unref(); }
+      return;
+    }
+    this.stopMirror(session);
     if (!session.mirrored.size) return;
     const { transport } = this.dependencies;
     const { page } = session; const allowed = (url: string): Promise<boolean> => mayUseAsset(url, { url: page.url(), test: this.isTest(session.projectId) }, this.dependencies.ownUrls, this.lookup);
@@ -1516,7 +1525,7 @@ export class ChatBrowserService {
   private forget(session: Session): void {
     if (this.sessions.get(session.projectId) !== session) return;
     this.sessions.delete(session.projectId);
-    session.mirrored.clear(); this.syncMirror(session);
+    session.mirrored.clear(); this.stopMirror(session);
     this.app.prune();
     if (session.dialog) clearTimeout(session.dialog.timer);
     this.dropApproval(session);

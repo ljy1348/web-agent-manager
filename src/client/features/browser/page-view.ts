@@ -1,4 +1,4 @@
-import type { MirrorBatch, MirrorPayload, MirrorShot, MirrorState } from "../../../shared/browser-mirror";
+import type { MirrorBatch, MirrorPiece, MirrorShot, MirrorState } from "../../../shared/browser-mirror";
 import type { BrowserInput, MirrorInput } from "../../../shared/browser";
 import { isElement, isField, isPicker, isTyped, LostNode, PageDocument, type Field, type Hole } from "./page-document";
 
@@ -16,20 +16,25 @@ interface Options {
   onSize: (size: { width: number; height: number }) => void;
   // 장면이 얼마나 필요한지
   onWant: (want: FrameWant) => void;
-  // 원격의 초점이 이 화면이 옮기지 못하는 편집기나 안쪽 틀에 있는지. 글을 받을 칸을 따로 연다.
+  // 이 화면이 옮기지 못하는 편집기나 안쪽 틀에 쓸 글을 받는 바깥 칸. rich면 초점을 거기에 두고(없으면 열고), 아니면 저절로 연 것을 닫는다.
+  outside: () => HTMLElement | null;
   onRich: (rich: boolean) => void;
 }
 
 const EDIT_GAP_MS = 30; const SCROLL_GAP_MS = 100; const MOVE_GAP_MS = 50; const WATCH_MS = 250;
-// 사용자의 손짓에서 이어진 것으로 볼 시간
+// 사용자의 손짓에서 이어진 스크롤로 볼 시간
 const RECENT_MS = 3_000; const GLIDE_MS = 400; const EDIT_LOST_MS = 5_000;
 const REST_MS = 1_000;
 // 굴리기가 멎은 뒤에 찍고, 답이 없으면 다시 청한다. 만진 캔버스(지도)는 잠깐 바로 이어 받는다.
 const SETTLE_MS = 300; const SHOT_LOST_MS = 5_000; const TOUCHED_MS = 2_000;
+// 한 번 굴리는 동안의 휠은 처음 정한 곳(이 기기나 원격)으로 이어서 보낸다.
+const WHEEL_MS = 400; const WHEEL_GAP_MS = 40;
 const DRAG_PX = 10; const CHECK_MS = 2_000; const TALL_GAP = 0.3;
 const FORWARDED = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete"]);
 const buttonOf = (event: PointerEvent): Button => event.button === 2 ? "right" : event.button === 1 ? "middle" : "left";
 const targetOf = (event: Event): Node => (event.composedPath()[0] ?? event.target) as Node;
+// 이 자리의 요소부터 바깥으로 하나씩. 그림자 안에서는 그것을 가진 요소로 이어진다.
+function* lineage(node: Node | null): Generator<Element> { for (let at = node; at; at = at.parentNode ?? (at as ShadowRoot).host ?? null) if (isElement(at)) yield at; }
 
 export const canMirror = (): boolean => typeof DecompressionStream !== "undefined" && typeof IntersectionObserver !== "undefined" && "adoptedStyleSheets" in Document.prototype;
 
@@ -44,29 +49,31 @@ export class PageView {
   private queue: Promise<void> = Promise.resolve();
   private closed = false;
   private lastId = 0;
-  // 나누어 오는 묶음의 앞부분
-  private parts = "";
+  // 나누어 오는 묶음의 앞부분과 그 번호
+  private parts: string[] = []; private partId = 0;
   private size: [number, number, number, number] = [0, 0, 1, 0];
   private holes: NonNullable<MirrorBatch["holes"]> = [];
   private scene: Scene | null = null; private sceneUrl = "";
   private tall = 0; private off: MirrorBatch["off"] = ""; private wrong = ""; private quit = false; private visible = false;
-  private asked: { nodes: number[]; at: number; page: string } | null = null; private shotUrls: string[] = []; private touchedHole: Hole | null = null; private movingUntil = -Infinity; private focused = 0;
+  private asked: { nodes: number[]; at: number; page: string } | null = null; private shotUrls: string[] = []; private touchedHole: Hole | null = null; private movingUntil = -Infinity;
   private want: FrameWant = "all"; private neededAt = -Infinity;
   private readonly watch: number;
   private checkAt = 0; private mismatched = 0;
-  // 손짓, 스크롤, 초점을 마지막으로 바꾼 때
-  private usedAt = -Infinity; private rolledAt = -Infinity; private focusedAt = -Infinity;
+  // 원격의 초점이 있는 요소와 그 종류. 글을 어디에서 받을지는 이것으로 정한다.
+  private remote: NonNullable<MirrorBatch["focus"]> = [0, ""];
+  // 마지막 손짓과 스크롤
+  private usedAt = -Infinity; private rolledAt = -Infinity; private wheel = { remote: false, at: -Infinity, dx: 0, dy: 0, timer: 0, x: 0, y: 0, target: null as Node | null };
   private touching = false;
   // 마우스로 누르고 있는 곳. 틀 밖에서 떼면 부모 문서가 받는다.
   private held: { target: Node; x: number; y: number; button: Button } | null = null;
-  private readonly letGo = (): void => { const { held } = this; if (held) { this.held = null; this.point("up", held.target, held.x, held.y, held.button, this.down.count); } };
+  private readonly letGo = (): void => { const { held } = this; if (held) { this.held = null; this.point("up", held.target, held.x, held.y, held.button, this.down.count); this.pressedOn(held.target); } };
   private readonly placed = new Map<Node, [number, number]>();
   private readonly rolling = new Map<Node, { timer: number; again: boolean }>();
   private touch: { x: number; y: number; at: number; target: Element; moves: number; drag: boolean } | null = null;
   private pointer = ""; private movedAt = 0; private down = { at: 0, x: 0, y: 0, count: 1 };
   private skip: Element | null = null; private entered = -Infinity;
-  // 칸마다 원격이 알고 있는 값과, 아직 들어갔다는 답이 없는 고침
-  private readonly known = new WeakMap<Field, string>(); private readonly pending = new WeakMap<Field, { edit: number; at: number }>();
+  // 칸마다 원격이 알고 있는 값과, 아직 들어갔다는 답이 없는 고침들. at은 마지막으로 보내거나 답을 받은 때다.
+  private readonly known = new WeakMap<Field, string>(); private readonly pending = new WeakMap<Field, { edits: number[]; at: number }>();
   private readonly typed = new Set<HTMLInputElement | HTMLTextAreaElement>(); private typing = 0; private composing = false;
   // 비밀번호 칸마다 원격에서 다른 까닭으로 바뀐 횟수. 달라지면 이 화면의 값은 맞지 않는 것이다.
   private readonly secrets = new WeakMap<Field, number>(); private shifted = false;
@@ -74,8 +81,8 @@ export class PageView {
   constructor(private readonly options: Options) { this.watch = window.setInterval(() => this.look(), WATCH_MS); window.addEventListener("pointerup", this.letGo); }
 
   close(): void {
-    this.letGo(); window.removeEventListener("pointerup", this.letGo);
-    this.closed = true; window.clearInterval(this.watch); window.clearTimeout(this.typing);
+    this.letGo(); this.flush(); window.removeEventListener("pointerup", this.letGo);
+    this.closed = true; window.clearInterval(this.watch);
     this.leave(); this.shown = null; if (this.sceneUrl) URL.revokeObjectURL(this.sceneUrl);
   }
 
@@ -83,35 +90,40 @@ export class PageView {
   private leave(): void {
     for (const { timer } of this.rolling.values()) window.clearTimeout(timer);
     this.rolling.clear(); this.shown?.close(); this.shotUrls.forEach((url) => URL.revokeObjectURL(url)); this.shotUrls = [];
-    this.holes = []; this.asked = null; this.touchedHole = null; this.focused = 0; this.held = null; this.touch = null;
+    window.clearTimeout(this.typing); this.typing = 0; this.typed.clear(); this.composing = false; window.clearTimeout(this.wheel.timer); Object.assign(this.wheel, { at: -Infinity, dx: 0, dy: 0, timer: 0, target: null });
+    this.holes = []; this.asked = null; this.touchedHole = null; this.remote = [0, ""]; this.held = null; this.touch = null; this.touching = false;
   }
 
   // 쓰는 칸이 있는지. 휴대폰 자판이 올라와 화면이 줄어도 원격 페이지의 크기는 그대로 둔다.
   get writing(): boolean { return document.activeElement === this.shown?.frame && isTyped(this.active()); }
 
-  // 처음부터 다시 달라고 한다.
-  restart(): void { this.lastId = 0; this.parts = ""; this.quit = false; this.options.send({ type: "browser_mirror", on: true }); }
+  // 처음부터 다시 달라고 한다. 같은 문서면 그리던 것을 이어서 고쳐 쓴다.
+  restart(): void { this.lastId = 0; this.parts = []; this.partId = 0; this.quit = false; if (this.asked) this.answer(null); this.options.send({ type: "browser_mirror", on: true }); }
 
-  receive(payload: MirrorPayload): void { this.queue = this.queue.then(() => this.take(payload)).catch(() => undefined); }
+  receive(piece: MirrorPiece): void { this.queue = this.queue.then(() => this.take(piece)).catch(() => undefined); }
 
-  private async take(payload: MirrorPayload): Promise<void> {
+  // 조각마다 답하고, 묶음이 다 모이면 그린다.
+  private async take({ id, kind, page, text, zip, more }: MirrorPiece): Promise<void> {
     if (this.closed) return;
-    if ("z" in payload && payload.more) { this.parts += payload.z; return; }
-    const parts = this.parts; this.parts = "";
-    const batch = "z" in payload ? JSON.parse(await unzip(parts + payload.z)) as MirrorBatch : payload.batch;
-    this.options.send({ type: "browser_mirror_ack", id: payload.id });
+    this.options.send({ type: "browser_mirror_ack", id });
+    // 다 오지 않은 앞의 묶음은 서버가 버린 것이다.
+    if (id !== this.partId) { this.parts = []; this.partId = id; }
+    this.parts.push(text); if (more) return;
+    const joined = this.parts.join(""); this.parts = []; const made = JSON.parse(zip ? await unzip(joined) : joined) as MirrorBatch | MirrorShot; const batch = kind === "batch" ? made as MirrorBatch : null;
     if (this.closed || this.quit) return;
     // 옮겨 그리지 못한다는 알림에는 그릴 것이 없다.
-    if (batch.off === "failed") { this.lastId = payload.id; this.off = "failed"; this.show(); return; }
+    if (batch?.off === "failed") { this.lastId = id; this.off = "failed"; this.show(); return; }
     // 다시 달라고 하기 전에 보낸 것이거나 중간이 빠졌다.
-    if (!batch.full && payload.id !== this.lastId + 1) { if (this.lastId) this.restart(); return; }
+    if (!batch?.full && id !== this.lastId + 1) { if (this.lastId) this.restart(); return; }
+    if (!batch) { this.lastId = id; if (this.asked?.page === page) this.answer(made as MirrorShot); return; }
     try {
-      if (batch.full) await this.replace(batch, payload.page); else if (this.shown) this.shown.apply(batch);
-      this.lastId = payload.id; this.after(batch);
+      // 같은 기록기가 다시 준 처음 모습이면 그리던 문서를 고쳐, 쓰던 칸과 굴러간 자리를 지킨다.
+      if (batch.full && !(this.shown?.page === page && batch.run && this.shown.run === batch.run)) await this.replace(batch, page); else this.shown?.apply(batch);
+      this.lastId = id; this.after(batch);
     } catch (error) {
       if (this.closed) return;
       console.warn("[web-agent-manager:browser] mirror failed", error);
-      if (error instanceof LostNode && !batch.full) this.restart(); else this.giveUp(payload.page);
+      if (error instanceof LostNode && !batch.full) this.restart(); else this.giveUp(page);
     }
   }
 
@@ -122,23 +134,24 @@ export class PageView {
     this.placed.clear(); if (batch.size) this.resize(batch.size);
     const next = await PageDocument.open(this.options.host, this.options.title, batch, page, this.options.assetUrl, (field, state) => this.fill(field, state), (target, spot) => this.place(target, spot));
     if (this.closed) { next.close(); return; }
-    this.leave(); this.shown = next;
+    // 이 화면을 쓰던 중이면 새 문서에서도 이어서 쓴다.
+    const here = Boolean(before) && document.activeElement === before!.frame; this.leave(); this.shown = next;
     if (!this.listen(next)) { this.leave(); this.shown = null; throw new Error("no events from a scriptless frame"); }
-    next.frame.classList.remove("waiting"); this.fit();
+    next.frame.classList.remove("waiting"); if (here) next.frame.focus({ preventScroll: true }); this.fit();
     if (this.wrong !== page) this.wrong = "";
     this.checkAt = performance.now() + CHECK_MS; this.mismatched = 0;
     this.place(next.document, at); delete batch.scroll;
   }
 
   private after(batch: MirrorBatch): void {
-    if (batch.size && !batch.full) { this.resize(batch.size); this.fit(); }
+    if (batch.size && batch.size.join() !== this.size.join()) { this.resize(batch.size); this.fit(); }
     if (batch.holes) { this.holes = batch.holes; this.turnHoles(); this.fillHoles(); }
     if (batch.tall !== undefined) this.tall = batch.tall;
     if (batch.off !== undefined) this.off = batch.off; else if (batch.full) this.off = "";
     // 원격이 스스로 굴린 것(맨 위로 단추, AI의 조작)을 따라간다. 손으로 굴리는 중에는 손을 따른다.
     if (batch.scroll && !this.touching && performance.now() - this.rolledAt > GLIDE_MS * 2) this.place(this.shown!.document, batch.scroll);
-    if (batch.focus) this.follow(batch.focus);
-    this.show(); this.look();
+    this.show(); if (batch.focus) this.follow(batch.focus);
+    this.look();
   }
 
   // 이 문서는 옮겨 그리지 못한다. 다른 문서로 넘어갈 때까지 서버도 읽지 않게 한다.
@@ -169,7 +182,6 @@ export class PageView {
   }
 
   // 청한 한 장이 왔다. 찍지 못했거나 답이 없으면(null) 잠깐 뒤 다시 청한다.
-  shot(shot: MirrorShot): void { if (this.asked?.page === shot.page) this.answer(shot); }
   private answer(shot: MirrorShot | null): void {
     const { asked, shown } = this; this.asked = null; if (!asked || !shown || shown.page !== asked.page) return;
     if (shot?.data) { const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(shot.data), (letter) => letter.charCodeAt(0))], { type: "image/jpeg" })); shown.putShot(url, shot); this.shotUrls.push(url); }
@@ -185,7 +197,7 @@ export class PageView {
     hole.shot.stir(performance.now(), true); this.touchedHole = hole; if (hole.kind === "live") this.movingUntil = performance.now() + TOUCHED_MS;
   }
   // 채팅 화면의 입력칸에서 원격의 틀 안에 글을 썼다.
-  typedInside(): void { if (this.focused) this.stir(this.shown?.holeOf(this.focused)); }
+  typedInside(): void { this.stir(this.shown?.holeOf(this.remote[0])); }
 
   // 새 장면이 왔다. 구멍이 없으면 쓰지 않는다.
   frame(blob: Blob, frame: Scene["frame"]): void {
@@ -271,13 +283,46 @@ export class PageView {
     this.input({ kind: "key", key, modifiers: event ? [...(event.ctrlKey || event.metaKey ? ["ControlOrMeta"] : []), ...(event.shiftKey ? ["Shift"] : []), ...(event.altKey ? ["Alt"] : [])] : [] });
   }
   private point(type: Extract<MirrorInput, { kind: "node" }>["type"], from: Node, x: number, y: number, button: Button = "left", clicks = 1, held?: Button): void {
-    const { shown } = this; let at: Node | null = from;
-    while (at && !(isElement(at) && shown?.idOf(at))) at = at.parentNode ?? (at as ShadowRoot).host ?? null;
+    const { shown } = this; const at = [...lineage(from)].find((el) => shown?.idOf(el));
     if (!shown || !at) return;
-    const boxes = [...(at as Element).getClientRects()]; const rect = Math.max(0, boxes.findIndex((box) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom)); const box = boxes[rect];
     if (type !== "move") this.flush();
-    if (type !== "move" || held) this.stir(shown.holes.get(at as Element));
-    this.input({ kind: "node", type, page: shown.page, node: shown.idOf(at)!, rect, fx: box?.width ? (x - box.left) / box.width : 0.5, fy: box?.height ? (y - box.top) / box.height : 0.5, button, clicks, ...(held ? { held } : {}) });
+    if (type !== "move" || held) this.stir(shown.holes.get(at));
+    this.input({ kind: "node", type, ...this.spot(at, x, y), button, clicks, ...(held ? { held } : {}) });
+  }
+  // 화면의 자리를 요소와 그 안의 비율로 바꾼다.
+  private spot(el: Element, x: number, y: number): { page: string; node: number; rect: number; fx: number; fy: number } {
+    const boxes = [...el.getClientRects()]; const rect = Math.max(0, boxes.findIndex((box) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom)); const box = boxes[rect]; const shown = this.shown!;
+    return { page: shown.page, node: shown.idOf(el)!, rect, fx: box?.width ? (x - box.left) / box.width : 0.5, fy: box?.height ? (y - box.top) / box.height : 0.5 };
+  }
+
+  // 휠은 이 기기에서 바로 굴린다. 페이지가 스스로 쓰는 곳(지도, 캔버스)이거나 여기서는 더 굴러갈 것이 없으면 원격에서 돌리고, 그 결과를 따라간다.
+  private wheeled(event: WheelEvent): void {
+    this.usedAt = performance.now(); const { shown, wheel } = this; const target = targetOf(event);
+    // Ctrl을 누른 휠은 보는 기기의 확대다.
+    if (!shown || event.ctrlKey) return;
+    if (this.usedAt - wheel.at > WHEEL_MS) wheel.remote = this.takesWheel(target, event.deltaX, event.deltaY);
+    wheel.at = this.usedAt; if (!wheel.remote) return;
+    event.preventDefault(); const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? shown.frame.contentWindow!.innerHeight : 1;
+    wheel.dx += event.deltaX * unit; wheel.dy += event.deltaY * unit; Object.assign(wheel, { target, x: event.clientX, y: event.clientY }); if (!wheel.timer) this.roll();
+  }
+  // 모인 휠을 보내고, 더 모이면 조금 뒤에 이어 보낸다.
+  private roll(): void {
+    const { shown, wheel } = this; wheel.timer = 0; const { dx, dy } = wheel; if (!shown || !dx && !dy) return;
+    wheel.dx = wheel.dy = 0; const el = [...lineage(wheel.target)].find((at) => shown.idOf(at)); if (!el) return;
+    this.stir(shown.holes.get(el)); this.input({ kind: "roll", ...this.spot(el, wheel.x, wheel.y), dx, dy }); wheel.timer = window.setTimeout(() => this.roll(), WHEEL_GAP_MS);
+  }
+  private takesWheel(target: Node, dx: number, dy: number): boolean {
+    const { shown } = this; const { scrollingElement: root, body } = shown!.document; let rolls = false; let locked = false;
+    for (const el of lineage(target)) {
+      const style = el.ownerDocument.defaultView!.getComputedStyle(el);
+      // 손짓을 스스로 다루는 곳은 브라우저의 손짓을 꺼 둔다(touch-action).
+      if (style.touchAction === "none" || shown!.holes.get(el)?.kind === "live") return true;
+      // 창을 띄운 페이지는 <body>에 굴리지 않는다고 적어 둔다. 문서 전체에 걸린다.
+      if (el === body) locked = style.overflowY === "hidden";
+      const can = (at: number, seen: number, all: number, by: number): boolean => by < 0 ? at > 0 : by > 0 && at + seen < all - 1; const free = (how: string): boolean => el === root ? how !== "hidden" && !locked : how === "auto" || how === "scroll";
+      rolls ||= free(style.overflowY) && can(el.scrollTop, el.clientHeight, el.scrollHeight, dy) || free(style.overflowX) && can(el.scrollLeft, el.clientWidth, el.scrollWidth, dx);
+    }
+    return !rolls;
   }
 
   // 틀 안의 신호를 듣는다. 스크립트를 막은 틀의 신호를 알려 주지 않는 브라우저면 false를 준다.
@@ -289,7 +334,7 @@ export class PageView {
     const used = (): void => { this.usedAt = performance.now(); };
     on("touchstart", () => { used(); this.touching = true; });
     const lifted = (event: TouchEvent): void => { used(); this.touching = event.touches.length > 0; if (!this.touching) this.rolledAt = performance.now(); };
-    on("touchend", lifted); on("touchcancel", lifted); on("wheel", used);
+    on("touchend", lifted); on("touchcancel", lifted); on("wheel", (event) => this.wheeled(event), false);
     on("scroll", (event) => this.rolled(event.target as Element | Document));
     on("dragstart", (event) => event.preventDefault(), false);
     on("submit", (event) => event.preventDefault(), false);
@@ -297,6 +342,8 @@ export class PageView {
     on("pointerdown", (event) => {
       used(); this.pointer = event.pointerType; const target = targetOf(event);
       if (event.pointerType === "touch") { this.touch = event.isPrimary && isElement(target) ? { x: event.clientX, y: event.clientY, at: performance.now(), target, moves: 0, drag: false } : null; return; }
+      // 바깥 칸에서 조합하던 글자를 누르기 전에 넣는다.
+      const outside = this.options.outside(); if (outside && document.activeElement === outside) outside.blur();
       if (isPicker(target)) return;
       const again = Date.now() - this.down.at < 400 && Math.hypot(event.clientX - this.down.x, event.clientY - this.down.y) < 6;
       this.down = { at: Date.now(), x: event.clientX, y: event.clientY, count: again ? this.down.count + 1 : 1 };
@@ -311,13 +358,12 @@ export class PageView {
     });
     on("pointerup", (event) => {
       used(); const { touch } = this; this.touch = null;
-      if (event.pointerType !== "touch") { this.held = null; if (!isPicker(targetOf(event))) this.point("up", targetOf(event), event.clientX, event.clientY, buttonOf(event), this.down.count); return; }
+      if (event.pointerType !== "touch") { this.held = null; if (!isPicker(targetOf(event))) this.point("up", targetOf(event), event.clientX, event.clientY, buttonOf(event), this.down.count); this.pressedOn(targetOf(event)); return; }
       if (touch?.drag) this.point("up", touch.target, event.clientX, event.clientY);
     });
     // 브라우저가 스크롤을 시작했다. 끌던 것이면 뗀 것으로 알린다.
     on("pointercancel", (event) => { const { touch } = this; this.touch = null; if (touch?.drag) this.point("up", touch.target, event.clientX, event.clientY); });
     on("click", (event) => this.clicked(event), false);
-    on("focusin", () => { this.focusedAt = performance.now(); });
     on("keydown", (event) => this.pressed(event), false);
     on("beforeinput", (event) => {
       const field = targetOf(event); if (event.inputType !== "insertLineBreak" || !isField(field)) return;
@@ -346,7 +392,9 @@ export class PageView {
     const target = targetOf(event); if (!isElement(target)) { event.preventDefault(); return; }
     // 이름표를 누르면 브라우저가 그 칸도 누른 것으로 한 번 더 알린다.
     if (this.skip === target) { this.skip = null; return; }
-    const label = target.closest("label"); const control = label?.control as Element | null | undefined; const field = isField(target) ? target : isField(control) ? control : null;
+    // 링크는 이름표 안에 있어도 링크다. 기본 동작을 두면 틀이 다른 곳으로 넘어간다.
+    const link = [...lineage(target)].some((el) => el.matches("a[*|href], area[*|href]"));
+    const label = link ? null : target.closest("label"); const control = label?.control as Element | null | undefined; const field = isField(target) ? target : isField(control) ? control : null;
     if (control && control !== target) { this.skip = control; window.setTimeout(() => { this.skip = null; }, 0); }
     // 칸은 이 기기의 자판과 고르는 창을 쓰고, 체크는 바로 바뀌어 보인다. 나머지는 원격에서 일어난 일을 보여 준다.
     if (!field || /^(?:submit|reset|button|image|file)$/.test(field.type)) event.preventDefault();
@@ -354,7 +402,7 @@ export class PageView {
     // 마우스는 누르고 뗄 때 이미 보냈다. 자판으로 누른 것에는 자리가 없다.
     if (this.pointer !== "touch" && event.detail > 0) return;
     const box = target.getBoundingClientRect(); const pressed = event.detail > 0;
-    this.point("tap", target, pressed ? event.clientX : box.left + box.width / 2, pressed ? event.clientY : box.top + box.height / 2);
+    this.point("tap", target, pressed ? event.clientX : box.left + box.width / 2, pressed ? event.clientY : box.top + box.height / 2); this.pressedOn(target);
   }
 
   // ── 글자 ──
@@ -395,7 +443,7 @@ export class PageView {
     let end = 0; while (end < before.length - start && end < value.length - start && before[before.length - 1 - end] === value[value.length - 1 - end]) end += 1;
     // 보는 기기마다 시계가 달라 시간으로 만들지 않는다. 답은 같은 번호인지만 본다.
     const edit = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
-    this.known.set(field, value); this.pending.set(field, { edit, at: performance.now() });
+    this.known.set(field, value); this.pending.set(field, { edits: [...this.pending.get(field)?.edits ?? [], edit], at: performance.now() });
     this.input({ kind: "edit", page: shown.page, node, start, end: before.length - end, text: value.slice(start, value.length - end), value, edit, ...(enter ? { enter } : {}) });
   }
   private choose(field: Field): void {
@@ -408,7 +456,11 @@ export class PageView {
     if (state.checked !== undefined) { const box = field as HTMLInputElement; box.checked = state.checked; box.indeterminate = Boolean(state.mixed); }
     if (state.selected) { const chosen = new Set(state.selected); [...(field as HTMLSelectElement).options].forEach((item, at) => { item.selected = chosen.has(at); }); }
     const waiting = this.pending.get(field);
-    if (state.edit !== undefined && waiting && (state.edit === waiting.edit || performance.now() - waiting.at > EDIT_LOST_MS)) this.pending.delete(field);
+    if (state.edit !== undefined && waiting) {
+      // 앞의 고침까지 들어갔으면 나머지도 오는 중이다. 한참 아무 답이 없을 때만 잃어버린 것으로 본다.
+      const done = waiting.edits.indexOf(state.edit) + 1; if (done) { waiting.edits.splice(0, done); waiting.at = performance.now(); }
+      if (!waiting.edits.length || performance.now() - waiting.at > EDIT_LOST_MS) this.pending.delete(field);
+    }
     if (state.secret !== undefined && !this.pending.has(field) && !this.typed.has(field as HTMLInputElement)) {
       // 사이트가 비웠거나 스스로 채웠다. 무엇으로 바뀌었는지는 모르므로 비워 두고, 다음에 쓰는 것으로 통째로 바꾼다.
       const turn = this.secrets.get(field); this.secrets.set(field, state.secret); if (turn !== undefined && turn !== state.secret) { field.value = ""; this.known.set(field, ""); }
@@ -421,14 +473,26 @@ export class PageView {
     if (focused && caret !== null) { const to = same < caret || same === caret && caret === old.length ? Math.max(0, state.value.length - (old.length - caret)) : caret; try { text.setSelectionRange(to, to); } catch { /* 자리를 정할 수 없는 칸이다. */ } }
   }
 
-  // 원격의 초점을 따라간다. 이 화면을 쓰는 중일 때만 옮겨, 채팅에 쓰던 글을 끊지 않는다.
-  private follow([id, kind]: NonNullable<MirrorBatch["focus"]>): void {
-    const now = performance.now(); const using = now - this.usedAt < RECENT_MS; const { shown } = this;
-    this.focused = id; this.options.onRich(kind === "rich" && using);
-    if (!using || !shown) return;
-    const el = shown.nodes.get(id) as HTMLElement | undefined; const active = this.active();
-    if (kind === "field" && el && active !== el && document.activeElement === shown.frame) el.focus({ preventScroll: true });
-    // 찾기를 누른 뒤처럼 원격이 칸에서 나갔으면 자판도 닫는다.
-    if (!id && isTyped(active) && now - this.focusedAt > 1_000 && !this.typed.size && !this.composing) active.blur();
+  // ── 초점 ──
+  // 사용자가 이 화면에 글을 쓰고 있는지. 채팅 입력칸처럼 다른 곳에 있으면 초점을 절대 옮기지 않는다. 옮기면 쓰던 글이 사이트로 간다.
+  private get here(): boolean { const at = document.activeElement; return this.visible && at !== null && (at === this.shown?.frame || at === this.options.outside()); }
+
+  // 원격의 초점이 옮겨 갔다. 글 받을 곳을 맞춘다.
+  private follow(next: NonNullable<MirrorBatch["focus"]>): void {
+    const [before] = this.remote; this.remote = next; const [id, kind] = next; const { shown, here } = this; const active = this.active();
+    // 닫는 것은 어디에 있든 해도 된다. 여는 것은 초점을 가져온다.
+    if (kind !== "rich") this.options.onRich(false); else if (here) this.options.onRich(true);
+    if (!shown || !here || kind === "rich") return;
+    const el = shown.nodes.get(id) as HTMLElement | undefined; const inside = document.activeElement === shown.frame;
+    if (kind === "field" && el && !(inside && active === el)) el.focus({ preventScroll: true });
+    else if (kind !== "field" && !inside) shown.frame.focus({ preventScroll: true });
+    // 찾기를 누른 뒤처럼 원격이 쓰던 칸에서 나갔으면 자판도 닫는다. 이 기기에서 먼저 옮겨 간 칸은 그대로 둔다.
+    else if (!id && isTyped(active) && shown.idOf(active) === before && !this.typed.size && !this.composing) active.blur();
+  }
+
+  // 원격의 초점이 이미 있는 편집기를 다시 눌렀다. 원격에서는 바뀐 것이 없어 알려 오지 않으므로, 누르느라 틀로 온 초점을 여기서 돌려놓는다.
+  private pressedOn(target: Node): void {
+    const [id, kind] = this.remote; const el = this.shown?.nodes.get(id);
+    if (kind === "rich" && el && this.here && [...lineage(target)].includes(el as Element)) this.options.onRich(true);
   }
 }

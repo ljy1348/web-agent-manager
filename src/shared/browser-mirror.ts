@@ -61,5 +61,6 @@ export interface MirrorBatch {
 // 구멍만 잘라 찍은 한 장. holes는 구멍마다 그림의 왼쪽 위가 구멍의 왼쪽 위에서 떨어진 거리이고, 찍지 못했으면 비어 있다. data가 null이면 앞서 보낸 것과 같다.
 export interface MirrorShot { page: string; data: string | null; width: number; height: number; holes: Array<[id: number, x: number, y: number]> }
 
-// 화면이 받는 묶음. id는 1씩 늘고, 건너뛰었으면 처음부터 다시 받아야 한다. z는 압축한 묶음이고, 길면 같은 id로 나누어 온다. more면 뒤가 더 있다.
-export type MirrorPayload = { id: number; page: string } & ({ z: string; more?: true } | { batch: MirrorBatch });
+// 화면이 받는 조각. 화면은 조각마다 답하고, 답한 만큼 다음 조각이 온다. text는 묶음(MirrorBatch)이나 한 장(MirrorShot)의 JSON이고, zip이면 압축한 것이다.
+// id는 묶음마다 1씩 늘고, 건너뛰었으면 처음부터 다시 받아야 한다. 긴 묶음은 같은 id로 나누어 오며 more면 뒤가 더 있다.
+export interface MirrorPiece { id: number; kind: "batch" | "shot"; page: string; text: string; zip?: true; more?: true }

@@ -1,10 +1,10 @@
 import { promisify } from "node:util";
 import zlib from "node:zlib";
-import { ASSET_MARK, BLANK_TAG, type MirrorBatch, type MirrorPayload } from "../../shared/browser-mirror";
+import { ASSET_MARK, BLANK_TAG, type MirrorBatch } from "../../shared/browser-mirror";
 import { createLogger } from "../core/logger";
 import { inPage, type CdpPage as Page } from "./browser-cdp";
 import { installRecorder, type MirrorRecorder } from "./mirror-recorder";
-import type { MirrorAudience } from "./mirror-viewer";
+import type { MirrorAudience, MirrorBody } from "./mirror-viewer";
 import { PageAssets, type MirrorAsset, type MirrorAssets } from "./page-assets";
 
 const log = createLogger("page-mirror");
@@ -18,8 +18,6 @@ const ZIP_BYTES = 1_500;
 // 압축해도 이보다 크면 휴대폰이 받는 데 너무 오래 걸린다. 장면으로 보인다.
 const MAX_ZIP_CHARS = 12_000_000;
 const MAX_FAILURES = 4;
-
-export type MirrorBody = Omit<Extract<MirrorPayload, { z: string }>, "id"> | Omit<Extract<MirrorPayload, { batch: MirrorBatch }>, "id">;
 
 // 다시 해도 같은 까닭으로 실패하는 페이지
 class Hopeless extends Error {}
@@ -108,7 +106,7 @@ export class PageMirror {
     await this.call("stop").catch(() => undefined); this.context = null; this.top = null; this.wanted = "all";
     while (!this.stopped && this.page.documentKey() === key) {
       // 나중에 온 화면에도 알린다.
-      if (this.wanted) { const first = this.wanted === "all"; if (!first && !hopeless) return; this.wanted = null; this.dependencies.send({ page: key, batch: { off: "failed" } }, first ? "all" : "new"); }
+      if (this.wanted) { const first = this.wanted === "all"; if (!first && !hopeless) return; this.wanted = null; this.dependencies.send({ kind: "batch", page: key, text: JSON.stringify({ off: "failed" } satisfies MirrorBatch) }, first ? "all" : "new"); }
       await this.pause(60_000);
     }
   }
@@ -134,8 +132,8 @@ export class PageMirror {
     const batch = JSON.parse(text) as MirrorBatch; if (batch.scroll) this.place = { key: page, y: batch.scroll[1] };
     if (batch.assets) batch.assets = batch.assets.map(([number, url]) => [number, this.dependencies.assets.name(url)]);
     const plain = JSON.stringify(batch);
-    const body = plain.length > ZIP_BYTES ? { page, z: (await deflate(Buffer.from(plain))).toString("base64") } : { page, batch };
-    if ("z" in body && body.z!.length > MAX_ZIP_CHARS) throw new Hopeless("too large");
+    const body: MirrorBody = plain.length > ZIP_BYTES ? { kind: "batch", page, text: (await deflate(Buffer.from(plain))).toString("base64"), zip: true } : { kind: "batch", page, text: plain };
+    if (body.text.length > MAX_ZIP_CHARS) throw new Hopeless("too large");
     // 문서를 통째로 다시 쓴 페이지는 보고 있던 화면에도 처음부터 보낸다.
     if (!this.stopped) this.dependencies.send(body, batch.full && audience === "old" ? "all" : audience);
   }

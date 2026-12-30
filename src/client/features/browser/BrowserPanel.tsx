@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Ellipsis, Globe, Hand, Plus, RotateCw, X } from "lucide-react";
 import type { BrowserInput, BrowserPick, BrowserScroll, BrowserState } from "../../../shared/browser";
-import type { MirrorPayload, MirrorShot } from "../../../shared/browser-mirror";
+import type { MirrorPiece } from "../../../shared/browser-mirror";
 import { api, resolveApiUrl } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { sendScreen, useScreenLink } from "../../lib/direct-socket";
@@ -24,8 +24,9 @@ export function useChatBrowser(chatId: number | undefined, projectId: number | u
   const shown = useRef(projectId);
   shown.current = projectId;
   const apply = useRef((next: BrowserState): void => { if (next?.projectId === shown.current) setState(next); }).current;
+  // 연결만 바뀌면 비우지 않는다. 비우면 화면을 새로 만들어 쓰던 칸을 잃는다.
+  useEffect(() => setState(null), [chatId, projectId, enabled]);
   useEffect(() => {
-    setState(null);
     if (!enabled || !chatId || !projectId) return;
     let active = true;
     let received = false;
@@ -91,6 +92,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
   const link = useScreenLink(main);
   const box = useRef<HTMLDivElement>(null);
   const keyboard = useRef<HTMLTextAreaElement>(null);
+  const touchKeys = useRef<HTMLInputElement>(null);
   const image = useRef<HTMLCanvasElement>(null);
   const canvas = useRef<FrameCanvas | null>(null);
   const follow = useRef(new ScrollFollow());
@@ -120,27 +122,39 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
   const input = (value: BrowserInput): void => { send({ type: "browser_input", input: value }); view.current?.typedInside(); };
   const key = (name: string, modifiers: string[] = []): void => input({ kind: "key", key: name, modifiers });
 
+  // 화면 하나를 연결이 바뀌어도 이어서 쓴다. 직접 연결이 붙거나 끊길 때마다 새로 만들면 쓰던 칸의 초점과 글을 잃는다.
+  const latest = useRef({ main, onTyping }); latest.current = { main, onTyping };
+  const told = useRef<{ width: number; height: number } | null>(null);
+  useEffect(() => {
+    if (!direct || !pages.current) return;
+    const outside = (): HTMLElement | null => touchScreen() ? touchKeys.current : keyboard.current;
+    const page = view.current = new PageView({
+      host: pages.current, title: t("브라우저 화면"), assetUrl: (name) => new URL(resolveApiUrl(`/chats/${chatId}/browser/asset/${name}`), window.location.href).href,
+      send: (value) => sendScreen(latest.current.main, { ...value, chatId }), onShow: setReady, onWant: setWant, onSize: (next) => setFrame((current) => current?.width === next.width && current.height === next.height ? current : next),
+      outside, onRich: (rich) => {
+        if (rich) { const at = outside(); if (at) at.focus({ preventScroll: true }); else { opened.current = true; latest.current.onTyping(true); } }
+        else if (opened.current) { opened.current = false; latest.current.onTyping(false); }
+      },
+    });
+    return () => { page.close(); view.current = null; setReady(false); setWant("all"); };
+  }, [chatId, direct]);
+
   useEffect(() => {
     const element = box.current;
     if (!element || !link) return;
     const { socket } = link;
     let timer = 0;
     let size = "";
-    const page = direct && pages.current ? view.current = new PageView({
-      host: pages.current, title: t("브라우저 화면"), assetUrl: (name) => new URL(resolveApiUrl(`/chats/${chatId}/browser/asset/${name}`), window.location.href).href,
-      send, onShow: setReady, onWant: setWant, onSize: (next) => setFrame((current) => current?.width === next.width && current.height === next.height ? current : next),
-      onRich: (rich) => {
-        if (!touchScreen()) { if (rich) keyboard.current?.focus({ preventScroll: true }); return; }
-        if (rich || opened.current) { opened.current = rich; onTyping(rich); }
-      },
-    }) : null;
+    const page = view.current;
     const tell = (): void => {
       const width = Math.round(element.clientWidth); const height = Math.round(element.clientHeight); const kind = touchKind(); const next = `${width}x${height} ${kind}`;
       page?.fit();
       // 자판이 올라와 줄어든 것이면 이 기기의 틀만 줄인다. 원격 페이지의 배치까지 바꾸면 쓰던 칸이 움직인다.
       if (width < 50 || height < 50 || size === next || size && page?.writing) return;
       const first = !size; size = next;
-      send({ type: "browser_view", width, height, scale: window.devicePixelRatio, touch: kind });
+      // 자판을 올린 채 연결만 바뀌었으면 앞서 알린 크기를 그대로 알린다.
+      if (!first || !page?.writing || !told.current) told.current = { width, height };
+      send({ type: "browser_view", ...told.current, scale: window.devicePixelRatio, touch: kind });
       if (first) { if (page) page.restart(); else send({ type: "browser_mirror", on: false }); }
     };
     const receive = (event: MessageEvent): void => {
@@ -154,11 +168,10 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
         return;
       }
       if (event.data.startsWith('{"type":"browser_mirror"')) {
-        const { payload } = JSON.parse(event.data) as { payload: MirrorPayload & { chatId: number } };
+        const { payload } = JSON.parse(event.data) as { payload: MirrorPiece & { chatId: number } };
         if (payload.chatId === chatId) page?.receive(payload);
         return;
       }
-      if (event.data.startsWith('{"type":"browser_shot"')) { const { payload } = JSON.parse(event.data) as { payload: MirrorShot & { chatId: number } }; if (payload.chatId === chatId) page?.shot(payload); return; }
       if (!event.data.startsWith('{"type":"browser_frame"')) return;
       const { payload } = JSON.parse(event.data) as { payload: Frame & { chatId: number; id?: number } };
       if (payload.chatId !== chatId) return;
@@ -171,7 +184,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
     socket.addEventListener("message", receive);
     observer.observe(element);
     tell();
-    return () => { window.clearTimeout(timer); observer.disconnect(); socket.removeEventListener("message", receive); page?.close(); view.current = null; setReady(false); setWant("all"); };
+    return () => { window.clearTimeout(timer); observer.disconnect(); socket.removeEventListener("message", receive); };
   }, [chatId, link, direct]);
   // 직접 그리는 동안에는 옮겨 그릴 수 없는 곳이 보일 때만 장면을 받는다. 옛 서버는 이 요청을 모르고 계속 보낸다.
   const wanted = mirrored ? want : "all";
@@ -324,7 +337,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
         }} />}
     </div>
     {coarse && typing && <form className="browser-touch-keys" onSubmit={(event) => { event.preventDefault(); submitTyped(); }}>
-      <input type={hidden ? "password" : "text"} value={typed} autoFocus onChange={(event) => setTyped(event.target.value)} aria-label={t("브라우저에 입력")} placeholder={t("입력칸을 누른 뒤 여기에 쓰세요")} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+      <input ref={touchKeys} type={hidden ? "password" : "text"} value={typed} autoFocus onChange={(event) => setTyped(event.target.value)} aria-label={t("브라우저에 입력")} placeholder={t("입력칸을 누른 뒤 여기에 쓰세요")} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} />
       <button type="button" aria-pressed={hidden} onClick={() => setHidden(!hidden)}>{t("가리기")}</button>
       <button type="submit" className="primary" disabled={!typed || renewing}>{t("입력")}</button>
       <div><button type="button" onClick={() => key("Backspace")}>{t("지우기")}</button><button type="button" onClick={() => key("Tab")}>Tab</button><button type="button" onClick={() => key("Enter")}>Enter</button></div>
