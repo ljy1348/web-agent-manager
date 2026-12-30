@@ -1170,7 +1170,9 @@ export class AgentBridge {
     const response = interrupted ? undefined : [...fresh].reverse().find((message) => message.role === "assistant" && message.kind !== "turn_error" && message.content.trim());
     // 공급자가 요청을 막는 등 오류로 끝났으면 앞의 진행 설명을 답으로 여기지 않게 이유를 함께 돌려준다(#257, #339).
     const failure = turnError(fresh);
-    const endedAt = promptIndex >= 0 ? this.delegationTurnEndedAt(delegationId, session, added[promptIndex].createdAt, fresh, stop) ?? (session?.turnEndedAt ? null : interrupted) : null;
+    const turnEnd = promptIndex >= 0 ? this.delegationTurnEndedAt(delegationId, session, added[promptIndex].createdAt, fresh, stop) : null;
+    // 멈춘 턴이면 앞선 턴의 끝이 아니라 멈춘 때가 끝이다. 세션에 끝을 남기는 공급자는 이번 위임의 끝인지 확인된 때만 쓴다.
+    const endedAt = promptIndex >= 0 && interrupted && (turnEnd || !session?.turnEndedAt) ? interrupted : turnEnd;
     const limit = endedByLimit(endedAt ? session! : {}, fresh);
     const limited = this.settleLimit(delegation, chat, { endedAt, turnEndedAt: session?.turnEndedAt ?? null, messageId: resultMessages.at(-1)?.id ?? null, failed: Boolean(failure) }, stop, limit);
     if (limited === "failed") return this.getDelegation({ delegationId });
