@@ -158,7 +158,7 @@ function projectOptionLabel(item: Json, home: string): string {
 
 // 앱 내부 탐색 상태를 URL에 기록하고 사용자 탐색만 새 history 항목으로 추가한다.
 function writeNavigation(location: NavigationLocation, mode: "push" | "replace"): void {
-  const url = new URL(window.location.href);
+  const url = new URL(window.location.href); const before = url.href;
   if (location.nodeId) url.searchParams.set("node", location.nodeId);
   else url.searchParams.delete("node");
   url.searchParams.set("tab", location.tab);
@@ -171,6 +171,8 @@ function writeNavigation(location: NavigationLocation, mode: "push" | "replace")
   // 주소만 고쳐 쓸 때 열린 창의 표시를 지우면, 위 창을 닫을 때 아래 창까지 닫힌다(#273).
   const kept = mode === "replace" ? window.history.state : null;
   window.history[mode === "push" ? "pushState" : "replaceState"]({ ...kept, webAgentManager: true, left: location.left ?? null }, "", `${url.pathname}${url.search}${url.hash}`);
+  // 같은 주소를 다시 쓰지 않는다. 안드로이드 앱은 그때마다 페이지가 열린 것으로 보고 기기 등록을 되풀이한다(#379).
+  if (kept?.webAgentManager && url.href === before && JSON.stringify(kept.left ?? null) === JSON.stringify(location.left ?? null)) return;
 }
 
 declare global {

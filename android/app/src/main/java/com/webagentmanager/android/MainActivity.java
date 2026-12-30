@@ -8,12 +8,14 @@ import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.WindowInsets;
 import android.view.ViewGroup;
@@ -35,6 +37,7 @@ import android.window.OnBackInvokedDispatcher;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 // 기존 web-agent-manager를 안전한 동일-origin WebView로 표시하는 Android 진입 화면이다.
 public final class MainActivity extends Activity {
@@ -42,6 +45,8 @@ public final class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 3001;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 3002;
     private static final int STORAGE_PERMISSION_REQUEST = 3003;
+    // 켜 둔 채로 오래 쓰면 이만큼마다 기기 등록을 다시 확인한다.
+    private static final long DEVICE_SYNC_INTERVAL_MS = 30 * 60_000L;
     // visibilitychange가 안 떠도 웹의 복귀 훅을 직접 부르기 위한 스크립트. 훅이 아직 없어도 예외를 던지지 않는다.
     private static final String FOREGROUND_RESUME_SCRIPT =
             "(function(){try{var r=window.__webAgentManagerResume__;if(typeof r==='function')r();}catch(e){}})();";
@@ -50,6 +55,9 @@ public final class MainActivity extends Activity {
     private FloatingSettingsController settingsController;
     private PendingDownload pendingDownload;
     private boolean passedInitialResume;
+    private boolean freshDocument = true;
+    private String syncedCookies;
+    private long syncedAt;
 
     // WebView와 서버 설정 버튼을 만들고 저장된 서버를 연다.
     @Override
@@ -182,11 +190,19 @@ public final class MainActivity extends Activity {
                 return openExternalWhenNeeded(Uri.parse(url));
             }
 
+            // 새 문서를 열 때만 불린다. 화면 안에서 주소만 바꾼 것과 구분한다.
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                freshDocument = true;
+            }
+
             // 로그인 뒤 쿠키가 생기면 앱 기기 인증·위젯·FCM 등록을 재시도한다.
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 if (!ServerConfig.isInsideServer(ServerConfig.getBaseUrl(MainActivity.this), url)) return;
+                if (!needsDeviceSync(url)) return;
                 CookieManager.getInstance().flush();
                 AppTrustManager.sync(MainActivity.this, (success, message) -> runOnUiThread(() -> {
                     if (success && !isFinishing()) webView.reload();
@@ -217,6 +233,18 @@ public final class MainActivity extends Activity {
             }
         });
         webView.setDownloadListener(this::startDownload);
+    }
+
+    // 웹이 화면 안에서 주소를 바꿀 때마다 onPageFinished가 온다. 새 문서를 열었거나 로그인이 바뀌었거나 오래됐을 때만 등록을 다시 확인한다(#379).
+    private boolean needsDeviceSync(String url) {
+        String cookies = CookieManager.getInstance().getCookie(url);
+        long now = SystemClock.elapsedRealtime();
+        boolean needed = freshDocument || !Objects.equals(cookies, syncedCookies) || now - syncedAt > DEVICE_SYNC_INTERVAL_MS;
+        if (!needed) return false;
+        freshDocument = false;
+        syncedCookies = cookies;
+        syncedAt = now;
+        return true;
     }
 
     // 동일 서버 링크는 WebView에 남기고 그 밖의 링크는 외부 앱으로 연다.
