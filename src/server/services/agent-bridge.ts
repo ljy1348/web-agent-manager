@@ -466,7 +466,7 @@ export class AgentBridge {
       case "tests.status": return this.tests().agentStatus(Number(params.sourceChatId));
       case "tests.access": {
         if (!["create", "finish"].includes(String(params.action))) throw new Error("action은 create나 finish여야 합니다.");
-        return params.action === "create" ? this.testAccess().create(Number(params.sourceChatId), params.verifier) : this.testAccess().finish(phrase("시험을 마쳤습니다."));
+        return params.action === "create" ? this.testAccess().create(Number(params.sourceChatId), params.verifier) : this.testAccess().finish(Number(params.sourceChatId), params.run);
       }
       case "terminal.read": return this.shells().agentRead(Number(params.sourceChatId), params);
       case "computer.read": return this.computerAccess().read(params);

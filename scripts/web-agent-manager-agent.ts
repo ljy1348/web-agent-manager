@@ -434,10 +434,10 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "web_agent_manager_test_access",
-    description: "실제 접속 주소로 WAM 화면을 시험하는 한 번뿐인 계정을 만들거나 끝냅니다. 사용자가 설정에서 켜 두어야 합니다. 시험할 기기의 브라우저가 32바이트 이상의 비밀값을 직접 만들고 그 SHA-256 지문만 verifier로 넘깁니다. 비밀값은 채팅, 명령, 기록에 적지 않습니다. 만든 뒤 5초 안에 그 브라우저가 같은 주소의 /api/test-access/enter에 {secret}을 POST로 보내야 하므로, 만들기 전부터 1초마다 보내며 기다리게 합니다. 시험용 채팅과 그 브라우저만 쓸 수 있고, 다른 곳에서 함께 쓰거나 화면을 닫거나 15분이 지나면 저절로 끝납니다. 시험을 마치면 바로 finish를 부르세요.",
+    description: "실제 접속 주소로 WAM 화면을 시험하는 한 번뿐인 계정을 만들거나 끝냅니다. 사용자가 설정에서 켜 두어야 합니다. 시험할 기기의 브라우저가 32바이트 이상의 비밀값을 직접 만들고 그 SHA-256 지문만 verifier로 넘깁니다. 비밀값은 채팅, 명령, 기록에 적지 않습니다. 만든 뒤 5초 안에 그 브라우저가 같은 주소의 /api/test-access/enter에 {secret}을 POST로 보내야 하므로, 만들기 전부터 1초마다, 앞의 답을 받은 뒤에 다시 보내며 기다리게 합니다. 시험용 채팅과 그 브라우저만 쓸 수 있고, 다른 곳에서 함께 쓰거나 화면을 닫거나 15분이 지나면 저절로 끝납니다. 시험을 마치면 만들 때 받은 run을 넣어 바로 finish를 부르세요.",
     inputSchema: {
       type: "object",
-      properties: { action: { type: "string", enum: ["create", "finish"] }, verifier: { type: "string", pattern: "^[0-9a-f]{64}$", description: "create에 필요합니다. 비밀값의 SHA-256 지문(16진수)." } },
+      properties: { action: { type: "string", enum: ["create", "finish"] }, verifier: { type: "string", pattern: "^[0-9a-f]{64}$", description: "create에 필요합니다. 비밀값의 SHA-256 지문(16진수)." }, run: { type: "string", maxLength: 20, description: "finish에 필요합니다. create가 돌려준 시험 번호." } },
       required: ["action"],
       additionalProperties: false,
     },

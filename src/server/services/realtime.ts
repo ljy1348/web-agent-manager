@@ -497,9 +497,7 @@ export class RealtimeHub {
     const client: ClientState = { socket, relayed: forwarded || Boolean(session.serviceTokenId), user, terminalChatId: null, authProvider: null, lastSeenAt: Date.now(), sessionExpiresAt: session.expiresAt, temporary: session.temporary, sessionId: session.sessionId, mobileTrustedDeviceId: session.mobileTrustedDeviceId, networkAccessAllowed: session.networkAccessAllowed, lastAuthValidatedAt: Date.now(), lastActivityPersistedAt: Date.now(), serviceTokenId: session.serviceTokenId };
     if (session.temporary && user.access_scope === "test_only") {
       client.test = this.testAccess?.scopeOf(user) ?? undefined;
-      // 세션이 하나이므로 화면도 하나만 둔다. 다시 붙은 것이면 앞의 연결을 닫는다.
-      for (const other of [...this.clients]) if (other.user.id === user.id) { this.clients.delete(other); other.socket.terminate(); }
-      this.testAccess?.opened(user.id);
+      this.testAccess?.opened(user.id, [...this.clients].filter((other) => other.user.id === user.id).map((other) => other.socket));
       socket.on("close", () => { if (![...this.clients].some((other) => other !== client && other.user.id === user.id)) this.testAccess?.closed(user.id); });
     }
     this.clients.add(client);

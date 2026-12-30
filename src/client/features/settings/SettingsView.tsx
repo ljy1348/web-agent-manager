@@ -525,9 +525,12 @@ function CliPromptSettingsCard(): React.ReactElement {
 function TestAccessCard(): React.ReactElement {
   const [state, setState] = useState<TestAccessState | null>(null);
   const [status, setStatus] = useState("");
+  const asked = useRef(0);
   const run = async (path: string, method: string, body?: Record<string, unknown>): Promise<void> => {
-    setStatus("");
-    try { setState(await api(path, { method, body: body && JSON.stringify(body) })); } catch (error: any) { setStatus(error?.message || t("저장에 실패했습니다.")); }
+    // 나중에 보낸 요청의 답만 쓴다. 늦게 온 조회가 방금 바꾼 값을 덮지 않는다.
+    const turn = ++asked.current;
+    if (method !== "GET") setStatus("");
+    try { const next = await api(path, { method, body: body && JSON.stringify(body) }); if (turn === asked.current) setState(next); } catch (error: any) { setStatus(error?.message || t("저장에 실패했습니다.")); }
   };
   useEffect(() => {
     void run("/admin/test-access", "GET");

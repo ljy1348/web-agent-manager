@@ -313,6 +313,12 @@ export class ChatBrowserService {
   // 이 프로젝트 브라우저에 남은 로그인과 방문 기록을 모두 지운다.
   async clear(chatId: number, userId: number): Promise<void> {
     const projectId = this.projectOf(chatId);
+    await this.discard(projectId);
+    writeAudit(this.dependencies.database, userId, "browser.clear", "chat", String(chatId));
+  }
+
+  // 브라우저를 끄고 로그인과 방문 기록을 지운다.
+  async discard(projectId: number): Promise<void> {
     // 이미 지우는 중이면 그것이 끝나기를 함께 기다린다.
     const clearing = this.clearing.get(projectId) ?? (async () => {
       await this.starting.get(projectId)?.catch(() => undefined);
@@ -322,7 +328,6 @@ export class ChatBrowserService {
     })().finally(() => this.clearing.delete(projectId));
     this.clearing.set(projectId, clearing);
     await clearing;
-    writeAudit(this.dependencies.database, userId, "browser.clear", "chat", String(chatId));
   }
 
   decide(chatId: number, approvalId: unknown, allow: unknown, userId: number): BrowserState {

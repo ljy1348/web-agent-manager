@@ -391,7 +391,7 @@ async function main(): Promise<void> {
   });
   // 실제 기기에서 화면을 시험하는 한 번뿐인 계정(#371)
   const testAccess = new TestAccessService({
-    database, config, disconnect: () => realtime.sweepAuthorization(), release: (chatId) => void chatBrowser.close(chatId).catch(() => undefined),
+    database, config, disconnect: () => realtime.sweepAuthorization(), discard: (projectId) => chatBrowser.discard(projectId),
     notify: (key, text) => void notifications.notify(key, "test_access", text),
   });
   realtime.setTestAccess(testAccess);

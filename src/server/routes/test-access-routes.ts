@@ -17,7 +17,7 @@ export function createTestAccessRouter(access: TestAccessService): Router {
   const router = Router();
   const guards = [requireAdmin, requireNonTemporarySession];
   router.get("/admin/test-access", ...guards, (_request, response) => { response.json(access.state()); });
-  router.put("/admin/test-access", ...guards, (request: AuthenticatedRequest, response, next) => { try { response.json(access.setEnabled(request.body?.enabled, request.authUser!.id)); } catch (error) { next(error); } });
-  router.post("/admin/test-access/finish", ...guards, (_request, response) => { response.json(access.finish(phrase("관리자가 끊었습니다."))); });
+  router.put("/admin/test-access", ...guards, async (request: AuthenticatedRequest, response, next) => { try { response.json(await access.setEnabled(request.body?.enabled, request.authUser!.id)); } catch (error) { next(error); } });
+  router.post("/admin/test-access/finish", ...guards, async (_request, response, next) => { try { await access.end(phrase("관리자가 끊었습니다.")); response.json(access.state()); } catch (error) { next(error); } });
   return router;
 }
