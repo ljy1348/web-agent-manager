@@ -82,7 +82,8 @@ interface TargetInfo {
 
 // 뒤로 갈 수 있는 문서를 이만큼 기억한다.
 const MAX_OPENED = 50;
-const REOPEN_WAIT_MS = 3_000;
+// 다시 연 페이지가 이만큼 오지 않으면 취소하고 보던 것을 그대로 둔다.
+const REOPEN_WAIT_MS = 20_000;
 // 사이트에 알리는 기기. null이면 이 컴퓨터의 브라우저 그대로다.
 export type DeviceKind = "phone" | "tablet" | null;
 // 문서를 어떤 기기로 열었는지, 폼을 보내 열었는지(모르면 null), 그 뒤 만졌는지, 다시 열어 봤지만 그대로였는지(#370)
@@ -576,7 +577,7 @@ export class CdpLocator {
       await options?.check?.(field);
       await this.page.waitForPaint(frame);
       await this.page.wake();
-      const before = await read(); this.page.document.touched = true;
+      const before = await read(); this.page.touch();
       const typed = await field.evaluate((el, value) => {
         const input = el as HTMLInputElement | HTMLTextAreaElement; const box = el as HTMLElement;
         const isInput = el instanceof HTMLInputElement; const isText = isInput || el instanceof HTMLTextAreaElement;
@@ -611,7 +612,7 @@ export class CdpLocator {
   }
 
   async selectOption(value: string, options?: { timeout?: number }): Promise<void> {
-    const { handle } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS); this.page.document.touched = true;
+    const { handle } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS); this.page.touch();
     try {
       await handle.evaluate((el, wanted) => {
         const select = el as HTMLSelectElement;
@@ -692,7 +693,8 @@ export class CdpPage extends EventEmitter {
   device: DeviceKind = null;
   // 연 창과 이어진 새 창인지. 로그인이나 결제 창이면 한 번만 쓰는 주소일 수 있다.
   readonly tied: boolean;
-  private reopening = false;
+  // 다시 여는 중인 문서와 끝내는 방법
+  private reopening: { from: OpenedDocument; end: () => void } | null = null;
   // 뒤로 가서 되살아난 문서도 알아보도록 연 번호(loaderId)로 적어 둔다.
   private readonly opened = new Map<string, OpenedDocument>();
   document: OpenedDocument = { device: null, posted: null, touched: false, stuck: false };
@@ -729,19 +731,19 @@ export class CdpPage extends EventEmitter {
     this.mouse = {
       // 단추를 누른 채 움직이면 그 단추도 알려야 글을 고르거나 끌 수 있다.
       move: (x, y, held) => mouse("mouseMoved", x, y, held ? { button: held, buttons: MOUSE_BITS[held] } : {}),
-      down: async (x, y, { button = "left", clickCount = 1 } = {}) => { this.document.touched = true; await this.waitForPaint(); await mouse("mousePressed", x, y, { button, clickCount, buttons: MOUSE_BITS[button] }); },
+      down: async (x, y, { button = "left", clickCount = 1 } = {}) => { this.touch(); await this.waitForPaint(); await mouse("mousePressed", x, y, { button, clickCount, buttons: MOUSE_BITS[button] }); },
       up: (x, y, { button = "left", clickCount = 1 } = {}) => mouse("mouseReleased", x, y, { button, clickCount, buttons: 0 }),
       wheel: async (x, y, deltaX, deltaY) => { await this.waitForPaint(); await mouse("mouseWheel", x, y, { deltaX, deltaY }); },
     };
 
     this.keyboard = {
       insertText: async (text) => {
-        this.document.touched = true;
+        this.touch();
         await this.waitForPaint();
         await this.mainSession.send("Input.insertText", { text });
       },
       press: async (combo) => {
-        this.document.touched = true;
+        this.touch();
         await this.waitForPaint();
         await dispatchKeyCombo(this.mainSession, combo);
       },
@@ -783,17 +785,40 @@ export class CdpPage extends EventEmitter {
     document.posted = !history || history.entries[history.currentIndex]?.transitionType === "form_submit";
   }
 
-  // 바꾼 기기로 지금 문서를 다시 연다. 저장해 둔 앞 기기용 페이지를 쓰지 않게 새로 받는다.
-  // 새 문서로 바뀌는 순간에는 크롬이 장면 보내기 같은 명령을 거절하므로 바뀔 때까지 기다린다. 사이트가 느리거나 내려받기로 끝나면 오래 붙잡지 않고 표시만 남긴다.
-  async reopen(): Promise<void> {
-    const from = this.document; this.reopening = true; this.domLoaded = false;
-    let moved!: () => void;
-    const arrived = new Promise<void>((resolve) => { moved = () => { if (this.document !== from) resolve(); }; });
-    this.on("framenavigated", moved);
-    try {
-      await this.mainSession.send("Page.reload", { ignoreCache: true });
-      await Promise.race([arrived, sleep(REOPEN_WAIT_MS)]);
-    } finally { this.off("framenavigated", moved); this.reopening = false; from.stuck = this.document === from; }
+  // 지금 문서를 그 기기에 어떻게 맞출지 정한다(#370). 다시 열지, 안내만 할지는 여기서만 판단한다.
+  // 개발 중인 로컬 화면은 채우던 내용을 지키려고 크기만 바꾼다. 만진 문서와 폼을 보낸 결과, 연 창과 이어진 창, 만졌는지 알 수 없는 사용자의 브라우저는 다시 열면 잃을 것이 있어 그대로 둔다.
+  fitting(device: DeviceKind): "fits" | "reopen" | "reopening" | "keep" {
+    const { document } = this; const url = this.url();
+    if (document.device === device || !/^https?:/.test(url) || isLocalPage(url)) return "fits";
+    if (this.context.attached || this.tied || document.touched || document.posted || document.stuck) return "keep";
+    return this.reopening ? "reopening" : "reopen";
+  }
+
+  // 사이트에 알릴 기기를 바꾸고, 다시 열어도 되는 문서면 다시 연다. 다 열릴 때까지 기다리지 않고, 끝나면 fitted로 알린다.
+  async fit(device: DeviceKind): Promise<void> {
+    await this.setDevice(device);
+    await this.learnPosted();
+    // 판단한 뒤 기다리는 일 없이 바로 다시 열어, 그사이 바뀐 것을 놓치지 않는다. 기다리는 동안 다른 기기로 또 바꿨으면 그쪽이 한다.
+    if (this.device === device && this.fitting(device) === "reopen") this.reopen();
+  }
+
+  // 만졌다고 적는다. 다시 여는 중이었으면 쓰던 내용이 사라지지 않게 취소한다.
+  touch(): void { this.document.touched = true; if (this.reopening) this.endReopen("cancel"); }
+
+  // 저장해 둔 앞 기기용 페이지를 쓰지 않게 새로 받는다. 주소의 # 뒤와 보던 자리는 남는다.
+  private reopen(): void {
+    const timer = setTimeout(() => this.endReopen("cancel"), REOPEN_WAIT_MS); timer.unref();
+    this.reopening = { from: this.document, end: () => clearTimeout(timer) }; this.domLoaded = false;
+    void this.mainSession.send("Page.reload", { ignoreCache: true }).catch(() => this.endReopen("stuck"));
+  }
+
+  // 다시 열기를 끝낸다. cancel은 받던 것을 멈추고, stuck은 새 문서를 주지 않은 것이다. 새 문서로 넘어갔거나 다른 곳으로 가는 것이면 표시만 지운다.
+  private endReopen(why: "done" | "cancel" | "stuck"): void {
+    const { reopening } = this; if (!reopening) return;
+    this.reopening = null; reopening.end();
+    if (why !== "done") { reopening.from.stuck = true; this.markLoaded(); }
+    if (why === "cancel") void this.mainSession.send("Page.stopLoading").catch(() => undefined);
+    this.emit("fitted");
   }
 
   // 로컬 개발 페이지에서만 Runtime.enable을 켜 오류를 수집하고, 외부 사이트에서는 꺼서 봇 탐지를 피한다.
@@ -857,7 +882,7 @@ export class CdpPage extends EventEmitter {
         this.documents += 1; this.dialogOpen = false;
         // 요청을 보지 못한 문서는 원래 기기로 열린 것으로 본다. 우리가 다시 연 것이면 바꾼 기기로 열린 것이다.
         this.document = this.opened.get(loaderId ?? "") ?? { device: this.reopening ? this.device : null, posted: null, touched: false, stuck: false };
-        this.domLoaded = false;
+        this.domLoaded = false; this.endReopen("done");
         void this.syncRuntimeMode(url);
       }
       this.emit("framenavigated", frame);
@@ -908,12 +933,16 @@ export class CdpPage extends EventEmitter {
       }
       this.emit("request", this.wrapRequest(record));
     });
+    // 다시 열려고 보낸 요청이 새 문서 없이 끝났는지. 페이지를 여는 요청의 번호는 문서의 번호(loaderId)와 같다.
+    const wasted = (requestId: string): boolean => { const opened = this.opened.get(requestId); return isMain && Boolean(this.reopening && opened && opened !== this.reopening.from); };
     session.on("Network.responseReceived", (params: { requestId: string; response: { url: string; status: number } }) => {
+      if ([204, 205].includes(params.response.status) && wasted(params.requestId)) this.endReopen("stuck");
       const record = this.requests.get(params.requestId) ?? { url: params.response.url, method: "GET", frameId: this.mainFrameId, isNav: false };
       const req = this.wrapRequest(record);
       this.emit("response", { url: () => params.response.url, status: () => params.response.status, request: () => req } satisfies CdpResponse);
     });
     session.on("Network.loadingFailed", (params: { requestId: string; errorText?: string }) => {
+      if (wasted(params.requestId)) this.endReopen("stuck");
       const record = this.requests.get(params.requestId);
       if (!record) return;
       this.requests.delete(params.requestId);
@@ -1111,6 +1140,7 @@ export class CdpPage extends EventEmitter {
   }
 
   async goto(url: string, options?: { timeout?: number; waitUntil?: "commit" | "domcontentloaded" | "load" }): Promise<void> {
+    this.endReopen("done");
     const timeout = options?.timeout ?? DEFAULT_TIMEOUT_MS;
     const waitUntil = options?.waitUntil ?? "domcontentloaded";
     // 외부 사이트 이동 전에 Runtime.enable이 켜져 있었다면 즉시 끈다.
@@ -1123,6 +1153,7 @@ export class CdpPage extends EventEmitter {
   }
 
   async goBack(options?: { timeout?: number; waitUntil?: "commit" | "domcontentloaded" }): Promise<void> {
+    this.endReopen("done");
     const { currentIndex, entries } = await this.mainSession.send<{ currentIndex: number; entries: Array<{ id: number; url: string }> }>("Page.getNavigationHistory");
     const target = entries[currentIndex - 1];
     if (!target) return;
@@ -1133,6 +1164,7 @@ export class CdpPage extends EventEmitter {
   }
 
   async goForward(options?: { timeout?: number; waitUntil?: "commit" | "domcontentloaded" }): Promise<void> {
+    this.endReopen("done");
     const { currentIndex, entries } = await this.mainSession.send<{ currentIndex: number; entries: Array<{ id: number; url: string }> }>("Page.getNavigationHistory");
     const target = entries[currentIndex + 1];
     if (!target) return;
@@ -1143,6 +1175,7 @@ export class CdpPage extends EventEmitter {
   }
 
   async reload(options?: { timeout?: number; waitUntil?: "commit" | "domcontentloaded" }): Promise<void> {
+    this.endReopen("done");
     this.domLoaded = false;
     await this.mainSession.send("Page.reload");
     if (options?.waitUntil !== "commit") await this.waitForLoadState("domcontentloaded", { timeout: options?.timeout ?? DEFAULT_TIMEOUT_MS });
@@ -1321,6 +1354,8 @@ export class CdpContext extends EventEmitter {
   cleanUAOverride: Record<string, unknown> | null = null;
   // 새로 생기는 탭이 따를 기기(#370)
   device: DeviceKind = null;
+  // 사용자가 쓰던 브라우저에 연결한 것인지. 사용자가 만졌는지 알 수 없다.
+  attached = false;
   private version = "";
 
   constructor(

@@ -21,6 +21,7 @@ export function parseDevice(value: unknown): BrowserDevice {
 
 // 태블릿 배치로 볼 만한 가장 좁은 폭
 const TABLET_WIDTH_MIN = 600;
+const PHONE_HEIGHT_MAX = 450;
 
 // 고른 크기에서 사이트에 알릴 기기
 export function deviceKind(device: BrowserDevice): DeviceKind { return device === "phone" || device === "tablet" ? device : null; }
@@ -47,7 +48,9 @@ export async function probeScroll({ x, y, wait }: { x: number; y: number; wait: 
 // 고른 기기와 보고 있는 칸으로 페이지에 줄 크기를 정한다.
 export function pageSize(device: BrowserDevice, viewport: BrowserViewport): BrowserViewport & { mobile: boolean } {
   // 휴대폰이나 태블릿에서 보고 있으면 정해 둔 크기로 줄여 보이지 않고 그 기기의 칸을 꽉 채운다. 가로로 돌리거나 펼쳐도 따라간다(#370).
-  if (viewport.touch && (device === "phone" || device === "tablet" && viewport.width >= TABLET_WIDTH_MIN)) return { ...viewport, mobile: true };
+  // 태블릿에서 휴대폰을 고르면 휴대폰의 크기로 보여 준다. 가로로 든 휴대폰은 넓지만 낮다.
+  const phone = viewport.width < TABLET_WIDTH_MIN || viewport.height < PHONE_HEIGHT_MAX;
+  if (viewport.touch && (device === "phone" && phone || device === "tablet" && !phone)) return { ...viewport, mobile: true };
   return device === "fit" ? { ...viewport, mobile: false } : { ...DEVICES[device], scale: viewport.scale };
 }
 

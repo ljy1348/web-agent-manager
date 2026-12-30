@@ -86,6 +86,8 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
   const canvas = useRef<FrameCanvas | null>(null);
   const follow = useRef(new ScrollFollow());
   const glide = useRef(new Glide());
+  // 미끄러지기 시작할 때까지 보낸 마지막 휠의 번호
+  const glideFrom = useRef<number | null>(null);
   const painting = useRef(0);
   const frameRef = useRef<Frame | null>(null);
   const touch = useRef<{ x: number; y: number; moved: boolean; stopped: boolean } | null>(null);
@@ -118,8 +120,9 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
       if (event.data.startsWith('{"type":"browser_scroll"')) {
         const { payload } = JSON.parse(event.data) as { payload: BrowserScroll & { chatId: number } };
         if (payload.chatId !== chatId) return;
-        // 내가 굴린 것이 아무것도 움직이지 않았으면 미끄러지지 않는다.
-        if (follow.current.settle(payload, performance.now()) && payload.moved === false) glide.current.stop();
+        // 미끄러지며 굴린 것이 아무것도 움직이지 않았으면 선다. 그 전에 끌던 때의 답은 보지 않는다.
+        const id = follow.current.settle(payload, performance.now());
+        if (id !== null && payload.moved === false && glideFrom.current !== null && id > glideFrom.current) glide.current.stop();
         return;
       }
       if (!event.data.startsWith('{"type":"browser_frame"')) return;
@@ -224,8 +227,10 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
         if (onPick) { event.preventDefault(); return; }
         if (event.pointerType === "touch") {
           // 미끄러지는 중에 누르면 서기만 하고 페이지를 누르지 않는다.
-          const stopped = glide.current.step(performance.now()) !== null; glide.current.stop();
-          touch.current = { x: event.clientX, y: event.clientY, moved: false, stopped }; return;
+          const stopped = glide.current.step(performance.now()) !== null; glide.current.press(event.timeStamp);
+          glideFrom.current = null;
+          // 두 손가락을 대면 끌거나 튕긴 것이 아니다. 모두 떼고 다시 댈 때까지 아무것도 하지 않는다.
+          touch.current = event.isPrimary ? { x: event.clientX, y: event.clientY, moved: false, stopped } : null; return;
         }
         event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
         keyboard.current?.focus({ preventScroll: true }); press("down", event.clientX, event.clientY, buttonOf(event));
@@ -234,10 +239,10 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
         if (onPick) return;
         const start = touch.current;
         if (event.pointerType === "touch") {
-          if (!start || (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 8)) return;
+          if (!start || !event.isPrimary || (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 8)) return;
           // 화면에 줄여 보일 때도 손가락이 움직인 만큼 그림이 움직이게 한다.
           const zoom = (frameRef.current?.width ?? 1) / (image.current?.getBoundingClientRect().width || 1); const dx = (start.x - event.clientX) * zoom; const dy = (start.y - event.clientY) * zoom;
-          scroll(event.clientX, event.clientY, dx, dy); glide.current.move(dx, dy, performance.now());
+          scroll(event.clientX, event.clientY, dx, dy); glide.current.move(dx, dy, event.timeStamp);
           touch.current = { x: event.clientX, y: event.clientY, moved: true, stopped: false };
           return;
         }
@@ -252,7 +257,7 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
         if (onPick) { const at = point(event.clientX, event.clientY); if (at) onPick(at); return; }
         if (event.pointerType !== "touch") { press("up", event.clientX, event.clientY, buttonOf(event)); return; }
         const start = touch.current; touch.current = null;
-        if (start?.moved) { if (glide.current.release(performance.now())) paint(); return; }
+        if (start?.moved) { if (glide.current.release(event.timeStamp)) { glideFrom.current = follow.current.sent; paint(); } return; }
         if (start && !start.stopped) { press("down", event.clientX, event.clientY); press("up", event.clientX, event.clientY); }
       }}
       onPointerCancel={() => { touch.current = null; glide.current.stop(); }}>

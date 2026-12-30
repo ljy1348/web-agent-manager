@@ -39,8 +39,8 @@ describe("새 장면을 기다리지 않고 먼저 밀기", () => {
   it("합쳐서 처리한 휠의 답은 내 번호까지 모두 끝난 것으로 보고, 아직 모른다는 답에는 그림을 그대로 둔다", () => {
     // 다른 화면의 번호가 섞여 있고, 마지막 번호가 남의 것이어도 내 것을 찾는다.
     const both = ready(); const first = send(both, 60, 10); const second = send(both, 40, 20); const theirs = second + 5e12;
-    expect(both.settle({ ids: [first, second, theirs], page: "a", moved: true, at: { from: 1_000, y: 1_100, max: 5_000 } }, 60)).toBe(true); expect([both.pending, both.shift(60)]).toEqual([0, 100]);
-    expect(both.settle({ ids: [theirs], page: "a", moved: false }, 70)).toBe(false); expect(both.shift(70)).toBe(100);
+    expect(both.settle({ ids: [first, second, theirs], page: "a", moved: true, at: { from: 1_000, y: 1_100, max: 5_000 } }, 60)).toBe(second); expect([both.pending, both.shift(60)]).toEqual([0, 100]);
+    expect(both.settle({ ids: [theirs], page: "a", moved: false }, 70)).toBeNull(); expect(both.shift(70)).toBe(100);
     // 페이지가 바빠 아직 모르면 되돌리지 않고, 다음 손짓도 따라간다. 확인창이 떠 처리하지 못했으면 그 자리로 되돌린다.
     const busy = ready(); busy.settle({ ids: [send(busy, 100, 10)], page: "a", moved: null }, 20); expect(busy.shift(30)).toBe(100); send(busy, 50, 40); expect(busy.shift(50)).toBe(150);
     const refused = ready(); refused.settle({ ids: [send(refused, 100, 10)], page: "a", moved: false }, 20); expect(refused.shift(30)).toBe(0);
@@ -63,12 +63,14 @@ describe("새 장면을 기다리지 않고 먼저 밀기", () => {
     const moved = ready(); send(moved, 100, 10); expect(moved.frame(frame(300, "b"))).toBe(true); expect(moved.shift(20)).toBe(0); moved.add(50); expect(moved.shift(30)).toBe(0);
     const old = ready(); old.frame({ height: 800 }); old.add(100); expect(old.shift(10)).toBe(0);
     // 다른 화면이 굴린 것과 앞 문서의 답은 버린다.
-    const other = ready(); const id = send(other, 100, 10); settle(other, id + 5e12, 1_000, 3_000, 20); expect(other.settle({ ids: [id], page: "z", moved: true, at: { from: 0, y: 0, max: 0 } }, 20)).toBe(false); expect(other.shift(20)).toBe(100);
+    const other = ready(); const id = send(other, 100, 10); settle(other, id + 5e12, 1_000, 3_000, 20); expect(other.settle({ ids: [id], page: "z", moved: true, at: { from: 0, y: 0, max: 0 } }, 20)).toBeNull(); expect(other.shift(20)).toBe(100);
   });
 
   it("다 굴러간 뒤 페이지가 스스로 옮기면 그것을 따른다", () => {
     const jump = ready(); jump.frame(frame(3_000)); expect(jump.shift(20)).toBe(0); jump.add(50); expect(jump.shift(30)).toBe(50);
     const quiet = ready(); settle(quiet, send(quiet, 100, 10), 1_000, 1_100, 20); expect(quiet.shift(500)).toBe(100); expect(quiet.shift(1_100)).toBe(0);
+    // 그런 곳에서는 굴릴 때마다 밀렸다 되돌아오지 않게, 장면이 답을 따라오는 것을 볼 때까지 밀지 않는다.
+    settle(quiet, send(quiet, 100, 1_200), 1_100, 1_200, 1_210); expect(quiet.shift(1_220)).toBe(0); quiet.frame(frame(1_200)); quiet.add(50); expect(quiet.shift(1_300)).toBe(50);
   });
 });
 
@@ -81,6 +83,13 @@ describe("튕기면 미끄러지기", () => {
     // 속도 2px/ms에 325ms를 곱한 만큼 간다.
     const total = steps.reduce((sum, step) => sum + step, 0); expect(total).toBeGreaterThan(600); expect(total).toBeLessThan(655);
     expect(glide.step(9_000)).toBeNull();
+  });
+  it("화면이 바빠 움직임이 하나로 묶여 와도 튕긴 것을 알아본다", () => {
+    const once = new Glide(); once.press(0); once.move(0, 160, 80); expect(once.release(85)).toBe(true); expect(once.step(101)!.dy).toBeGreaterThan(20);
+    // 끌던 중에 120ms 동안 막혔다가 하나로 묶여 왔다.
+    const late = new Glide(); late.press(0); late.move(0, 20, 10); late.move(0, 20, 20); late.move(0, 200, 140); expect(late.release(145)).toBe(true);
+    // 오래 대고 있다가 조금 움직인 것과, 움직인 뒤 멈춘 것은 튕긴 것이 아니다.
+    const held = new Glide(); held.press(0); held.move(0, 40, 900); expect(held.release(905)).toBe(false); const rest = new Glide(); rest.press(0); rest.move(0, 160, 80); expect(rest.release(300)).toBe(false);
   });
   it("멈췄다가 떼거나 천천히 움직였으면 미끄러지지 않고, 누르면 바로 선다", () => {
     const held = new Glide(); swipe(held, 2); expect(held.release(300)).toBe(false);

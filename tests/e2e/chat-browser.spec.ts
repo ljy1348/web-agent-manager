@@ -416,10 +416,10 @@ test("휴대폰에서 굴리면 새 장면을 기다리지 않고 손가락을 �
     return canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
   }), { ...size, max: MAX });
   await painter.close();
-  let y = 1_000; let viewed: Json = {}; let wheels = 0; const clicks: string[] = [];
+  let y = 1_000; let viewed: Json = {}; let wheels = 0; let drawn = 0; const clicks: string[] = [];
   try {
     await open(page, 384, 800, { ...RUNNING, device: "fit" }, (socket) => {
-      const show = (): void => { const at = Math.round(y / 10); setTimeout(() => socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: 1, id: 1, data: shots[at], ...size, scrollY: at * 10, page: "a" } })), 150); };
+      const show = (): void => { const at = Math.round(y / 10); setTimeout(() => { drawn += 1; socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: 1, id: 1, data: shots[at], ...size, scrollY: at * 10, page: "a" } })); }, 150); };
       socket.onMessage((text) => {
         const message = JSON.parse(String(text)) as Json;
         if (message.type === "browser_view") { viewed = message; show(); }
@@ -436,30 +436,39 @@ test("휴대폰에서 굴리면 새 장면을 기다리지 않고 손가락을 �
       const { data } = canvas.getContext("2d")!.getImageData(5, 0, 1, canvas.height); const color = (row: number) => [data[row * 4], data[row * 4 + 1], data[row * 4 + 2]];
       const apart = (a: number[], b: number[]) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
       let head = 0; while (head < canvas.height && apart(color(head), [0x12, 0x34, 0x56]) < 40) head += 1;
-      let edge = head + 4; while (edge < canvas.height && apart(color(edge), color(head + 3)) < 40) edge += 1;
+      // 고정된 머리글은 3px쯤 넓게 잡힐 수 있어 그 아래부터 본다.
+      let edge = head + 9; while (edge < canvas.height && apart(color(edge), color(head + 8)) < 40) edge += 1;
       // 맨 아래 30px은 한 색이어야 한다. 고정된 줄로 잘못 보면 두 색이 된다.
       let foot = canvas.height - 1; while (foot > canvas.height - 30 && apart(color(foot), color(canvas.height - 1)) < 40) foot -= 1;
       return { head, edge, foot: canvas.height - foot };
     });
-    const drag = async (from: number, to: number, steps: number): Promise<void> => { await finger("touchStart", from); for (let step = 1; step <= steps; step += 1) { await finger("touchMove", from + (to - from) * step / steps); await page.waitForTimeout(12); } };
+    // 미끄러짐과 늦게 오는 장면이 모두 끝나 그림이 1초 넘게 그대로일 때까지 기다린다.
+    const calm = async (): Promise<Awaited<ReturnType<typeof read>>> => { let same = 0; let last = ""; while (same < 6) { await page.waitForTimeout(200); const now = `${y} ${(await read()).edge}`; same = now === last ? same + 1 : 0; last = now; } return read(); };
+    // 진짜 손가락처럼 화면이 받았는지 기다리지 않고 움직인다. 기다리면 바쁠 때 손가락이 멈춘 것이 된다.
+    const drag = async (from: number, to: number, steps: number): Promise<void> => { void finger("touchStart", from); for (let step = 1; step <= steps; step += 1) { void finger("touchMove", from + (to - from) * step / steps); await new Promise((resolve) => setTimeout(resolve, 12)); } };
     // 처음 한 번은 페이지가 굴러가는지 본다.
     await drag(500, 400, 10); await page.waitForTimeout(150); await finger("touchEnd"); await page.waitForTimeout(700);
     expect(y).toBe(1_100); const before = await read(); expect(before.head).toBeGreaterThan(56); expect(before.head).toBeLessThan(64);
-    const seen = wheels; await finger("touchStart", 500); await finger("touchMove", 485); await finger("touchMove", 460); await page.waitForTimeout(40);
-    // 장면이 오기(0.3초) 전인데 그림이 40px 올라가 있고, 머리글은 그대로다.
-    const during = await read(); expect(wheels - seen).toBeLessThanOrEqual(2);
-    expect((before.edge - during.edge + 100) % 100).toBeGreaterThan(34); expect((before.edge - during.edge + 100) % 100).toBeLessThan(46);
-    expect(Math.abs(during.head - before.head)).toBeLessThanOrEqual(2); expect(during.foot).toBe(30);
+    // 40px 끌고, 새 장면이 오기 전에 그림이 그만큼 올라가는지 본다. 화면을 그리는 때는 컴퓨터마다 달라 시간으로 재지 않는다.
+    const pull = async (rest: Awaited<ReturnType<typeof read>>): Promise<Awaited<ReturnType<typeof read>>> => {
+      const had = drawn; await finger("touchStart", 500); await finger("touchMove", 485); await finger("touchMove", 460);
+      let now = await read(); const up = (): number => (rest.edge - now.edge + 100) % 100; while (drawn === had && (up() < 35 || up() > 45)) now = await read();
+      expect(drawn, `새 장면이 오기 전 ${up()}px`).toBe(had); return now;
+    };
+    const during = await pull(before); expect(Math.abs(during.head - before.head)).toBeLessThanOrEqual(2); expect(during.foot).toBe(30);
     await page.screenshot({ path: "artifacts/369-browser-follow.png" });
     await page.waitForTimeout(500); await finger("touchEnd"); await page.waitForTimeout(500);
     // 미끄러진 뒤 쉬었다가 다시 끌어도 바로 따라온다. 소수로 굴러간 나머지 때문에 멈추면 안 된다.
-    await drag(500, 463.3, 5); await finger("touchEnd"); await page.waitForTimeout(1_500); const rested = await read(); await finger("touchStart", 500); await finger("touchMove", 485); await finger("touchMove", 460); await page.waitForTimeout(40);
-    const again = await read(); expect((rested.edge - again.edge + 100) % 100).toBeGreaterThan(34); expect((rested.edge - again.edge + 100) % 100).toBeLessThan(46); await page.waitForTimeout(500); await finger("touchEnd"); await page.waitForTimeout(500);
+    await drag(500, 463.3, 5); await finger("touchEnd"); await pull(await calm()); await page.waitForTimeout(500); await finger("touchEnd"); await page.waitForTimeout(500);
     // 튕기면 손을 뗀 뒤에도 더 굴러가고, 다시 누르면 서고 페이지를 누르지 않는다.
-    const start = y; await drag(600, 420, 8); await finger("touchEnd"); await page.waitForTimeout(350);
+    await calm(); const start = y; const from = performance.now(); await drag(600, 420, 8); const speed = 180 / (performance.now() - from); await finger("touchEnd"); await page.waitForTimeout(350);
     clicks.length = 0; await finger("touchStart", 400); await finger("touchEnd"); await page.waitForTimeout(500);
-    expect(y - start).toBeGreaterThan(300); expect(clicks).toEqual([]);
+    // 손가락이 움직인 180px 뒤로 튕긴 속도만큼 더 간다. 느린 컴퓨터에서는 천천히 튕긴 것이 되므로 실제로 잰 속도로 견준다. 350ms 동안 속도×325ms의 3분의 2를 간다.
+    expect(y - start - 180).toBeGreaterThan(speed * 325 * 0.66 * 0.6); expect(clicks).toEqual([]);
     const stopped = y; await page.waitForTimeout(500); expect(y).toBe(stopped);
+    // 두 손가락으로 벌리거나 오므리면 굴러가지도, 미끄러지지도, 눌리지도 않는다.
+    const pinch = (type: string, gap: number) => cdp.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints: [{ x: 200, y: box.y + 350 - gap, id: 0 }, { x: 200, y: box.y + 350 + gap, id: 1 }] });
+    await calm(); clicks.length = 0; const still = y; await finger("touchStart", 300); await pinch("touchStart", 50); for (let gap = 60; gap <= 200; gap += 20) { await pinch("touchMove", gap); await page.waitForTimeout(12); } await finger("touchEnd"); await page.waitForTimeout(600); expect([y, clicks]).toEqual([still, []]);
     // 끝까지 튕겨도 끝을 넘지 않고 그림이 끝의 장면에 맞는다.
     for (let turn = 0; turn < 5; turn += 1) { await drag(650, 150, 6); await finger("touchEnd"); await page.waitForTimeout(500); }
     await page.waitForTimeout(600); expect(y).toBe(MAX); expect((await read()).edge).toBe(100);
