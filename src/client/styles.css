@@ -1664,6 +1664,8 @@ div.error, .global-error { background: #fff0ee; color: var(--danger); padding: 1
 /* 실제로 스크롤되는 요소는 호스트가 아니라 xterm이 만든 내부 뷰포트라, 여기에도 경계를 줘야 한다.
    이게 없으면 xterm 스크롤백 끝에서 휠이 바깥 페이지로 이어져(스크롤 체이닝) 화면이 밀렸다. */
 .terminal-host .xterm-viewport { overscroll-behavior: contain; }
+/* 글꼴에 따라 글자마다 1/64px씩 밀려 256열의 끝 글자가 줄 상자를 몇 px 넘는다(리눅스). xterm이 잘라내지 않게 옆 여백까지 보인다. 위아래는 그대로 자른다. */
+.terminal-host .xterm-rows > div { overflow: visible clip !important; }
 .terminal-mobile-toolbar, .terminal-touch-hint { display: none; }
 .terminal-empty {
   display: grid;

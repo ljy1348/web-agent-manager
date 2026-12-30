@@ -54,9 +54,10 @@ async function open(page: Page, width: number, height: number) {
 // 터미널의 줄 수, 글자 크기, 상자 밖으로 나간 양
 const view = (page: Page) => page.locator(".terminal-host").evaluate((host) => {
   const rows = host.querySelector(".xterm-rows")!; const box = rows.getBoundingClientRect(); const outer = host.getBoundingClientRect();
-  // 마지막 줄 오른쪽 끝 글자가 줄 상자 밖으로 밀려 잘린 양
+  // 마지막 줄 오른쪽 끝 글자가 잘린 양. 줄이 자르지 않으면 터미널 상자의 끝까지 보인다.
   const text = [...rows.lastElementChild!.querySelectorAll("span")].filter((span) => span.textContent!.trim()).at(-1);
-  const clipped = text ? text.getBoundingClientRect().right - box.right : 0;
+  const edge = getComputedStyle(rows.lastElementChild!).overflowX === "visible" ? outer.left + host.clientLeft + host.clientWidth : box.right;
+  const clipped = text ? text.getBoundingClientRect().right - edge : 0;
   return { clipped, rows: rows.childElementCount, font: parseFloat(getComputedStyle(rows).fontSize), right: box.right - outer.right, bottom: box.bottom - outer.bottom, blank: outer.bottom - box.bottom, width: outer.width, scrollTop: host.scrollTop, scrollable: host.scrollWidth - host.clientWidth };
 });
 const shot = async (page: Page, name: string): Promise<void> => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png` }); };
@@ -202,7 +203,7 @@ for (const [width, height, label] of [[1440, 900, "1440"], [1990, 1100, "1990"],
       await page.locator(".terminal-host").evaluate((host) => { host.scrollLeft = host.scrollWidth; });
     }
     expect((await view(page)).right).toBeLessThanOrEqual(1);
-    expect((await view(page)).clipped).toBeLessThanOrEqual(1.5);
+    expect((await view(page)).clipped).toBeLessThanOrEqual(0);
     expect((await view(page)).bottom).toBeLessThanOrEqual(1);
     await shot(page, `pc-width-${label}`);
     const count = log.sent.length;
