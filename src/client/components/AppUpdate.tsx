@@ -154,7 +154,7 @@ export function AppUpdateCard(): React.ReactElement {
         <p className="muted idle-note">{status.localBuilds.mode === "off" ? t("켜면 빌드 스크립트로 이 컴퓨터에서 만든 앱을 공개하지 않고도 업데이트로 받습니다.")
           : status.localBuilds.mode === "manual" ? t("새로 만든 앱이 위 목록에 나오면 설치를 눌러 바꿉니다.")
           : t("새로 만든 앱이 있으면 작업 중인 채팅이 없을 때 저절로 바꾸고 다시 시작합니다.")}{status.localBuilds.mode !== "off" && !status.localBuilds.version && !status.localBuilds.error && <> {t("지금은 새로 만든 앱이 없습니다.")}</>}</p>
-        {status.localBuilds.error && <p className="error-text">{status.localBuilds.error}</p>}
+        {status.localBuilds.error && <p className="error-text">{tLabel(status.localBuilds.error)}</p>}
       </>}
       <div className="slack-settings-actions"><button type="button" disabled={checking} onClick={() => void check()}><RefreshCw size={15} aria-hidden="true" /> {checking ? t("확인 중…") : t("지금 확인")}</button></div>
       {status.checkError && <p className="error-text">{tLabel(status.checkError)}</p>}

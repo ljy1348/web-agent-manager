@@ -395,6 +395,8 @@
   .mobile-tabbar button { color: var(--muted); font-size: 13px; font-weight: 500; }
   .mobile-tabbar button.active { background: transparent; color: var(--text); font-weight: 700; }
   .mobile-tabbar button.active svg { color: var(--text); }
+  /* 일본어의 첫 칸(ダッシュボード)이 두 줄로 나뉘지 않게 글 길이만큼 자리를 준다(#280). */
+  :lang(ja) .mobile-tabbar button { flex: 1 1 auto; }
   .mobile-auth-dot { border-color: #fff; }
 }
 
@@ -670,6 +672,7 @@
 .federation-link .mfa-secret code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .federation-manual { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
 .federation-manual summary { cursor: pointer; color: var(--muted); }
+.federation-manual .slack-settings-actions { flex-wrap: wrap; }
 .schedule-interval { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .schedule-weekdays { display: flex; gap: 6px; margin: 0; padding: 0; border: 0; }
 .schedule-weekdays legend { margin-bottom: 6px; font-size: 13px; }

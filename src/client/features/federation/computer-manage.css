@@ -25,7 +25,7 @@
 .computer-manage-search input { flex: 1; min-width: 0; max-width: 420px; min-height: 38px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 8px; font-size: 14px; }
 .computer-manage-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
 .computer-manage-links button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; }
-.computer-manage-settings { display: grid; gap: 16px; }
+.computer-manage-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .computer-scope-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 14px; font-size: 14px; }
 .computer-scope-picker select { min-width: 0; max-width: 100%; min-height: 38px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; font-size: 14px; }
 @media (max-width: 700px) {

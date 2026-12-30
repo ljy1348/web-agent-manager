@@ -18,10 +18,10 @@ import { useComputerData } from "./use-computer-data";
 import "./computer-manage.css";
 
 type Section = "status" | "usage" | "services" | "terminals" | "logs" | "settings" | "data" | "watches";
-const SECTIONS: Array<[Section, string]> = [["status", t("상태")], ["usage", t("사용량")], ["services", SERVICES_LABEL], ["terminals", t("터미널")], ["logs", t("로그")], ["settings", t("설정")], ["data", t("데이터")], ["watches", t("사이트·백업")]];
+const SECTIONS: Array<[Section, string]> = [["status", t("상태")], ["usage", t("사용량")], ["services", SERVICES_LABEL], ["terminals", t("터미널")], ["logs", t("로그||목록")], ["settings", t("설정")], ["data", t("데이터")], ["watches", t("사이트·백업")]];
 const STATUS_REFRESH_MS = 10_000;
 const SCREEN_REFRESH_MS = 3_000;
-const FOLDER_LABELS: Record<string, string> = { logs: t("로그"), "session-backups": t("채팅 백업"), "full-backups": t("전체 백업"), "browser-profiles": t("브라우저 로그인") };
+const FOLDER_LABELS: Record<string, string> = { logs: t("로그||목록"), "session-backups": t("채팅 백업"), "full-backups": t("전체 백업"), "browser-profiles": t("브라우저 로그인") };
 
 interface ComputerManageViewProps {
   nodeId: string | null;
@@ -171,12 +171,12 @@ function DataSection({ onOpenChat, onOpenWorkspace }: Pick<ComputerManageViewPro
     {searching && <ChatSearchDialog project={null} providerLabel={(provider) => provider} onClose={() => setSearching(false)} onOpen={(chatId) => onOpenChat(chatId)} />}
     {summary.error && <p className="error-text" role="alert">{summary.error}</p>}
     {summary.data && <dl className="dash-facts computer-manage-facts">
-      <div><dt>{t("프로젝트")}</dt><dd>{t("{count}개", { count: summary.data.counts.projects })}</dd></div>
-      <div><dt>{t("채팅")}</dt><dd>{t("{count}개", { count: formatNumber(Number(summary.data.counts.chats)) })}</dd></div>
+      <div><dt>{t("프로젝트||목록")}</dt><dd>{t("{count}개", { count: summary.data.counts.projects })}</dd></div>
+      <div><dt>{t("채팅||목록")}</dt><dd>{t("{count}개", { count: formatNumber(Number(summary.data.counts.chats)) })}</dd></div>
       <div><dt>{t("데이터베이스")}</dt><dd>{bytes(summary.data.databaseBytes)}</dd></div>
       {summary.data.folders.map((folder: Json) => <div key={folder.name}><dt>{FOLDER_LABELS[folder.name] ?? folder.name}</dt><dd>{folder.partial ? t("{size} 이상", { size: bytes(folder.bytes) }) : bytes(folder.bytes)}</dd></div>)}
     </dl>}
-    <section className="computer-manage-block"><h3>{t("프로젝트")}</h3>
+    <section className="computer-manage-block"><h3>{t("프로젝트||목록")}</h3>
       {projects.error && <p className="error-text" role="alert">{projects.error}</p>}
       <ul className="computer-manage-list">{(projects.data?.projects ?? []).map((project) => <li key={project.id}><div className="computer-manage-row">
         <span><b>{project.name}</b><small>{[project.path, project.chat_count ? t("채팅 {count}개", { count: project.chat_count }) : ""].filter(Boolean).join(" · ")}</small></span>

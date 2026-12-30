@@ -14,7 +14,7 @@
 .settings-menu-icon { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--accent-soft); color: var(--accent); }
 .settings-menu-item[aria-current="true"] .settings-menu-icon { background: var(--accent); color: #fff; }
 .settings-menu-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.settings-menu-text b { font-size: 13px; font-weight: 650; }
+.settings-menu-text b { font-size: 13px; font-weight: 650; white-space: normal; }
 .settings-menu-text small { overflow: hidden; color: var(--muted); font-size: 11px; white-space: nowrap; text-overflow: ellipsis; }
 .settings-menu-item .settings-status { margin-left: 0; white-space: nowrap; }
 .settings-menu-chevron { color: var(--muted); }
