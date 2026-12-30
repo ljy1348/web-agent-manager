@@ -21,6 +21,8 @@ export interface ShellApproval {
   input: string;
   // 연결된 다른 컴퓨터에서 실행할 명령이면 그 컴퓨터의 이름(#338)
   computer?: string;
+  // 그 컴퓨터에서 실행할 프로젝트, 폴더, 채팅
+  place?: string;
 }
 
 export interface ShellState { chatId: number; shells: ShellInfo[]; approval: ShellApproval | null }

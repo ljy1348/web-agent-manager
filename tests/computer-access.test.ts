@@ -40,6 +40,8 @@ async function connect(access = "full") {
   const shells = new ChatShellService({ database: pc.database, transport: realtime, capacity: () => ({ cpuCores: 2 }) }); realtime.setShellHandlers(shells);
   app.use(express.json()); app.use(authenticateFederationAgent(pc.database)); app.use("/api", requireAuth, requireCsrf); app.use("/api", createShellRouter(shells));
   app.get("/api/chats", (_request, response) => response.json({ chats: [{ id: 1, title: "멈춘 채팅", project_name: "a", provider: "codex", status: "running", busy: 1, last_error: null, secret: "x" }] }));
+  app.get("/api/chats/1", (_request, response) => response.json({ chat: { id: 1, project_id: 1, title: "멈춘 채팅", worktree_path: null } }));
+  app.get("/api/projects", (_request, response) => response.json({ projects: [{ id: 1, name: "a", path: path.join(pc.root, "작업 폴더") }] }));
   app.get("/api/chats/1/terminal-screen", (_request, response) => response.json({ screen: `The 'gpt' model is not supported\nTOKEN=ghp_${"a1".repeat(18)}` }));
   app.get("/api/logs/server", (request, response) => response.json({ lines: [`찾은 말 ${request.query.q}, ${request.query.date}`] }));
   cleanups.push(async () => { shells.shutdown(); realtime.close(); server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
@@ -84,16 +86,26 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
   it("허용하지 않으면 실행하지 않고, 결과를 못 받은 명령은 다시 실행하지 않는다", async () => {
     const { service, approve, pc } = await connect(); setTerminalBackend("direct"); const file = path.join(pc.root, "작업 폴더", "횟수");
     const request = { computer: "윈도우", command: windows ? "Add-Content 횟수 'x'; '했음'" : "echo x >> 횟수; echo 했음" };
-    const refused = service.command(1, request); await approve("deny"); expect(await refused).toMatchObject({ status: "denied" }); expect(fs.existsSync(file)).toBe(false);
+    const refused = service.command(1, request); await vi.waitFor(() => expect(service.approval(1)?.place).toBe(`a · ${path.join(pc.root, "작업 폴더")} · #1 멈춘 채팅`)); await approve("deny"); expect(await refused).toMatchObject({ status: "denied" }); expect(fs.existsSync(file)).toBe(false);
     const gone = new AbortController(); const lost = service.command(1, request, gone.signal); await approve(); gone.abort(); await lost;
     expect(await service.command(1, request)).toMatchObject({ status: "done", output: "했음" }); expect(fs.readFileSync(file, "utf8").trim()).toBe("x");
     await expect(service.command(1, { ...request, command: "echo \u202eabc" })).rejects.toThrow("보이지 않는"); await expect(service.command(0, request)).rejects.toThrow("확인할 수 없습니다");
   }, 60_000);
 
+  it("깨진 메시지가 와도 메인이 꺼지지 않고, 터미널을 닫지 못했으면 멈췄다고 하지 않는다", async () => {
+    const { service, federation, shells, approve } = await connect(); setTerminalBackend("direct"); const open = federation.openSocket.bind(federation);
+    vi.spyOn(federation, "openSocket").mockImplementation(async (id) => { const socket = await open(id); setTimeout(() => { for (const raw of ["{", "null", '{"type":"shell_output"}', '{"type":"shell_output","payload":null}']) socket.emit("message", Buffer.from(raw), false); }, 50); return socket; });
+    const running = service.command(1, { computer: "윈도우", command: windows ? "Start-Sleep 1; '했음'" : "sleep 1; echo 했음" }); await approve("always"); expect(await running).toMatchObject({ status: "done", output: "했음" });
+    const close = vi.spyOn(shells, "close").mockImplementation(() => { throw new Error("닫지 못함"); });
+    expect(await service.command(1, { computer: "윈도우", command: windows ? "Start-Sleep 30" : "sleep 30", timeoutSeconds: 2 })).toMatchObject({ status: "unknown", message: expect.stringContaining("아직 돌고 있을 수") });
+    close.mockRestore();
+  }, 60_000);
+
   it("상태만 볼 수 있게 연결한 컴퓨터에는 아무것도 요청하지 않는다", async () => {
-    const { service, federation, approve } = await connect("view");
+    const { service, federation } = await connect("view");
     await expect(service.read({ computer: "윈도우", view: "chats" })).rejects.toThrow("상태만 볼 수 있게"); await expect(federation.openSocket("pc")).rejects.toThrow("상태만 볼 수 있게");
-    const result = service.command(1, { computer: "윈도우", command: "echo x" }); await approve(); expect(await result).toMatchObject({ status: "failed", message: expect.stringContaining("상태만 볼 수 있게") });
+    // 실행할 수 없는 컴퓨터면 사용자에게 묻지도 않는다.
+    await expect(service.command(1, { computer: "윈도우", command: "echo x" })).rejects.toThrow("상태만 볼 수 있게"); expect(service.approval(1)).toBeNull();
   });
 
   it("입력한 줄이 화면에 보여도 결과로 읽지 않는다", () => {
