@@ -251,6 +251,8 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   };
   const changeApp = (body: { download?: true; useInstalled?: boolean }): Promise<void> => change(body).catch((caught: unknown) => setError(message(caught)));
   const useOther = (): void => { setSkipped(true); if (pending !== null) void run("open", { url: pending }); setPending(null); };
+  // 다른 방법으로 켜졌으면 앞서 입력한 주소는 버린다. 남겨 두면 주소창이 실제 페이지를 따라가지 않는다.
+  useEffect(() => { if (running) setPending(null); }, [running]);
   useEffect(() => { if (pending !== null && app?.version && !app.job) { setPending(null); if (!running) void run("open", { url: pending }); } }, [pending, app?.version, app?.job]);
   // 가져온 북마크는 주소를 입력할 때 제안한다. 옛 버전의 컴퓨터에는 없다(#290).
   useEffect(() => { if (!importing) void api(`/projects/${projectId}/browser-import`).then((data) => setBookmarks(Array.isArray(data?.bookmarks) ? data.bookmarks : [])).catch(() => undefined); }, [projectId, importing]);

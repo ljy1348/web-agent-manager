@@ -78,12 +78,16 @@ export async function countCookies(context: CdpContext, site: string): Promise<n
   return (await context.cookies()).filter(({ domain }) => siteOfHost(domain) === site).length;
 }
 
+// 쿠키를 넣는다. 하나라도 규칙에 어긋나면 모두 거절되므로, 그때는 하나씩 넣어 되는 것만 남긴다.
+export async function addEach(context: CdpContext, cookies: Parameters<CdpContext["addCookies"]>[0]): Promise<void> {
+  await context.addCookies(cookies).catch(async () => { for (const cookie of cookies) await context.addCookies([cookie]).catch(() => undefined); });
+}
+
 // 그 사이트의 쿠키를 받은 것으로 바꾸고, 실제로 들어간 수를 준다. 지운 로그인이 남지 않게 먼저 비운다. 받을 때와 같은 규칙으로 그 사이트의 것만 지우고 넣는다.
 export async function replaceCookies(context: CdpContext, site: string, received: ImportedCookie[]): Promise<number> {
   await removeCookies(context, (domain) => siteOfHost(domain) === site);
   const cookies = received.filter(({ domain }) => siteOfHost(domain!) === site);
   if (!cookies.length) return 0;
-  // 하나라도 규칙에 어긋나면 모두 거절되므로, 그때는 하나씩 넣어 되는 것만 남긴다.
-  await context.addCookies(cookies).catch(async () => { for (const cookie of cookies) await context.addCookies([cookie]).catch(() => undefined); });
+  await addEach(context, cookies);
   return countCookies(context, site);
 }

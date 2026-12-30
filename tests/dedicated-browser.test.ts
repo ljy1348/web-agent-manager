@@ -37,7 +37,6 @@ describe("전용 브라우저 (#355)", () => {
     dataDir: root, busy: () => false, platform: "linux", arch: "x64", env: {}, installed: () => "/설치된/chrome", freeBytes: () => 1e12, probe: async () => "159.0.1.2", ...options,
   });
   const done = (app: DedicatedBrowser): Promise<void> => vi.waitFor(async () => { expect((await app.status()).job).toBeNull(); }, { timeout: 5_000, interval: 10 });
-  const profile = (version?: string): string => { const folder = fs.mkdtempSync(path.join(root, "profile-")); if (version) fs.writeFileSync(path.join(folder, "Last Version"), version); return folder; };
 
   it("시킬 때만 받고, 한 번 켜서 버전을 본 뒤 그것으로 연다. 두 번 눌러도 한 번만 받는다", async () => {
     const fetcher = official("159.0.1.2", await zip({ "chrome-linux64/chrome": "브라우저" }));
@@ -45,15 +44,15 @@ describe("전용 브라우저 (#355)", () => {
     const app = create({ fetcher, probe });
     const before = await app.status();
     expect(before).toMatchObject({ supported: true, version: null, available: { version: "159.0.1.2" }, job: null, useInstalled: false, hasInstalled: true });
-    expect(await app.choose(profile())).toBe("/설치된/chrome");
+    expect(app.choose()).toEqual({ file: "/설치된/chrome", own: null, fallback: null });
     app.download(); app.download(); await done(app);
     expect(await app.status()).toMatchObject({ version: "159.0.1.2", available: null, error: null });
     expect(probe).toHaveBeenCalledTimes(1);
     expect(fetcher.mock.calls.filter(([url, init]) => String(url).endsWith(".zip") && init?.method !== "HEAD")).toHaveLength(1);
-    expect(await app.choose(profile())).toBe(path.join(root, "browser-app", "159.0.1.2", "chrome-linux64", "chrome"));
+    expect(app.choose()).toEqual({ file: path.join(root, "browser-app", "159.0.1.2", "chrome-linux64", "chrome"), own: "159.0.1.2", fallback: "/설치된/chrome" });
     expect(fs.readdirSync(path.join(root, "browser-app"))).toEqual(["159.0.1.2"]);
-    app.setUseInstalled(true); expect(await app.choose(profile())).toBe("/설치된/chrome");
-    app.setUseInstalled(false); expect(await app.choose(profile())).toContain("chrome-linux64");
+    app.setUseInstalled(true); expect(app.choose()).toEqual({ file: "/설치된/chrome", own: null, fallback: null });
+    app.setUseInstalled(false); expect(app.choose().own).toBe("159.0.1.2");
   });
 
   it("공식 주소가 아니거나, 파일이 다르거나, 켜지지 않거나, 디스크가 모자라면 쓰지 않고 이유를 알린다", async () => {
@@ -70,7 +69,7 @@ describe("전용 브라우저 (#355)", () => {
       const status = await app.status();
       expect(status.version, reason).toBeNull(); expect(status.error?.text, reason).toContain(reason);
       expect(fs.existsSync(path.join(root, "browser-app")) ? fs.readdirSync(path.join(root, "browser-app")) : [], reason).toEqual([]);
-      expect(await app.choose(profile())).toBe("/설치된/chrome");
+      expect(app.choose()).toEqual({ file: "/설치된/chrome", own: null, fallback: null });
     }
   });
 
@@ -82,23 +81,25 @@ describe("전용 브라우저 (#355)", () => {
     expect((await app.status()).available?.version).toBe("160.0.0.10");
     app.download(); await done(app);
     expect(fs.readdirSync(path.join(root, "browser-app")).sort()).toEqual(["159.0.1.2", "160.0.0.10"]);
-    expect(await app.choose(profile())).toContain("160.0.0.10");
+    expect(app.choose().own).toBe("160.0.0.10");
     busy = false; app.prune();
     await vi.waitFor(() => expect(fs.readdirSync(path.join(root, "browser-app"))).toEqual(["160.0.0.10"]));
   });
 
-  it("더 새로운 브라우저가 쓰던 로그인은 낮은 버전으로 열지 않고 그대로 둔다", async () => {
-    const app = create({ fetcher: official("159.0.1.2", await zip({ "chrome-linux64/chrome": "브라우저" })) }); app.download(); await done(app);
-    const folder = profile("160.0.0.1");
-    await expect(app.choose(folder)).rejects.toThrow("더 새로운 브라우저(160)");
-    expect(fs.readFileSync(path.join(folder, "Last Version"), "utf8")).toBe("160.0.0.1");
-    expect(await app.choose(profile("159.9.9.9"))).toContain("159.0.1.2");
+  it("목록에 접속하지 못하면 잠시 다시 확인하지 않고, 함께 물으면 한 번만 확인한다", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const fetcher = vi.fn<typeof fetch>(async () => { throw new Error("막힘"); }); const app = create({ fetcher });
+      expect((await Promise.all([app.status(), app.status()])).map((status) => status.available)).toEqual([null, null]);
+      await app.status(); expect(fetcher).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + 11 * 60_000); await app.status(); expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
   });
 
   it("실행 파일을 직접 정했으면 받지 않고 그것을 쓴다", async () => {
     const fetcher = vi.fn<typeof fetch>(); const app = create({ fetcher, env: { WEB_AGENT_MANAGER_BROWSER_PATH: "/정한/chrome" }, installed: () => "/정한/chrome" });
     expect((await app.status()).supported).toBe(false);
-    expect(await app.choose(profile("999.0.0.0"))).toBe("/정한/chrome");
+    expect(app.choose().file).toBe("/정한/chrome");
     app.download(); await done(app);
     expect(fetcher).not.toHaveBeenCalled();
   });

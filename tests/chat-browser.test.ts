@@ -811,6 +811,28 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect((await service.agentOpen(1, `${local}/who`)).content).toContain("없음");
   }, 40_000);
 
+  it("전용 브라우저와 설치된 브라우저를 오가도 로그인이 따라가고, 전용이 켜지지 않으면 설치된 것으로 연다 (#355)", async () => {
+    const { app } = service as any; const original = app.choose; const use = (own: string | null, file = executable, fallback = own && executable): void => { app.choose = () => ({ file, own, fallback }); };
+    const folders = (): string[] => fs.readdirSync(path.join(root, "browser-profiles")).filter((name) => name.startsWith("project-1")).sort();
+    const page = (): any => (service as any).sessions.get(1).page; const context = (): any => (service as any).sessions.get(1).context;
+    const names = async (): Promise<string[]> => (await context().cookies()).map((cookie: { name: string; value: string }) => `${cookie.name}=${cookie.value}`).sort();
+    const keep = (name: string, value: string): object => ({ name, value, domain: "127.0.0.1", path: "/", expires: Math.floor(Date.now() / 1_000) + 3_600 });
+    try {
+      await service.clear(1, 1); await service.open(1, `${local}/login`, 1); await context().addCookies([keep("long", "2")]); await page().evaluate(() => localStorage.setItem("memo", "남음")); await service.close(1);
+      // 처음 전용 브라우저로 열 때는 쿠키 밖에 저장된 것도 옮겨 온다.
+      use("999.0.0.0"); await service.open(1, local, 1); expect(folders()).toEqual(["project-1", "project-1-own"]);
+      expect(await names()).toEqual(["long=2", "session=abc"]); expect(await page().evaluate(() => localStorage.getItem("memo"))).toBe("남음");
+      // 전용에서 바꾼 로그인이 설치된 브라우저로 돌아와도 그대로다. 지운 것은 되살아나지 않는다.
+      await context().clearCookies(); await context().addCookies([keep("long", "new")]); await service.close(1);
+      use(null); await service.open(1, local, 1); expect(await names()).toEqual(["long=new"]); await service.close(1);
+      // 켜지지 않으면 설치된 것으로 열고, 다른 화면으로 옮겨 가도 알린다.
+      use("999.0.0.0", process.execPath); const state = await service.open(1, local, 1); expect(state).toMatchObject({ running: true, notice: expect.stringContaining("전용 브라우저가 켜지지 않아") });
+      await service.open(1, `${local}/who`, 1); expect(last().notice).toContain("전용 브라우저가 켜지지 않아"); expect(await names()).toEqual(["long=new"]); await service.close(1);
+      use("999.0.0.0", process.execPath, null); await expect(service.open(1, local, 1)).rejects.toThrow(/./);
+      await service.clear(1, 1); expect(folders()).toEqual([]);
+    } finally { app.choose = original; }
+  }, 120_000);
+
   outside("쓰던 브라우저에서 받은 로그인을 꺼져 있으면 켤 때, 켜져 있으면 바로 넣고, 로그아웃도 따라간다 (#290)", async () => {
     const cookie = { name: "session", value: "IMPORTED", domain: "0.0.0.0", path: "/", secure: false, httpOnly: true, expires: -1 };
     const send = (cookies: object[], projectId = 1): Promise<void> => service.importLogin(projectId, { kind: "site", site: "0.0.0.0", cookies });

@@ -288,6 +288,14 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
   expect(await sideways(page)).toBe(0);
 });
 
+test("받을지 묻는 동안 다른 방법으로 켜지면 주소창이 실제 페이지를 따라간다 (#355)", async ({ page }) => {
+  const { log, push } = await open(page, 1440, 900); log.app = NO_APP;
+  await toggle(page).click(); const panel = page.locator(".browser-panel"); const address = panel.getByLabel("주소", { exact: true });
+  await address.fill("example.com"); await address.press("Enter"); await expect(panel.getByRole("button", { name: "받기 (202MB)" })).toBeVisible();
+  push(RUNNING); await expect(address).toHaveValue(LONG);
+  push({ ...RUNNING, url: "https://other.example/" }); await expect(address).toHaveValue("https://other.example/"); expect(log.posts).toEqual([]);
+});
+
 for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) test(`받지 못하면 이유를 알리고, 설치된 크롬으로 열거나 새 버전으로 바꾼다 (${device}, #355)`, async ({ page }) => {
   const { log } = await open(page, width, height);
   log.app = { ...NO_APP, error: { text: "이 컴퓨터에 전용 브라우저가 쓰는 시스템 라이브러리가 없습니다: {names}", values: { names: "libnss3.so, libatk-bridge-2.0.so.0, libgbm.so.1, libxkbcommon.so.0, libasound.so.2" } } };

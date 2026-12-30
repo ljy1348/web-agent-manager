@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -9,7 +8,7 @@ import { createLogger } from "../core/logger";
 import { TextError } from "../core/text-error";
 import { extractLargeZip } from "../core/unzip";
 import { findBrowserExecutable } from "./browser-rules";
-import { browserEnv, probeBrowser } from "./browser-launch";
+import { probeBrowser } from "./browser-launch";
 
 const log = createLogger("browser");
 // 구글이 자동화용으로 공개하는 Chrome for Testing. 앱 식별자가 달라 사용자의 크롬과 섞이지 않는다(#355).
@@ -24,6 +23,8 @@ const PLATFORMS: Record<string, { name: string; file: string }> = {
 };
 const VERSION = /^\d+(?:\.\d+){3}$/;
 const CHECK_MS = 24 * 60 * 60_000;
+// 목록에 접속하지 못하는 컴퓨터에서 화면을 열 때마다 기다리지 않게 한다.
+const RETRY_MS = 10 * 60_000;
 // 아무것도 오지 않으면 끊긴 것으로 본다.
 const STALL_MS = 60_000;
 // 받은 파일과 푼 파일이 함께 있을 자리. 푼 크기는 받은 크기의 두 배쯤이다.
@@ -40,22 +41,14 @@ export interface DedicatedBrowserOptions {
 }
 
 const newer = (a: string, b: string): number => a.localeCompare(b, "en", { numeric: true });
-const major = (version: string | null | undefined): number => Number(version?.split(".")[0]) || 0;
-
-// 설치된 브라우저의 버전. 켜지 않고 파일에서 읽는다. 맥에서 켜면 사용자의 크롬과 섞이고, 윈도우에서는 --version이 창을 띄운다.
-async function installedVersion(file: string): Promise<string | null> {
-  try {
-    if (process.platform === "darwin") return /<key>CFBundleShortVersionString<\/key>\s*<string>([\d.]+)</.exec(fs.readFileSync(path.join(path.dirname(file), "..", "Info.plist"), "utf8"))?.[1] ?? null;
-    if (process.platform === "win32") return fs.readdirSync(path.dirname(file)).filter((name) => VERSION.test(name)).sort(newer).at(-1) ?? null;
-    return await new Promise((resolve) => { execFile(file, ["--version"], { env: browserEnv(), timeout: 5_000 }, (error, stdout) => resolve(error ? null : /\d+(?:\.\d+)+/.exec(stdout)?.[0] ?? null)); });
-  } catch { return null; }
-}
 
 // WAM 브라우저로 쓸 프로그램을 고르고, 전용 브라우저를 사용자가 시킬 때만 받아 둔다(#355).
 export class DedicatedBrowser {
   private readonly root: string;
   private readonly platform: { name: string; file: string } | undefined;
-  private release: { value: Release; at: number } | null = null;
+  private release: Release | null = null;
+  // 새 버전을 확인하는 일과 다음에 확인할 때
+  private check: { next: number; done: Promise<void> } | null = null;
   private job: { received: number; checking: boolean } | null = null;
   private error: BrowserApp["error"] = null;
 
@@ -66,9 +59,13 @@ export class DedicatedBrowser {
 
   // 화면에 보일 상태. 받을 수 있는 버전을 하루에 한 번 확인한다.
   async status(): Promise<BrowserApp> {
-    if (this.platform && !this.fixed() && !this.job && Date.now() - (this.release?.at ?? 0) > CHECK_MS) await this.findRelease().catch((error) => log.warn("전용 브라우저의 새 버전을 확인하지 못했습니다", { error }));
+    if (this.platform && !this.fixed() && !this.job && Date.now() >= (this.check?.next ?? 0)) {
+      const check = { next: Date.now() + RETRY_MS, done: this.findRelease().then(() => { check.next = Date.now() + CHECK_MS; }, (error) => log.warn("전용 브라우저의 새 버전을 확인하지 못했습니다", { error })) };
+      this.check = check;
+    }
+    await this.check?.done;
     const version = this.versions().at(-1) ?? null;
-    const release = this.release?.value;
+    const { release } = this;
     return {
       supported: Boolean(this.platform) && !this.fixed(), version,
       available: release && (!version || newer(release.version, version) > 0) ? { version: release.version, bytes: release.bytes } : null,
@@ -94,21 +91,15 @@ export class DedicatedBrowser {
     if (on) fs.writeFileSync(file, ""); else fs.rmSync(file, { force: true });
   }
 
-  // 이 프로필을 열 프로그램. 더 새로운 브라우저가 쓰던 프로필은 열면 로그인이 깨질 수 있어 열지 않는다.
-  async choose(profile: string): Promise<string> {
+  // 열 프로그램. own은 전용 브라우저의 버전이고, 그것이 켜지지 않으면 fallback으로 연다.
+  choose(): { file: string; own: string | null; fallback: string | null } {
     const own = this.fixed() || this.useInstalled() ? undefined : this.versions().at(-1);
-    const file = own ? this.fileOf(own) : this.installed();
-    if (!file) throw this.fixed() || !this.platform
+    const installed = this.installed();
+    if (own) return { file: this.fileOf(own), own, fallback: installed };
+    if (!installed) throw this.fixed() || !this.platform
       ? new TextError("이 컴퓨터에서 Chrome을 찾지 못했습니다. Chrome이나 Edge를 설치한 뒤 다시 열어 주세요.")
       : new TextError("이 컴퓨터에 쓸 브라우저가 없습니다. 채팅 옆 브라우저를 열어 전용 브라우저를 받아 주세요.");
-    if (this.fixed()) return file;
-    let saved = 0;
-    try { saved = major(fs.readFileSync(path.join(profile, "Last Version"), "utf8").trim()); } catch { /* 처음 쓰는 프로필이다. */ }
-    const now = major(own ?? await installedVersion(file));
-    if (saved && now && now < saved) throw own
-      ? new TextError("이 프로젝트의 로그인은 더 새로운 브라우저({saved})로 저장돼 있어 전용 브라우저({now})로 열지 않았습니다. 로그인은 그대로 있습니다. 전용 브라우저를 업데이트하거나, 브라우저 메뉴에서 설치된 브라우저로 여세요.", { saved, now })
-      : new TextError("이 프로젝트의 로그인은 더 새로운 브라우저({saved})로 저장돼 있어 설치된 브라우저({now})로 열지 않았습니다. 로그인은 그대로 있습니다. 설치된 브라우저를 업데이트하거나, 브라우저 메뉴에서 전용 브라우저로 여세요.", { saved, now });
-    return file;
+    return { file: installed, own: null, fallback: null };
   }
 
   // 쓰지 않는 옛 버전과 받다 만 파일을 지운다. 윈도우에서 쓰는 중이면 이름을 바꿀 수 없어 그대로 남는다.
@@ -142,8 +133,8 @@ export class DedicatedBrowser {
     const head = await fetcher(url, { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(15_000) });
     const bytes = Number(head.headers.get("content-length"));
     if (!head.ok || !bytes) throw new Error(`HTTP ${head.status}`);
-    this.release = { value: { version, url, bytes }, at: Date.now() };
-    return this.release.value;
+    this.release = { version, url, bytes };
+    return this.release;
   }
 
   // 받고, 풀고, 한 번 켜서 버전을 확인한 뒤에만 쓸 수 있는 자리로 옮긴다.

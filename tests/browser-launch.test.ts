@@ -177,8 +177,11 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
   it.skipIf(process.platform === "win32" || !hasScreen)("크롬이 켜지다 스스로 죽으면 한 번 다시 켠다 (#355)", async () => {
     const file = path.join(root, "crash-once"); const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
     fs.writeFileSync(file, `#!/bin/sh\nif [ ! -e ${quote(`${file}.done`)} ]; then touch ${quote(`${file}.done`)}; kill -ABRT $$; fi\nexec ${quote(executable!)} "$@"\n`, { mode: 0o700 });
-    const browser = await launch("crash", { executablePath: file, throughTmux: false });
-    try { await browser.pages()[0].goto(url); expect(await browser.pages()[0].textContent("a")).toBe("file"); } finally { expect(await browser.close()).toBe(true); }
+    // tmux는 끝난 것을 바로 거두지 않을 수 있어 다시 켤 때 이름이 겹치면 안 된다.
+    for (const throughTmux of hasTmux ? [false, true] : [false]) {
+      fs.rmSync(`${file}.done`, { force: true }); const browser = await launch(`crash-${throughTmux}`, { executablePath: file, throughTmux });
+      try { await browser.pages()[0].goto(url); expect(await browser.pages()[0].textContent("a")).toBe("file"); } finally { expect(await browser.close()).toBe(true); }
+    }
   }, 60_000);
 
   it("켜지자마자 꺼지면 이유를 알리고 오래 기다리지 않는다", async () => {
