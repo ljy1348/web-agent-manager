@@ -880,6 +880,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     for (const type of ["down", "up"] as const) service.input(1, { kind: "mouse", type, ...spot, button: "left", clicks: 1 });
   };
   // 서버가 받은 기기 표기로 만든 제목을 본다.
+  // 휴대폰을 고른 뒤 주소를 연다.
+  const openAsPhone = async (url: string): Promise<any> => { await service.open(1, null, 1, "ko"); await service.command(1, "device", undefined, "phone"); return service.open(1, url, 1); };
   const kinds = (page: any, title: string): Promise<void> => vi.waitFor(async () => expect(await page.title()).toBe(title), { timeout: 6_000 });
 
   outside("휴대폰 크기를 고르면 휴대폰용 페이지를 열고, 되돌리면 PC용을 연다. #으로 옮긴 자리도 남는다 (#370)", async () => {
@@ -970,7 +972,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   }, 40_000);
 
   outside("AI가 크기를 확인하고 돌려놓으면 사용자가 고른 휴대폰 크기로 돌아간다 (#370)", async () => {
-    await service.open(1, `${external}/sniff`, 1, "ko", "phone"); await service.view(1, { width: 384, height: 700, scale: 1, touch: "phone" }); const session = (service as any).sessions.get(1); const { page } = session; await until(() => frames.at(-1)?.width === 384); await kinds(page, "휴대폰용");
+    await openAsPhone(`${external}/sniff`); await service.view(1, { width: 384, height: 700, scale: 1, touch: "phone" }); const session = (service as any).sessions.get(1); const { page } = session; await until(() => frames.at(-1)?.width === 384); await kinds(page, "휴대폰용");
     // 로그인해 둔 사이트라 물어야 하면, 허용하기 전에는 다시 열지 않는다.
     await service.command(1, "markSignedIn"); asked = []; const looking = service.agentAct(1, { action: "set_device", device: "desktop" }); await until(() => last().approval); await new Promise((resolve) => setTimeout(resolve, 200)); expect(asked).toEqual([]); expect(service.state(1).device).toBe("phone");
     // 허용하면 다 열린 PC용 페이지를 돌려준다.
@@ -1001,11 +1003,11 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await kinds(page, "PC용"); await new Promise((resolve) => setTimeout(resolve, 500)); await page.goto(`${external}/sniff`); await kinds(page, "PC용");
   }, 40_000);
 
-  outside("휴대폰에서 새로 켜면 처음부터 휴대폰용을 열고, 이미 켜져 있던 것은 그대로 둔다 (#370)", async () => {
-    asked = []; expect((await service.open(1, `${external}/sniff`, 1, "ko", "phone")).device).toBe("phone"); const { page } = (service as any).sessions.get(1); await kinds(page, "휴대폰용"); expect(asked).toEqual([true]);
+  outside("휴대폰을 고르고 주소를 열면 처음부터 휴대폰용을 연다 (#370)", async () => {
+    asked = []; expect((await openAsPhone(`${external}/sniff`)).device).toBe("phone"); const { page } = (service as any).sessions.get(1); await kinds(page, "휴대폰용"); expect(asked).toEqual([true]);
     // 처음 도는 스크립트부터 휴대폰의 폭을 본다. 그 폭으로 배치를 정하는 사이트가 있다.
     expect(await page.evaluate(() => (window as any).first)).toBe(390);
-    await service.command(1, "device", undefined, "fit"); await kinds(page, "PC용"); expect((await service.open(1, `${external}/sniff`, 1, "ko", "phone")).device).toBe("fit"); await kinds(page, "PC용");
+    await service.command(1, "device", undefined, "fit"); await kinds(page, "PC용"); expect((await service.open(1, `${external}/sniff`, 1)).device).toBe("fit"); await kinds(page, "PC용");
   }, 40_000);
 
   it("개발 중인 로컬 페이지는 크기를 바꿔도 다시 열지 않아 채우던 내용이 남는다 (#370)", async () => {
@@ -1041,7 +1043,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
 
   it("모두 직접 그려 장면을 만들지 않는 동안에도 크기, 기기, 탭, 확인창, AI의 조작이 되고, 필요해지면 다시 켠다 (#376)", async () => {
     try {
-      await service.open(1, `${local}/names`, 1, "ko", "phone"); await service.view(1, { width: 384, height: 700, scale: 2, touch: "phone" }); const session = (service as any).sessions.get(1); const { page: first } = session; await until(() => frames.length);
+      await openAsPhone(`${local}/names`); await service.view(1, { width: 384, height: 700, scale: 2, touch: "phone" }); const session = (service as any).sessions.get(1); const { page: first } = session; await until(() => frames.length);
       const move = (page: any): Promise<void> => page.evaluate(() => { document.body.innerHTML = "<button onclick='document.title=`눌림`'>누르기</button><b id=n></b>"; let count = 0; const step = (): void => { document.querySelector("#n")!.textContent = String(count += 1); requestAnimationFrame(step); }; step(); });
       const steps = (page: any): Promise<number> => page.evaluate(() => Number(document.querySelector("#n")!.textContent));
       // 크롬이 장면을 만들지 않는지는 크롬에서 직접 듣는다. 페이지는 계속 움직인다.

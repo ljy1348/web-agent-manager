@@ -220,20 +220,18 @@ export class ChatBrowserService {
   }
 
   // 사용자가 연다. 주소가 없으면 보던 화면을 그대로 보여준다. WAM 화면 언어를 함께 기억해 브라우저에 반영한다.
-  async open(chatId: number, url: unknown, userId: number, language?: unknown, device?: unknown): Promise<BrowserState> {
+  async open(chatId: number, url: unknown, userId: number, language?: unknown): Promise<BrowserState> {
     const target = url === undefined || url === null || url === "" ? null : normalizeBrowserUrl(addressOrSearch(url), this.dependencies.ownUrls);
     const projectId = this.projectOf(chatId);
     if (isLanguage(language)) this.rememberLanguage(projectId, language);
     const fresh = !this.sessions.has(projectId) && !this.starting.has(projectId);
     const begin = Date.now(); const session = await this.ensure(projectId); const started = Date.now();
-    // 휴대폰이나 태블릿에서 새로 켜면 처음부터 그 기기에 맞는 페이지를 연다. 이미 켜져 있던 것은 다른 사람이 보고 있을 수 있어 그대로 둔다(#370).
-    if (fresh && (device === "phone" || device === "tablet")) { session.device = device; await this.cast(session); }
     writeAudit(this.dependencies.database, userId, "browser.open", "chat", String(chatId), target ? { site: siteOf(target) } : {});
     // 어디서 오래 걸렸는지 남긴다. 연 주소는 적지 않는다.
-    const readied = Date.now(); let answered: number | null = null; let ok = false;
+    let answered: number | null = null; let ok = false;
     try { if (target) await this.navigate(session, target, () => { answered = Date.now(); }); ok = true; } finally {
       const total = Date.now() - begin;
-      if (total > SLOW_OPEN_MS) log.info("페이지를 여는 데 오래 걸렸습니다", { chatId, fresh, ok, totalMs: total, browserMs: started - begin, deviceMs: readied - started, answerMs: answered === null ? null : answered - readied, documentMs: answered === null ? null : Date.now() - answered });
+      if (total > SLOW_OPEN_MS) log.info("페이지를 여는 데 오래 걸렸습니다", { chatId, fresh, ok, totalMs: total, browserMs: started - begin, answerMs: answered === null ? null : answered - started, documentMs: answered === null ? null : Date.now() - answered });
     }
     return this.publish(session);
   }

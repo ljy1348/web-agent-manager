@@ -64,7 +64,8 @@ export async function startStage(delay = 0, outside = "") {
       };
       return route.fulfill({ json: responses[pathname] ?? {} });
     });
-    if (url) await service.open(1, url, 1, "ko", device);
+    if (device) { await service.open(1, null, 1, "ko"); await service.command(1, "device", undefined, device); }
+    if (url) await service.open(1, url, 1, "ko");
     await page.goto("/?tab=chat&project=1&chat=1");
     await expect(page.getByText("화면 확인", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "브라우저", exact: true }).click();
