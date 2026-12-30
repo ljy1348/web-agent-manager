@@ -1,6 +1,7 @@
 import { PROVIDER_IDS, type Provider } from "../../shared/providers";
 import { execFile } from "node:child_process";
-import pty, { type IPty } from "node-pty";
+import type { IPty } from "node-pty";
+import { spawnPty } from "../core/pty";
 import type { AppConfig } from "../core/config";
 import type { AuthUser } from "../../shared/types";
 import type { RealtimeHub } from "./realtime";
@@ -42,7 +43,7 @@ export interface CliAuthRuntime {
   // 종료 코드만으로는 인증 여부를 알 수 없는 CLI를 위한 경로다(grok은 로그인하지 않아도 상태 명령이
   // 정상 종료하고 본문에만 "You are not authenticated."를 찍는다). 출력은 판정에만 쓰고 밖으로 넘기지 않는다.
   commandOutput?(command: string, args: string[], cwd: string, env?: Record<string, string>): Promise<string>;
-  spawn(command: string, args: string[], options: Parameters<typeof pty.spawn>[2]): IPty;
+  spawn(command: string, args: string[], options: Parameters<typeof spawnPty>[2]): IPty;
 }
 
 const AUTH_COMMANDS: Record<CliAuthProvider, { executable: string; args: string[] }> = {
@@ -90,7 +91,7 @@ function commandOutput(command: string, args: string[], cwd: string, env?: Recor
   });
 }
 
-const DEFAULT_RUNTIME: CliAuthRuntime = { findExecutable, commandSucceeds, commandOutput, spawn: pty.spawn };
+const DEFAULT_RUNTIME: CliAuthRuntime = { findExecutable, commandSucceeds, commandOutput, spawn: spawnPty };
 
 // 서버 시작 뒤 만료·폐기된 인증(예: gh 토큰 401)도 화면에 반영되도록 캐시를 다시 검사하는 주기.
 // gh auth status는 네트워크 요청을 하므로 너무 짧게 잡지 않는다.

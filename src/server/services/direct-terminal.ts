@@ -1,5 +1,5 @@
-import * as pty from "node-pty";
 import type { IPty } from "node-pty";
+import { spawnPty } from "../core/pty";
 import { configuredExecutable, killProcessTree, resolvePtyCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
 
@@ -42,7 +42,7 @@ export function resolveTerminalExecutable(command: string, platform: NodeJS.Plat
 export function spawnDirectTerminal(name: string, command: string, args: string[], options: { cwd: string; env: Record<string, string>; cols: number; rows: number; newlineKey?: string }): IPty {
   if (sessions.has(name)) throw new Error("이미 실행 중인 터미널입니다.");
   const resolved = resolvePtyCommand(resolveTerminalExecutable(command), args);
-  const child = pty.spawn(resolved.file, resolved.args as string[], {
+  const child = spawnPty(resolved.file, resolved.args, {
     name: "xterm-256color",
     cols: options.cols,
     rows: options.rows,

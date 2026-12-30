@@ -3,8 +3,8 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import * as pty from "node-pty";
 import type { IPty } from "node-pty";
+import { spawnPty } from "../core/pty";
 import type { AppDatabase } from "../core/database";
 import type { ModelOptions, ProviderAdapter } from "../providers/provider";
 import type { AgentAccountRecord, Provider, UsageRecord, UsageWindow } from "../../shared/types";
@@ -1196,7 +1196,7 @@ export class UsageMonitor {
     const launch = monitor.adapter.createMonitorLaunch?.(process.cwd()) ?? monitor.adapter.createLaunch(process.cwd());
     if (monitor.account.config_dir) monitor.adapter.prepareAccountConfig?.(monitor.account.config_dir, process.cwd());
     const resolved = resolvePtyCommand(resolveTerminalExecutable(launch.command), launch.args);
-    return pty.spawn(resolved.file, resolved.args as string[], {
+    return spawnPty(resolved.file, resolved.args, {
       name: "xterm-256color",
       cols: 120,
       rows: 40,
