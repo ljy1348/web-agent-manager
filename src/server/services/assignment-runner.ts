@@ -11,7 +11,7 @@ import { isChatIdle } from "./orchestration";
 import type { SessionManager } from "./session-manager";
 import { exportHead, headCommit, hideManagedFiles, repositoryPrefix, uncommittedFiles } from "./task-workspaces";
 import type { DockerState } from "../../shared/work-routing";
-import { placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type VerificationRequest } from "./verification-tasks";
+import { placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type TurnOutcome, type VerificationRequest } from "./verification-tasks";
 
 const log = createLogger("assignment");
 const MAX_TASK = 60_000;
@@ -39,7 +39,7 @@ interface Dependencies {
   database: AppDatabase;
   sessions: Partial<Pick<SessionManager, "stop" | "deliverPromptIfRunning" | "sendPrompt">>;
   notifications?: Notifier;
-  finishedAnswer(chatId: number, prompt: string, since: string): string | null;
+  finishedTurn(chatId: number, prompt: string, since: string): TurnOutcome | null;
   hasOpenWork(chatId: number): boolean;
   // 커밋한 코드를 새 폴더에 받아 확인할 채팅을 연다. 같은 키로 다시 부르면 이미 연 것을 돌려준다.
   startVerification(request: VerificationRequest): Promise<unknown>;
@@ -123,7 +123,7 @@ export class AssignmentService {
       const times = input.addMinutes ? parseTimes({ minutes: input.addMinutes }, this.now()) : null;
       if (!times && Date.parse(latest.deadline_at) <= this.now()) throw new Error("마감 시각이 지났습니다. 시간을 늘려 이어서 해주세요.");
       const verifying = latest.phase === "verify";
-      database.prepare(`UPDATE assignment_runs SET status = 'running', step = ?, checks_json = '[]', idle_since = NULL, commit_asks = 0, detail = '', ended_at = NULL${times ? ", deadline_at = ?, wrap_up_at = ?, reminded = 0" : ""} WHERE id = ? AND status <> 'running'`)
+      database.prepare(`UPDATE assignment_runs SET status = 'running', step = ?, checks_json = '[]', idle_since = NULL, prompt_at = NULL, commit_asks = 0, detail = '', ended_at = NULL${times ? ", deadline_at = ?, wrap_up_at = ?, reminded = 0" : ""} WHERE id = ? AND status <> 'running'`)
         .run(verifying ? "working" : "sending", ...(times ? [this.timestamp(times.deadlineAt), this.timestamp(times.wrapUpAt)] : []), latest.id);
     }
     writeAudit(database, user.id, "chat.assignment.resume", "chat", chatId, { assignmentId: latest.id, phase: latest.phase });
@@ -171,7 +171,7 @@ export class AssignmentService {
       return this.remind(row, Boolean(chat.busy));
     }
     if (row.step === "sending") { if (row.phase === "build") await hideManagedFiles(chat.workspace); return this.sendPhase(row); }
-    const answer = this.dependencies.finishedAnswer(row.chat_id, row.prompt, row.prompt_at!);
+    const turn = this.dependencies.finishedTurn(row.chat_id, row.prompt, row.prompt_at!); const answer = turn?.answer ?? null;
     // 계획에 답을 기다리는 동안 채팅이 다시 답했으면 새 계획으로 본다.
     if (row.step === "waiting") {
       if (answer === null || answer === row.plan) return;
@@ -181,6 +181,8 @@ export class AssignmentService {
     }
     if (answer === null) {
       if (!row.idle_since) this.update(row.id, { idle_since: this.timestamp() });
+      // 한도 대기나 이어 하기가 막 적히는 중일 수 있어 한 번 더 보고 멈춘다.
+      else if (turn?.error) this.finish(row.id, "stopped", `채팅이 오류로 멈췄습니다. 이어서 할 수 있습니다. ${turn.error.slice(0, 500)}`);
       else if (this.now() - Date.parse(row.idle_since) > STALL_MS) this.finish(row.id, "stopped", "채팅이 답을 끝내지 않고 멈췄습니다. 채팅을 확인한 뒤 이어서 할 수 있습니다.");
       return;
     }
@@ -232,7 +234,7 @@ export class AssignmentService {
     if (row.phase !== "build" || row.step !== "working" || row.reminded || !busy || this.now() < Date.parse(row.wrap_up_at)) return;
     const blocked = this.dependencies.database.prepare("SELECT 1 FROM approvals WHERE chat_id = ? AND status = 'pending' UNION ALL SELECT 1 FROM rate_limit_waits WHERE chat_id = ?").get(row.chat_id, row.chat_id);
     if (blocked || !this.update(row.id, { reminded: 1 })) return;
-    await this.dependencies.sessions.sendPrompt?.(row.chat_id, reminderPrompt(this.context(row)), null).catch((error: unknown) => log.warn("reminder_failed", { assignmentId: row.id, error: messageOf(error) }));
+    await this.dependencies.sessions.sendPrompt?.(row.chat_id, reminderPrompt(this.context(row)), null, { allowed: () => { const now = this.find(row.id); return now?.status === "running" && now.phase === "build" && now.step === "working"; } }).catch((error: unknown) => log.warn("reminder_failed", { assignmentId: row.id, error: messageOf(error) }));
   }
 
   // 컴퓨터마다 확인 채팅을 열고 결과를 모은다. 다른 컴퓨터에서 못 하면 이 컴퓨터에서 대신한다.

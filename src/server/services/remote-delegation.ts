@@ -275,6 +275,8 @@ export class RemoteDelegationService {
     // 중간의 서버가 대신 답했거나, 이 연결로는 더 물을 수 없다는 답이다. 맡긴 작업이 어떻게 됐는지는 알 수 없다.
     if ([502, 503, 504].includes(status) || (!first && [401, 403].includes(status))) return this.unreachable(row);
     if (!body.delegation) {
+      // 멈춤이 전해졌는지 모르는 일시적인 실패면 다음 주기에 다시 알린다.
+      if (row.stop_requested_at && !row.remote_delegation_id && !body.cancelled && (status === 429 || status >= 500)) return this.unreachable(row);
       if (row.stop_requested_at && !row.remote_delegation_id) return this.fail(id, body.cancelled ? "사용자가 멈췄습니다." : "멈췄습니다. 그 컴퓨터의 WAM이 옛 버전이라 이미 시작했는지는 확인하지 못했습니다. 그쪽 채팅 목록을 확인해 주세요.");
       if (row.status === "pending") return this.fail(id, body.error ?? "그 컴퓨터의 WAM이 작업 받기를 지원하지 않습니다. 같은 버전으로 업데이트해주세요.");
       if (body.missing) return this.fail(id, "맡긴 채팅이 그 컴퓨터에서 삭제됐습니다.");

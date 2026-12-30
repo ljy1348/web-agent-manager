@@ -42,6 +42,19 @@ export function turnError(messages: Array<{ role: string; kind: string; content:
   return (last?.role === "system" && last.kind === "error") || (last?.role === "assistant" && last.kind === "turn_error") ? last.content.trim() || null : null;
 }
 
+// 넣은 글의 답이 끝났을 때의 결과. 오류로 끝났으면 앞서 쓴 진행 글을 답으로 보지 않는다.
+export type TurnOutcome = { answer: string; error?: undefined } | { error: string; answer?: undefined };
+
+// 넣은 글 뒤에 나온 메시지로 턴의 결과를 정한다. 아직이거나 한도가 풀리기를 기다리면 null이다. sessionEnded는 메시지 대신 세션에 끝을 남기는 공급자의 값이다.
+export function turnOutcome(after: Array<{ role: string; kind: string; content: string }>, sessionEnded: boolean, limited: boolean): TurnOutcome | null {
+  const ended = sessionEnded || after.some((message) => message.role === "assistant" && (message.kind === "turn_end" || message.kind === "turn_error"));
+  if (!ended || limited) return null;
+  const error = turnError(after);
+  if (error) return { error };
+  const answer = [...after].reverse().find((message) => message.role === "assistant" && message.kind !== "turn_error" && message.content.trim());
+  return answer ? { answer: answer.content } : null;
+}
+
 // 맡긴 채팅의 답을 읽는다. 답이 왔으면 response, 꺼지거나 끊겨 답할 수 없으면 error, 아직이면 빈 값이다.
 export async function readVerification(database: AppDatabase, run: VerificationRun, status: (delegationId: string) => Promise<unknown>, now: number): Promise<{ response?: string; error?: string; turnError?: string }> {
   const { delegation, result } = await status(run.delegationId!) as DelegationState;

@@ -32,7 +32,7 @@ import { buildAssignmentTranscript } from "./assignment-transcript";
 import { writeChatAttachment } from "./chat-prompt";
 import { GoalLoopService } from "./goal-loop";
 import { SecurityScanService } from "./security-scan";
-import { ComputerUnreachableError, isUnreachable, OUTDATED_COMPUTER, turnError, placeOptions, type VerificationRequest } from "./verification-tasks";
+import { ComputerUnreachableError, isUnreachable, OUTDATED_COMPUTER, turnError, turnOutcome, placeOptions, type TurnOutcome, type VerificationRequest } from "./verification-tasks";
 import type { DockerState } from "../../shared/work-routing";
 import { cleanDockerLeftovers, localDockerState } from "./docker";
 import { createProjectlessWorkspace } from "./projectless";
@@ -215,9 +215,9 @@ export class AgentBridge {
     });
     this.goals = new GoalLoopService({
       database: dependencies.database, sessions: dependencies.sessions, notifications: dependencies.notifications,
-      sendDelegation: (params) => this.sendDelegation(params, { allowQuestions: false }),
+      sendDelegation: (params, valid) => this.sendDelegation(params, { allowQuestions: false, valid }),
       getDelegation: (delegationId) => this.getDelegation({ delegationId }),
-      finishedAnswer: (chatId, prompt, since) => this.finishedAnswer(chatId, prompt, since),
+      finishedTurn: (chatId, prompt, since) => this.finishedTurn(chatId, prompt, since),
       hasOpenWork: (chatId) => this.hasOpenWork(chatId),
       validateProvider: (provider): asserts provider is Provider => this.validateJudge(provider),
       defaultJudge: (provider) => this.defaultJudge(provider),
@@ -227,7 +227,7 @@ export class AgentBridge {
     // 받은 코드로 다른 채팅이 확인하는 두 기능(#211, #213)이 함께 쓴다.
     const verification = {
       database, sessions, notifications: dependencies.notifications,
-      finishedAnswer: (chatId: number, prompt: string, since: string) => this.finishedAnswer(chatId, prompt, since),
+      finishedTurn: (chatId: number, prompt: string, since: string) => this.finishedTurn(chatId, prompt, since),
       hasOpenWork: (chatId: number) => this.hasOpenWork(chatId),
       startVerification: (request: VerificationRequest) => this.startVerification(request),
       verificationStatus: async (delegationId: string) => await dependencies.remote?.status({ delegationId }) ?? this.withAttention(this.getDelegation({ delegationId })),
@@ -848,8 +848,8 @@ export class AgentBridge {
     return this.resolveChat({ chatId: params.sourceChatId });
   }
 
-  // 채팅에 넣은 글의 답이 끝났으면 마지막 답을 준다. 아직이면 null이다(#164).
-  private finishedAnswer(chatId: number, prompt: string, since: string): string | null {
+  // 채팅에 넣은 글의 턴이 끝났으면 마지막 답이나 오류를 준다. 아직이면 null이다(#164).
+  private finishedTurn(chatId: number, prompt: string, since: string): TurnOutcome | null {
     const session = this.historySession(this.resolveChat({ chatId }));
     const messages = session?.messages ?? [];
     // CLI와 서버의 시각이 조금 달라도 찾도록 1분 여유를 둔다.
@@ -857,10 +857,7 @@ export class AgentBridge {
     let index = messages.length - 1;
     while (index >= 0 && !(messages[index].role === "user" && Date.parse(messages[index].createdAt) >= from && deliveredPromptMatches(messages[index].content, prompt.trim()))) index -= 1;
     if (index < 0) return null;
-    const after = messages.slice(index + 1);
-    const answer = [...after].reverse().find((message) => message.role === "assistant" && message.content.trim());
-    const ended = after.some((message) => message.role === "assistant" && message.kind === "turn_end") || Boolean(session?.turnEndedAt && Date.parse(session.turnEndedAt) >= Date.parse(messages[index].createdAt));
-    return answer && ended ? answer.content : null;
+    return turnOutcome(messages.slice(index + 1), Boolean(session?.turnEndedAt && Date.parse(session.turnEndedAt) >= Date.parse(messages[index].createdAt)), Boolean(session?.limitNotice));
   }
 
   // 맡긴 작업, 다른 컴퓨터의 시험, 뒤에서 도는 서브 에이전트가 남아 있으면 아직 끝난 것이 아니다.

@@ -13,7 +13,7 @@ import { confirmPrompt, findPrompt, fixPrompt, mapPrompt, parseCode, parseDeclin
 import type { SessionManager } from "./session-manager";
 import { codeAge, codePlaces, changeBase, committedFiles, contentIds, EMPTY_BLOBS, blobSizes, committedVersions, contentMarks, marksWith, ANY_CHANGE, exportSnapshot, filesCommittedIn, filesWithMarks, findCode, headCommit, localFiles, newestKnownCommit, outsideFolder, plainIds, repositoryPath, snapshotChanges, snapshotEntries, stashedFiles, stillHeld, unconvertedFiles, folderName, type HeldFile, within, scanPlace, SnapshotChangedError } from "./task-workspaces";
 import type { DockerState } from "../../shared/work-routing";
-import { ComputerUnreachableError, OUTDATED_COMPUTER, placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type VerificationRequest, type VerificationRun } from "./verification-tasks";
+import { ComputerUnreachableError, OUTDATED_COMPUTER, placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type TurnOutcome, type VerificationRequest, type VerificationRun } from "./verification-tasks";
 
 const log = createLogger("security-scan");
 const LOCAL_NAME = "이 컴퓨터";
@@ -93,7 +93,7 @@ interface Dependencies {
   database: AppDatabase;
   sessions: Partial<Pick<SessionManager, "stop" | "deliverPromptIfRunning">>;
   notifications?: Notifier;
-  finishedAnswer(chatId: number, prompt: string, since: string): string | null;
+  finishedTurn(chatId: number, prompt: string, since: string): TurnOutcome | null;
   hasOpenWork(chatId: number): boolean;
   startVerification(request: VerificationRequest): Promise<unknown>;
   verificationStatus(delegationId: string): Promise<unknown>;
@@ -738,7 +738,7 @@ export class SecurityScanService {
       this.update(row, delivered ? { prompt: delivered } : { prompt: "", prompt_at: null });
       return;
     }
-    const answer = this.dependencies.finishedAnswer(row.chat_id, row.prompt, row.prompt_at);
+    const turn = this.dependencies.finishedTurn(row.chat_id, row.prompt, row.prompt_at); const answer = turn?.answer ?? null;
     if (answer !== null) {
       const { cwd } = await scanPlace(workspace, this.dependencies.scanFolder);
       // 답의 모양을 읽지 못하면 고친 것으로 보고 모두 다시 확인한다.
@@ -760,6 +760,7 @@ export class SecurityScanService {
       return;
     }
     if (!row.idle_since) this.update(row, { idle_since: this.timestamp() });
+    else if (turn?.error) this.finish(row, "stopped", `채팅이 오류로 멈췄습니다. 채팅을 확인해 주세요. ${turn.error.slice(0, 500)}`);
     else if (this.now() - Date.parse(row.idle_since) > STALL_MS) this.finish(row, "stopped", "채팅이 답을 끝내지 않고 멈췄습니다. 채팅을 확인해 주세요.");
   }
 

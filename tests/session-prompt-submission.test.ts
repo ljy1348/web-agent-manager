@@ -622,6 +622,19 @@ describe("전송 확인 증거 확대(#98)", () => {
     database.close();
   });
 
+  it("붙여넣은 글이 보이기를 기다리는 사이 멈추면 Enter를 누르지 않고 글을 지운다 (#274)", async () => {
+    const { database, manager, chatId, setScreen } = buildManager("ready", "codex", draftReader);
+    tmuxMocks.pastePromptToTmux.mockImplementation(() => { setTimeout(() => setScreen("draft"), 300); });
+    tmuxMocks.sendTmuxBackspace.mockImplementation(() => setScreen("ready"));
+    let allowed = true;
+    const sending = manager.deliverPromptIfRunning(chatId, "멈춘 작업", null, () => allowed);
+    await vi.advanceTimersByTimeAsync(150); expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledTimes(1); allowed = false;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(await sending).toBeNull();
+    expect(tmuxMocks.sendTmuxEnter).not.toHaveBeenCalled(); expect(tmuxMocks.sendTmuxBackspace).toHaveBeenCalled();
+    database.close();
+  });
+
   // 초기화 화면에서 전송을 시작해, 글을 늦게 보여주거나 놓치는 막 켜진 CLI를 흉내 낸다(#194).
   function openingTerminal(onPaste: (count: number, setScreen: (value: string) => void) => void) {
     const built = buildManager("initializing", "claude", (output) => output.startsWith("> ") ? output.slice(2) : output === "ready" ? "" : null);

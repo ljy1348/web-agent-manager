@@ -954,6 +954,9 @@ export class SessionManager {
             if (promptLostToMenu) {
               interruptedByMenu = true;
             } else {
+              // 글이 보이기를 기다리는 사이 멈췄으면 넣어 둔 글을 지우고 보내지 않는다.
+              if (options.allowed?.() === false) await this.clearPromptDraft(chatId, adapter, terminal.tmuxName);
+              assertAllowed();
               sendTmuxEnter(terminal.tmuxName);
               // 예전 Codex는 첫 Enter가 자동완성 확정이라 한 번 더 필요했지만, 새 버전은 한 번에 실행된다. 무조건 두 번
               // 보내면 방금 열린 메뉴의 첫 항목이 선택되므로(`/permissions`) 명령이 입력창에 남아 있을 때만 보낸다(#107).

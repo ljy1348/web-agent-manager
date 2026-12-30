@@ -35,12 +35,12 @@ function setup(cores = 4, remoteCores: number | null = null) {
   database.prepare("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')").run();
   database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'demo', ?)").run(work);
   database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (1, 1, 'claude', 't1', 'running', '주문')").run();
-  const world = { docker: (): "ready" | null => "ready", now: Date.parse("2026-12-25T03:00:00Z"), answer: null as string | null, fail: "", offline: false, tries: 0, secret: Buffer.alloc(32, 1), states: new Map<string, { status: string; response?: string; attention?: string; messages?: unknown[] }>() };
+  const world = { docker: (): "ready" | null => "ready", now: Date.parse("2026-12-25T03:00:00Z"), answer: null as string | null, failure: "", fail: "", offline: false, tries: 0, secret: Buffer.alloc(32, 1), states: new Map<string, { status: string; response?: string; attention?: string; messages?: unknown[] }>() };
   const requests: VerificationRequest[] = []; const prompts: string[] = [];
   const sessions = { stop: vi.fn(async (chat: number, _user: null) => { database.prepare("UPDATE chats SET status = 'stopped' WHERE id = ?").run(chat); }), deliverPromptIfRunning: vi.fn(async (_chat: number, text: string) => { prompts.push(text); return text; }) };
   const notify = vi.fn(async (..._args: unknown[]) => undefined);
   const service = new SecurityScanService({
-    database, sessions: sessions as never, notifications: { notify } as never, now: () => world.now, finishedAnswer: () => world.answer, hasOpenWork: () => false, scanSecret: () => world.secret, scanFolder: path.join(root, "scan-git"),
+    database, sessions: sessions as never, notifications: { notify } as never, now: () => world.now, finishedTurn: () => world.failure ? { error: world.failure } : world.answer === null ? null : { answer: world.answer }, hasOpenWork: () => false, scanSecret: () => world.secret, scanFolder: path.join(root, "scan-git"),
     startVerification: async (request) => {
       if (world.offline) { world.tries += 1; throw new ComputerUnreachableError("연결이 끊겼습니다."); }
       if (world.fail) throw new Error(world.fail);
@@ -119,6 +119,14 @@ export function securityScanCases(part: number): void {
       await reply(3, json({ results: [{ id: 1, verdict: "open" }], findings: [] }));
       await service.retest(1, { code: "fix/one" }, user); await settled();
       read = await unpack(requests[3].bundle); expect([read("고친 것.txt"), read("serviceAccountKey.json")]).toEqual([null, null]);
+    });
+
+    it("고치던 턴이 오류로 끝나면 확인으로 넘어가지 않고 이유와 함께 멈춘다", async () => {
+      const { service, requests, start, reply, latest, settled, world } = setup();
+      await start({ depth: "quick" }); await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+      const count = requests.length; world.answer = null; service.fix(1, { ids: [1] }, user); await settled();
+      world.failure = "invalid model"; await service.advanceAll(); await service.advanceAll();
+      expect(latest()).toMatchObject({ status: "stopped", detail: expect.stringContaining("invalid model") }); expect(requests).toHaveLength(count);
     });
 
     it("고친 뒤 자동으로 확인할 때는 고치면서 바뀐 것과 본 것만 넣고, 원래 있던 파일은 빼고 알린다", async () => {

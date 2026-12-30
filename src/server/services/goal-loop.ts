@@ -6,6 +6,7 @@ import { createLogger } from "../core/logger";
 import type { Notifier } from "./notifier";
 import { isChatIdle } from "./orchestration";
 import type { SessionManager } from "./session-manager";
+import type { TurnOutcome } from "./verification-tasks";
 
 const log = createLogger("goal-loop");
 export const DEFAULT_GOAL_ROUNDS = 5;
@@ -56,10 +57,10 @@ interface Dependencies {
   database: AppDatabase;
   sessions: Partial<Pick<SessionManager, "stop" | "deliverPromptIfRunning">>;
   notifications?: Notifier;
-  sendDelegation(params: Record<string, unknown>): Promise<unknown>;
+  sendDelegation(params: Record<string, unknown>, valid?: () => boolean): Promise<unknown>;
   getDelegation(delegationId: string): unknown;
-  // 이 글에 대한 답이 끝났으면 마지막 답을, 아직이면 null을 준다.
-  finishedAnswer(chatId: number, prompt: string, since: string): string | null;
+  // 이 글에 대한 턴이 끝났으면 마지막 답이나 오류를, 아직이면 null을 준다.
+  finishedTurn(chatId: number, prompt: string, since: string): TurnOutcome | null;
   hasOpenWork(chatId: number): boolean;
   validateProvider(provider: unknown): asserts provider is Provider;
   defaultJudge(provider: Provider): Provider;
@@ -139,9 +140,10 @@ export class GoalLoopService {
       this.update(row.id, delivered ? { prompt: delivered } : { phase: "sending", round: row.round });
       return;
     }
-    const answer = this.dependencies.finishedAnswer(row.chat_id, row.prompt, row.prompt_at!);
+    const turn = this.dependencies.finishedTurn(row.chat_id, row.prompt, row.prompt_at!); const answer = turn?.answer ?? null;
     if (answer !== null) { this.update(row.id, { phase: "judging", delegation_id: null, judge_failures: 0, idle_since: null, prompt: judgePrompt(row, chat.workspace, answer, false) }); return this.judge(this.find(row.id)!); }
     if (!row.idle_since) this.update(row.id, { idle_since: this.timestamp() });
+    else if (turn?.error) this.finish(row.id, "stopped", `작업이 오류로 멈춰 반복도 멈췄습니다. ${turn.error.slice(0, 500)}`);
     else if (this.now() - Date.parse(row.idle_since) > STALL_MS) this.finish(row.id, "stopped", "작업이 답을 끝내지 않고 멈춰 반복도 멈췄습니다.");
   }
 
@@ -149,7 +151,7 @@ export class GoalLoopService {
     if (!row.delegation_id) {
       const key = `goal:${row.id}:${row.round}:${row.judge_failures}`;
       const sent = await this.dependencies.sendDelegation({ sourceChatId: row.chat_id, prompt: row.prompt, idempotencyKey: key,
-        ...(row.judge_chat_id ? { targetChatId: row.judge_chat_id } : { createNew: true, provider: row.judge_provider, projectId: this.projectId(row.chat_id) }) }) as { delegation: { id: string; target_chat_id: number } };
+        ...(row.judge_chat_id ? { targetChatId: row.judge_chat_id } : { createNew: true, provider: row.judge_provider, projectId: this.projectId(row.chat_id) }) }, () => { const now = this.find(row.id); return now?.status === "running" && now.phase === "judging" && now.round === row.round; }) as { delegation: { id: string; target_chat_id: number } };
       // 맡기는 사이 사용자가 멈췄으면 막 연 평가 채팅을 닫는다.
       if (!this.update(row.id, { delegation_id: sent.delegation.id, judge_chat_id: sent.delegation.target_chat_id })) await this.dependencies.sessions.stop?.(sent.delegation.target_chat_id, null);
       return;

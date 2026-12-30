@@ -21,7 +21,7 @@ function setup() {
   database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'demo', '/work/demo')").run();
   database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (1, 1, 'claude', 't1', 'running', '작업')").run();
   database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, origin) VALUES (9, 1, 'codex', 't9', 'running', '평가', 'delegation')").run();
-  const world = { answer: null as string | null, open: false, now: Date.parse("2026-12-24T03:00:00Z"), delivered: true, rewrite: undefined as ((text: string) => string) | undefined, asked: [] as string[], judged: { status: "sent", error: null as string | null, response: "" } };
+  const world = { failure: "", answer: null as string | null, open: false, now: Date.parse("2026-12-24T03:00:00Z"), delivered: true, rewrite: undefined as ((text: string) => string) | undefined, asked: [] as string[], judged: { status: "sent", error: null as string | null, response: "" } };
   const prompts: string[] = []; const delegations: Array<Record<string, unknown>> = [];
   const sessions = { stop: vi.fn(async () => undefined), deliverPromptIfRunning: vi.fn(async (_chat: number, text: string) => { if (world.delivered) prompts.push(text); return world.delivered ? world.rewrite?.(text) ?? text : null; }) };
   const notifications = { notify: vi.fn(async () => undefined) };
@@ -29,7 +29,7 @@ function setup() {
     database, sessions: sessions as never, notifications: notifications as never, now: () => world.now,
     sendDelegation: async (params) => { delegations.push(params); world.judged = { status: "sent", error: null, response: "" }; return { delegation: { id: `d${delegations.length}`, target_chat_id: 9 } }; },
     getDelegation: () => ({ delegation: { status: world.judged.status, error: world.judged.error }, result: world.judged.response ? { response: world.judged.response } : null }),
-    finishedAnswer: (_chat, prompt) => { world.asked.push(prompt); return world.answer; }, hasOpenWork: () => world.open,
+    finishedTurn: (_chat, prompt) => { world.asked.push(prompt); return world.failure ? { error: world.failure } : world.answer === null ? null : { answer: world.answer }; }, hasOpenWork: () => world.open,
     validateProvider: (provider): asserts provider is Provider => { if (!["claude", "codex"].includes(String(provider))) throw new Error("공급자가 올바르지 않습니다."); },
     defaultJudge: () => "codex",
   });
@@ -54,6 +54,13 @@ describe("목표까지 반복 (#164)", () => {
     expect(parseVerdict("판정: 확인 필요")).toBe("question");
     expect(parseVerdict("판정: 달성\n다시 보니 부족합니다.\n판정: 미달")).toBe("unmet");
     for (const text of ["", "거의 달성했습니다", "판정: 달성 또는 미달", "판정: 달성하지 못함"]) expect(parseVerdict(text)).toBeNull();
+  });
+
+  it("작업이 오류로 끝나면 진행 글을 평가에 넘기지 않고 이유와 함께 멈춘다 (#339)", async () => {
+    const { service, begin, delegations, world } = setup(); await begin();
+    world.failure = "invalid model"; await service.advanceAll(); expect(service.latest(1)).toMatchObject({ status: "running" });
+    await service.advanceAll(); expect(delegations).toHaveLength(0);
+    expect(service.latest(1)).toMatchObject({ status: "stopped", detail: expect.stringContaining("invalid model") });
   });
 
   it("미달이면 평가를 작업 채팅에 넘기고, 같은 평가 채팅으로 다시 평가해 달성하면 끝낸다", async () => {
