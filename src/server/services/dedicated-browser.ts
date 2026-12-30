@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { BrowserApp } from "../../shared/browser";
 import { createLogger } from "../core/logger";
+import { plainText } from "../../shared/i18n";
 import { errorValue, TextError } from "../core/text-error";
 import { extractLargeZip } from "../core/unzip";
 import { findBrowserExecutable } from "./browser-rules";
@@ -80,7 +81,8 @@ export class DedicatedBrowser {
     this.job = { received: 0, checking: false }; this.error = null;
     void this.install().catch((error: unknown) => {
       log.warn("전용 브라우저를 준비하지 못했습니다", { error });
-      this.error = new TextError("전용 브라우저를 받지 못했습니다: {reason}", { reason: errorValue(error) }).localized;
+      // 이 칸에는 대신 보일 문장이 없어, 값 속의 틀을 모르는 옛 화면에서도 읽히게 이유는 글로 넣는다.
+      this.error = new TextError("전용 브라우저를 받지 못했습니다: {reason}", { reason: plainText(errorValue(error)) }).localized;
     }).finally(() => { this.job = null; });
   }
 

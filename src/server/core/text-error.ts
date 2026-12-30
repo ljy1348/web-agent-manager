@@ -25,7 +25,7 @@ export function errorValue(error: unknown): Message {
 
 // 값마다 글을 detail만큼만 남긴다. 긴 오류 원문이 통째로 저장되거나 화면에 나가지 않는다.
 function shorten(text: LocalizedText): LocalizedText {
-  return { text: text.text, values: Object.fromEntries(Object.entries(text.values ?? {}).map(([name, value]) => [name, typeof value === "string" ? value.slice(0, DETAIL_LENGTH) : typeof value === "object" ? shorten(value) : value])) };
+  return { text: text.text.slice(0, DETAIL_LENGTH), values: Object.fromEntries(Object.entries(text.values ?? {}).map(([name, value]) => [name, typeof value === "string" ? value.slice(0, DETAIL_LENGTH) : typeof value === "object" ? shorten(value) : value])) };
 }
 
 // 이유를 저장할 두 칸. detail은 한국어 문장이고, detail_text는 값이 낀 문장의 틀과 값이다.
@@ -36,7 +36,7 @@ export function storedDetail(message: Message): { detail: string; detail_text: s
 // 저장해 둔 틀과 값을 읽는다. 함께 저장한 한국어 문장(saved)과 다르면 앞의 이유가 남은 것이라 쓰지 않는다. 한쪽만 비우거나 옛 버전이 고친 때다.
 export function savedText(json: string | null | undefined, saved: string | null | undefined): LocalizedText | undefined {
   if (!json || !saved) return undefined;
-  try { const value: unknown = JSON.parse(json); return isLocalizedText(value) && plainText(value).slice(0, saved.length) === saved ? value : undefined; } catch { return undefined; }
+  try { const value: unknown = JSON.parse(json); return isLocalizedText(value) && plainText(value).slice(0, Math.max(saved.length, DETAIL_LENGTH)) === saved ? value : undefined; } catch { return undefined; }
 }
 
 // 다른 WAM이 오류로 답한 본문에서 이유를 꺼낸다. 이유가 없으면 fallback을 쓴다.

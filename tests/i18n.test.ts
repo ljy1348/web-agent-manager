@@ -198,6 +198,8 @@ describe("여러 언어 바탕(#280)", () => {
     // 이유만 비우거나 옛 버전이 이유만 고쳤으면 남은 틀을 쓰지 않는다. 길어서 자른 이유는 그대로 쓴다.
     expect([savedText(row.detail_text, ""), savedText(row.detail_text, "다른 이유")]).toEqual([undefined, undefined]);
     const long = storedDetail(phrase("이유: {reason}", { reason: "가".repeat(600) })); expect(savedText(long.detail_text, long.detail)).toBeDefined(); expect(long.detail_text!.length).toBeLessThan(600);
+    // 원문을 틀로 감싼 값도 자르고, 앞부분만 같은 짧은 이유는 다른 이유로 본다.
+    const wrapped = storedDetail(phrase("이유: {reason}", { reason: { text: "가".repeat(3_000) } })); expect(wrapped.detail_text!.length).toBeLessThan(600); expect(savedText(wrapped.detail_text, wrapped.detail)).toBeDefined(); expect(savedText(row.detail_text, row.detail.slice(0, 8))).toBeUndefined();
   });
 
   it("상태 글은 DB의 JSON 그대로도 읽고, 틀이 없으면 받은 글을 보인다", () => {

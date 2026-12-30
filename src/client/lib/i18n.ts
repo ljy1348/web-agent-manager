@@ -66,7 +66,7 @@ export function serverLabel(label: unknown, text?: unknown): string {
   let errorText = text;
   if (typeof text === "string") try {
     errorText = JSON.parse(text);
-    if (!isLocalizedText(errorText) || !plainText(errorText).startsWith(String(label ?? ""))) errorText = undefined;
+    if (!isLocalizedText(errorText) || label && plainText(errorText) !== label) errorText = undefined;
   } catch { errorText = undefined; }
   return serverText({ error: label, errorText }) ?? "";
 }
