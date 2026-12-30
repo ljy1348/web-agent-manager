@@ -151,13 +151,13 @@ export class HostServicesService {
     const repeated = (): boolean => Boolean(database.prepare("SELECT 1 FROM service_restarts WHERE id = ? OR (kind = ? AND name = ? AND state = 'running')").get(id, kind, name));
     if (repeated()) return;
     // 등록한 뒤에 다른 것으로 바뀌었을 수 있어 지금 상태로 다시 확인한다.
-    const run = await this.restartable(kind, name, proxied);
+    const { run, pid } = await this.restartable(kind, name, proxied);
     if (!database.prepare("SELECT 1 FROM restart_targets WHERE kind = ? AND name = ?").get(kind, name)) throw new TextError("재시작하도록 등록한 대상이 아닙니다.", {}, 403);
     // 확인하는 사이에 같은 요청이 먼저 시작했을 수 있다. 여기부터는 기다리지 않으므로 겹치지 않는다.
     if (repeated()) return;
     database.prepare("INSERT INTO service_restarts(id, kind, name, state, user_id, started_at) VALUES (?, ?, ?, 'running', ?, ?)").run(id, kind, name, userId, this.time());
     writeAudit(database, userId, "host_services.restart", kind, name, { request: id });
-    void run().then((outcome) => outcome.state === "done" ? this.settled(kind, name) : outcome).catch((error: unknown): RestartOutcome => { log.warn("재시작 결과를 확인하지 못했습니다", { error }); return { state: "unknown", error: "" }; }).then(({ state, error }) => {
+    void run().then((outcome) => outcome.state === "done" ? this.settled(kind, name, pid) : outcome).catch((error: unknown): RestartOutcome => { log.warn("재시작 결과를 확인하지 못했습니다", { error }); return { state: "unknown", error: "" }; }).then(({ state, error }) => {
       this.forget();
       // 결과를 기다리는 사이 서버가 닫혔으면 다음에 켤 때 확인하지 못한 것으로 바꾼다.
       if (!database.open) return;
@@ -168,19 +168,21 @@ export class HostServicesService {
   }
 
   // 도커와 systemd는 프로그램을 띄우기만 해도 성공이라고 답한다. 잠시 뒤에도 같은 프로세스가 돌고 있을 때만 재시작했다고 적는다.
-  private async settled(kind: TargetKind, name: string): Promise<RestartOutcome> {
+  private async settled(kind: TargetKind, name: string, before: number): Promise<RestartOutcome> {
     const find = async (): Promise<ContainerEntry | ServiceEntry | undefined> => { const { docker, services } = await this.look(); return [...docker.items, ...services.items].find((entry) => entry.kind === kind && entry.name === name); };
     const pidOf = (entry?: ContainerEntry | ServiceEntry): number => entry && "pid" in entry ? entry.pid : 0;
-    const started = kind === "service" ? await find() : undefined;
+    // launchd는 옛 프로세스가 끝나기 전에 돌아올 수 있다. 재시작 전의 번호는 새로 뜬 것으로 치지 않는다.
+    const started = kind === "service" ? pidOf(await find()) : 0; const first = started === before ? 0 : started;
     await new Promise((resolve) => { setTimeout(resolve, this.dependencies.settleMs ?? SETTLE_MS).unref(); });
     const item = await find();
     // 그사이 프로세스가 바뀌었으면 죽고 다시 뜨기를 되풀이하는 중일 수 있다.
-    if (item?.state === "running" && (!pidOf(started) || pidOf(started) === pidOf(item))) return { state: "done", error: "" };
+    const last = pidOf(item);
+    if (item?.state === "running" && (!last || last !== before && (!first || first === last))) return { state: "done", error: "" };
     return { state: item?.state === "failed" ? "failed" : "unknown", error: item?.detail ?? "" };
   }
 
-  // 지금 있는 대상이고 재시작해도 되는지 새로 읽어 확인하고, 실행할 함수를 준다.
-  private async restartable(kind: TargetKind, name: string, proxied: boolean): Promise<() => Promise<RestartOutcome>> {
+  // 지금 있는 대상이고 재시작해도 되는지 새로 읽어 확인하고, 실행할 함수와 지금의 프로세스 번호를 준다.
+  private async restartable(kind: TargetKind, name: string, proxied: boolean): Promise<{ run: () => Promise<RestartOutcome>; pid: number }> {
     this.requireEnabled();
     this.seen.forget();
     const [{ docker, services }, own] = await Promise.all([this.seen.get(), this.own.get()]);
@@ -192,7 +194,7 @@ export class HostServicesService {
     if (blocked === "connection") throw new TextError("WAM에 접속하는 데 쓰는 것이라 재시작할 수 없습니다.", {}, 403);
     if (blocked === "system") throw new TextError("컴퓨터가 도는 데 필요한 것이라 재시작할 수 없습니다.", {}, 403);
     if (blocked) throw new TextError("WAM이 이 안에서 도는지 확인하지 못해 재시작할 수 없습니다.", {}, 403);
-    return container ? () => restartContainer(this.run, container.id) : () => this.manager!.restart(service!);
+    return container ? { run: () => restartContainer(this.run, container.id), pid: 0 } : { run: () => this.manager!.restart(service!), pid: service!.pid };
   }
 
   private watched(): Array<{ name: string; title: string }> {

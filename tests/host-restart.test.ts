@@ -134,6 +134,12 @@ describe("등록한 대상만 재시작 (#277)", () => {
       await host.restart(UUIDS[index], "service", "backup.service", 1, false); state.pid = next; waiting[index](result());
       await expect.poll(async () => (await last("backup.service"))?.state).toBe(expected);
     }
+    // 명령이 옛 프로세스가 끝나기 전에 돌아와도, 새 프로세스가 뜨면 된 것이다. 끝까지 옛 프로세스면 재시작되지 않은 것이다.
+    for (const [index, [replies, expected]] of ([[[5, 6], "done"], [[5, 5], "unknown"]] as Array<[number[], string]>).entries()) {
+      state.pid = () => 5; await host.restart(UUIDS[index + 2], "service", "backup.service", 1, false);
+      const left = [...replies]; state.pid = () => left.length > 1 ? left.shift()! : left[0]; waiting[index + 2](result());
+      await expect.poll(async () => (await last("backup.service"))?.state).toBe(expected);
+    }
   });
 
   it("답이 끊기면 성공이나 실패가 아니라 결과 미확인으로 남긴다", async () => {
