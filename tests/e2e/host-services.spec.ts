@@ -138,8 +138,8 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
     await expect(view.getByText(/같은 계정에서 도는 채팅과 터미널은 등록하지 않은 것도/)).toBeVisible();
     await expect(view.getByRole("checkbox", { name: /shop-worker-0.*WAM 자신/ })).toBeDisabled();
     await expect(view.getByRole("checkbox", { name: /web server.*접속하는 데 쓰는 것/ })).toBeDisabled();
-    await view.getByRole("checkbox", { name: new RegExp(LONG) }).check();
-    await view.getByRole("checkbox", { name: /백업하는 작업/ }).check();
+    // 저장한 뒤에 켜지므로 누르고 나서 기다린다.
+    for (const name of [new RegExp(LONG), /백업하는 작업/]) { await view.getByRole("checkbox", { name }).click(); await expect(view.getByRole("checkbox", { name })).toBeChecked(); }
     expect(await noOverflow(page)).toBe(true);
     await view.getByText(/같은 계정에서 도는/).scrollIntoViewIfNeeded();
     await page.screenshot({ path: `artifacts/277-targets-${device}.png` });
