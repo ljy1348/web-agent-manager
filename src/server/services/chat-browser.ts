@@ -90,6 +90,8 @@ interface Session {
   agentChatId: number | null;
   lastActiveAt: number;
   lastUserInputAt: number;
+  // 마우스를 움직이기만 한 것도 센다. 에이전트가 비켜 주는 기준인 lastUserInputAt과 다르다.
+  lastTouchedAt: number;
   // 지금 하는 에이전트의 요청이 사용자의 답을 기다릴 수 있는 때
   askUntil: number;
   // 화면의 값을 바꿀 수 있는 조작의 수(#308). 에이전트가 한 것도 센다(#342). 쓰던 브라우저에 연결했으면 그 창에서 직접 한 것도 일어나는 대로 센다(#291).
@@ -365,7 +367,8 @@ export class ChatBrowserService {
     // 밀린 이동은 버려도 되지만 누름과 글자는 버리면 안 된다.
     if (!session || (session.inputPending > 20 && input.kind === "mouse" && input.type === "move")) return;
     this.touch(session);
-    if (input.kind !== "mouse" || input.type !== "move") session.lastUserInputAt = Date.now();
+    session.lastTouchedAt = Date.now();
+    if (input.kind !== "mouse" || input.type !== "move") session.lastUserInputAt = session.lastTouchedAt;
     if (input.kind !== "wheel" && (input.kind !== "mouse" || input.type !== "move")) session.userInputs += 1;
     session.inputPending += 1;
     session.inputQueue = session.inputQueue.then(() => this.applyInput(session, input)).catch(() => undefined).finally(() => { session.inputPending -= 1; });
@@ -893,7 +896,7 @@ export class ChatBrowserService {
     const { context } = launched; const standing = notice ?? (launched.limited ? LIMITED_NOTICE : null);
     const session: Session = {
       projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", behind: null,
-      frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
+      frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, lastTouchedAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: standing, standing, kind, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
     if (login) {
@@ -1104,7 +1107,11 @@ export class ChatBrowserService {
     };
     // 창이 요청한 만큼 줄거나 늘지 않을 수 있다. 누른 자리가 어긋나지 않게 크롬이 실제로 그린 크기를 알린다.
     // 촘촘한 화면에는 움직임이 멎은 뒤 선명한 한 장을 더 보낸다. 늘 크게 보내면 휴대폰 회선에서 화면이 몇 초씩 밀린다(#364).
-    const still = scale > 1 ? new StillFrames(async () => (await page.screenshot({ type: "jpeg", quality: 75, density: scale, timeout: ACTION_TIMEOUT_MS })).toString("base64"), (frame) => { this.dependencies.transport.browserFrame(session.viewers, { ...frame, still: true }); }, () => session.lastUserInputAt) : null;
+    // 연결한 사용자의 브라우저는 실제로 보고 있는 창이라 찍느라 깜박이지 않게 그대로 둔다.
+    const still = scale > 1 && !session.launched.attached ? new StillFrames({
+      capture: async () => (await page.screenshot({ type: "jpeg", quality: 75, density: scale, timeout: ACTION_TIMEOUT_MS })).toString("base64"),
+      send: (frame) => { this.dependencies.transport.browserFrame(session.viewers, frame); }, touchedAt: () => session.lastTouchedAt, blocked: () => held.length > 0,
+    }) : null; const sent = still ? 1 : scale;
     const onFrame = ({ data, sessionId, metadata }: { data: string; sessionId: number; metadata?: { deviceWidth?: number; deviceHeight?: number } }): void => {
       const frame = { data, width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height };
       const use = still?.accept(frame) ?? "show";
@@ -1116,7 +1123,7 @@ export class ChatBrowserService {
     const stop = async (): Promise<void> => { still?.stop(); cdp.off("Page.screencastFrame", onFrame); await cdp.send("Page.stopScreencast").catch(() => undefined); };
     cdp.on("Page.screencastFrame", onFrame);
     session.stopFrames = stop;
-    await cdp.send("Page.startScreencast", { format: "jpeg", quality: scale > 1 ? 50 : 75, maxWidth: width, maxHeight: height });
+    await cdp.send("Page.startScreencast", { format: "jpeg", quality: still ? 50 : 75, maxWidth: Math.round(width * sent), maxHeight: Math.round(height * sent) });
   }
 
   private async applyInput(session: Session, input: BrowserInput): Promise<void> {

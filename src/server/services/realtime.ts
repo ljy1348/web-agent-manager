@@ -99,8 +99,8 @@ export function isSameOrigin(request: IncomingMessage, publicUrl?: string): bool
 
 // 답을 기다리지 않고 이만큼까지 이어 보낸다. 왕복이 긴 회선에서도 끊겨 보이지 않는다(#333).
 const FRAME_WINDOW = 5;
-// 답이 사라져도 이 시간이 지나면 다시 보낸다.
-const FRAME_ACK_MS = 1_000;
+// 답이 사라져도 이 시간이 지나면 다시 보낸다. 느린 회선에서는 답이 1초 넘게 걸리기도 한다.
+const FRAME_ACK_MS = 5_000;
 // 보내지 못한 채 쌓인 양이 이보다 많으면 장면을 더 넣지 않고, 이 간격으로 비었는지 다시 본다.
 const FRAME_BUFFER_BYTES = 1024 * 1024;
 const FRAME_RETRY_MS = 100;
@@ -229,7 +229,8 @@ export class RealtimeHub {
     if (!frames) return false;
     const hasRoom = (): boolean => {
       // 답을 기다리는 시간은 장면마다 따로 잰다. 하나가 늦었다고 방금 보낸 것까지 받은 것으로 보지 않는다.
-      frames.sent = frames.sent.filter(({ at }) => Date.now() - at <= FRAME_ACK_MS);
+      const lost = frames.sent.filter(({ at }) => Date.now() - at > FRAME_ACK_MS);
+      if (lost.length) { frames.sent = frames.sent.filter((frame) => !lost.includes(frame)); frames.window = 1; }
       return frames.sent.length < (frames.latest?.still ? 1 : Math.floor(frames.window)) && socket.bufferedAmount <= FRAME_BUFFER_BYTES;
     };
     if (frames.latest && hasRoom()) {
@@ -248,7 +249,10 @@ export class RealtimeHub {
   private paceFrames(frames: NonNullable<ClientState["frames"]>, seen?: { at: number; still: boolean }): void {
     if (!seen || seen.still) return;
     const now = Date.now(); const took = now - seen.at;
-    if (took <= frames.base || now - frames.basedAt > FRAME_BASE_MS) { frames.base = took; frames.basedAt = now; }
+    // 다시 잴 때는 한 장씩만 보낸다. 줄 선 시간이 기준에 섞이면 밀린 상태를 정상으로 안다.
+    if (now - frames.basedAt > FRAME_BASE_MS && frames.base !== Infinity) { frames.window = 1; frames.base = Infinity; frames.basedAt = now; }
+    if (frames.base === Infinity && seen.at < frames.basedAt) return;
+    if (took <= frames.base) { frames.base = took; frames.basedAt = now; }
     if (took > frames.base * 1.25 + 25) frames.window = Math.max(1, frames.window - 0.5);
     else frames.window = Math.min(FRAME_WINDOW, frames.window + 1 / Math.floor(frames.window));
   }

@@ -77,16 +77,28 @@ describe("이 컴퓨터로 바로 붙는 화면 (#331)", () => {
 });
 
 describe("여러 화면이 함께 보는 브라우저 (#333)", () => {
-  it("답이 늦어지기 시작하면 이어 보내는 장수를 줄이고, 여유가 돌아오면 다시 늘린다 (#366)", () => {
-    const pace = (RealtimeHub.prototype as any).paceFrames; const frames = { next: 1, sent: [], latest: null, window: 2, base: Infinity, basedAt: 0 };
-    const seen = (took: number, still = false): number => { pace.call(null, frames, { at: Date.now() - took, still }); return Math.floor(frames.window); };
-    // 왕복만 길고 밀리지 않는 회선에서는 끝까지 늘린다.
-    for (let turn = 0; turn < 20; turn += 1) seen(250); expect(frames.window).toBe(5);
-    // 앞의 장면들이 줄을 서면 줄인다. 크게 찍은 장면은 원래 오래 걸리므로 세지 않는다.
-    seen(2_000, true); expect(frames.window).toBe(5);
-    for (let turn = 0; turn < 20; turn += 1) seen(600); expect(frames.window).toBe(1);
-    // 회선이 바뀌어 늘 느려졌으면 얼마 뒤에는 그것을 기준으로 삼는다.
-    frames.basedAt -= 20_000; for (let turn = 0; turn < 20; turn += 1) seen(600); expect(frames.window).toBe(5);
+  // 회선을 흉내 낸다. 장면은 앞의 것이 다 나간 뒤에 나가고, 답은 왕복 시간 뒤에 온다.
+  function line(frames: any, frameMs: number, tripMs: number, seconds: number): { late: number; count: number } {
+    const pace = (RealtimeHub.prototype as any).paceFrames; const flying: Array<{ at: number; back: number }> = []; let free = Date.now(); const waits: number[] = []; const end = Date.now() + seconds * 1_000;
+    while (Date.now() < end) {
+      vi.setSystemTime(Date.now() + 10);
+      while (flying.length && flying[0].back <= Date.now()) { const { at } = flying.shift()!; waits.push(Date.now() - at); pace.call(null, frames, { at, still: false }); }
+      if (flying.length < Math.floor(frames.window)) { free = Math.max(free, Date.now()) + frameMs; flying.push({ at: Date.now(), back: free + tripMs }); }
+    }
+    const last = waits.slice(-Math.ceil(waits.length / 2)); return { late: last.reduce((sum, value) => sum + value, 0) / last.length, count: waits.length };
+  }
+
+  it("느린 회선에서는 밀리지 않을 만큼만, 왕복이 긴 회선에서는 여러 장을 이어 보낸다 (#366)", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const fresh = () => ({ next: 1, sent: [], latest: null, window: 2, base: Infinity, basedAt: 0 });
+      // 왕복만 긴 회선: 한 장씩 보낼 때(초당 4장)보다 훨씬 자주 보낸다.
+      expect(line(fresh(), 10, 250, 60).count).toBeGreaterThan(60 * 10);
+      // 장면 하나에 오래 걸리는 회선: 1분이 지나 기준을 여러 번 다시 재도 두 장 넘게 줄 서지 않는다.
+      for (const frameMs of [150, 300, 700]) expect(line(fresh(), frameMs, 60, 60).late).toBeLessThan((frameMs + 60) * 2);
+      // 빠르다가 느려져도 따라간다.
+      const frames = fresh(); line(frames, 10, 250, 20); expect(line(frames, 300, 60, 60).late).toBeLessThan(720);
+    } finally { vi.useRealTimers(); }
   });
 
   it("화면마다 따로 세어, 느린 화면은 가장 새 장면만 받고 빠른 화면은 기다리지 않는다", async () => {
@@ -124,13 +136,14 @@ describe("여러 화면이 함께 보는 브라우저 (#333)", () => {
       // 느린 화면이 하나를 보면 밀린 것 가운데 가장 새 장면만 간다.
       slow.say({ type: "browser_ack", id: slow.frames[0].id });
       await vi.waitFor(() => expect(slow.data()).toBe("bcdefh"));
-      // 오래된 장면 하나의 답이 늦었다고, 방금 보낸 장면까지 받은 것으로 보지 않는다.
+      // 답이 너무 늦으면 회선이 밀린 것이다. 더 보태지 않고, 나머지가 간 뒤에 가장 새 장면을 보낸다.
       const late = [...(hub as any).clients].find((client: any) => client.browserChatId === 2);
-      expect(late.frames.sent).toHaveLength(5); late.frames.sent[0].at -= 2_000;
-      show("x"); await vi.waitFor(() => expect(slow.data()).toBe("bcdefhx"));
-      show("y"); await new Promise((resolve) => setTimeout(resolve, 150));
-      expect([late.frames.sent.length, slow.data()]).toEqual([5, "bcdefhx"]);
+      expect(late.frames.sent).toHaveLength(5); late.frames.sent[0].at -= 6_000;
+      show("x"); await new Promise((resolve) => setTimeout(resolve, 150));
+      expect([late.frames.sent.length, slow.data()]).toEqual([4, "bcdefh"]);
       slow.say({ type: "browser_ack", id: slow.frames.at(-1)!.id });
+      await vi.waitFor(() => expect(slow.data()).toBe("bcdefhx"));
+      show("y"); slow.say({ type: "browser_ack", id: slow.frames.at(-1)!.id });
       await vi.waitFor(() => expect(slow.data()).toBe("bcdefhxy"));
       // 보내지 못한 채 쌓였으면 받을 수 있다고 하지 않고, 비면 화면이 더 바뀌지 않아도 마지막 장면을 보낸다.
       fast.socket.terminate(); slow.say({ type: "browser_ack", id: slow.frames.at(-1)!.id });
