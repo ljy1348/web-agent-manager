@@ -176,7 +176,7 @@ describe("24시간 흐름 (#276)", () => {
 });
 
 // 명령을 흉내 내고 어떤 명령이 실행됐는지 남긴다.
-function world() {
+function world(now?: () => number) {
   const calls: string[] = []; const events: string[] = [];
   const run: ToolRun = async (file, args) => {
     calls.push([file, ...args].join(" "));
@@ -187,13 +187,14 @@ function world() {
     return result();
   };
   const history = { start: () => events.push("start"), stop: () => events.push("stop"), clear: () => events.push("clear"), list: () => [] };
-  const host = new HostServicesService({ database, history: history as never, openPorts: async () => [{ port: 80, process: "nginx", outside: true }], container: false, run, manager: serviceManager(run, "linux") });
+  const host = new HostServicesService({ database, now, history: history as never, openPorts: async () => [{ port: 80, process: "nginx", outside: true }], container: false, run, manager: serviceManager(run, "linux") });
   return { host, calls, events };
 }
 
 describe("허용과 등록 (#276)", () => {
   it("허용하기 전에는 명령을 하나도 실행하지 않고, 끄면 흐름 기록을 지운다", async () => {
-    const { host, calls, events } = world();
+    // 읽은 것을 잠깐 다시 쓰는지 보므로, 느린 컴퓨터에서도 그 시간이 지나지 않게 시계를 멈춘다.
+    const { host, calls, events } = world(() => 1_000_000);
     host.start();
     expect(await host.overview()).toMatchObject({ enabled: false, docker: { items: [] }, ports: null });
     await expect(host.available()).rejects.toMatchObject({ statusCode: 409 });

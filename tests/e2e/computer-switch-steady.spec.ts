@@ -33,29 +33,31 @@ async function open(page: Page, width: number): Promise<void> {
 }
 
 // 누른 순간부터 답변이 보일 때까지 프레임마다 목록의 줄 수, 스크롤, 한도를 적는다.
-async function switchTo(page: Page, name: RegExp, answer: string): Promise<{ rows: number; list: number; scroll: number; project: number; frames: number }> {
+async function switchTo(page: Page, name: RegExp, answer: string): Promise<{ rows: number; list: number; moved: number; project: number; frames: number }> {
+  // 누를 줄이 화면 밖이면 시험 도구가 누르기 전에 목록을 굴린다. 그것까지 움직인 것으로 세지 않게 먼저 보이게 해 두고 잰다.
+  const target = page.locator(".active-chats-group:visible").getByRole("button", { name }); await target.scrollIntoViewIfNeeded();
   await page.evaluate(() => {
-    const seen = { rows: Infinity, list: Infinity, scroll: Infinity, project: 1, frames: 0 }; (window as never as { seen: typeof seen }).seen = seen;
+    const from = document.querySelector<HTMLElement>("aside.chat-list")!.scrollTop; const seen = { rows: Infinity, list: Infinity, moved: 0, project: 1, frames: 0 }; (window as never as { seen: typeof seen }).seen = seen;
     const look = (): void => {
       const list = document.querySelector<HTMLElement>("aside.chat-list")!; seen.frames += 1;
       seen.rows = Math.min(seen.rows, list?.querySelectorAll(".active-chat-row").length ?? 0); seen.list = Math.min(seen.list, list?.querySelectorAll(".chat-item").length ?? 0);
-      seen.scroll = Math.min(seen.scroll, list?.scrollTop ?? 0); if (!document.querySelector<HTMLSelectElement>("select[aria-label='작업 프로젝트']")?.value) seen.project = 0;
+      seen.moved = Math.max(seen.moved, Math.abs((list?.scrollTop ?? 0) - from)); if (!document.querySelector<HTMLSelectElement>("select[aria-label='작업 프로젝트']")?.value) seen.project = 0;
       requestAnimationFrame(look);
     };
     requestAnimationFrame(look);
   });
-  await page.locator(".active-chats-group:visible").getByRole("button", { name }).click();
+  await target.click();
   await expect(page.getByText(answer)).toBeVisible(); await page.waitForTimeout(900);
-  return page.evaluate(() => (window as never as { seen: { rows: number; list: number; scroll: number; project: number; frames: number } }).seen);
+  return page.evaluate(() => (window as never as { seen: { rows: number; list: number; moved: number; project: number; frames: number } }).seen);
 }
 
 test("다른 컴퓨터의 채팅을 오가도 옆 목록이 그대로 있다", async ({ page }) => {
   await open(page, 1440);
   await page.locator("aside.chat-list").getByRole("button", { name: /^▾열려 있음|열려 있음/ }).first().scrollIntoViewIfNeeded();
-  const scrolled = await page.locator("aside.chat-list").evaluate((list) => { list.scrollTop = 220; return list.scrollTop; });
+  expect(await page.locator("aside.chat-list").evaluate((list) => { list.scrollTop = 220; return list.scrollTop; })).toBeGreaterThan(100);
   const steps: Array<[RegExp, string]> = [[/^맥 채팅 6 /, "맥 6번의 답변"], [/^메인 채팅 6 /, "메인 6번의 답변"], [/^맥 채팅 7 /, "맥 7번의 답변"]];
   for (const [name, answer] of steps) {
     const seen = await switchTo(page, name, answer); console.log(answer, JSON.stringify(seen));
-    expect.soft(seen.rows, answer).toBe(28); expect.soft(seen.list, answer).toBeGreaterThan(0); expect.soft(seen.project, answer).toBe(1); expect.soft(Math.abs(seen.scroll - scrolled), answer).toBeLessThan(120);
+    expect.soft(seen.rows, answer).toBe(28); expect.soft(seen.list, answer).toBeGreaterThan(0); expect.soft(seen.project, answer).toBe(1); expect.soft(seen.moved, answer).toBeLessThan(120);
   }
 });
