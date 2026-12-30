@@ -40,6 +40,8 @@ const APPROVAL_LIFE_MS = 10 * 60_000;
 const RENEWED_HOLD_MS = 700;
 const DIALOG_LIFE_MS = 2 * 60_000;
 const FRAME_GAP_MS = 30;
+// 크기를 바꾼 뒤 배치가 끝나기를 기다렸다가 장면의 크기를 확인한다.
+const FRAME_CHECK_MS = 100;
 // 비밀번호를 넣은 뒤 이어서 열린 사이트도 로그인한 곳으로 본다(다른 서비스 계정으로 로그인).
 const LOGIN_FOLLOW_MS = 2 * 60_000;
 const BROWSER_MEMORY = 700 * 1024 * 1024;
@@ -988,31 +990,46 @@ export class ChatBrowserService {
   }
 
   // 지금 탭과 크기로 장면 보내기를 맞춘다. 보는 화면이 없으면 멈춘다. 겹쳐 부르면 이중으로 보내므로 차례로 한다.
-  private cast(session: Session): Promise<void> {
-    const task = session.castQueue.then(() => this.restartCast(session));
+  private cast(session: Session, retries = 3): Promise<void> {
+    const task = session.castQueue.then(() => this.restartCast(session, retries));
     session.castQueue = task.catch(() => undefined);
     return task;
   }
 
   // 화면이 바뀔 때만 장면이 온다. 보는 쪽이 아직 받지 못한 장면이 쌓이면 멈춰 느린 회선에서 밀리지 않게 한다.
-  private async restartCast(session: Session): Promise<void> {
+  private async restartCast(session: Session, retries: number): Promise<void> {
     await session.stopFrames?.();
     session.stopFrames = null;
     session.frameAck = null;
     const cdp = await this.applyViewport(session);
     if (!session.viewers.size) return;
+    const { page } = session;
     const { width, height, scale } = pageSize(session.device, session.viewport);
     // 크롬은 앞 장면의 답을 받기 전에도 한두 장을 더 보내므로 멈춰 둔 것이 여럿일 수 있다.
     let held: number[] = [];
     const next = (sessionId: number): void => { setTimeout(() => { void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined); }, FRAME_GAP_MS); };
     const release = (): void => { const waiting = held; held = []; waiting.forEach(next); };
     session.frameAck = release;
+    // 앞서 바꾼 창 크기가 늦게 끝나면 크롬이 옛 크기로 그린다. 화면이 멈춰 있으면 옛 그림이 남으므로, 페이지의 크기와 다르면 크기부터 다시 맞춘다(#292).
+    let shown = ""; let settled = `${width}x${height}`; let checking = false;
+    const check = async (): Promise<void> => {
+      if (checking || retries <= 0 || shown === settled) return;
+      checking = true;
+      await new Promise((resolve) => setTimeout(resolve, FRAME_CHECK_MS));
+      settled = await page.evaluate(() => `${window.innerWidth}x${window.innerHeight}`).catch(() => shown);
+      checking = false;
+      if (shown !== settled && session.stopFrames === stop) await this.cast(session, retries - 1).catch(() => undefined);
+    };
     // 창이 요청한 만큼 줄거나 늘지 않을 수 있다. 누른 자리가 어긋나지 않게 크롬이 실제로 그린 크기를 알린다.
     const onFrame = ({ data, sessionId, metadata }: { data: string; sessionId: number; metadata?: { deviceWidth?: number; deviceHeight?: number } }): void => {
-      if (this.dependencies.transport.browserFrame(session.viewers, { data, width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height })) next(sessionId); else held.push(sessionId);
+      const size = { width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height };
+      if (this.dependencies.transport.browserFrame(session.viewers, { data, ...size })) next(sessionId); else held.push(sessionId);
+      shown = `${size.width}x${size.height}`;
+      void check();
     };
+    const stop = async (): Promise<void> => { cdp.off("Page.screencastFrame", onFrame); await cdp.send("Page.stopScreencast").catch(() => undefined); };
     cdp.on("Page.screencastFrame", onFrame);
-    session.stopFrames = async () => { cdp.off("Page.screencastFrame", onFrame); await cdp.send("Page.stopScreencast").catch(() => undefined); };
+    session.stopFrames = stop;
     await cdp.send("Page.startScreencast", { format: "jpeg", quality: 65, maxWidth: Math.round(width * scale), maxHeight: Math.round(height * scale) });
   }
 

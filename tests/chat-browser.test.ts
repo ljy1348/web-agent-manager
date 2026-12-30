@@ -742,6 +742,15 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await expect(service.command(1, "device", undefined, "toString")).rejects.toThrow("화면 크기");
   }, 30_000);
 
+  it("크기를 바꾼 뒤 옛 크기의 장면이 마지막으로 와도 옛 그림이 남지 않는다 (#292)", async () => {
+    await service.open(1, `${local}/list`, 1); await service.view(1, { width: 900, height: 700, scale: 1 });
+    await service.command(1, "device", undefined, "phone"); await until(() => frames.at(-1)?.width === 390);
+    const { cdp } = (service as any).sessions.get(1);
+    // 크롬을 막 켠 때처럼 옛 장면이 늦게 온다. 화면은 멈춰 있어 새 장면이 저절로 오지 않는다.
+    cdp.emit("Page.screencastFrame", { data: "", sessionId: 0, metadata: { deviceWidth: 900, deviceHeight: 700 } });
+    expect(frames.at(-1)?.width).toBe(900); await until(() => frames.at(-1)?.width === 390);
+  }, 30_000);
+
   it("고른 자리의 요소를 위치와 사진으로 주고, 입력한 값은 담지 않으며 안쪽 틀에도 들어간다 (#292)", async () => {
     await service.open(1, `${local}/broken`, 1);
     await service.view(1, { width: 900, height: 700, scale: 1 });
