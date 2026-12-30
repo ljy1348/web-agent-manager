@@ -202,6 +202,7 @@ export default {
   "칸에 맞춤": "Fit to panel",
   "컨테이너 안에서 돌고 있어 CPU와 메모리는 이 컨테이너에 할당된 만큼을 기준으로 보여줍니다.": "Running in a container, so CPU and memory are shown relative to what this container is allotted.",
   "컨테이너 안에서 돌고 있지만 한도가 없어 컴퓨터 전체 값을 보여줍니다.": "Running in a container without limits, so values are for the whole computer.",
+  "컨테이너의 몫: CPU {cores}코어 중 {cpu}, 메모리 {total} 중 {free} 남음": "Container allotment: {cpu} of {cores} CPU cores, {free} of {total} memory left",
   "컴퓨터 상태를 불러오지 못했습니다.": "Could not load the computer status.",
   "컴퓨터가 꺼져 있거나 인터넷에 연결돼 있지 않습니다.": "The computer is off or not connected to the internet.",
   "컴퓨터가 응답해야 맡길 수 있습니다.": "The computer must be responding first.",

@@ -11,7 +11,7 @@ const node = (id: string, name: string, state: string, minutes: number | null, v
 
 async function open(page: Page, width: number, height: number, language = "ko") {
   const state = { refreshed: 0, modes: [] as unknown[], changes: [] as unknown[], channelReady: true, computers: [
-    node("local", "", "online", 0, summary(23, 61, [["/", 67]], { container: true, cpu: { percent: 23, cores: 2, scope: "container" } }), "always"),
+    node("local", "", "online", 0, summary(23, 32, [["/", 67]], { container: true, limit: { cores: 2, cpuPercent: 46, memoryTotal: 8 * gib, memoryAvailable: gib } }), "always"),
     node("n1", "backup-storage-server-seoul-idc-02", "online", 0, summary(100, 94, [["/", 41], ["/srv/very/long/mount/path/for/customer/backup/archive", 96]]), "always"),
     node("n2", "사무실 데스크톱(RTX 워크스테이션)", "offline", 190),
     node("n3", "mac-mini", "online", 1, summary(4, 38, [["/", 91]], { platform: "darwin" })),
@@ -86,7 +86,11 @@ test("카드를 누르면 볼륨별 값을 보고, 뒤로가기로 닫힌다", a
   await expect(page.locator(".computer-status-card")).toHaveCount(6);
   await page.locator(".computer-status-card").nth(0).click();
   const local = page.getByRole("dialog", { name: "이 컴퓨터" });
-  await expect(local).toContainText("이 컨테이너에 할당된 만큼");
+  // 카드와 상세는 컴퓨터 전체 값이고, 컨테이너의 몫은 따로 적는다(#344).
+  await expect(page.locator(".computer-status-card").nth(0)).toContainText("32%");
+  await expect(local).toContainText("컨테이너의 몫: CPU 2코어 중 46%, 메모리 8.0 GiB 중 1.0 GiB 남음");
+  expect(await local.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+  await page.screenshot({ path: "test-results/computer-status-container.png" });
   // 자기가 꺼진 것은 알릴 수 없으므로 켜 두는 방식을 고르게 하지 않는다.
   await expect(local).toContainText("스스로 알리지 못합니다"); await expect(local.getByRole("radio")).toHaveCount(0);
 });
@@ -153,6 +157,9 @@ for (const language of ["en", "ja", "zh-CN"]) {
     expect(await dialog.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
     await dialog.getByRole("list").last().scrollIntoViewIfNeeded();
     await page.screenshot({ path: `test-results/computer-alerts-${language}.png` });
+    await page.goBack(); await expect(dialog).toHaveCount(0);
+    await page.locator(".computer-status-card").nth(0).click();
+    expect(await dialog.innerText()).not.toMatch(/[가-힣]/);
   });
 }
 

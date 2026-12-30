@@ -1,4 +1,4 @@
-import { DISK_LIMITS, DISK_WARN_PERCENT, diskAlertLevel, diskLimit, LOCAL_COMPUTER_ID, MEMORY_LOW_AVAILABLE_PERCENT, memoryUsedPercent, type AlertKind, type AlertLevel, type AlertLimits, type AssistProblem, type ComputerAlert, type ComputerStatus, type SummaryDisk, type WatchedComputer } from "../../shared/computer-status";
+import { DISK_LIMITS, DISK_WARN_PERCENT, diskAlertLevel, diskLimit, LOCAL_COMPUTER_ID, MEMORY_LOW_AVAILABLE_PERCENT, memoryUsedPercent, tightestMemory, type AlertKind, type AlertLevel, type AlertLimits, type AssistProblem, type ComputerAlert, type ComputerStatus, type SummaryDisk, type WatchedComputer } from "../../shared/computer-status";
 import { COMPUTER_ALERT_LINK_BASE } from "../../shared/remote-chat-link";
 import type { AppDatabase } from "../core/database";
 import type { Notifier } from "./notifier";
@@ -140,7 +140,7 @@ export class ComputerAlertService {
       if (open) this.close(open, null);
       return;
     }
-    const memory = computer.summary?.memory;
+    const memory = computer.summary ? tightestMemory(computer.summary) : null;
     const used = memory ? memoryUsedPercent(memory) : null;
     // 꺼져 있는 동안은 이어진 것으로 세지 않되, 이미 알린 일은 그대로 둔다.
     if (!memory || used === null) { this.streaks.delete(low); this.streaks.delete(enough); return; }

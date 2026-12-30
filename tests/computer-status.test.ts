@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import express from "express";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { fullestDisk, parseSystemSummary, type SystemSummary } from "../src/shared/computer-status";
+import { fullestDisk, parseSystemSummary, tightestMemory, type SystemSummary } from "../src/shared/computer-status";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { loadConfig } from "../src/server/core/config";
 import { createCapacityReader, hostAvailableMemory, parseMacAvailableMemory } from "../src/server/core/server-capacity";
@@ -143,7 +143,8 @@ describe("컴퓨터 요약 값 (#271)", () => {
 
   it("맥은 실제 파일이 있는 볼륨만 /로 보이고, 외장 디스크는 남기고 설치 파일은 뺀다", () => {
     const row = (mount: string, use: number, rw = true, fs = mount) => ({ fs, type: "APFS", mount, size: 1000, used: use * 10, use, available: 1000 - use * 10, rw });
-    expect(meaningfulDisks([row("/", 5, false), row("/System/Volumes/Data", 91), row("/System/Volumes/VM", 1), row("/Volumes/Backup", 40), row("/Volumes/Installer", 100, false)]))
+    expect(meaningfulDisks([row("/", 5, false), row("/System/Volumes/Data", 91), row("/System/Volumes/VM", 1), row("/Volumes/Backup", 40), row("/Volumes/Installer", 100, false),
+      row("/private/tmp/dmg", 100, false), row("/private/var/run/com.apple.security.cryptexd/mnt/SimulatorRuntime", 97), row("/Library/Developer/CoreSimulator/Volumes/iOS", 97), row("/System/Developer", 30)]))
       .toEqual([{ mount: "/", size: 1000, used: 910, usePercent: 91 }, { mount: "/Volumes/Backup", size: 1000, used: 400, usePercent: 40 }]);
   });
 
@@ -152,16 +153,27 @@ describe("컴퓨터 요약 값 (#271)", () => {
     expect(meaningfulDisks([row("D:"), row("C:")]).map((disk) => disk.mount)).toEqual(["C:", "D:"]);
   });
 
-  it("컨테이너에 한도가 있으면 할당된 만큼을 기준으로, 없으면 컴퓨터 전체를 기준으로 잰다", () => {
+  it("옛 버전의 맥이 보낸 설치 파일과 시뮬레이터도 디스크로 치지 않는다 (#344)", () => {
+    const disk = (mount: string, usePercent: number) => ({ mount, size: 100, used: usePercent, usePercent });
+    const sent = { measuredAt: "2026-12-29T00:00:00.000Z", version: "1.0.0-preview.72", platform: "darwin", container: false, uptimeSeconds: 1, cpu: { percent: 1, cores: 10, scope: "computer" }, memory: { total: 10, available: 5, scope: "computer" }, disks: [disk("/", 39), disk("/private/tmp/dmg", 100), disk("/System/Developer", 30), disk("/Volumes/Backup", 40)] };
+    expect(parseSystemSummary(sent)!.disks.map((item) => item.mount)).toEqual(["/", "/Volumes/Backup"]);
+    expect(parseSystemSummary({ ...sent, platform: "linux" })!.disks).toHaveLength(4);
+  });
+
+  it("컨테이너에 한도가 있어도 컴퓨터 전체를 보이고, 할당된 몫은 따로 준다 (#344)", () => {
     const metrics = { snapshot: () => ({ latest: { timestamp: "2026-12-28T00:00:00.000Z", cpuPercent: 40, memory: { total: 64 * GIB, available: 30 * GIB }, uptimeSeconds: 10 } as never, recent: [] }), disks: () => [] };
     const files: Record<string, string> = { "/sys/fs/cgroup/cpu.max": "200000 100000", "/sys/fs/cgroup/memory.max": String(8 * GIB), "/sys/fs/cgroup/memory.current": String(6 * GIB), "/sys/fs/cgroup/cpu.stat": "usage_usec 0", "/proc/meminfo": `MemAvailable: ${30 * 1024 * 1024} kB` };
     let at = 0;
     const reader = createCapacityReader({ readFile: (file) => files[file] ?? null, hostCores: () => 16, hostAvailableMemory: () => 30 * GIB, loadAverage: () => 1, now: () => at });
-    expect(readSystemSummary(metrics, reader(), "1.0.0", true)!.cpu).toEqual({ percent: null, cores: 2, scope: "container" });
+    expect(readSystemSummary(metrics, reader(), "1.0.0", true, 16)!.limit).toEqual({ cores: 2, cpuPercent: null, memoryTotal: 8 * GIB, memoryAvailable: 2 * GIB });
     at = 10_000; files["/sys/fs/cgroup/cpu.stat"] = "usage_usec 10000000";
-    expect(readSystemSummary(metrics, reader(), "1.0.0", true)).toMatchObject({ container: true, cpu: { percent: 50, cores: 2, scope: "container" }, memory: { total: 8 * GIB, available: 2 * GIB, scope: "container" } });
+    const limited = readSystemSummary(metrics, reader(), "1.0.0", true, 16)!;
+    expect(limited).toMatchObject({ container: true, cpu: { percent: 40, cores: 16, scope: "computer" }, memory: { total: 64 * GIB, available: 30 * GIB, scope: "computer" }, limit: { cores: 2, cpuPercent: 50 } });
+    expect(parseSystemSummary(limited)!.limit).toEqual(limited.limit);
+    // 컴퓨터에 여유가 있어도 컨테이너의 몫이 모자라면 그 값으로 알린다.
+    expect(tightestMemory(limited)).toEqual({ total: 8 * GIB, available: 2 * GIB });
     const plain = createCapacityReader({ readFile: () => null, hostCores: () => 16, hostAvailableMemory: () => 30 * GIB, loadAverage: () => 1, now: () => 0 });
-    expect(readSystemSummary(metrics, plain(), "1.0.0", false)).toMatchObject({ cpu: { percent: 40, cores: 16, scope: "computer" }, memory: { total: 64 * GIB, available: 30 * GIB, scope: "computer" } });
+    expect(readSystemSummary(metrics, plain(), "1.0.0", false, 16)).toMatchObject({ cpu: { percent: 40, cores: 16, scope: "computer" }, memory: { total: 64 * GIB, available: 30 * GIB, scope: "computer" } });
     expect(readSystemSummary({ snapshot: () => ({ latest: null, recent: [] }), disks: () => [] }, plain(), "1")).toBeNull();
     expect(runsInContainer("linux", (file) => file === "/.dockerenv")).toBe(true);
     expect(runsInContainer("darwin", () => true)).toBe(false);

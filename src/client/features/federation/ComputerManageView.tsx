@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Search } from "lucide-react";
-import { memoryUsedPercent, type SystemSummary } from "../../../shared/computer-status";
+import { memoryUsedPercent, parseSystemSummary, type SystemSummary } from "../../../shared/computer-status";
 import { ChatSearchDialog } from "../../components/ChatSearchDialog";
 import { ComputerScopeProvider, useComputerApi } from "../../computer-scope";
 import { bytes } from "../../lib/format";
@@ -58,7 +58,8 @@ function StatusSection(): React.ReactElement {
   const system = useComputerData<Json>("/system", STATUS_REFRESH_MS);
   const runtime = useComputerData<Json>("/runtime", null);
   const providers = useComputerData<{ providers?: Json[] }>("/providers", null);
-  const { data } = summary;
+  // 옛 버전이 보낸 값도 현황 카드와 같은 기준으로 거른다(#344).
+  const data = useMemo(() => summary.data && parseSystemSummary(summary.data), [summary.data]);
   const memory = data && memoryUsedPercent(data.memory);
   const error = summary.error || system.error;
   return <>

@@ -180,7 +180,8 @@ function ComputerDetail({ computer, channelReady, heartbeat, onHeartbeat, onClos
             <DetailRow label={t("버전")}>{[summary.version, PLATFORMS[summary.platform] ?? summary.platform].filter(Boolean).join(" · ")}</DetailRow>
           </dl>
           {(summary.cpu.scope === "container" || summary.memory.scope === "container") && <p className="muted">{t("컨테이너 안에서 돌고 있어 CPU와 메모리는 이 컨테이너에 할당된 만큼을 기준으로 보여줍니다.")}</p>}
-          {summary.container && summary.cpu.scope === "computer" && summary.memory.scope === "computer" && <p className="muted">{t("컨테이너 안에서 돌고 있지만 한도가 없어 컴퓨터 전체 값을 보여줍니다.")}</p>}
+          {summary.limit && <p className="muted">{t("컨테이너의 몫: CPU {cores}코어 중 {cpu}, 메모리 {total} 중 {free} 남음", { cores: Math.round(summary.limit.cores * 10) / 10, cpu: percent(summary.limit.cpuPercent), total: bytes(summary.limit.memoryTotal), free: bytes(summary.limit.memoryAvailable) })}</p>}
+          {summary.container && !summary.limit && summary.cpu.scope === "computer" && summary.memory.scope === "computer" && <p className="muted">{t("컨테이너 안에서 돌고 있지만 한도가 없어 컴퓨터 전체 값을 보여줍니다.")}</p>}
           <h3>{t("디스크")}</h3>
           {summary.disks.length === 0 && <p className="muted">{t("확인할 수 있는 디스크가 없습니다.")}</p>}
           <ul className="computer-disks">{summary.disks.map((disk) => <li key={disk.mount} className={diskLevel(disk.usePercent)}>

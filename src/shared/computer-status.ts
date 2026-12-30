@@ -14,7 +14,10 @@ export interface SystemSummary {
   cpu: { percent: number | null; cores: number; scope: MeasureScope };
   memory: { total: number; available: number; scope: MeasureScope };
   disks: SummaryDisk[];
+  // 컨테이너에 한도가 있으면 WAM이 쓸 수 있는 몫. 위의 값은 늘 컴퓨터 전체다(#344).
+  limit?: ContainerLimit;
 }
+export interface ContainerLimit { cores: number; cpuPercent: number | null; memoryTotal: number; memoryAvailable: number }
 
 // 연결한 메인이 할 수 있는 일(#275). full은 채팅·파일·터미널까지 모두, view는 상태 조회만이다.
 export type ConnectionAccess = "full" | "view";
@@ -45,6 +48,9 @@ export const DISK_DANGER_PERCENT = 95;
 export const MEMORY_LOW_AVAILABLE_PERCENT = 10;
 const MAX_DISKS = 64;
 
+// 맥에서 사용자가 채우는 디스크. 설치 파일, 시뮬레이터, 시스템 이미지는 다른 자리에 연결되고 늘 가득 차 보인다(#344).
+export const isMacUserDisk = (mount: string): boolean => mount === "/" || mount.startsWith("/Volumes/");
+
 const amount = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const scopeOf = (value: unknown): MeasureScope => (value === "container" ? "container" : "computer");
 
@@ -52,7 +58,7 @@ const scopeOf = (value: unknown): MeasureScope => (value === "container" ? "cont
 export function parseSystemSummary(value: unknown): SystemSummary | null {
   const input = value as Partial<SystemSummary> | null;
   if (!input || typeof input !== "object" || typeof input.measuredAt !== "string" || Number.isNaN(Date.parse(input.measuredAt))) return null;
-  const { cpu, memory, disks } = input;
+  const { cpu, memory, disks, limit } = input;
   if (!cpu || !amount(cpu.cores) || !(cpu.percent === null || amount(cpu.percent)) || !memory || !amount(memory.total) || !amount(memory.available) || !Array.isArray(disks)) return null;
   return {
     measuredAt: input.measuredAt,
@@ -62,8 +68,11 @@ export function parseSystemSummary(value: unknown): SystemSummary | null {
     uptimeSeconds: amount(input.uptimeSeconds) ? input.uptimeSeconds : 0,
     cpu: { percent: cpu.percent === null ? null : Math.min(100, cpu.percent), cores: cpu.cores, scope: scopeOf(cpu.scope) },
     memory: { total: memory.total, available: Math.min(memory.available, memory.total), scope: scopeOf(memory.scope) },
-    disks: disks.slice(0, MAX_DISKS).filter((disk) => disk && typeof disk.mount === "string" && amount(disk.size) && amount(disk.used) && amount(disk.usePercent))
+    disks: disks.slice(0, MAX_DISKS).filter((disk) => disk && typeof disk.mount === "string" && amount(disk.size) && amount(disk.used) && amount(disk.usePercent)
+      && (input.platform !== "darwin" || isMacUserDisk(disk.mount)))
       .map((disk) => ({ mount: disk.mount.slice(0, 200), size: disk.size, used: disk.used, usePercent: Math.min(100, disk.usePercent) })),
+    ...(limit && amount(limit.cores) && amount(limit.memoryTotal) && amount(limit.memoryAvailable)
+      ? { limit: { cores: limit.cores, cpuPercent: amount(limit.cpuPercent) ? Math.min(100, limit.cpuPercent) : null, memoryTotal: limit.memoryTotal, memoryAvailable: Math.min(limit.memoryAvailable, limit.memoryTotal) } } : {}),
   };
 }
 
@@ -72,8 +81,14 @@ export function fullestDisk(disks: SummaryDisk[]): SummaryDisk | null {
   return disks.reduce<SummaryDisk | null>((found, disk) => (!found || disk.usePercent > found.usePercent ? disk : found), null);
 }
 
-export function memoryUsedPercent(memory: SystemSummary["memory"]): number | null {
+export function memoryUsedPercent(memory: Pick<SystemSummary["memory"], "total" | "available">): number | null {
   return memory.total > 0 ? ((memory.total - memory.available) / memory.total) * 100 : null;
+}
+
+// 메모리가 모자라 멈출 위험을 볼 때 쓰는 값. 컴퓨터에 여유가 있어도 컨테이너의 몫이 다 차면 프로그램이 꺼진다.
+export function tightestMemory({ memory, limit }: SystemSummary): { total: number; available: number } {
+  const allotted = limit && { total: limit.memoryTotal, available: limit.memoryAvailable };
+  return allotted && (memoryUsedPercent(allotted) ?? 0) > (memoryUsedPercent(memory) ?? 0) ? allotted : memory;
 }
 
 // 이상 알림(#272). 디스크 기준은 고를 수 있는 값만 받고, 0은 그 볼륨을 알리지 않는다는 뜻이다.

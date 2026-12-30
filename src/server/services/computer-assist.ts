@@ -63,6 +63,7 @@ export function assistPrompt(problems: AssistProblem[], summary: SystemSummary |
     platform: summary?.platform, container: summary?.container, uptimeHours: summary && Math.round(summary.uptimeSeconds / 3_600), measuredAt: summary?.measuredAt,
     cpu: summary && { percent: summary.cpu.percent === null ? null : Math.round(summary.cpu.percent), cores: summary.cpu.cores },
     memoryGiB: summary && { total: gib(summary.memory.total), available: gib(summary.memory.available) },
+    ...(summary?.limit ? { containerLimit: { cores: summary.limit.cores, cpuPercent: summary.limit.cpuPercent === null ? null : Math.round(summary.limit.cpuPercent), memoryGiB: { total: gib(summary.limit.memoryTotal), available: gib(summary.limit.memoryAvailable) } } } : {}),
     disks: summary?.disks.map((disk) => ({ mount: plain(disk.mount), totalGiB: gib(disk.size), usedGiB: gib(disk.used), usedPercent: Math.round(disk.usePercent) })),
     topMemory: [...processes].sort((a, b) => b.memory - a.memory).slice(0, TOP_BY_MEMORY).map(process),
     topCpu: processes.filter((item) => item.cpu >= 1).sort((a, b) => b.cpu - a.cpu).slice(0, TOP_BY_CPU).map(process),
