@@ -245,7 +245,9 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
     const projectId = Number(request.query.projectId);
     // 여러 프로젝트를 동시에 돌릴 때 프로젝트를 옮기지 않고 실행 중인 채팅을 한 번에 보여준다(#100).
     // 활성 프로젝트의 사용자 채팅 중 터미널이 살아 있거나 작업 중·리밋 대기인 것만, 프로젝트 이름과 함께 준다.
+    // 시작하지 못했거나 오류로 꺼진 채팅도 하루 동안 보여준다(#365).
     if (request.query.scope === "active") {
+      const recently = new Date(Date.now() - EXTERNAL_DONE_VISIBLE_MS).toISOString();
       const active = database.prepare(`
         SELECT c.*, ${chatRecentAt("c")} AS recent_at, p.name AS project_name, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
           CASE WHEN st.chat_id IS NOT NULL AND st.state <> 'fallback_tui' THEN 'app_server' ELSE 'tui' END AS interactive_transport,
@@ -253,9 +255,10 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
         FROM chats c JOIN projects p ON p.id = c.project_id LEFT JOIN rate_limit_waits r ON r.chat_id = c.id
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
         WHERE c.origin = 'user' AND p.active = 1 AND c.delete_requested_at IS NULL
-          AND (c.status IN ('starting', 'running', 'resuming', 'stopping') OR c.busy = 1 OR c.external_busy = 1 OR c.external_done_at >= ? OR r.chat_id IS NOT NULL)
+          AND (c.status IN ('starting', 'running', 'resuming', 'stopping') OR c.busy = 1 OR c.external_busy = 1 OR c.external_done_at >= ? OR r.chat_id IS NOT NULL
+            OR (c.status = 'error' AND datetime(c.updated_at) >= datetime(?)))
         ORDER BY recent_at DESC
-      `).all(new Date(Date.now() - EXTERNAL_DONE_VISIBLE_MS).toISOString()) as Array<Record<string, unknown>>;
+      `).all(recently, recently) as Array<Record<string, unknown>>;
       response.json({ chats: listed(active) });
       return;
     }

@@ -9,7 +9,7 @@ const remoteChats = [
 ];
 
 // 메인 한 대, 켜진 맥, 꺼진 PC가 연결된 화면을 연다.
-async function open(page: Page, width: number, height: number, options: { slowProjects?: boolean; localApproval?: boolean; failApprovals?: () => boolean } = {}): Promise<{ offline: number }> {
+async function open(page: Page, width: number, height: number, options: { slowProjects?: boolean; localApproval?: boolean; failApprovals?: () => boolean; chats?: Array<Record<string, unknown>> } = {}): Promise<{ offline: number }> {
   const calls = { offline: 0 };
   const slow = options.slowProjects;
   await page.setViewportSize({ width, height });
@@ -25,7 +25,7 @@ async function open(page: Page, width: number, height: number, options: { slowPr
       "/api/federation/nodes": { nodes: [{ id: "mac", name: "작업용 맥", base_url: "http://tunnel.invalid", tunnel: true }, { id: "off", name: "꺼진 PC", base_url: "http://10.0.0.9:4317" }] },
       "/api/projects": { projects: mac ? [{ id: 5, name: "ios-app", path: "/work/ios" }] : [{ id: 1, name: "shop-web", path: "/work/shop" }] },
       "/api/providers": { providers: [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }] },
-      "/api/chats": { chats: mac ? remoteChats : [local] },
+      "/api/chats": { chats: mac ? remoteChats : options.chats ?? [local] },
       "/api/chats/1": { chat: mac ? remoteChats[0] : local }, "/api/chats/2": { chat: remoteChats[1] },
       // 메인이 맥에 맡긴 채팅은 맥의 채팅 목록에 나오지 않는다(#251).
       ...(mac ? { "/api/chats/9": { chat: { id: 9, project_id: 5, provider: "claude", status: "running", title: "맡긴 검사", busy: 1, origin: "delegation" } }, "/api/chats/9/messages": { messages: [{ id: "m9", role: "assistant", kind: "text", content: "맡긴 일을 하는 중" }], hasMore: false } }
@@ -349,4 +349,15 @@ test("열려 있는 채팅은 컴퓨터와 상관없이 최근에 대화한 순�
   await page.locator(".active-chats-group:visible").getByRole("button", { name: /맥 점심/ }).click();
   await expect(page).toHaveURL(/node=mac/);
   await expect(titles).toHaveText(["메인 방금", "맥 점심", "맥 아침", "메인 어제"]);
+});
+
+for (const [device, width, height] of [["wide", 1920, 1000], ["desktop", 1440, 900], ["mobile", 390, 844]] as const) test(`오류로 멈춘 채팅도 '답변 필요'에 보이고 상태 원의 크기는 모두 같다 (${device}, #365)`, async ({ page }) => {
+  const states = [{ status: "running", busy: 1 }, { status: "error", busy: 0, last_error: "CLI가 꺼졌습니다." }, { status: "running", busy: 0 }];
+  await open(page, width, height, { chats: [local, ...Array.from({ length: 24 }, (_, index) => ({ ...local, id: index + 10, title: `${index + 1}번째 관리자 주문 화면에서 지난달 결제 내역을 정리하는 아주 긴 제목`, ...states[index % 3] }))] });
+  if (width < 760) await page.getByRole("button", { name: "메뉴 열기" }).click();
+  const section = page.locator(".active-chats-section:visible", { hasText: "답변 필요" }).first(); await expect(section.getByText(/^2번째 관리자/)).toBeVisible();
+  const dots = page.locator(".active-chat-dot:visible"); await expect(page.locator(".active-chat-dot.error:visible").first()).toBeVisible();
+  expect([...new Set(await dots.evaluateAll((items) => items.map((item) => { const { width: w, height: h } = item.getBoundingClientRect(); return `${w}x${h}`; })))]).toEqual(["8x8"]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  if (process.env.BROWSER_SHOTS) await page.screenshot({ path: `${process.env.BROWSER_SHOTS}/549-${device}.png` });
 });

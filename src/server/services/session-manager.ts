@@ -180,6 +180,12 @@ const PASTE_VISIBLE_AFTER_OPEN_MS = 10_000;
 // 선택 창이 이만큼 계속 떠 있으면 사용자가 골라야 하는 창으로 본다. 잠깐 스치는 화면은 넘긴다.
 const CLI_MENU_NOTICE_MS = 1_500;
 
+// 화면이 사용자의 선택을 기다리면 그 내용을 준다. 고를 것 없이 남아 있는 한도 안내는 입력을 막지 않는다(#362).
+function waitingMenu(adapter: ProviderAdapter, screen: string): ApprovalHint | null {
+  const hint = adapter.detectApproval(screen);
+  return hint?.requestType === "session_limit_notice" ? null : hint;
+}
+
 // 화면에 입력창이 있는지(초안이 남아 있어도 포함) 확인한다. 판정을 제공하지 않는 공급자는 false를 돌려
 // 기존 isReady 경로만 쓰게 한다.
 function hasPromptBox(adapter: ProviderAdapter, screen: string): boolean {
@@ -320,9 +326,11 @@ export class SessionManager {
     const chats = this.database.prepare(`
       SELECT c.*, p.path AS project_path, COALESCE(c.worktree_path, p.path) AS workspace_path
       FROM chats c JOIN projects p ON p.id = c.project_id
-      WHERE c.status IN ('starting', 'running', 'resuming') AND c.delete_requested_at IS NULL
+      WHERE c.status IN ('starting', 'running', 'resuming', 'error') AND c.delete_requested_at IS NULL
     `).all() as ChatWithProject[];
     for (const chat of chats) {
+      // 오류로 남았어도 CLI가 살아 있으면 다시 연결한다. 꺼졌으면 이유를 볼 수 있게 그대로 둔다(#365).
+      if (chat.status === "error") { if (tmuxExists(chat.tmux_name)) this.attach(chat); continue; }
       if (this.structuredTransport?.claimOrOwn(chat.id)) {
         void this.structuredTransport.start(chat.id).catch((error) => {
           if (error instanceof CodexStructuredPreDeliveryError) this.start(chat.id, Boolean(chat.provider_session_id));
@@ -907,7 +915,7 @@ export class SessionManager {
     // 직접 타이핑하는 것과 같으므로 그대로 전송하고, 성공하면 바로 아래에서 상태를 되돌린다.
     // 승인·선택 메뉴가 떠 있으면 직접 입력하지 않는다. 오류 상태 채팅에서 바로 입력하다가 Claude 폴더 신뢰 메뉴에
     // Enter가 들어가 "No, exit"로 종료된 적이 있다 — 아래 waitUntilReady가 이유를 알려주고 막는다.
-    const menuOpen = alreadyRunning && !!adapter.detectApproval(currentSnapshot);
+    const menuOpen = alreadyRunning && !!waitingMenu(adapter, currentSnapshot);
     // 입력창 판독을 지원하는 공급자(Antigravity 등)는 승인 메뉴 전환 중 입력창이 사라진(readPromptDraft === null)
     // 상태일 수 있으므로, chat.busy만 보고 바로 붙여넣지 않고 입력창이 보일 때만 즉시 입력한다.
     const promptBoxVisible = !adapter.readPromptDraft || hasPromptBox(adapter, currentSnapshot);
@@ -955,7 +963,7 @@ export class SessionManager {
             const beforeEnter = this.captureSnapshot(chatId);
             const promptLostToMenu = !slashCommand
               && (this.promptSubmittedAt.get(chatId) ?? 0) < sentAt
-              && (Boolean(adapter.detectApproval(beforeEnter)) || (typeof adapter.readPromptDraft === "function" && adapter.readPromptDraft(beforeEnter) === null));
+              && (Boolean(waitingMenu(adapter, beforeEnter)) || (typeof adapter.readPromptDraft === "function" && adapter.readPromptDraft(beforeEnter) === null));
             if (promptLostToMenu) {
               interruptedByMenu = true;
             } else {
@@ -1154,7 +1162,7 @@ export class SessionManager {
       const snapshot = this.captureSnapshot(chatId);
       const draft = adapter.readPromptDraft(snapshot);
       if (draft) return { sawDraft: true, interruptedByMenu: false };
-      if (adapter.detectApproval(snapshot) || draft === null) {
+      if (waitingMenu(adapter, snapshot) || draft === null) {
         return { sawDraft: false, interruptedByMenu: true };
       }
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -1196,7 +1204,7 @@ export class SessionManager {
       }
       const snapshot = this.captureSnapshot(chatId);
       const initializing = adapter.isInitializing?.(snapshot) ?? false;
-      const menuNow = Boolean(adapter.detectApproval(snapshot));
+      const menuNow = Boolean(waitingMenu(adapter, snapshot));
       let stuck: boolean;
       if (readsDraft) {
         // 새 Codex가 MCP를 부팅하는 동안에는 붙여넣은 프롬프트가 입력창에 남아 있어도 "esc to interrupt"
@@ -1295,7 +1303,7 @@ export class SessionManager {
       const adapter = this.getAdapter(provider);
       // 승인·선택 메뉴에는 입력창이 없어, 붙여넣은 글자가 그대로 메뉴 키 입력으로 새어 들어간다.
       // 15초를 기다렸다 원인을 알 수 없는 타임아웃을 내는 대신 곧바로 이유를 알려주고 막는다.
-      const pendingMenu = terminal ? adapter.detectApproval(snapshot) : null;
+      const pendingMenu = terminal ? waitingMenu(adapter, snapshot) : null;
       // 자동 처리가 켜진 화면은 상태 스캔이 곧 넘기므로 실패시키지 않고 기다린다(#173·#174).
       // 정적 화면에서 idle poll(5초)만 기다리거나 stale fingerprint로 교착되지 않게 주기적으로 감지를 깨운다.
       if (terminal && pendingMenu && this.autoResolves(chatId, pendingMenu)) {
@@ -1335,7 +1343,9 @@ export class SessionManager {
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    this.setStatus(chatId, "error", phrase("CLI 입력 준비 시간을 초과했습니다."));
+    // CLI가 살아 있으면 이 글만 보내지 못한 것이다. 채팅을 오류로 바꾸면 하던 일이 목록과 작업 중 표시에서 사라진다(#365).
+    if (!this.terminals.has(chatId)) this.setStatus(chatId, "error", phrase("CLI 입력 준비 시간을 초과했습니다."));
+    else if (this.getChat(chatId).status === "error") this.setStatus(chatId, "running", null);
     throw new TextError("CLI가 입력 가능한 상태가 되지 않았습니다.");
   }
 

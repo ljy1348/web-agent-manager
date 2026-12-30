@@ -476,6 +476,32 @@ describe("입력창에 남은 초안 덮어쓰기", () => {
     database.close();
   });
 
+  it("살아 있는 CLI에 글을 넣지 못해도 채팅은 하던 상태로 두고, 오류로 남아 있었으면 되돌린다 (#365)", async () => {
+    const { database, manager, chatId } = buildManager("menu", "claude", draftReader);
+    const state = (): unknown => database.prepare("SELECT status, last_error, busy FROM chats WHERE id = ?").get(chatId);
+    for (const status of ["running", "error"]) {
+      database.prepare("UPDATE chats SET status = ?, busy = ? WHERE id = ?").run(status, status === "running" ? 1 : 0, chatId);
+      const sending = manager.sendPrompt(chatId, "보내면 안 되는 입력", null).then(() => null, (error: Error) => error);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect((await sending)?.message).toContain("CLI가 입력 가능한 상태가 되지 않았습니다");
+      expect(state()).toEqual({ status: "running", last_error: null, busy: status === "running" ? 1 : 0 });
+    }
+    database.close();
+  });
+
+  it("고를 것 없이 남은 한도 안내는 전송을 막지 않고, 실제 메뉴는 막는다 (#362)", async () => {
+    const { database, manager, chatId, adapter, setScreen } = buildManager("ready", "codex", draftReader);
+    let requestType = "session_limit_notice"; adapter.detectApproval = () => ({ requestType, summary: "try again at 2:15 PM" });
+    tmuxMocks.pastePromptToTmux.mockImplementation(() => setScreen("draft")); tmuxMocks.sendTmuxEnter.mockImplementation(() => setScreen("busy"));
+    const sending = manager.sendPrompt(chatId, "이어서 해 줘", null); await vi.advanceTimersByTimeAsync(3_000); await sending;
+    expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledTimes(1);
+
+    requestType = "rate_limit_options"; setScreen("ready"); database.prepare("UPDATE chats SET busy = 0 WHERE id = ?").run(chatId);
+    const blocked = manager.sendPrompt(chatId, "막혀야 하는 글", null).then(() => null, (error: Error) => error); await vi.advanceTimersByTimeAsync(3_000);
+    expect((await blocked)?.message).toContain("승인 요청이 떠 있어"); expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledTimes(1);
+    database.close();
+  });
+
   it("CLI가 스스로 띄운 선택 창에는 글을 넣지 않고 바로 이유를 알리며 채팅을 오류로 두지 않는다(#205)", async () => {
     const { database, manager, chatId, adapter } = buildManager("menu", "claude", draftReader);
     adapter.isMenuOpen = (output: string) => output.trim() === "menu";

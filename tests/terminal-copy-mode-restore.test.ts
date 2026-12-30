@@ -59,4 +59,20 @@ describe.runIf(hasTmux)("위로 스크롤해 둔 터미널(#172)", () => {
     await exited;
     database.close();
   }, 40_000);
+
+  it("오류로 남은 채팅도 CLI가 살아 있으면 서버를 켤 때 다시 붙고, 꺼졌으면 이유를 남긴다 (#365)", async () => {
+    const live = `${NAME}-live`; tmux("new-session", "-d", "-s", live, "sh -c 'echo NOW; cat'"); const data = fs.mkdtempSync(path.join(dir, "data-"));
+    const database = openDatabase({ dataDir: data } as unknown as AppConfig);
+    const projectId = Number(database.prepare("INSERT INTO projects(name, path, source) VALUES ('p', ?, 'discovered')").run(data).lastInsertRowid);
+    const add = (name: string): number => Number(database.prepare("INSERT INTO chats(project_id, provider, tmux_name, status, last_error, title) VALUES (?, 'claude', ?, 'error', '이유', 't')").run(projectId, name).lastInsertRowid);
+    const alive = add(live); const dead = add(`${NAME}-dead`);
+    const adapter = { id: "claude", displayLabel: "Claude", isBusy: () => false, isReady: () => true, detectApproval: () => null, detectModel: () => null };
+    const approvals = { setTerminalDecisionHandler: () => undefined, setTerminalLiveCheckHandler: () => undefined, closeChatApprovals: () => undefined };
+    const manager = new SessionManager(database, [adapter] as never, { setTerminalHandlers: () => undefined, broadcast: () => undefined, terminal: () => undefined } as never, approvals as never, { notify: async () => undefined } as never, { resolveForChat: () => ({ id: 1, config_dir: null }), environment: () => ({}) } as never);
+    manager.restore();
+    const state = (id: number): unknown => database.prepare("SELECT status, last_error FROM chats WHERE id = ?").get(id);
+    expect(state(alive)).toEqual({ status: "running", last_error: null }); expect(state(dead)).toEqual({ status: "error", last_error: "이유" });
+    const exited = new Promise<void>((resolve) => (manager as unknown as { terminals: Map<number, { pty: { onExit(done: () => void): void } }> }).terminals.get(alive)!.pty.onExit(() => resolve()));
+    manager.close(); await exited; tmux("kill-session", "-t", `=${live}`); database.close();
+  }, 20_000);
 });
