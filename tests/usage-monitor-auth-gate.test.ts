@@ -89,6 +89,18 @@ describe("사용량 폴링의 인증 게이트", () => {
     monitor.stop();
   });
 
+  it("켠 직후 로그인 여부를 모르면 지난 값을 그대로 두고, 확인이 끝나면 그 결과대로 시작한다 (#205)", () => {
+    const { database, accounts, accountId } = prepare();
+    let authenticated: boolean | undefined;
+    const monitor = new UsageMonitor(database, [stubAdapter()], { broadcast: vi.fn() } as never, accounts, undefined, () => authenticated);
+    database.prepare("INSERT INTO usage_status(provider, account_id, data_status, used_percent) VALUES ('claude', ?, 'fresh', 42) ON CONFLICT DO UPDATE SET data_status = 'fresh', used_percent = 42, error_code = NULL").run(accountId);
+    monitor.start();
+    expect(readStatus(database)).toMatchObject({ data_status: "fresh", used_percent: 42, error_code: null });
+    authenticated = false; monitor.notifyAuthenticated("claude", accountId);
+    expect(readStatus(database).error_code).toBe("auth_required");
+    monitor.stop();
+  });
+
   it("전 계정을 조회할 때 나중에 추가한 계정도 재시작 없이 로그인 뒤 조회하고 이름을 함께 준다", () => {
     const { database, accounts } = prepare();
     const signedIn = new Set<number>([accounts.defaultAccount("claude").id]);

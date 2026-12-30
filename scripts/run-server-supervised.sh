@@ -21,9 +21,12 @@ RUN_DIR="${WAM_RUN_DIR:-$APP_DIR/data/supervisor}"
 PID_FILE="$RUN_DIR/server.pid"
 STOP_FLAG="$RUN_DIR/server.stop"
 LOG_FILE="$RUN_DIR/server.log"
+# 서버가 시작하면서 지금 하는 단계를 적는 파일(#205). 새 단계가 적히면 시작 중으로 보고 다시 기다린다.
+STARTUP_FILE="$RUN_DIR/server.startup"
 RESTART_DELAY="${WAM_RESTART_DELAY:-3}"
 HEALTH_INTERVAL="${WAM_HEALTH_INTERVAL:-5}"
 HEALTH_FAIL_LIMIT="${WAM_HEALTH_FAIL_LIMIT:-3}"
+# 시작 단계 하나가 이 시간 넘게 끝나지 않으면 멈춘 것으로 본다. 단계를 적지 않는 예전 서버는 시작 전체에 적용한다.
 STARTUP_TIMEOUT="${WAM_STARTUP_TIMEOUT:-60}"
 # 이 크기를 넘으면 뒤쪽 10분의 1만 server.log.1에 남기고 비운다(#345). 전체 기록은 data/logs에 날짜별로 있다.
 LOG_MAX_BYTES="${WAM_SUPERVISOR_LOG_MAX_BYTES:-52428800}"
@@ -40,6 +43,7 @@ mkdir -p "$RUN_DIR"
 export NODE_ENV=production
 export WEB_AGENT_MANAGER_HOST="${WEB_AGENT_MANAGER_HOST:-0.0.0.0}"
 export WEB_AGENT_MANAGER_PORT="${WEB_AGENT_MANAGER_PORT:-14003}"
+export WAM_STARTUP_FILE="$STARTUP_FILE"
 
 log() { printf '%s [supervisor] %s\n' "$(date -Is)" "$1" | tee -a "$LOG_FILE"; }
 
@@ -65,6 +69,14 @@ fi
 # 그래서 헬스 응답을 살아있음의 기준으로 삼는다. curl은 설치 의존성이 아니라서, 이미 쓰는 Node로 친다.
 health_ok() {
   "$NODE_BIN" -e 'const p=process.env.WEB_AGENT_MANAGER_PORT||"14003";const r=require("http").get({hostname:"127.0.0.1",port:p,path:"/health",timeout:3000},s=>{s.resume();process.exit(s.statusCode>=200&&s.statusCode<400?0:1)});r.on("error",()=>process.exit(1));r.on("timeout",()=>{r.destroy();process.exit(1);});'
+}
+
+# 서버가 앞서 본 것과 다른 시작 단계로 넘어갔는지 본다. 넘어갔으면 그 단계를 기억하고 0을 돌려준다.
+startup_moved() {
+  local current
+  current="$(cat "$STARTUP_FILE" 2>/dev/null)" || return 1
+  [ -n "$current" ] && [ "$current" != "$step" ] || return 1
+  step="$current"
 }
 
 # 종료를 기다리다 grace 시간이 지나면 SIGKILL로 확실히 정리한다(위의 hang 때문에 SIGTERM만으로는 부족하다).
@@ -109,13 +121,16 @@ log "감시 시작 host=$WEB_AGENT_MANAGER_HOST port=$WEB_AGENT_MANAGER_PORT ent
 log "중지하려면: touch $STOP_FLAG 후 서버 프로세스 종료"
 
 while true; do
+  # 지난 실행의 단계를 새 서버의 것으로 읽지 않게 지운다.
+  rm -f "$STARTUP_FILE"
+  step=""
   # 서버 로그를 pane과 파일에 함께 남기되, $!가 tee가 아닌 node의 PID가 되도록 프로세스 치환을 쓴다.
   "$NODE_BIN" "$ENTRY" > >(tee -a "$LOG_FILE") 2>&1 &
   child=$!
   echo "$child" > "$PID_FILE"
   log "서버 시작 pid=$child"
 
-  # 프로세스 생존과 헬스 응답을 함께 감시한다. 기동 중에는 STARTUP_TIMEOUT까지 기다려 주고,
+  # 프로세스 생존과 헬스 응답을 함께 감시한다. 기동 중에는 시작 단계마다 STARTUP_TIMEOUT까지 기다려 주고,
   # 한 번이라도 정상 응답한 뒤에는 연속 실패가 한계를 넘을 때 죽은 것으로 판정해 정리한다.
   serving=0
   fails=0
@@ -128,6 +143,10 @@ while true; do
         log "헬스 응답 확인 pid=$child"
       fi
       fails=0
+    elif startup_moved; then
+      # 아직 시작하는 중이다. 오래 걸려도 단계가 넘어가는 동안은 끄지 않는다.
+      waited=0
+      fails=0
     elif [ "$serving" -eq 1 ]; then
       fails=$((fails + 1))
       if [ "$fails" -ge "$HEALTH_FAIL_LIMIT" ]; then
@@ -138,7 +157,7 @@ while true; do
     else
       waited=$((waited + HEALTH_INTERVAL))
       if [ "$waited" -ge "$STARTUP_TIMEOUT" ]; then
-        log "${STARTUP_TIMEOUT}초 안에 헬스가 열리지 않아 정리 후 재시작한다 pid=$child"
+        log "${STARTUP_TIMEOUT}초 안에 헬스가 열리지 않아 정리 후 재시작한다 pid=$child${step:+ 멈춘 단계=$step}"
         stop_child "$child"
         break
       fi

@@ -14,6 +14,7 @@ import { createRequiredUpdateGate, createUpdateRouter } from "./routes/update-ro
 import { initServerLogging, createRequestLogger, createClientLogHandler, createLogReadHandler, createLogger, loggedPath } from "./core/logger";
 import { createHttpSecurityHeaders } from "./core/http-security";
 import { openDatabase } from "./core/database";
+import { StartupProgress } from "./core/startup-progress";
 import { ensureOneTimeCodeSecret } from "./core/one-time-login";
 import { serverSecret } from "./core/server-secret";
 import { createRecentReauthenticationGuard, createSessionLoader, limitViewerToUserChats, limitViewerWorkspace, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, requiresRecentReauthentication, restrictTestOnlyMutations, type AuthenticatedRequest } from "./core/auth";
@@ -178,7 +179,12 @@ async function main(): Promise<void> {
   const deploymentSecurity = diagnoseDeploymentSecurity(config, process.env.NODE_ENV === "production");
   assertDeploymentSecurity(deploymentSecurity);
   for (const issue of deploymentSecurity.issues) log.warn("deployment_security", issue);
+  // 채팅이 이 서버의 환경변수를 물려받아 띄운 다른 서버가 같은 파일을 덮어쓰지 않게 읽고 지운다.
+  const startup = new StartupProgress(process.env.WAM_STARTUP_FILE);
+  delete process.env.WAM_STARTUP_FILE;
+  startup.step("database");
   const database = openDatabase(config);
+  startup.step("services");
   const credentialVault = new CredentialVault(database, config.dataDir);
   const federation = new FederationService(database, credentialVault, config.publicUrl);
   const federationPairing = new FederationPairingService(federation, config.publicUrl);
@@ -276,6 +282,7 @@ async function main(): Promise<void> {
       callers,
     },
   );
+  startup.step("recover-prompts");
   const recoveredStructuredDeliveries = structuredTransport.recoverInterruptedDeliveries();
   if (recoveredStructuredDeliveries > 0) log.warn("재시작 전 진행 중이던 구조화 프롬프트를 재전송 없이 확인 필요 상태로 보존했다", { count: recoveredStructuredDeliveries });
   structuredTransport.releaseAppServerOnly();
@@ -289,6 +296,7 @@ async function main(): Promise<void> {
   if (reconciledCompletedTurns > 0) {
     log.info("idle 채팅에 남아 있던 완료 턴의 작업 상태를 정리했다", { count: reconciledCompletedTurns });
   }
+  startup.step("routes");
   const historyMessages = new HistoryMessageStore(path.join(config.dataDir, "history-messages.sqlite"));
   const historyCache = new HistoryCache(undefined, historyMessages);
   historyCache.useReplyStore(database);
@@ -344,6 +352,7 @@ async function main(): Promise<void> {
     database, adapters, accounts, usage, metrics, federation, homeDir: config.homeDir,
     capacity: createCapacityReader(), benchmarks: new ModelBenchmarkService(config.dataDir),
     isAuthenticated: (provider, accountId) => cliAuth.isAuthenticatedCached(provider, accountId),
+    authChecked: () => cliAuth.initialize(),
   });
   const gitWorkspaces = new GitWorkspaceService(database, config);
   // 채팅을 실제로 작업하는 worktree로 옮긴다(#267).
@@ -592,6 +601,7 @@ async function main(): Promise<void> {
     response.status(statusCode).json(errorBody(error));
   });
 
+  startup.step("project-skills");
   const registeredProjects = database.prepare("SELECT path FROM projects WHERE active = 1").all() as Array<{ path: string }>;
   for (const project of registeredProjects) {
     const integration = installProjectAgentSkills(project.path, config.rootDir);
@@ -599,15 +609,18 @@ async function main(): Promise<void> {
   }
   removeLegacyAgentSocket(config.dataDir);
   // 에이전트 위임 브리지를 못 열어도(Windows 파이프 권한, 긴 소켓 경로 등) 웹 서버와 채팅 관리는 계속 쓸 수 있어야 한다.
+  startup.step("agent-bridge");
   await agentBridge.start().catch((error) => log.error("에이전트 브리지를 시작하지 못해 MCP 위임·세션 조회 도구를 끕니다", { error }));
-  await agentIntegrations.initialize();
-  await cliAuth.initialize();
+  startup.step("git-workspaces");
   await gitWorkspaces.initialize();
   chatMoves.start();
-  server.listen(config.port, config.host, () => process.stdout.write(`web-agent-manager: ${config.publicUrl}\n`));
-  backups.backfillTokenUsage();
+  startup.watchBlocking();
+  server.listen(config.port, config.host, () => { startup.listening(); process.stdout.write(`web-agent-manager: ${config.publicUrl}\n`); });
+  startup.step("history");
   history.start();
+  startup.step("restore-chats");
   sessions.restore();
+  startup.step("timers");
   // 재시작 전에 끝내지 못한 채팅 삭제를 이어서 처리한다.
   chatDeletion.drain();
   agentBridge.enableDelivery();
@@ -626,7 +639,9 @@ async function main(): Promise<void> {
   keepaliveOwner.start();
   messengers.start();
   chatSearch.start();
+  startup.step("history-store");
   historyMessages.prune();
+  startup.step("watchers");
   prWatches.start();
   limitHandovers.start();
   subagentUsage.start();
@@ -730,6 +745,12 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => shutdown());
   selfUpdate.start();
   deviceTests.start();
+  startup.done();
+  // 답이 없는 CLI는 하나에 15초씩 걸리고 백업이 많으면 읽는 데 오래 걸려, 응답을 시작한 뒤에 한다(#205).
+  // 로그인 상태와 연동 상태를 묻는 요청은 각 서비스가 확인이 끝날 때까지 기다리게 한다.
+  void startup.background("cli-auth", () => cliAuth.initialize())
+    .then(() => startup.background("agent-integrations", () => agentIntegrations.initialize()))
+    .then(() => startup.background("backup-usage", () => backups.backfillTokenUsage()));
 }
 
 main().catch((error) => {

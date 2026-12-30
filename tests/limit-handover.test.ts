@@ -34,7 +34,7 @@ function setup(provider: Provider = "claude") {
   const limit = (id: number, resumeAfter: string | null = LATER): void => { database.prepare("INSERT INTO rate_limit_waits(chat_id, provider, resume_after) SELECT id, provider, ? FROM chats WHERE id = ?").run(resumeAfter, id); };
   const usage: Array<{ provider: string; account_id: number; account_key?: string; details_json: string }> = [];
   const setUsage = (name: Provider, account: number, remaining: number[], key?: string): void => { usage.push({ provider: name, account_id: account, account_key: key, details_json: JSON.stringify({ windows: remaining.map((remainingPercent, index) => ({ id: WINDOWS[name][index], remainingPercent, resetAt: LATER })) }) }); };
-  const signedOut = new Set<number>();
+  const signedOut = new Set<number>(); const checking = new Set<number>();
   const blocked = new Map<Provider, string>();
   const continueChat = vi.fn((source: number, _user: AuthUser, options: { provider: Provider; accountId?: number | null; instruction?: string }) => {
     const id = addChat(options.provider, options.accountId!);
@@ -48,11 +48,11 @@ function setup(provider: Provider = "claude") {
   const moveReplies = vi.fn();
   const clock = { now: NOW };
   const service = new LimitHandoverService({
-    moveReplies, database, accounts, usage: { list: () => usage }, isAuthenticated: (_provider, id) => !signedOut.has(id), branches: { continueChat, continuationProblem: (_id, name) => blocked.get(name) ?? null }, queue, sessions: { stop }, notifications, realtime, now: () => clock.now,
+    moveReplies, database, accounts, usage: { list: () => usage }, isAuthenticated: (_provider, id) => checking.has(id) ? undefined : !signedOut.has(id), branches: { continueChat, continuationProblem: (_id, name) => blocked.get(name) ?? null }, queue, sessions: { stop }, notifications, realtime, now: () => clock.now,
     adapters: (Object.keys(WINDOWS) as Provider[]).map((id) => ({ id, displayLabel: { claude: "Claude", codex: "Codex", grok: "Grok", antigravity: "Antigravity" }[id], usageWindowId: WINDOWS[id][0], usageResetWindowIds: WINDOWS[id] })) as never,
   });
   const waiting = (id: number): boolean => Boolean(database.prepare("SELECT 1 FROM rate_limit_waits WHERE chat_id = ?").get(id));
-  return { database, service, accountId, company, chatId, addChat, limit, setUsage, usage, signedOut, continueChat, blocked, queue, deliverFirst, stop, notifications, clock, waiting, moveReplies };
+  return { database, service, accountId, company, chatId, addChat, limit, setUsage, usage, signedOut, checking, continueChat, blocked, queue, deliverFirst, stop, notifications, clock, waiting, moveReplies };
 }
 
 describe("한도에 걸리면 다른 곳에서 이어가기 (#234)", () => {
@@ -64,6 +64,15 @@ describe("한도에 걸리면 다른 곳에서 이어가기 (#234)", () => {
     t.service.set(other, { enabled: true, provider: "grok" }, user);
     expect(t.continueChat).not.toHaveBeenCalled();
     expect(t.service.get(t.chatId)).toMatchObject({ enabled: false, waiting: true, next: null });
+  });
+
+  it("서버를 켠 직후 로그인 상태를 아직 모르면 고르지 않고, 확인이 끝나면 넘긴다 (#205)", () => {
+    const t = setup("codex");
+    t.checking.add(t.company); t.limit(t.chatId);
+    t.service.set(t.chatId, { enabled: true, provider: "claude", accountId: t.company }, user);
+    expect(t.continueChat).not.toHaveBeenCalled(); expect(t.service.get(t.chatId).detail).toBe("");
+    t.checking.clear(); t.service.tick();
+    expect(t.continueChat).toHaveBeenCalledTimes(1);
   });
 
   it.each(["codex", "claude", "grok", "antigravity"] as Provider[])("%s 채팅을 정한 계정의 새 채팅으로 넘기고, 원래 채팅은 멈춰 두 번 일하지 않게 한다", (provider) => {

@@ -162,6 +162,26 @@ describe("CLI 인증 상태 캐시", () => {
     expect(events).toContainEqual({ type: "cli_auth_changed", payload: { provider: "claude", accountId: 1, exitCode: 0 } });
   });
 
+  it("답이 없는 CLI가 있어도 먼저 확인한 계정부터 알리고, 모르는 계정은 로그인 안 됨으로 답하지 않는다 (#205)", async () => {
+    let finish = (): void => undefined; const known: string[] = [];
+    const runtime: CliAuthRuntime = {
+      findExecutable: (command) => `/usr/local/bin/${command}`,
+      commandSucceeds: async (command) => path.basename(command) === "codex",
+      commandOutput: async (command) => path.basename(command) === "claude" ? new Promise((resolve) => { finish = () => resolve('{"loggedIn": true}'); }) : "not authenticated",
+      spawn: () => terminal(() => undefined),
+    };
+    const manager = new CliAuthManager(config(), realtime([]), accounts(), runtime, (provider) => known.push(provider));
+    const ready = manager.initialize(); await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(manager.isAuthenticatedCached("codex", 2)).toBe(true);
+    expect(manager.isAuthenticatedCached("claude", 1)).toBeUndefined();
+    expect(known).toContain("codex"); expect(known).not.toContain("claude");
+    finish(); await ready;
+    expect(manager.isAuthenticatedCached("claude", 1)).toBe(true); expect(known).toContain("claude");
+    // 확인을 마친 뒤 모르는 계정은 로그인하지 않은 것이다.
+    expect(manager.isAuthenticatedCached("claude", 99)).toBe(false);
+    manager.close();
+  });
+
   // 로그인이 성공해도 CLI가 스스로 종료하지 않는 경우가 있다(실측: 기기 코드 인증 완료 뒤 codex TUI가
   // 같은 화면에 계속 떠 있음). onExit만 기다리면 인증 상태가 영원히 안 바뀌어 보이므로, PTY가 살아있는
   // 동안에도 주기적으로 다시 확인해야 한다.

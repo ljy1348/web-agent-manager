@@ -20,7 +20,10 @@ describe("코드 리뷰 모델", () => {
   // 공급자마다 남은 한도(%)와 위임을 받은 채팅
   let remaining: Record<string, number>; let sent: number[]; let registered: unknown[]; let history: Record<string, unknown> | null;
 
+  let signedIn: boolean | undefined; let checking: Promise<void> | undefined;
+
   beforeEach(() => {
+    signedIn = true; checking = undefined;
     root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-review-"));
     database = openDatabase({ dataDir: root } as AppConfig);
     database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'shop', ?)").run(root);
@@ -30,7 +33,7 @@ describe("코드 리뷰 모델", () => {
     const adapters = [["codex", "Codex", "gpt-6.2-sol"], ["claude", "Claude", "alias:opus"], ["grok", "Grok", "grok-5"]].map(([id, displayLabel, model]) => ({ id, displayLabel, model }));
     const models = (provider: string) => ({ models: adapters.filter((item) => item.id === provider).map((item) => ({ id: item.model, label: item.model, resolvedModelId: item.model })), efforts: [{ id: "high" }] });
     router = new WorkRouter({
-      database, adapters: adapters as never, homeDir: root, isAuthenticated: () => true,
+      database, adapters: adapters as never, homeDir: root, isAuthenticated: () => signedIn, authChecked: async () => checking,
       accounts: { list: (provider: string) => [{ id: ids[provider], label: "기본" }] } as never,
       usage: { cachedModelOptions: models, list: () => adapters.map(({ id }) => ({ provider: id, account_id: ids[id], account_key: null, details_json: JSON.stringify({ windows: [{ id: "weekly", label: "주간", usedPercent: 100 - remaining[id], remainingPercent: remaining[id], resetAt: new Date(Date.now() + 86_400_000).toISOString() }] }) })) } as never,
       metrics: { snapshot: () => ({ latest: null }) } as never, capacity: () => ({ cpuCores: 4, cpuUsage: 0.1, availableMemory: 8 * 1024 ** 3 }) as never,
@@ -40,6 +43,15 @@ describe("코드 리뷰 모델", () => {
     bridge = new AgentBridge({ database, adapters: [...adapters, { id: "antigravity", displayLabel: "Antigravity" }] as never, historyCache: { get: () => history } as never, sessions: { start: () => undefined, setLaunchModel: () => undefined, sendPrompt: async (chatId: number, text: string) => { sent.push(chatId); return text; }, registerRateLimitWaitFromHook: (...args: unknown[]) => { registered.push(args); return true; } } as never, router, modelOptions: models as never, accounts: { list: (provider: string) => [{ id: ids[provider], label: "기본" }], requireForProvider: (_provider: string, id: number) => ({ id }) } as never, socketPath: path.join(root, "agent.sock") });
   });
   afterEach(() => { database.close(); fs.rmSync(root, { recursive: true, force: true }); });
+
+  it("서버를 켠 직후에는 로그인 확인이 끝난 뒤에 고른다 (#205)", async () => {
+    signedIn = undefined; let finish = (): void => undefined;
+    checking = new Promise((resolve) => { finish = () => { signedIn = true; resolve(); }; });
+    // 사양을 읽는 시간이 확인을 기다린 것처럼 보이지 않게 바로 답하게 한다.
+    vi.spyOn(router as unknown as { machine(): Promise<unknown> }, "machine").mockResolvedValue({});
+    const described = router.describe(); setTimeout(finish, 100);
+    expect((await described).providers.flatMap((item) => item.accounts.map((account) => account.available))).toEqual([true, true, true]);
+  });
 
   it("채팅에서 정한 모델이 설정보다 먼저이고, 지우면 설정을 따른다", async () => {
     router.saveReviewModels([SOL, OPUS]);

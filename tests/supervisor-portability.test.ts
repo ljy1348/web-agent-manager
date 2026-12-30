@@ -119,6 +119,27 @@ describe.skipIf(WINDOWS)("프로덕션 서버 supervisor 이식성", () => {
     } finally { const ended = new Promise((resolve) => child.once("exit", resolve)); child.kill("SIGTERM"); await ended; rmSync(root, { recursive: true, force: true }); }
   }, 40_000);
 
+  it.each([
+    // 단계가 계속 넘어가면 제한 시간보다 오래 걸려도 기다린다.
+    { name: "느리지만 시작 중인 서버", steps: 6, answers: true },
+    // 한 단계에서 멈추면 끄고, 어디서 멈췄는지 남긴다.
+    { name: "한 단계에서 멈춘 서버", steps: 1, answers: false },
+  ])("$name을 구분한다 (#205)", async ({ steps, answers }) => {
+    const root = mkdtempSync(path.join(tmpdir(), "wam-supervisor-step-")); const port = await allocatePort();
+    const entry = path.join(root, "dist/server/src/server"); mkdirSync(entry, { recursive: true });
+    writeFileSync(path.join(root, "package.json"), `{"type":"module"}`);
+    writeFileSync(path.join(entry, "index.js"), `import http from "node:http"; import fs from "node:fs"; let n = 0;
+      const next = () => { n += 1; if (n <= ${steps}) { fs.writeFileSync(process.env.WAM_STARTUP_FILE, n + " step" + n); setTimeout(next, 1000); } else if (${answers}) http.createServer((q, r) => r.end("ok")).listen(${port}, "127.0.0.1"); else setInterval(() => {}, 1000); }; next();`);
+    const child = spawn("bash", ["scripts/run-server-supervised.sh"], { stdio: "ignore", env: { ...process.env, WAM_APP_DIR: root, WAM_RUN_DIR: path.join(root, "run"), WAM_NODE_BIN: process.execPath, WAM_HEALTH_INTERVAL: "1", WAM_STARTUP_TIMEOUT: "3", WEB_AGENT_MANAGER_PORT: String(port) } });
+    try {
+      const log = path.join(root, "run/server.log"); const expected = answers ? "헬스 응답 확인" : "정리 후 재시작한다"; const until = Date.now() + 30_000;
+      while (!(existsSync(log) && readFileSync(log, "utf8").includes(expected)) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
+      const text = readFileSync(log, "utf8");
+      expect(text).toContain(expected);
+      if (answers) expect(text).not.toContain("정리 후 재시작한다"); else expect(text).toContain("멈춘 단계=1 step1");
+    } finally { const ended = new Promise((resolve) => child.once("exit", resolve)); child.kill("SIGTERM"); await ended; rmSync(root, { recursive: true, force: true }); }
+  }, 60_000);
+
   it("curl이 PATH에 없어도 헬스에 응답하는 서버를 기동 실패로 죽이지 않는다", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "wam supervisor curl "));
     const scripts = path.join(root, "scripts");

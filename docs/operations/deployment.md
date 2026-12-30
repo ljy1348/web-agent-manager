@@ -59,10 +59,14 @@ tmux send-keys -t web-agent-manager-server 'bash scripts/run-server-supervised.s
 있을 수 있으므로 생존 여부만으로 장애를 판정하지 않는다.
 
 동작은 환경변수로 조정한다. `WAM_RESTART_DELAY`(재시작 간격, 기본 3초), `WAM_HEALTH_INTERVAL`(헬스 확인 주기, 기본 5초),
-`WAM_HEALTH_FAIL_LIMIT`(장애 판정 연속 실패 횟수, 기본 3), `WAM_STARTUP_TIMEOUT`(기동 대기 한계, 기본 60초),
+`WAM_HEALTH_FAIL_LIMIT`(장애 판정 연속 실패 횟수, 기본 3), `WAM_STARTUP_TIMEOUT`(시작 단계 하나를 기다리는 한계, 기본 60초),
 `WAM_APP_DIR`(앱 루트, 기본은 스크립트 위치의 상위 폴더), `WAM_NODE_BIN`(Node 실행 파일 절대경로, 기본은 현재 `PATH`의
 `node`가 보고하는 실제 `process.execPath`), `WAM_RUN_DIR`(pid·중지 플래그·로그 위치, 기본 `data/supervisor`)를 사용한다.
 자동 해석이 불가능한 환경에서만 `WAM_NODE_BIN`에 실제 실행 파일 절대경로를 명시한다.
+
+서버는 시작하면서 지금 하는 단계를 `data/supervisor/server.startup`에 적는다. 단계가 넘어가는 동안은 전체 시간이 길어도 기다리고,
+한 단계가 `WAM_STARTUP_TIMEOUT`을 넘기면 멈춘 것으로 보고 로그에 그 단계를 남긴 뒤 다시 띄운다. 단계마다 걸린 시간은 서버 로그의
+`[startup]` 줄에 있다.
 
 감시를 멈출 때는 중지 플래그를 만든 뒤 서버를 종료한다. 플래그가 없으면 모든 종료를 장애로 보고 계속 되살린다.
 

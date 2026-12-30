@@ -836,7 +836,7 @@ export class UsageMonitor {
     private readonly resetNotifier?: UsageResetNotifier,
     // 인증 안 된 계정을 무작정 폴링하면 codex·claude 모두 로그인·온보딩 화면에 계속 걸리는
     // 문제가 있었다(실사용 보고). 없으면(테스트 등) 항상 인증된 것으로 보고 기존처럼 동작한다.
-    private readonly isAuthenticated?: (provider: Provider, accountId: number) => boolean,
+    private readonly isAuthenticated?: (provider: Provider, accountId: number) => boolean | undefined,
     private readonly notifications?: Notifier,
   ) {
     this.adapters = adapters;
@@ -1244,7 +1244,10 @@ export class UsageMonitor {
 
   // 인증된 계정의 direct poll timer만 시작한다. 아직 인증 안 된 계정은 네트워크·PTY를 모두 건너뛴다.
   private startProvider(monitor: MonitorState, options: { keepLastValue?: boolean } = {}): void {
-    if (this.isAuthenticated && !this.isAuthenticated(monitor.adapter.id, monitor.account.id)) {
+    const authenticated = this.isAuthenticated ? this.isAuthenticated(monitor.adapter.id, monitor.account.id) : true;
+    // 서버를 켠 직후라 아직 모르면 지난 값을 그대로 둔다. 확인이 끝나면 notifyAuthenticated가 다시 부른다(#205).
+    if (authenticated === undefined) return;
+    if (!authenticated) {
       this.update(monitor, { monitor_status: "error", data_status: "unavailable", error_code: "auth_required" });
       return;
     }

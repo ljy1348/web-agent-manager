@@ -41,7 +41,8 @@ interface Dependencies {
   adapters: ProviderAdapter[];
   accounts: Pick<AgentAccountService, "list" | "requireForProvider" | "resolveForChat">;
   usage: { list(): UsageRow[] };
-  isAuthenticated: (provider: Provider, accountId: number) => boolean;
+  // 서버를 켠 직후 아직 확인하지 못한 계정은 undefined다(#205).
+  isAuthenticated: (provider: Provider, accountId: number) => boolean | undefined;
   branches: Pick<ConversationBranchService, "continueChat" | "continuationProblem">;
   queue: Pick<ChatPromptQueueService, "enqueue" | "deliverFirst" | "moveQueued">;
   sessions: Pick<SessionManager, "stop">;
@@ -106,6 +107,8 @@ export class LimitHandoverService {
       FROM limit_handovers h JOIN rate_limit_waits w ON w.chat_id = h.chat_id JOIN chats c ON c.id = h.chat_id
       WHERE h.enabled = 1 AND c.delete_requested_at IS NULL ORDER BY w.created_at
     `).all() as WaitingRow[];
+    // 켠 직후 로그인 확인이 끝나기 전에는 고르지 않는다. 로그인된 계정을 못 쓴다고 적거나 여유 있는 계정을 건너뛰지 않게 한다(#205).
+    if (rows.length && this.checkingAccounts()) return;
     for (const row of rows) {
       if ((this.retryAt.get(row.chat_id) ?? 0) > this.now()) continue;
       try {
@@ -119,6 +122,12 @@ export class LimitHandoverService {
         console.warn("[web-agent-manager:limit-handover]", "failed", { chatId: row.chat_id, error: error instanceof Error ? error.message : String(error) });
       }
     }
+  }
+
+  // 아직 로그인 여부를 모르는 계정이 있는지 본다.
+  private checkingAccounts(): boolean {
+    const { adapters, accounts, isAuthenticated } = this.dependencies;
+    return adapters.some((adapter) => accounts.list(adapter.id).some((account) => isAuthenticated(adapter.id, account.id) === undefined));
   }
 
   // 지금 넘기면 안 되는 이유. 결과가 이 채팅으로 돌아와야 하는 작업이 남아 있으면 그대로 기다린다.

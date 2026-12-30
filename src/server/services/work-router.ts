@@ -26,7 +26,9 @@ interface WorkRouterDependencies {
   adapters: ProviderAdapter[];
   accounts: Pick<AgentAccountService, "list">;
   usage: Pick<UsageMonitor, "list" | "cachedModelOptions">;
-  isAuthenticated: (provider: Provider, accountId: number) => boolean;
+  isAuthenticated: (provider: Provider, accountId: number) => boolean | undefined;
+  // 서버를 켠 직후 로그인 상태 확인이 끝나기를 기다린다(#205).
+  authChecked?: () => Promise<unknown>;
   metrics: Pick<SystemMetricsService, "snapshot">;
   capacity: () => ServerCapacity;
   federation: Pick<FederationService, "list" | "request">;
@@ -153,6 +155,7 @@ export class WorkRouter {
 
   // 이 컴퓨터의 사양과 현재 여유, 쓸 수 있는 공급자·모델·계정 한도.
   async describe(): Promise<Omit<RoutingComputer, "id" | "name">> {
+    await this.dependencies.authChecked?.();
     return { machine: await this.machine(), providers: this.providers() };
   }
 
@@ -167,7 +170,7 @@ export class WorkRouter {
         models: (options?.models ?? []).map((item) => ({ id: item.id, cliModel: item.resolvedModelId ?? item.id, label: item.label })),
         accounts: accounts.list(adapter.id).map((account) => {
           const record = records.find((item) => item.provider === adapter.id && item.account_id === account.id);
-          return { id: account.id, label: account.label, key: record?.account_key ?? null, available: isAuthenticated(adapter.id, account.id), windows: parseWindows(record?.details_json) };
+          return { id: account.id, label: account.label, key: record?.account_key ?? null, available: isAuthenticated(adapter.id, account.id) ?? false, windows: parseWindows(record?.details_json) };
         }),
       };
     });

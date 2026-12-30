@@ -5,11 +5,16 @@ import { spawnPty } from "../core/pty";
 import type { AppConfig } from "../core/config";
 import type { AuthUser } from "../../shared/types";
 import type { RealtimeHub } from "./realtime";
+import { createLogger } from "../core/logger";
 import { findExecutable } from "./agent-integration";
 import { resolveCommand, resolvePtyCommand } from "../core/windows-command";
 import { configDirEnvironmentName, defaultCodexHome, type AgentAccountService } from "./agent-accounts";
 
 export type CliAuthProvider = Provider | "github";
+
+const log = createLogger("cli-auth");
+// 켠 뒤 처음 확인할 때 이보다 오래 걸린 CLI는 로그에 남긴다.
+const SLOW_CHECK_MS = 5_000;
 
 export interface CliAuthStatus {
   provider: CliAuthProvider;
@@ -103,6 +108,7 @@ export class CliAuthManager {
   private readonly sessions = new Map<string, AuthTerminalSession>();
   private readonly statuses = new Map<string, Omit<CliAuthStatus, "running" | "exitCode">>();
   private initialization: Promise<void> | null = null;
+  private checked = false;
   private recheckTimer: ReturnType<typeof setInterval> | null = null;
   private rechecking = false;
 
@@ -113,6 +119,7 @@ export class CliAuthManager {
     private readonly runtime: CliAuthRuntime = DEFAULT_RUNTIME,
     // 로그인 완료 시 그 계정의 사용량 조회를 바로 시작하려는 쪽(UsageMonitor)이 구독한다 —
     // 인증 안 된 계정을 무작정 폴링하면 codex·claude 모두 로그인 화면에 계속 걸리는 문제가 있었다.
+    // 켠 뒤 처음 확인한 결과는 로그인 여부와 상관없이 알린다(#205).
     private readonly onAuthenticated?: (provider: CliAuthProvider, accountId: number | null) => void,
   ) {
     realtime.setAuthTerminalHandlers(
@@ -133,12 +140,19 @@ export class CliAuthManager {
     return list;
   }
 
-  // 서버 생명주기에서 CLI 인증 상태를 한 번만 초기화한다.
+  // 서버 생명주기에서 CLI 인증 상태를 한 번만 초기화한다. 응답 없는 CLI가 있어도 먼저 끝난 계정부터 쓰게 한다(#205).
   initialize(): Promise<void> {
     if (!this.initialization) {
       this.initialization = Promise.all(this.targets().map(async (target) => {
-        this.statuses.set(authSessionKey(target.provider, target.accountId), await this.inspectTarget(target));
-      })).then(() => this.startPeriodicRecheck());
+        const key = authSessionKey(target.provider, target.accountId);
+        const startedAt = performance.now();
+        const status = await this.inspectTarget(target);
+        const ms = Math.round(performance.now() - startedAt);
+        if (ms >= SLOW_CHECK_MS) log.warn("로그인 상태 확인이 오래 걸렸습니다", { provider: target.provider, accountId: target.accountId, ms });
+        // 확인하는 사이에 로그인을 마쳤으면 그 결과가 더 새것이다.
+        if (!this.statuses.has(key)) this.statuses.set(key, status);
+        this.onAuthenticated?.(target.provider, target.accountId);
+      })).then(() => { this.checked = true; this.startPeriodicRecheck(); });
     }
     return this.initialization;
   }
@@ -172,10 +186,10 @@ export class CliAuthManager {
     }
   }
 
-  // 캐시된 인증 여부만 동기로 읽는다(UsageMonitor가 폴링 시작 전 게이트로 사용). 아직 한 번도 검사
-  // 안 된 대상은 initialize()/status()를 먼저 호출한 뒤에만 정확하다 — 서버 시작 시 이미 그렇게 한다.
-  isAuthenticatedCached(provider: CliAuthProvider, accountId: number | null): boolean {
-    return this.statuses.get(authSessionKey(provider, accountId))?.authenticated ?? false;
+  // 캐시된 인증 여부만 동기로 읽는다(UsageMonitor가 폴링 시작 전 게이트로 사용).
+  // 켠 직후 아직 확인하지 못한 계정은 "로그인 안 됨"으로 잘못 알리지 않게 undefined를 준다(#205).
+  isAuthenticatedCached(provider: CliAuthProvider, accountId: number | null): boolean | undefined {
+    return this.statuses.get(authSessionKey(provider, accountId))?.authenticated ?? (this.checked ? false : undefined);
   }
 
   // 캐시된 인증 결과와 현재 로그인 PTY 실행 상태를 반환한다.
