@@ -203,11 +203,19 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     const { service, approve } = await connect(); const run = (bytes: number): Promise<any> => service.command(1, { computer: "윈도우", command: `head -c ${bytes} /dev/zero | tr '\\0' a | fold -w 1000` });
     const long = run(50_000); await approve("always"); const cut = await long; expect(cut).toMatchObject({ status: "done", omitted: 2_049, message: expect.stringContaining("2,049") }); expect(cut.output.replace(/\s/g, "").length).toBeLessThan(48_000);
     const whole = await run(40_000); expect(whole.omitted).toBeUndefined(); expect(whole.message).toBeUndefined(); expect(whole.output.replace(/\s/g, "")).toHaveLength(40_000);
+    // 많이 찍고 끝나지 않은 명령은 남은 뒤쪽을 주고, 임시 파일을 지운 명령도 끝난 것으로 안다.
+    const stuck: any = await service.command(1, { computer: "윈도우", command: "seq -f '줄 %g' 12000; sleep 30", timeoutSeconds: 4 }); expect(stuck.status).toBe("timeout"); expect(stuck.output).toContain("줄 12000"); expect(stuck.omitted).toBeDefined(); expect(stuck.message).toContain("앞부분");
+    const wiped: any = await service.command(1, { computer: "윈도우", command: "echo 지웠습니다; rm -f $(ls -t \"${TMPDIR:-/tmp}\"/wam-cmd-* | head -1)" }); expect(wiped).toMatchObject({ status: "done", exitCode: null, output: "지웠습니다" });
   }, 60_000);
 
   it("입력한 줄이 화면에 보여도 결과로 읽지 않는다", () => {
     const id = crypto.randomBytes(6).toString("hex");
     for (const os of [true, false]) { const line = wrap("echo '안녕'\necho 2", id, os); expect(line).not.toMatch(/[\n안]/); expect(between(`PS> ${line}`, id)).toEqual({ text: "", ended: false, code: null }); }
     expect(between(`입력\nWAM-BEGIN ${id}\n결과\n둘\nWAM-END ${id} 1\nPS>`, id)).toEqual({ text: "결과\n둘", ended: true, code: 1 });
+    // 시작 표시가 화면에서 밀려났으면 남은 글을 주고 앞부분이 빠졌다고 알린다(#375).
+    expect(between("줄 200\n줄 201", id)).toEqual({ text: "줄 200\n줄 201", ended: false, code: null, omitted: Infinity });
+    expect(between(`줄 200\nWAM-END ${id} 0`, id)).toEqual({ text: "줄 200", ended: true, code: 0, omitted: Infinity });
+    // 명령이 임시 파일을 지워 따로 적어 둔 결과가 없으면 화면의 글을 쓴다.
+    expect(between(`WAM-BEGIN ${id}\n지웠습니다\nWAM-DATA ${id} \n\nWAM-END ${id} 0`, id)).toEqual({ text: "지웠습니다", ended: true, code: 0 });
   });
 });

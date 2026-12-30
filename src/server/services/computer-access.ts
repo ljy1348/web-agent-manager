@@ -36,7 +36,7 @@ const READY_MS = 15_000;
 export const COMPUTER_VIEWS = ["status", "chats", "screen", "messages", "log", "activity"] as const;
 type Result = Record<string, unknown>;
 interface Computer { id: string; name: string }
-interface Job { approval: ShellApproval; computer: Computer; command: string; chatId: number; chat: number; folder: string; seconds: number; signature: string; state: "waiting" | "queued" | "running" | "done"; expiresAt: number; delivered: boolean; promised: boolean; callers: number; live: boolean; since: number; ranAt: number | null; output: () => string; result: Result | null; finished: Promise<void>; finish: (result: Result) => void }
+interface Job { approval: ShellApproval; computer: Computer; command: string; chatId: number; chat: number; folder: string; seconds: number; signature: string; state: "waiting" | "queued" | "running" | "done"; expiresAt: number; delivered: boolean; promised: boolean; callers: number; live: boolean; since: number; ranAt: number | null; output: () => { text: string; omitted?: number }; result: Result | null; finished: Promise<void>; finish: (result: Result) => void }
 // delivered는 결과를 받아 간 요청이 있는지, promised는 나중에 다시 부르라고 답한 적이 있는지, callers는 지금 기다리는 요청 수, live는 요청할 때 채팅이 살아 있었는지, since는 그때까지의 감사 기록 번호, ranAt은 실행을 시작한 때다.
 // 컴퓨터마다 실행 중인 수와 차례를 기다리는 명령. 새 터미널이 어느 것인지 알 수 있게 여는 일은 하나씩 한다.
 interface Lane { running: number; advancing: boolean; queue: Job[]; opening: Promise<unknown>; retry?: ReturnType<typeof setTimeout> }
@@ -161,7 +161,7 @@ export class ComputerAccessService {
   private enqueue(request: Pick<Job, "chatId" | "computer" | "command" | "chat" | "folder" | "seconds" | "signature">, place: string): Job {
     let settle!: () => void; const finished = new Promise<void>((resolve) => { settle = resolve; });
     const job: Job = {
-      ...request, state: "waiting", expiresAt: Date.now() + APPROVAL_LIFE_MS, delivered: false, promised: false, callers: 0, live: this.isLive(request.chatId), since: this.lastAudit(), ranAt: null, output: () => "", result: null, finished,
+      ...request, state: "waiting", expiresAt: Date.now() + APPROVAL_LIFE_MS, delivered: false, promised: false, callers: 0, live: this.isLive(request.chatId), since: this.lastAudit(), ranAt: null, output: () => ({ text: "" }), result: null, finished,
       approval: { id: crypto.randomUUID(), chatId: request.chatId, number: 0, command: null, kind: "run", input: request.command, computer: request.computer.name, place },
       finish: (result) => { if (job.state === "done") return; job.state = "done"; job.expiresAt = Date.now() + (job.ranAt ? RESULT_LIFE_MS : APPROVAL_LIFE_MS); job.result = result; settle(); },
     };
@@ -257,7 +257,7 @@ export class ComputerAccessService {
     if (job.state === "waiting") return { status: "waiting_for_user", message: `${job.computer.name}에서 명령을 실행하려면 사용자의 허용이 필요합니다. 사용자에게 채팅의 승인 카드를 확인해 달라고 알리고, 허용하면 이 답의 job을 넣어 다시 부르세요.` };
     if (job.state !== "done") await wait(RESULT_WAIT_MS);
     if (job.state === "queued") return { status: "running", computer: job.computer.name, output: "", message: "그 컴퓨터에서 앞선 명령들이 끝나기를 기다리고 있습니다. 이 답의 job을 넣어 다시 부르면 이어서 기다립니다." };
-    if (!job.result) return { status: "running", computer: job.computer.name, ...clean(job.output()), message: "아직 실행 중입니다. 이 답의 job을 넣어 다시 부르면 이어서 기다리며, 다시 실행하지 않습니다." };
+    if (!job.result) return { status: "running", computer: job.computer.name, ...partial(job), message: "아직 실행 중입니다. 이 답의 job을 넣어 다시 부르면 이어서 기다리며, 다시 실행하지 않습니다." };
     return job.result;
   }
 
@@ -310,7 +310,7 @@ export class ComputerAccessService {
       socket = await this.dependencies.federation.openSocket(computer.id);
       const marker = crypto.randomBytes(6).toString("hex"); const windows = /^[a-z]:[\\/]|^\\\\/i.test(shell.cwd);
       let last = 0; let closed = "";
-      job.output = () => between(screen.logicalText(), marker).text;
+      job.output = () => { const { text, omitted } = between(screen.logicalText(), marker); return { text, omitted }; };
       socket.on("message", (raw) => {
         let type = ""; let payload: { shellId?: string; data?: unknown; cols?: unknown; rows?: unknown; message?: string } = {};
         // 옛 버전이나 고장 난 컴퓨터가 보낸 글 때문에 메인이 꺼지지 않게 한다.
@@ -338,17 +338,20 @@ export class ComputerAccessService {
         const { ended, code, text, omitted = 0 } = between(screen.logicalText(), marker);
         if (ended) return result = { status: "done", computer: computer.name, exitCode: code, ...clean(text, omitted) };
       }
-      const { message: cut = "", ...output } = clean(job.output());
+      const { message: cut = "", ...output } = partial(job);
       if (closed) return result = { status: "unknown", computer: computer.name, ...output, message: `${closed} 명령이 끝났는지는 확인하지 못했습니다. ${cut}`.trim() };
       return result = { status: "timeout", computer: computer.name, ...output, message: `${job.seconds}초 안에 끝나지 않아 멈췄습니다. 더 걸리는 명령이면 timeoutSeconds를 늘리세요. ${cut}`.trim() };
     } finally {
-      socket?.close(); screen.dispose(); job.output = () => "";
+      socket?.close(); screen.dispose(); job.output = () => ({ text: "" });
       // 터미널을 닫지 못했으면 명령이 아직 돌고 있을 수 있다. 멈췄다고 답하지 않는다.
       const shut = await this.call(computer, `/chats/${chat}/shells/${shell.id}`, "DELETE").then(() => true, () => false);
       if (!shut && result && result.status !== "done") Object.assign(result, { status: "unknown", message: "터미널을 닫지 못해 명령이 아직 돌고 있을 수 있습니다. 상태를 다시 확인해 주세요." });
     }
   }
 }
+
+// 아직 끝나지 않은 명령의 지금까지의 결과.
+function partial(job: Job): { output: string } & Result { const { text, omitted } = job.output(); return clean(text, omitted); }
 
 // 비밀값을 가리고 뒤쪽만 남기며, 뺀 것이 있으면 함께 알린다.
 function clean(text: string, omitted = 0): { output: string } & Result {
@@ -367,7 +370,7 @@ function shortened(omitted: number): Result {
 export function wrap(command: string, marker: string, windows: boolean): string {
   const encoded = Buffer.from(command, "utf8").toString("base64");
   if (windows) return `[Console]::OutputEncoding=[Text.Encoding]::UTF8;('WAM-'+'BEGIN ${marker}');$global:LASTEXITCODE=0;try{& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')))) 2>&1|Out-String -Width 390 -Stream}catch{$global:LASTEXITCODE=1;$_|Out-String -Stream};('WAM-'+'END ${marker} '+$LASTEXITCODE)`;
-  return `/bin/sh -c 'export PAGER=cat GIT_PAGER=cat; f=$(mktemp "\${TMPDIR:-/tmp}/wam-cmd-XXXXXX") || exit 1; trap "rm -f \\"$f\\" \\"$f.rc\\"" EXIT HUP INT TERM; printf "WAM-%s\\n" "BEGIN ${marker}"; { "$(command -v bash || echo sh)" -c "$(printf %s ${encoded} | base64 -d)" </dev/null 2>&1; printf %s "$?" >"$f.rc"; } | tee "$f"; rc=$(cat "$f.rc" 2>/dev/null); n=$(wc -c 2>/dev/null <"$f" | tr -d " "); printf "\\nWAM-%s %s\\n" "DATA ${marker}" "$n"; tail -c ${TAIL_BYTES} "$f" | base64 | tr -d "\\r\\n" | fold -w 390; printf "\\nWAM-%s %s\\n" "END ${marker}" "$rc"'`;
+  return `/bin/sh -c 'export PAGER=cat GIT_PAGER=cat; f=$(mktemp "\${TMPDIR:-/tmp}/wam-cmd-XXXXXX") || exit 1; trap "rm -f \\"$f\\" \\"$f.rc\\"" EXIT HUP INT TERM; printf "WAM-%s\\n" "BEGIN ${marker}"; { "$(command -v bash || echo sh)" -c "$(printf %s ${encoded} | base64 -d)" </dev/null 2>&1; printf %s "$?" >"$f.rc"; } | tee "$f"; rc=$(cat "$f.rc" 2>/dev/null); n=$(wc -c 2>/dev/null <"$f" | tr -d " "); printf "\\nWAM-%s %s\\n" "DATA ${marker}" "$n"; tail -c ${TAIL_BYTES} "$f" 2>/dev/null | base64 | tr -d "\\r\\n" | fold -w 390; printf "\\nWAM-%s %s\\n" "END ${marker}" "$rc"'`;
 }
 
 // 화면 글에서 명령의 결과만 꺼낸다.
@@ -377,19 +380,25 @@ export function between(text: string, marker: string): { text: string; ended: bo
   if (end) {
     const beforeEnd = text.slice(0, end.index);
     const dataAt = beforeEnd.lastIndexOf(`WAM-DATA ${marker}`);
-    if (dataAt >= 0) {
+    // 명령이 임시 폴더를 비워 따로 적어 둔 결과가 없으면 크기도 없다. 그때는 화면에 남은 글을 쓴다.
+    const total = /^\S+ \S+ (\d+)/.exec(beforeEnd.slice(Math.max(0, dataAt)))?.[1];
+    if (dataAt >= 0 && total) {
       const nl = beforeEnd.indexOf("\n", dataAt);
       const b64 = (nl >= 0 ? beforeEnd.slice(nl + 1) : "").replace(/\s+/g, "");
-      const total = Number(/^\S+ \S+ (\d+)/.exec(beforeEnd.slice(dataAt))?.[1] ?? 0);
-      return { text: Buffer.from(b64, "base64").toString("utf8").trim(), ended: true, code, omitted: Math.max(0, total - TAIL_BYTES) };
+      return { text: Buffer.from(b64, "base64").toString("utf8").trim(), ended: true, code, omitted: Math.max(0, Number(total) - TAIL_BYTES) };
     }
-    const start = beforeEnd.lastIndexOf(`WAM-BEGIN ${marker}`);
-    const rest = start < 0 ? beforeEnd : beforeEnd.slice(beforeEnd.indexOf("\n", start) + 1 || beforeEnd.length);
+    const shown = dataAt >= 0 ? beforeEnd.slice(0, dataAt) : beforeEnd;
+    const start = shown.lastIndexOf(`WAM-BEGIN ${marker}`);
+    const rest = start < 0 ? shown : shown.slice(shown.indexOf("\n", start) + 1 || shown.length);
     // 시작 표시가 화면 기록에서 밀려났으면 얼마나 빠졌는지 알 수 없다.
     return { text: rest.trim(), ended: true, code, ...(start < 0 ? { omitted: Infinity } : {}) };
   }
   const start = text.lastIndexOf(`WAM-BEGIN ${marker}`);
-  if (start < 0) return { text: "", ended: false, code: null };
+  if (start < 0) {
+    // 입력한 줄이 아직 보이면 시작하기 전이다. 그것까지 밀려났으면 앞부분이 빠진 채 실행 중이다.
+    const pushed = text.trim() && !text.includes(marker);
+    return { text: pushed ? text.trim() : "", ended: false, code: null, ...(pushed ? { omitted: Infinity } : {}) };
+  }
   const nl = text.indexOf("\n", start);
   const rest = nl < 0 ? "" : text.slice(nl + 1);
   const dataAt = rest.indexOf(`WAM-DATA ${marker}`);
