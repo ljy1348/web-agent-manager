@@ -28,6 +28,7 @@ async function main(): Promise<number> {
     };
     // 화면에 나온 설정 코드로 첫 관리자를 만들고, 관리자로서 시험 접속을 켠다.
     const setupCode = /설정 코드[^A-Za-z0-9]*([A-Za-z0-9-]{4,})/.exec(output)?.[1];
+    output = "";
     await post("/auth/setup", { setupCode, username: "check-admin", password: PASSWORD });
     const login = await post("/auth/login", { username: "check-admin", password: PASSWORD });
     const cookie = login.headers.getSetCookie().map((item) => item.split(";")[0]).join("; ");
@@ -51,11 +52,13 @@ async function main(): Promise<number> {
     });
     const code = await new Promise<number>((resolve) => client.once("exit", (value) => resolve(value ?? 1)));
     const after = new Database(path.join(temporary, "data", "web-agent-manager.sqlite"), { readonly: true });
-    const left = after.prepare("SELECT (SELECT COUNT(*) FROM users WHERE access_scope = 'test_only') AS users, (SELECT COUNT(*) FROM web_sessions) AS sessions").get() as { users: number; sessions: number };
+    const left = after.prepare("SELECT (SELECT COUNT(*) FROM users WHERE access_scope = 'test_only') AS users, (SELECT COUNT(*) FROM projects WHERE active = 2) AS projects, (SELECT COUNT(*) FROM audit_logs WHERE action = 'test_access.cleaned') AS cleaned").get() as { users: number; projects: number; cleaned: number };
+    const profiles = fs.readdirSync(path.join(temporary, "data", "browser-profiles")).filter((name) => fs.existsSync(path.join(temporary, "data", "browser-profiles", name)));
     console.log("[기록]", after.prepare("SELECT action, details FROM audit_logs WHERE action LIKE 'test_access.%'").all()); after.close();
-    console.log("[남은 것]", left);
-    if (code || left.users) console.error(output.slice(-4_000));
-    return code || (left.users ? 1 : 0);
+    console.log("[남은 것]", left, profiles);
+    const clean = !left.users && !left.projects && left.cleaned === 1 && !profiles.length;
+    if (code || !clean) console.error(output.slice(-4_000));
+    return code || (clean ? 0 : 1);
   } catch (error) { console.error(error, output.slice(-4_000)); return 1; }
   finally { server.kill("SIGTERM"); await new Promise((resolve) => { if (server.exitCode !== null) resolve(null); else server.once("exit", resolve); setTimeout(resolve, 5_000).unref(); }); fs.rmSync(temporary, { recursive: true, force: true }); }
 }

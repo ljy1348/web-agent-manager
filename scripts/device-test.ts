@@ -29,21 +29,23 @@ async function main(): Promise<number> {
     const secret = crypto.randomBytes(32).toString("base64url");
     log("지문", crypto.createHash("sha256").update(secret).digest("hex"));
     // 만든 뒤 5초 안에 들어가야 하므로 그보다 자주 두드린다.
-    const enter = (): Promise<boolean> => page.evaluate(async (value) => (await fetch("/api/test-access/enter", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ secret: value }) })).ok, secret).catch(() => false);
+    const enter = (): Promise<boolean> => page.evaluate(async (value) => (await fetch("/api/test-access/enter", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ secret: value }), signal: AbortSignal.timeout(10_000) })).ok, secret).catch(() => false);
     const until = Date.now() + wait * 1_000; let entered = false;
     while (!entered && Date.now() < until) { entered = await enter(); if (!entered) await new Promise((resolve) => setTimeout(resolve, 800)); }
     if (!entered) throw new Error("시험 계정이 열리지 않았습니다.");
     log("접속", "됨"); refused.clear();
-    await page.reload({ waitUntil: "domcontentloaded" });
     const shot = async (name: string): Promise<void> => { await page.screenshot({ path: path.join(output, `${name}.png`) }); };
+    let ended = false;
     try {
+      await page.reload({ waitUntil: "domcontentloaded" });
       const run = (await import(pathToFileURL(path.resolve(scenario)).href)).default as (test: DeviceTest) => Promise<void>;
       await run({ page, context, log, shot });
     } finally {
       log("거절된 요청", [...refused]); await shot("last").catch(() => undefined);
-      await page.evaluate(async () => { const { csrfToken } = await (await fetch("/api/auth/me")).json(); await fetch("/api/auth/logout", { method: "POST", headers: { "x-csrf-token": csrfToken } }); }).catch(() => undefined);
+      ended = await page.evaluate(async () => { const { csrfToken } = await (await fetch("/api/auth/me")).json(); return (await fetch("/api/auth/logout", { method: "POST", headers: { "x-csrf-token": csrfToken } })).ok; }).catch(() => false);
+      log("끝내기", ended ? "계정과 브라우저를 모두 지움" : "확인하지 못함");
     }
-    return 0;
+    return ended ? 0 : 1;
   } catch (error) { log("실패", error instanceof Error ? error.message : String(error)); return 1; } finally { await browser.close(); }
 }
 void main().then((code) => { process.exitCode = code; });

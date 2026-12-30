@@ -525,12 +525,12 @@ function CliPromptSettingsCard(): React.ReactElement {
 function TestAccessCard(): React.ReactElement {
   const [state, setState] = useState<TestAccessState | null>(null);
   const [status, setStatus] = useState("");
-  const asked = useRef(0);
+  const changing = useRef(0);
   const run = async (path: string, method: string, body?: Record<string, unknown>): Promise<void> => {
-    // 나중에 보낸 요청의 답만 쓴다. 늦게 온 조회가 방금 바꾼 값을 덮지 않는다.
-    const turn = ++asked.current;
-    if (method !== "GET") setStatus("");
-    try { const next = await api(path, { method, body: body && JSON.stringify(body) }); if (turn === asked.current) setState(next); } catch (error: any) { setStatus(error?.message || t("저장에 실패했습니다.")); }
+    // 바꾸는 동안의 조회는 바꾸기 전 값일 수 있어 쓰지 않는다.
+    const change = method !== "GET"; const turn = change ? ++changing.current : changing.current;
+    if (change) setStatus("");
+    try { const next = await api(path, { method, body: body && JSON.stringify(body) }); if (turn === changing.current) setState(next); } catch (error: any) { if (change || !state) setStatus(error?.message || t("저장에 실패했습니다.")); }
   };
   useEffect(() => {
     void run("/admin/test-access", "GET");
@@ -542,7 +542,7 @@ function TestAccessCard(): React.ReactElement {
     <label className="idle-toggle"><input type="checkbox" disabled={!state} checked={Boolean(state?.enabled)} onChange={(event) => void run("/admin/test-access", "PUT", { enabled: event.target.checked })} />{t("AI가 한 번만 쓰는 시험 계정을 만들 수 있게 허용")}</label>
     <p className="muted idle-note">{t("맥이나 윈도우 같은 다른 기기에서 실제 접속 주소로 화면을 시험할 때 씁니다. 시험용 채팅과 브라우저만 쓸 수 있고, 만든 뒤 5초 안에만 들어올 수 있습니다. 시험이 끝나거나, 화면을 닫거나, 다른 곳에서 함께 쓰거나, 15분이 지나면 계정과 로그인을 바로 없앱니다.")}</p>
     {state?.last && <p className="muted idle-note">{t("마지막 시험: {time} · {reason}", { time: formatDate(state.last.at, { dateStyle: "short", timeStyle: "short" }), reason: serverLabel(state.last.reason) })}</p>}
-    {state?.active && <div className="slack-settings-actions"><button type="button" onClick={() => void run("/admin/test-access/finish", "POST")}>{t("지금 끊기")}</button></div>}
+    {state?.active && <div className="slack-settings-actions"><button type="button" onClick={() => void run("/admin/test-access/finish", "POST", { run: state.run })}>{t("지금 끊기")}</button></div>}
     {status && <span className="attachment-status">{status}</span>}
   </article>;
 }

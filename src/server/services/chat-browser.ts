@@ -174,6 +174,7 @@ export class ChatBrowserService {
   private readonly problems = new BrowserProblems();
   private readonly starting = new Map<number, Promise<Session>>();
   // 기록을 지우는 중인 프로젝트. 다 지운 뒤에 켜야 지우던 폴더를 쓰지 않는다.
+  private readonly discarded = new Set<number>();
   private readonly clearing = new Map<number, Promise<void>>();
   private startQueue: Promise<unknown> = Promise.resolve();
   private readonly lookup: (host: string) => Promise<string[]>;
@@ -313,12 +314,15 @@ export class ChatBrowserService {
   // 이 프로젝트 브라우저에 남은 로그인과 방문 기록을 모두 지운다.
   async clear(chatId: number, userId: number): Promise<void> {
     const projectId = this.projectOf(chatId);
-    await this.discard(projectId);
+    await this.wipe(projectId);
     writeAudit(this.dependencies.database, userId, "browser.clear", "chat", String(chatId));
   }
 
+  // 브라우저를 끄고 모두 지운다. 기다리던 열기 요청이 나중에 다시 켜지 못하게 이 프로젝트는 더 열지 않는다(#371).
+  async discard(projectId: number): Promise<void> { this.discarded.add(projectId); await this.wipe(projectId); }
+
   // 브라우저를 끄고 로그인과 방문 기록을 지운다.
-  async discard(projectId: number): Promise<void> {
+  private async wipe(projectId: number): Promise<void> {
     // 이미 지우는 중이면 그것이 끝나기를 함께 기다린다.
     const clearing = this.clearing.get(projectId) ?? (async () => {
       await this.starting.get(projectId)?.catch(() => undefined);
@@ -849,7 +853,7 @@ export class ChatBrowserService {
   }
 
   // 읽기 전용으로 좁힌 채팅이 로그인된 브라우저로 밖을 바꾸지 못하게 한다.
-  private assertCanAct(chatId: number): void {
+  assertCanAct(chatId: number): void {
     if (isReadOnlyChat(this.dependencies.database, chatId)) throw new Error("읽기 전용 채팅은 브라우저를 조작할 수 없습니다.");
   }
 
@@ -873,6 +877,7 @@ export class ChatBrowserService {
   private touch(session: Session): void { session.lastActiveAt = Date.now(); }
 
   private ensure(projectId: number, channel?: BrowserChannel): Promise<Session> {
+    if (this.discarded.has(projectId)) return Promise.reject(new TextError("이미 지운 브라우저입니다."));
     const running = this.sessions.get(projectId);
     // 끄거나 기록을 지우는 중이면 다 끝난 뒤 새로 켠다. 곧 꺼질 브라우저를 돌려주지 않는다.
     const ending = this.clearing.get(projectId) ?? running?.stopping;
@@ -890,6 +895,7 @@ export class ChatBrowserService {
 
   private async start(projectId: number): Promise<Session> {
     if (this.closed) throw new TextError("서버가 종료되는 중입니다.");
+    if (this.discarded.has(projectId)) throw new TextError("이미 지운 브라우저입니다.");
     const { file, own, fallback } = this.app.choose();
     await this.makeRoom();
     fs.mkdirSync(this.profileDir(projectId), { recursive: true, mode: 0o700 });
@@ -1509,7 +1515,7 @@ export class ChatBrowserService {
   // 지운 프로젝트의 로그인을 남기지 않는다.
   private async removeOrphans(): Promise<void> {
     for (const id of this.profileIds()) {
-      if (this.starting.has(id) || this.dependencies.database.prepare("SELECT 1 FROM projects WHERE id = ? AND active = 1").get(id)) continue;
+      if (this.starting.has(id) || this.dependencies.database.prepare("SELECT 1 FROM projects WHERE id = ? AND active > 0").get(id)) continue;
       try {
         const session = this.sessions.get(id);
         if (session) await this.stop(session, false);

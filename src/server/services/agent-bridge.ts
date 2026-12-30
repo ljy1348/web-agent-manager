@@ -117,7 +117,7 @@ interface AgentBridgeDependencies {
   // 네 공급자가 함께 쓰는 규칙(#165).
   sharedMemory?: Pick<SharedMemoryService, "remember" | "list">;
   // 사용자가 로그인해 둔 WAM 브라우저를 에이전트가 이어서 쓰게 한다(#289).
-  browser?: Pick<ChatBrowserService, "agentOpen" | "agentRead" | "agentAct">;
+  browser?: Pick<ChatBrowserService, "agentOpen" | "agentRead" | "agentAct" | "assertCanAct">;
   shells?: Pick<ChatShellService, "agentRead" | "agentWrite">;
   computerAccess?: Pick<ComputerAccessService, "read" | "command">;
   deviceTests?: Pick<DeviceTestService, "agentRun" | "agentStatus">;
@@ -466,7 +466,7 @@ export class AgentBridge {
       case "tests.status": return this.tests().agentStatus(Number(params.sourceChatId));
       case "tests.access": {
         if (!["create", "finish"].includes(String(params.action))) throw new Error("action은 create나 finish여야 합니다.");
-        return params.action === "create" ? this.testAccess().create(Number(params.sourceChatId), params.verifier) : this.testAccess().finish(Number(params.sourceChatId), params.run);
+        return params.action === "create" ? this.testAccess().create(Number(params.sourceChatId), params.verifier) : this.testAccess().finish(params.run, { chatId: Number(params.sourceChatId) });
       }
       case "terminal.read": return this.shells().agentRead(Number(params.sourceChatId), params);
       case "computer.read": return this.computerAccess().read(params);
@@ -512,7 +512,12 @@ export class AgentBridge {
   }
 
   // 보통은 부른 채팅의 브라우저를 쓰고, 실기기 시험 중이면 시험용 브라우저를 고를 수 있다(#371).
-  private browserChat(params: Record<string, unknown>): number { return params.testBrowser === true ? this.testAccess().browserChat(Number(params.sourceChatId)) : Number(params.sourceChatId); }
+  // 시험용 채팅에는 부른 채팅의 제한이 없으므로, 읽기 전용인지는 부른 채팅으로 먼저 본다.
+  private browserChat(params: Record<string, unknown>): number {
+    const caller = Number(params.sourceChatId); if (params.testBrowser !== true) return caller;
+    this.browser().assertCanAct(caller);
+    return this.testAccess().browserChat(caller);
+  }
 
   private testAccess(): NonNullable<AgentBridgeDependencies["testAccess"]> {
     if (!this.dependencies.testAccess) throw new Error("이 서버에서는 실기기 시험 접속을 쓸 수 없습니다.");

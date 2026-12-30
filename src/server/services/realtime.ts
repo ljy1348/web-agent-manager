@@ -162,7 +162,7 @@ export class RealtimeHub {
   private releaseHandler?: (chatId: number) => void;
   private terminalUsedAt = 0;
   private browserHandlers?: BrowserHandlers;
-  private testAccess?: Pick<TestAccessService, "scopeOf" | "accept" | "opened" | "closed">;
+  private testAccess?: Pick<TestAccessService, "scopeOf" | "accept" | "opened">;
   private shellHandlers?: ShellHandlers;
   private authInputHandler?: (provider: string, data: string, user: AuthUser) => void;
   private authSubscribeHandler?: (provider: string, user: AuthUser) => void;
@@ -349,7 +349,7 @@ export class RealtimeHub {
   }
 
   // 실기기 시험 계정이 쓸 수 있는 범위를 알려 줄 곳을 등록한다(#371).
-  setTestAccess(access: Pick<TestAccessService, "scopeOf" | "accept" | "opened" | "closed">): void { this.testAccess = access; }
+  setTestAccess(access: Pick<TestAccessService, "scopeOf" | "accept" | "opened">): void { this.testAccess = access; }
 
   private sendToAdmins(type: string, payload: unknown): void {
     const encoded = JSON.stringify({ type, payload });
@@ -374,7 +374,7 @@ export class RealtimeHub {
     const encoded = JSON.stringify({ type, payload });
     let limited: string | null | undefined;
     for (const client of [...this.clients]) {
-      if (client.proxyNodeId || (client.test && (payload as { chatId?: unknown } | null | undefined)?.chatId !== client.test.chatId)) continue;
+      if (client.proxyNodeId || client.test) continue;
       if (client.temporary || client.user.access_scope === "test_only") {
         if (limited === undefined) limited = options?.skipTemporary ? null : this.limitedMessage(type, payload);
         if (limited !== null && this.isUsable(client)) client.socket.send(limited);
@@ -497,8 +497,7 @@ export class RealtimeHub {
     const client: ClientState = { socket, relayed: forwarded || Boolean(session.serviceTokenId), user, terminalChatId: null, authProvider: null, lastSeenAt: Date.now(), sessionExpiresAt: session.expiresAt, temporary: session.temporary, sessionId: session.sessionId, mobileTrustedDeviceId: session.mobileTrustedDeviceId, networkAccessAllowed: session.networkAccessAllowed, lastAuthValidatedAt: Date.now(), lastActivityPersistedAt: Date.now(), serviceTokenId: session.serviceTokenId };
     if (session.temporary && user.access_scope === "test_only") {
       client.test = this.testAccess?.scopeOf(user) ?? undefined;
-      this.testAccess?.opened(user.id, [...this.clients].filter((other) => other.user.id === user.id).map((other) => other.socket));
-      socket.on("close", () => { if (![...this.clients].some((other) => other !== client && other.user.id === user.id)) this.testAccess?.closed(user.id); });
+      this.testAccess?.opened(user.id, socket);
     }
     this.clients.add(client);
     // 처리기가 없으면 잘못된 프레임 하나가 처리되지 않은 예외가 된다(#176).

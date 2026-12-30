@@ -30,8 +30,7 @@ async function setup() {
   hub.setTestAccess(access); hub.setBrowserHandlers({ view: (id) => viewed.push(id), unview: () => undefined, frameSeen: () => undefined, input: () => undefined });
   app.use(express.json()); app.use(createSessionLoader(database)); app.use(access.guard); app.use("/api/auth", createAuthRouter(database, config)); app.use("/api", createTestAccessEnterRouter(access)); app.use("/api", requireAuth, requireCsrf);
   const who = (request: AuthenticatedRequest, response: express.Response): void => { response.json({ role: request.authUser!.role }); };
-  app.get("/api/chats", (_request, response) => { response.json({ chats: database.prepare("SELECT id, title FROM chats").all() }); });
-  app.get("/api/projects", (_request, response) => { response.json({ projects: database.prepare("SELECT id, name FROM projects").all(), defaultPath: root }); });
+  app.get(["/api/chats", "/api/projects", "/api/providers/capabilities"], who);
   app.post("/api/chats/:id/browser/:name", requireAdmin, requireNonTemporarySession, who); app.get("/api/chats/:id", who); app.get("/api/system", who); app.post("/api/chats/:id/start", requireAdmin, who); app.use("/api", createTestAccessRouter(access));
   cleanup.push(() => { hub.close(); server.closeAllConnections(); server.close(); database.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; const secret = crypto.randomBytes(32).toString("base64url"); const verifier = crypto.createHash("sha256").update(secret).digest("hex");
@@ -52,18 +51,22 @@ describe("실기기 시험 접속 (#371)", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try { await access.create(1, verifier); await vi.advanceTimersByTimeAsync(5_001); } finally { vi.useRealTimers(); }
     expect((await enter()).status).toBe(404); expect(users()).toBe(0);
+    // 서버가 바빠 타이머가 늦어도 5초가 지난 접속은 받지 않는다.
+    await access.create(1, verifier); const late = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5_001); expect((await enter()).status).toBe(404); late.mockRestore();
     await access.create(1, verifier); expect((await enter("x".repeat(43))).status).toBe(404); expect((await enter()).status).toBe(200); expect(users()).toBe(1);
     // 시험마다 같은 번호로 만들기, 접속, 끝내기를 적는다. 들어오지 않고 끝난 것도 남는다.
-    await access.end("끝"); const logs = database.prepare("SELECT action, target_id AS run FROM audit_logs WHERE action IN ('test_access.create', 'test_access.enter', 'test_access.finish') ORDER BY id").all() as Array<{ action: string; run: string }>;
-    expect(logs.map((item) => item.action.split(".")[1])).toEqual(["create", "finish", "create", "enter", "finish"]); expect(new Set(logs.map((item) => item.run)).size).toBe(2);
+    await access.finish(access.state().run, "admin"); const logs = database.prepare("SELECT action, target_id AS run FROM audit_logs WHERE action IN ('test_access.create', 'test_access.enter', 'test_access.finish') ORDER BY id").all() as Array<{ action: string; run: string }>;
+    expect(logs.map((item) => item.action.split(".")[1])).toEqual(["create", "finish", "create", "finish", "create", "enter", "finish"]); expect(new Set(logs.map((item) => item.run)).size).toBe(3);
     // 비밀값과 지문은 어디에도 적지 않는다.
     expect(JSON.stringify(database.prepare("SELECT * FROM audit_logs").all())).not.toMatch(new RegExp(`${secret}|${verifier}`));
   });
 
   it("시험용 채팅의 브라우저만 쓰고, 다른 채팅과 설정은 이름도 보지 못한다", async () => {
-    const { start, call } = await setup(); const { chatId } = await start();
+    const { start, call, database } = await setup(); const { chatId } = await start();
     expect(await (await call("GET", "/api/auth/me")).json()).toMatchObject({ user: { role: "admin", last_chat_id: chatId }, temporary: false });
-    expect(await (await call("GET", "/api/chats")).json()).toEqual({ chats: [{ id: chatId, title: "실기기 시험" }] }); expect(JSON.stringify(await (await call("GET", "/api/projects")).json())).not.toMatch(/비밀|defaultPath/);
+    expect(await (await call("GET", "/api/chats")).json()).toMatchObject({ chats: [{ id: chatId, title: "실기기 시험" }] }); expect(await (await call("GET", "/api/projects")).json()).toEqual({ projects: [{ id: expect.any(Number), name: "실기기 시험", path: "", projectless: 0, chat_count: 1 }] });
+    // 사용자의 목록에는 나오지 않아, 사용자가 시험용 프로젝트에 일을 만들 수 없다.
+    expect(database.prepare("SELECT id FROM projects WHERE active = 1").all()).toEqual([{ id: 1 }]); expect(database.prepare("SELECT id FROM chats WHERE origin = 'user'").all()).toEqual([{ id: 1 }]);
     expect((await call("POST", `/api/chats/${chatId}/browser/open`, { url: "https://example.com" })).status).toBe(200);
     // 화면이 처음 기다리는 정보는 사용자의 것 대신 빈 답을 준다.
     expect(await (await call("GET", "/api/usage")).json()).toEqual({ usage: [] }); expect(await (await call("GET", "/api/system")).json()).toEqual({ latest: null });
@@ -76,7 +79,7 @@ describe("실기기 시험 접속 (#371)", () => {
   it("값을 다시 쓰거나 다른 기기에서 함께 쓰면 바로 끊고 알린다", async () => {
     const first = await setup(); await first.start(); expect((await first.enter()).status).toBe(404); expect([first.users(), first.alarms.length]).toEqual([0, 1]); expect((await first.call("GET", "/api/auth/me")).status).toBe(401);
     const second = await setup(); const { chatId } = await second.start(); const ws = second.socket(); await once(ws, "open"); const gone = once(ws, "close");
-    expect((await second.call("GET", "/api/chats", undefined, "other-device")).status).toBe(401); await gone; expect([second.users(), second.alarms.length, second.discarded.length]).toEqual([0, 1, 1]); expect(second.database.prepare("SELECT id FROM chats WHERE id = ?").get(chatId)).toBeUndefined();
+    expect((await second.call("GET", "/api/chats", undefined, "other-device")).status).toBe(401); await gone; await vi.waitFor(() => expect([second.users(), second.alarms.length, second.discarded.length]).toEqual([0, 1, 1])); await vi.waitFor(() => expect(second.database.prepare("SELECT id FROM chats WHERE id = ?").get(chatId)).toBeUndefined());
     const third = await setup(); await third.start(); const stolen = third.socket("other-device"); await new Promise((resolve) => { stolen.on("close", resolve); }); expect([third.users(), third.alarms.length]).toEqual([0, 1]);
   });
 
@@ -84,29 +87,34 @@ describe("실기기 시험 접속 (#371)", () => {
     const { start, socket, hub, viewed } = await setup(); const { chatId } = await start(); const ws = socket(); const got: any[] = []; ws.on("message", (raw) => got.push(JSON.parse(String(raw)))); await once(ws, "open");
     for (const id of [1, chatId]) ws.send(JSON.stringify({ type: "browser_view", chatId: id, width: 400, height: 700, scale: 2 })); await vi.waitFor(() => expect(viewed).toEqual([chatId]));
     ws.send(JSON.stringify({ type: "subscribe_terminal", chatId })); ws.send(JSON.stringify({ type: "terminal_input", chatId, data: "x" })); await vi.waitFor(() => expect(got.filter((item) => item.type === "error")).toHaveLength(3));
-    hub.broadcast("chat_updated", { chatId: 1, title: "비밀" }); hub.broadcast("system_metrics", { cpu: 1 }); hub.broadcast("chat_updated", { chatId }); await vi.waitFor(() => expect(got.at(-1)).toMatchObject({ type: "chat_updated", payload: { chatId } })); expect(JSON.stringify(got)).not.toMatch(/비밀|system_metrics/);
+    hub.broadcast("chat_updated", { chatId: 1, title: "비밀" }); hub.broadcast("system_metrics", { cpu: 1 }); ws.send(JSON.stringify({ type: "ping" })); await vi.waitFor(() => expect(got.at(-1)).toMatchObject({ type: "pong" })); expect(JSON.stringify(got)).not.toMatch(/chat_updated|system_metrics/);
   });
 
   it("다시 붙은 화면은 이어 쓰고, 두 화면이 함께 열려 있으면 끊는다", async () => {
     const { start, socket, users, alarms, access, enter } = await setup(); await start(); const first = socket(); await once(first, "open"); const again = socket(); await once(again, "open"); first.close();
-    await new Promise((resolve) => setTimeout(resolve, 2_300)); expect([users(), alarms]).toEqual([1, []]);
-    const other = socket(); await once(other, "open"); await vi.waitFor(() => expect(users()).toBe(0), { timeout: 4_000 }); expect(alarms).toEqual(["시험 화면이 두 곳에서 열려 끊었습니다."]);
+    await new Promise((resolve) => setTimeout(resolve, 3_300)); expect([users(), alarms]).toEqual([1, []]);
+    // 잠깐 열렸다 닫힌 두 번째 화면 때문에 쓰던 화면을 끊지 않는다.
+    const brief = socket(); await once(brief, "open"); brief.close(); await new Promise((resolve) => setTimeout(resolve, 3_300)); expect(users()).toBe(1);
+    const other = socket(); await once(other, "open"); await vi.waitFor(() => expect(users()).toBe(0), { timeout: 5_000 }); expect(alarms).toEqual(["시험 화면이 두 곳에서 열려 끊었습니다."]);
     // 앞 시험의 늦은 끝내기는 다음 시험을 끝내지 않는다. 다른 채팅도 끝내지 못한다.
-    const old = await start(); const now = await start(); await access.finish(1, old.run); await access.finish(2, now.run); expect(access.state().active).toBe(true); await access.finish(1, now.run); expect(access.state().active).toBe(false); expect((await enter()).status).toBe(404);
-  });
+    const old = await start(); const now = await start(); await access.finish(old.run, { chatId: 1 }); await access.finish(old.run, "admin"); await access.finish(now.run, { chatId: 2 }); expect(access.state().active).toBe(true); await access.finish(now.run, { chatId: 1 }); expect(access.state().active).toBe(false); expect((await enter()).status).toBe(404);
+  }, 20_000);
 
   it("브라우저를 다 지우기 전에는 다음 시험을 시작하지 않고, 시험마다 새 프로젝트를 쓴다", async () => {
     const { start, access, config, database, admin, verifier } = await setup(); const first = await start(); const inner = access as any; let done = (): void => undefined; const order: string[] = [];
     inner.dependencies.discard = () => new Promise<void>((resolve) => { done = () => { order.push("지움"); resolve(); }; });
-    const ending = access.finish(1, first.run); const next = access.create(1, verifier).then((made) => { order.push("시작"); return made; }); await new Promise((resolve) => setTimeout(resolve, 50)); expect(order).toEqual([]); done(); await ending;
+    const ending = access.finish(first.run, { chatId: 1 }); const next = access.create(1, verifier).then((made) => { order.push("시작"); return made; }); await new Promise((resolve) => setTimeout(resolve, 50)); expect(order).toEqual([]); done(); await ending;
     expect((await next).chatId).not.toBe(first.chatId); expect(order).toEqual(["지움", "시작"]); expect(fs.readdirSync(path.join(config.dataDir, "device-qa"))).toHaveLength(1);
-    const off = access.setEnabled(false, admin); await new Promise((resolve) => setTimeout(resolve, 20)); done(); await off; expect(database.prepare("SELECT COUNT(*) AS count FROM projects WHERE name = '실기기 시험'").get()).toEqual({ count: 0 });
+    const off = access.setEnabled(false, admin); await off; await new Promise((resolve) => setTimeout(resolve, 20)); done(); await vi.waitFor(() => expect(database.prepare("SELECT COUNT(*) AS count FROM projects WHERE name = '실기기 시험'").get()).toEqual({ count: 0 }));
+    // 지우지 못하면 새 시험을 시작하지 않고, 다음에 다시 지운다.
+    const last = await start(); inner.dependencies.discard = () => Promise.reject(new Error("켜져 있음")); await expect(access.finish(last.run, { chatId: 1 })).rejects.toThrow("켜져 있음"); await expect(access.create(1, verifier)).rejects.toThrow("다 지우지 못해");
+    inner.dependencies.discard = async () => undefined; await access.create(1, verifier); expect(database.prepare("SELECT COUNT(*) AS count FROM projects WHERE active = 2").get()).toEqual({ count: 1 });
   });
 
   it("끝내거나, 끄거나, 화면이 닫힌 채로 있거나, 서버가 다시 켜지면 계정이 남지 않는다", async () => {
-    const { start, socket, access, users, admin, database, config, call } = await setup(); const made = await start(); expect(await access.finish(1, made.run)).toMatchObject({ active: false }); expect(users()).toBe(0);
+    const { start, socket, access, users, admin, database, config, call } = await setup(); const made = await start(); expect(await access.finish(made.run, { chatId: 1 })).toMatchObject({ active: false }); expect(users()).toBe(0);
     await start(); await access.setEnabled(false, admin); expect(users()).toBe(0); await start(); expect((await call("POST", "/api/auth/logout", {})).status).toBe(200); expect(users()).toBe(0);
-    await start(); new TestAccessService({ database, config, disconnect: () => undefined, discard: async () => undefined, notify: () => undefined }); expect(users()).toBe(0); await access.end("끝"); expect(JSON.stringify(database.prepare("SELECT details FROM audit_logs").all())).toContain("서버가 다시 켜져");
+    await start(); new TestAccessService({ database, config, disconnect: () => undefined, discard: async () => undefined, notify: () => undefined }); expect(users()).toBe(0); access.end("끝"); expect(JSON.stringify(database.prepare("SELECT details FROM audit_logs").all())).toContain("서버가 다시 켜져");
     await start(); const ws = socket(); await once(ws, "open"); vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try { ws.close(); await new Promise((resolve) => setImmediate(resolve)); for (let turn = 0; turn < 50 && users(); turn += 1) { await new Promise((resolve) => setImmediate(resolve)); await vi.advanceTimersByTimeAsync(1_000); } expect(users()).toBe(0); expect(access.state().last?.reason).toContain("연결이 끊겨"); } finally { vi.useRealTimers(); }
   });
