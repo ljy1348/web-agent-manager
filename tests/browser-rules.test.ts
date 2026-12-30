@@ -37,6 +37,8 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
   it("화면에서 온 조작 중 아는 것만 받는다", () => {
     expect(parseBrowserInput({ kind: "key", key: "a", modifiers: ["ControlOrMeta"] })).toEqual({ kind: "key", key: "a", modifiers: ["ControlOrMeta"] });
     expect(parseBrowserInput({ kind: "mouse", type: "down", x: 1, y: 2, button: "left", clicks: 9 })).toMatchObject({ clicks: 3 });
+    expect(parseBrowserInput({ kind: "mouse", type: "move", x: 1, y: 2, button: "left", clicks: 1, held: "left" })).toMatchObject({ held: "left" });
+    expect(parseBrowserInput({ kind: "mouse", type: "move", x: 1, y: 2, button: "left", clicks: 1, held: "x" })).not.toHaveProperty("held");
     for (const bad of [null, {}, { kind: "key", key: "a", modifiers: [] }, { kind: "key", key: "F12", modifiers: [] }, { kind: "mouse", type: "down", x: Number.NaN, y: 1, button: "left" }, { kind: "text", text: "" }]) expect(parseBrowserInput(bad)).toBeNull();
   });
 

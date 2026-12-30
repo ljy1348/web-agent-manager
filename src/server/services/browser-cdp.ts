@@ -40,9 +40,9 @@ interface Point { x: number; y: number }
 const MOUSE_BITS = { left: 1, right: 2, middle: 4 };
 interface MouseOptions { button?: "left" | "middle" | "right"; clickCount?: number }
 // 고른 요소와 그 자리에서 실제로 눌리는 요소를 함께 읽는 함수. 페이지 안에서 실행한다.
-type PressReader = (element: Element, hit: Element) => string;
+type PressReader<T> = (element: Element, hit?: Element) => T;
 // 누를 자리와, 그때 읽은 값
-interface ClickTarget { point: Point; label: string }
+interface ClickTarget<T> { point: Point; value: T }
 
 interface PendingCall {
   resolve: (value: unknown) => void;
@@ -308,12 +308,10 @@ export class CdpElementHandle {
     return callFunctionOnObject<R, Arg>(this.session, this.objectId, fn, arg);
   }
 
-  // 이 요소에서 찾은 다른 요소. 앞의 요소는 놓는다.
-  async swap(fn: (element: Element) => Element): Promise<CdpElementHandle> {
+  // 이 요소에서 다른 요소를 찾는다. 없으면 null이다.
+  async find(fn: (element: Element) => Element | null): Promise<CdpElementHandle | null> {
     const { result } = await this.session.send<{ result?: { objectId?: string } }>("Runtime.callFunctionOn", { objectId: this.objectId, functionDeclaration: `function() { return (${fn.toString()})(this); }`, returnByValue: false });
-    if (!result?.objectId) return this;
-    await this.dispose();
-    return new CdpElementHandle(this.frame, result.objectId, this.session);
+    return result?.objectId ? new CdpElementHandle(this.frame, result.objectId, this.session) : null;
   }
 
   async contentFrame(): Promise<CdpFrame | null> {
@@ -478,13 +476,13 @@ export class CdpLocator {
   }
 
   // 누르면 무엇이 눌리는지 읽는다. 큰 상자를 고르면 그 가운데에 있는 단추가 눌리므로, 고른 요소와 눌리는 요소를 함께 본다.
-  async readPress(read: PressReader, options?: { timeout?: number }): Promise<string> {
+  async readPress<T>(read: PressReader<T>, options?: { timeout?: number }): Promise<T> {
     const { handle, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
-    try { return (await this.reach(handle, frame, Date.now() + (options?.timeout ?? DEFAULT_TIMEOUT_MS), read)).label; } finally { await handle.dispose(); }
+    try { return (await this.reach(handle, frame, Date.now() + (options?.timeout ?? DEFAULT_TIMEOUT_MS), read)).value; } finally { await handle.dispose(); }
   }
 
   // 요소를 화면에 보이게 하고 누를 자리를 정한다. 다른 요소가 덮고 있으면 비켜날 때까지 기다리고, 끝내 가려져 있으면 오류를 낸다.
-  private async reach(handle: CdpElementHandle, frame: CdpFrame, deadline: number, read?: PressReader): Promise<ClickTarget> {
+  private async reach<T>(handle: CdpElementHandle, frame: CdpFrame, deadline: number, read: PressReader<T>): Promise<ClickTarget<T>> {
     await this.page.waitForPaint(frame);
     while (true) {
       await handle.evaluate((el) => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
@@ -495,20 +493,20 @@ export class CdpLocator {
     }
   }
 
-  // 요소를 누른다. expected가 있으면 누르기 바로 앞에서, 그 자리에 있는 요소가 확인한 그대로인지 본다.
-  async click(options?: { timeout?: number; expected?: { read: PressReader; value: string } }): Promise<void> {
+  // 요소를 누른다. expected가 있으면 누르기 바로 앞에서 그 자리에 있는 요소를 다시 읽어, 받아들일 때만 누른다.
+  async click<T>(options?: { timeout?: number; expected?: { read: PressReader<T>; accept: (value: T) => boolean } }): Promise<void> {
     const deadline = Date.now() + (options?.timeout ?? DEFAULT_TIMEOUT_MS); const { expected } = options ?? {};
     const { handle, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
     try {
       while (true) {
-        const { point } = await this.reach(handle, frame, deadline);
+        const { point } = await this.reach(handle, frame, deadline, () => null);
         await this.page.mouse.move(point.x, point.y);
         await sleep(50 + Math.floor(Math.random() * 40));
         // 마우스를 올리면 메뉴가 열리거나 자리가 바뀌는 페이지가 있어 누르기 바로 앞에서 다시 본다.
-        const now = await this.page.clickTarget(handle, frame, expected?.read);
+        const now = await this.page.clickTarget<T | null>(handle, frame, expected?.read ?? (() => null));
         if (now) {
           const steady = Math.abs(now.point.x - point.x) < 1 && Math.abs(now.point.y - point.y) < 1;
-          if (expected && now.label !== expected.value) throw new Error("누르려던 자리의 내용이 바뀌어 누르지 않았습니다. 화면을 다시 읽어 주세요.");
+          if (expected && !expected.accept(now.value as T)) throw new Error("누르려던 자리의 내용이 바뀌어 누르지 않았습니다. 화면을 다시 읽어 주세요.");
           if (steady) {
             await this.page.mouse.down(point.x, point.y);
             await sleep(50 + Math.floor(Math.random() * 40));
@@ -530,7 +528,7 @@ export class CdpLocator {
   // 이름표를 골랐으면 그 칸으로 먼저 바꾼다. 써도 되는지(check), 초점, 입력, 확인을 모두 그 칸에 한다.
   async fill(text: string, options?: { timeout?: number; check?: (field: CdpElementHandle) => Promise<void> }): Promise<void> {
     const { handle: picked, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
-    const field = await picked.swap((el) => (el as HTMLLabelElement).control ?? el);
+    const field = await picked.find((el) => (el as HTMLLabelElement).control ?? el) ?? picked;
     const read = (): Promise<string> => field.evaluate((el) => "value" in el ? String((el as HTMLInputElement).value) : el.textContent ?? "");
     try {
       await options?.check?.(field);
@@ -558,13 +556,16 @@ export class CdpLocator {
       if (typed) {
         // 글은 초점이 있는 곳에 들어간다. 알림 창 등이 초점을 가져갔으면 다른 칸을 바꾸게 되므로 넣지 않는다.
         if (!await this.page.hasFocus(field, frame)) throw new Error("다른 창이나 칸이 초점을 가져가 글을 넣지 않았습니다. 떠 있는 창을 먼저 닫고 화면을 다시 읽어 주세요.");
+        // 초점을 받으면 비밀번호 칸으로 바뀌는 칸도 있다.
+        await options?.check?.(field);
         if (text) await this.page.keyboard.insertText(text);
         else if (before) await this.page.keyboard.press("Delete");
       }
       // 칸이 모양을 고쳐 적는 것은 괜찮지만, 들어가지 않은 것을 넣었다고 답하지 않는다.
-      const after = await read(); const plain = (value: string): string => value.replace(/[^\p{L}\p{N}]/gu, "") || value;
+      const after = await read(); // 자릿수 구분과 하이픈은 모양이지만, 숫자 앞의 부호나 소수점은 값이다.
+      const plain = (value: string): string => value.replace(/[\s,()]|(?<=\d)-(?=\d)/g, "");
       if (text ? after === before && plain(before) !== plain(text) || !after.trim() && Boolean(text.trim()) : Boolean(after.trim())) throw new Error("글이 칸에 들어가지 않았습니다. 화면을 다시 읽어 확인해 주세요.");
-    } finally { await field.dispose(); }
+    } finally { await field.dispose(); await picked.dispose(); }
   }
 
   async selectOption(value: string, options?: { timeout?: number }): Promise<void> {
@@ -931,12 +932,29 @@ export class CdpPage extends EventEmitter {
   async wake(): Promise<void> {
     if (await this.evaluate(() => document.hasFocus())) return;
     await this.mainSession.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
+    await this.settleFocus();
+  }
+
+  // 초점을 되찾는 창은 바뀐 것을 안 뒤에 조금 늦게 가져간다. 바깥 문서가 처리할 때까지 기다린다.
+  private async settleFocus(): Promise<void> { await this.evaluate(() => new Promise((resolve) => setTimeout(resolve, 80))); }
+
+  // 키를 누르면 실제로 받는 요소. 안쪽 틀까지 따라 들어간다. 고른 것이 없으면 null이다.
+  async focused(): Promise<CdpElementHandle | null> {
+    for (let frame = this.mainFrame(); ;) {
+      const found = (await frame.evaluateHandle(() => {
+        let active = document.activeElement;
+        while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+        return active === document.body || active === document.documentElement ? null : active;
+      })).asElement();
+      const inner = await found?.contentFrame();
+      if (!found || !inner) return found;
+      await found.dispose(); frame = inner;
+    }
   }
 
   // 글을 넣으면 이 칸에 들어가는지. 바깥 문서가 초점을 가져갔을 수 있어 틀을 거슬러 올라가며 본다.
   async hasFocus(field: CdpElementHandle, frame: CdpFrame): Promise<boolean> {
-    // 초점을 되찾는 창은 바뀐 것을 안 뒤에 조금 늦게 가져간다. 바깥 문서가 처리할 때까지 기다렸다가 본다.
-    await this.evaluate(() => new Promise((resolve) => setTimeout(resolve, 80)));
+    await this.settleFocus();
     if (!await field.evaluate(holdsFocus)) return false;
     for (let at = frame; at.id !== this.mainFrameId;) {
       const { parent, backendNodeId } = await this.frameOwner(at);
@@ -949,7 +967,7 @@ export class CdpPage extends EventEmitter {
   }
 
   // 요소를 누를 자리와, 거기서 무엇이 눌리는지 read로 읽은 값을 준다. 보이지 않거나 다른 요소가 덮고 있으면 null이다.
-  async clickTarget(target: CdpElementHandle, frame: CdpFrame, read: PressReader = () => ""): Promise<ClickTarget | null> {
+  async clickTarget<T>(target: CdpElementHandle, frame: CdpFrame, read: PressReader<T>): Promise<ClickTarget<T> | null> {
     const session = frame.session;
     // 여러 줄로 꺾인 링크는 줄마다 네모가 따로 있다. 첫 줄의 가운데를 쓴다.
     const quad = (await quadsOf(target)).find((item) => areaOf(item) >= 1);
@@ -962,11 +980,11 @@ export class CdpPage extends EventEmitter {
     const [wanted, hit] = await Promise.all([node.backendNodeId, found].map((backendNodeId) => session.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId }).then(({ object }) => new CdpElementHandle(frame, object.objectId, session))));
     try {
       // 눌리는 요소가 맞는지와 그 이름을 한 번에 본다. 고른 요소 안의 틀에 있는 것이 눌리면 환경이 달라 견줄 수 없으므로, 그 요소는 번호로 직접 골라야 한다.
-      const label = await session.send<{ result?: { value?: string | null } }>("Runtime.callFunctionOn", { objectId: wanted.objectId, functionDeclaration: `function(hit) { return (${pressesTarget.toString()})(this, hit) ? (${read.toString()})(this, hit) : null; }`, arguments: [{ objectId: hit.objectId }], returnByValue: true }).then(({ result }) => result?.value, () => null);
-      if (typeof label !== "string") return null;
+      const seen = await session.send<{ result?: { value?: { value: T } | null } }>("Runtime.callFunctionOn", { objectId: wanted.objectId, functionDeclaration: `function(hit) { return (${pressesTarget.toString()})(this, hit) ? { value: (${read.toString()})(this, hit) } : null; }`, arguments: [{ objectId: hit.objectId }], returnByValue: true }).then(({ result }) => result?.value, () => null);
+      if (!seen) return null;
       let clear = true;
       const [point] = await this.toScreen(frame, [center], async (root, owner, at) => { if (await this.nodeAt(root, at) !== owner) clear = false; });
-      return clear ? { point, label } : null;
+      return clear ? { point, value: seen.value } : null;
     } finally { await Promise.all([wanted.dispose(), hit.dispose()]); }
   }
 

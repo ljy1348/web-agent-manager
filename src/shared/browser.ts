@@ -61,7 +61,8 @@ export interface BrowserState {
 }
 
 export type BrowserInput =
-  | { kind: "mouse"; type: "move" | "down" | "up"; x: number; y: number; button: "left" | "right" | "middle"; clicks: number }
+  // held는 움직이는 동안 누르고 있는 단추다. 뗀 것을 놓쳐도 다음 움직임에서 바로잡히게 매번 보낸다.
+  | { kind: "mouse"; type: "move" | "down" | "up"; x: number; y: number; button: "left" | "right" | "middle"; clicks: number; held?: "left" | "right" | "middle" }
   | { kind: "wheel"; x: number; y: number; dx: number; dy: number }
   | { kind: "text"; text: string }
   | { kind: "key"; key: string; modifiers: string[] };
@@ -88,5 +89,5 @@ export function parseBrowserInput(value: unknown): BrowserInput | null {
     return dx === null || dy === null ? null : { kind: "wheel", x, y, dx, dy };
   }
   if (input.kind !== "mouse" || !["move", "down", "up"].includes(String(input.type)) || !["left", "right", "middle"].includes(String(input.button))) return null;
-  return { kind: "mouse", type: input.type as "move", x, y, button: input.button as "left", clicks: Math.min(3, Math.max(1, Math.round(number("clicks", 1_000) ?? 1))) };
+  return { kind: "mouse", type: input.type as "move", x, y, button: input.button as "left", clicks: Math.min(3, Math.max(1, Math.round(number("clicks", 1_000) ?? 1))), ...(["left", "right", "middle"].includes(String(input.held)) ? { held: input.held as "left" } : {}) };
 }

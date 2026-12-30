@@ -126,11 +126,12 @@ function BrowserScreen({ chatId, socket: main, onPick, marked }: { chatId: numbe
     return () => element.removeEventListener("wheel", onWheel);
   });
 
-  // 화면의 위치를 원격 페이지의 좌표로 바꾼다.
-  function point(clientX: number, clientY: number): { x: number; y: number } | null {
+  // 화면의 위치를 원격 페이지의 좌표로 바꾼다. 누른 채 밖으로 나갔으면(outside) 가장자리로 본다.
+  function point(clientX: number, clientY: number, outside = false): { x: number; y: number } | null {
     const rect = image.current?.getBoundingClientRect(); const current = frameRef.current;
     if (!rect || !current || !rect.width) return null;
     const x = (clientX - rect.left) * current.width / rect.width; const y = (clientY - rect.top) * current.height / rect.height;
+    if (outside) return { x: Math.min(current.width - 1, Math.max(0, x)), y: Math.min(current.height - 1, Math.max(0, y)) };
     return x < 0 || y < 0 || x > current.width || y > current.height ? null : { x, y };
   }
   function scroll(clientX: number, clientY: number, dx: number, dy: number): void {
@@ -141,7 +142,7 @@ function BrowserScreen({ chatId, socket: main, onPick, marked }: { chatId: numbe
     pending.timer = window.setTimeout(() => { input({ kind: "wheel", x: pending.x, y: pending.y, dx: pending.dx, dy: pending.dy }); pending.timer = 0; pending.dx = 0; pending.dy = 0; }, 40);
   }
   function press(type: "down" | "up", clientX: number, clientY: number, button: "left" | "right" | "middle" = "left"): void {
-    const at = point(clientX, clientY); const last = lastDown.current;
+    const at = point(clientX, clientY, type === "up"); const last = lastDown.current;
     if (!at) return;
     if (type === "down") {
       const again = Date.now() - last.at < 400 && Math.hypot(at.x - last.x, at.y - last.y) < 6;
@@ -173,8 +174,9 @@ function BrowserScreen({ chatId, socket: main, onPick, marked }: { chatId: numbe
         }
         if (Date.now() - movedAt.current < 50) return;
         movedAt.current = Date.now();
-        const at = point(event.clientX, event.clientY);
-        if (at) input({ kind: "mouse", type: "move", ...at, button: "left", clicks: 1 });
+        const held = event.buttons & 1 ? "left" : event.buttons & 2 ? "right" : event.buttons & 4 ? "middle" : undefined;
+        const at = point(event.clientX, event.clientY, Boolean(held));
+        if (at) input({ kind: "mouse", type: "move", ...at, button: "left", clicks: 1, ...(held ? { held } : {}) });
       }}
       onPointerUp={(event) => {
         // 누를 때 고르면 떼는 동작이 페이지로 간다.

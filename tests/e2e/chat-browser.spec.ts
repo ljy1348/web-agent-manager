@@ -70,7 +70,7 @@ test("넓은 화면에서는 채팅 옆에 열리고 누르기와 글자를 그�
   const panel = page.getByRole("complementary", { name: "브라우저" });
   await panel.getByLabel("주소").fill("localhost:3000"); await panel.getByLabel("주소").press("Enter");
   const screen = panel.getByAltText("브라우저 화면"); await expect(screen).toBeVisible();
-  expect(log.posts[0]).toEqual({ path: "open", body: { url: "localhost:3000" } });
+  expect(log.posts[0]).toEqual({ path: "open", body: { url: "localhost:3000", language: "ko" } });
   await expect.poll(() => log.sent.some((item) => item.type === "browser_ack")).toBe(true);
   await expect(page.getByPlaceholder("질문을 입력하세요")).toBeVisible();
 
@@ -88,6 +88,18 @@ test("넓은 화면에서는 채팅 옆에 열리고 누르기와 글자를 그�
   await page.getByRole("button", { name: "상세 정보", exact: true }).click();
   await expect(panel).toBeHidden(); await expect(page.locator(".chat-detail")).toBeVisible();
   expect(log.sent.at(-1)!.type).toBe("browser_leave");
+});
+
+test("누른 채 그림 밖으로 나가 떼어도 뗀 것을 보내고, 움직일 때마다 누르고 있는지 알린다 #342", async ({ page }) => {
+  const { log } = await open(page, 1440, 900, RUNNING);
+  await toggle(page).click();
+  const panel = page.getByRole("complementary", { name: "브라우저" }); await expect(panel.getByAltText("브라우저 화면")).toBeVisible();
+  const box = (await panel.locator(".browser-screen").boundingBox())!; const moves = () => inputs(log, "mouse").filter((item) => item.type === "move").map((item) => item.held ?? null);
+  await page.mouse.move(box.x + 100, box.y + 60); await page.mouse.down(); await page.waitForTimeout(60);
+  await page.mouse.move(box.x + 140, box.y + 60); await page.waitForTimeout(60); await page.mouse.move(20, 20); await page.mouse.up();
+  await expect.poll(() => inputs(log, "mouse").filter((item) => item.type === "up")).toEqual([expect.objectContaining({ x: 0, y: 0 })]);
+  await page.waitForTimeout(60); await page.mouse.move(box.x + 120, box.y + 70);
+  await expect.poll(() => moves().at(-1)).toBe(null); expect(moves()).toContain("left");
 });
 
 test("패널을 닫아 두어도 채팅 위에서 승인하고, 다른 프로젝트의 상태는 섞이지 않는다", async ({ page }) => {
@@ -249,6 +261,6 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
   await expect(address).toBeFocused();
   await page.screenshot({ path: `artifacts/333-new-tab-${device}.png` });
   await address.fill("서울 날씨"); await address.press("Enter");
-  await expect.poll(() => log.posts.at(-1)).toEqual({ path: "open", body: { url: "서울 날씨" } });
+  await expect.poll(() => log.posts.at(-1)).toEqual({ path: "open", body: { url: "서울 날씨", language: "ko" } });
   expect(await sideways(page)).toBe(0);
 });

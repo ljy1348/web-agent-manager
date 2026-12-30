@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import fs from "node:fs";
 import path from "node:path";
-import type { CdpContext as BrowserContext, CdpDialog as Dialog, CdpFrame as Frame, CdpPage as Page, CdpSession as CDPSession } from "./browser-cdp";
+import type { CdpContext as BrowserContext, CdpDialog as Dialog, CdpElementHandle as ElementHandle, CdpFrame as Frame, CdpPage as Page, CdpSession as CDPSession } from "./browser-cdp";
 import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 import { createLogger } from "../core/logger";
@@ -65,8 +65,6 @@ interface Session {
   agentChatId: number | null;
   lastActiveAt: number;
   lastUserInputAt: number;
-  // 사용자가 누르고 있는 마우스 단추
-  held?: "left" | "right" | "middle";
   // 화면의 값을 바꿀 수 있는 사용자 조작의 수(#308). 쓰던 브라우저에 연결했으면 그 창에서 직접 한 것도 일어나는 대로 센다(#291).
   userInputs: number;
   // 탭마다 직접 한 조작을 듣는 연결. 따로 도는 안쪽 틀은 저마다 하나씩 있다.
@@ -122,6 +120,8 @@ export class ChatBrowserService {
   private readonly sessions = new Map<number, Session>();
   private readonly problems = new BrowserProblems();
   private readonly starting = new Map<number, Promise<Session>>();
+  // 기록을 지우는 중인 프로젝트. 다 지운 뒤에 켜야 지우던 폴더를 쓰지 않는다.
+  private readonly clearing = new Map<number, Promise<void>>();
   private startQueue: Promise<unknown> = Promise.resolve();
   private readonly lookup: (host: string) => Promise<string[]>;
   private readonly timer: NodeJS.Timeout;
@@ -237,10 +237,14 @@ export class ChatBrowserService {
   // 이 프로젝트 브라우저에 남은 로그인과 방문 기록을 모두 지운다.
   async clear(chatId: number, userId: number): Promise<void> {
     const projectId = this.projectOf(chatId);
-    await this.starting.get(projectId)?.catch(() => undefined);
-    const session = this.sessions.get(projectId);
-    if (session) await this.stop(session, false);
-    await this.removeProfile(projectId);
+    const clearing = (async () => {
+      await this.starting.get(projectId)?.catch(() => undefined);
+      const session = this.sessions.get(projectId);
+      if (session) await this.stop(session, false);
+      await this.removeProfile(projectId);
+    })().finally(() => this.clearing.delete(projectId));
+    this.clearing.set(projectId, clearing);
+    await clearing;
     writeAudit(this.dependencies.database, userId, "browser.clear", "chat", String(chatId));
   }
 
@@ -396,11 +400,14 @@ export class ChatBrowserService {
       const key = String(params.key ?? "");
       if (!NAMED_KEYS.has(key)) throw new Error(`누를 수 있는 키: ${[...NAMED_KEYS].join(", ")}`);
       if (!local && (key === "Enter" || key === "Space")) {
-        const label = await page.evaluate(focusedActionLabel);
-        const waiting = await this.requireRiskApproval(session, chatId, url, label, `${key} 키: ${label || "이름 없는 항목"}`);
+        const info = await readKeyTarget(page, key);
+        const waiting = await this.requireRiskApproval(session, chatId, url, info.names, `${key} 키: ${info.names || "이름 없는 항목"}`);
         if (waiting) return waiting;
-        // 승인을 기다리는 동안 페이지가 스스로 고른 칸을 바꾸면 다른 것을 실행하게 된다.
-        if (await page.evaluate(focusedActionLabel) !== label) throw new Error(SCREEN_CHANGED);
+        // 승인을 기다리는 동안, 또는 누르기 바로 앞에서 고른 칸이 바뀌면 다른 것을 실행하게 된다.
+        return perform(async () => {
+          if (!sameTarget(info)(await readKeyTarget(page, key))) throw new Error(SCREEN_CHANGED);
+          await page.keyboard.press(key);
+        });
       }
       return perform(() => page.keyboard.press(key));
     }
@@ -409,15 +416,12 @@ export class ChatBrowserService {
     const target = page.locator(`aria-ref=${ref}`);
     await target.evaluate(() => true, undefined, { timeout: 2_000 }).catch(() => { throw new Error("그 요소가 화면에 없습니다. 화면을 다시 읽어 주세요."); });
     if (action === "click") {
-      let label = "";
-      if (!local) {
-        label = await target.readPress(pressLabel, { timeout: ACTION_TIMEOUT_MS });
-        const waiting = await this.requireRiskApproval(session, chatId, url, label, `누르기: ${label || "이름 없는 항목"}`);
-        if (waiting) return waiting;
-        // 승인을 기다리는 동안 페이지가 스스로 바뀌면 다른 것을 누르게 된다.
-        if (await target.readPress(pressLabel, { timeout: ACTION_TIMEOUT_MS }) !== label) throw new Error(SCREEN_CHANGED);
-      }
-      return perform(() => target.click({ timeout: ACTION_TIMEOUT_MS, ...(local ? {} : { expected: { read: pressLabel, value: label } }) }));
+      if (local) return perform(() => target.click({ timeout: ACTION_TIMEOUT_MS }));
+      const info = await target.readPress(pressInfo, { timeout: ACTION_TIMEOUT_MS });
+      const waiting = await this.requireRiskApproval(session, chatId, url, info.names, `누르기: ${info.names || "이름 없는 항목"}`);
+      if (waiting) return waiting;
+      // 승인을 기다리는 동안 페이지가 스스로 바뀌면 다른 것을 누르게 된다.
+      return perform(() => target.click({ timeout: ACTION_TIMEOUT_MS, expected: { read: pressInfo, accept: sameTarget(info) } }));
     }
     if (action === "type") {
       const text = typeof params.text === "string" ? params.text : "";
@@ -587,8 +591,7 @@ export class ChatBrowserService {
   }
 
   private async requireRiskApproval(session: Session, chatId: number, url: string, label: string, summary: string): Promise<AgentBrowserResult | null> {
-    // 이름이 없는 단추는 무엇인지 알 수 없어 물어본다.
-    if (label && !isRiskyLabel(label)) return null;
+    if (!needsApproval(label)) return null;
     return this.askUser(session, { chatId, kind: "action", site: siteOf(url), summary: summary.slice(0, 200) });
   }
 
@@ -681,8 +684,9 @@ export class ChatBrowserService {
 
   private ensure(projectId: number, channel?: BrowserChannel): Promise<Session> {
     const running = this.sessions.get(projectId);
-    // 끄는 중이면 다 끈 뒤 새로 켠다. 곧 꺼질 브라우저를 돌려주지 않는다.
-    if (running?.stopping) return running.stopping.catch(() => undefined).then(() => this.ensure(projectId, channel));
+    // 끄거나 기록을 지우는 중이면 다 끝난 뒤 새로 켠다. 곧 꺼질 브라우저를 돌려주지 않는다.
+    const ending = this.clearing.get(projectId) ?? running?.stopping;
+    if (ending) return ending.catch(() => undefined).then(() => this.ensure(projectId, channel));
     if (running) return Promise.resolve(running);
     const waiting = this.starting.get(projectId);
     if (waiting) return waiting;
@@ -900,8 +904,7 @@ export class ChatBrowserService {
     const { page } = session;
     if (session.dialog) return;
     if (input.kind === "mouse") {
-      await page.mouse.move(input.x, input.y, session.held);
-      session.held = input.type === "down" ? input.button : input.type === "up" ? undefined : session.held;
+      await page.mouse.move(input.x, input.y, input.held);
       if (input.type === "down") await page.mouse.down(input.x, input.y, { button: input.button, clickCount: input.clicks });
       else if (input.type === "up") await page.mouse.up(input.x, input.y, { button: input.button, clickCount: input.clicks });
     } else if (input.kind === "wheel") {
@@ -1193,38 +1196,71 @@ function signalInputs(name: string): void {
   for (const type of ["pointerdown", "keydown", "input", "change"]) window.addEventListener(type, note, { capture: true, passive: true });
 }
 
-// 페이지 안에서 실행한다. 누르면 무슨 일이 생기는지 알 수 있는 글자를 모은다. 누른 신호는 바깥 요소로도 퍼지므로,
-// 눌리는 요소부터 고른 요소와 그 바깥의 누를 수 있는 요소까지 모두 본다. 하나라도 위험한 이름이면 물어야 한다.
-function pressLabel(element: Element, hit: Element): string {
-  const up = (node: Element): Element | null => node.assignedSlot ?? node.parentElement ?? ((node.getRootNode() as ShadowRoot).host ?? null);
-  const pressable = (node: Element): boolean => getComputedStyle(node).cursor === "pointer"
-    || node.matches("a, button, input, label, summary, [onclick], [tabindex]:not([tabindex='-1']), [role=button], [role=link], [role^=menuitem], [role=option], [role=tab], [role=switch], [role=checkbox], [role=radio], [role=treeitem], [role=gridcell]");
-  const chain = new Set<Element>(); const control = hit.closest("label")?.control;
-  let outer = hit;
-  for (const start of [hit, ...(control ? [control] : [])]) {
-    const path: Element[] = [];
-    for (let node: Element | null = start; node && node !== document.body && node !== document.documentElement; node = up(node)) path.push(node);
-    const last = path.reduce((found, node, index) => node === element || pressable(node) ? index : found, 0);
-    for (const node of path.slice(0, last + 1)) chain.add(node);
-    if (start === hit) outer = path[last] ?? hit;
-  }
-  chain.add(element);
-  const nodes = [...chain];
-  const names = (node: Element): Array<string | null | undefined> => {
+// 눌리는 것에 대해 읽은 값. names로는 위험한지 넓게 보고, key로는 같은 것인지 좁게 본다.
+interface PressInfo { key: string; names: string }
+
+// 이름이 없는 것은 무엇인지 알 수 없어 물어본다.
+const needsApproval = (names: string): boolean => !names || isRiskyLabel(names);
+
+// 앞에서 확인한 것을 그대로 누르는지. 묻지 않고 누르는 것이면 그사이 위험한 이름이 되지 않았는지도 본다.
+const sameTarget = (before: PressInfo) => (now: PressInfo): boolean => now.key === before.key && (needsApproval(before.names) || !needsApproval(now.names));
+
+// 페이지 안에서 실행한다. 누른 신호는 눌리는 요소와 그 조상에만 가므로 그 이름만 모은다. 조상 안에 있는 다른 단추의 글은 뺀다.
+function pressInfo(element: Element, hit: Element = element): PressInfo {
+  const controls = "a, button, input, select, textarea, label, summary, [onclick], [role=button], [role=link], [role^=menuitem], [role=option], [role=tab], [role=switch], [role=checkbox], [role=radio], [role=treeitem]";
+  const pointer = (node: Element): boolean => getComputedStyle(node).cursor === "pointer";
+  const path: Element[] = [];
+  for (let node: Element | null = hit; node && node !== document.body && node !== document.documentElement; node = node.assignedSlot ?? node.parentElement ?? ((node.getRootNode() as ShadowRoot).host ?? null)) path.push(node);
+  const control = hit.closest("label")?.control;
+  const pressed = new Set([...path.filter((node) => node === hit || node === element || node.matches(controls) || pointer(node)), element, ...(control ? [control] : [])]);
+  // 초점만 받는 상자는 누르는 것인지 알 수 없어 직접 적힌 글만 본다.
+  const boxes = path.filter((node) => !pressed.has(node) && node.matches("[tabindex]:not([tabindex='-1'])"));
+  const names = (node: Element): string => {
     const input = node as HTMLInputElement; const root = node.getRootNode() as Document;
-    return [node.getAttribute("aria-label"), ...(node.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean).map((id) => root.getElementById?.(id)?.textContent), node.getAttribute("title"), node.getAttribute("alt"), ["submit", "button", "reset"].includes(input.type) ? input.value : ""];
+    return [node.getAttribute("aria-label"), ...(node.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean).map((id) => root.getElementById?.(id)?.textContent), ...[...input.labels ?? []].map((label) => label.textContent),
+      node.getAttribute("title"), node.getAttribute("alt"), node.getAttribute("placeholder"), ["submit", "button", "reset"].includes(input.type) ? input.value : ""].filter(Boolean).join(" ");
   };
-  const text = (node: Element): string => (node as HTMLElement).innerText ?? node.textContent ?? "";
+  const text = (node: Element, deep: boolean): string => {
+    const children = node.shadowRoot?.childNodes ?? (node instanceof HTMLSlotElement && node.assignedNodes().length ? node.assignedNodes() : node.childNodes);
+    let result = "";
+    for (const child of children) {
+      if (child instanceof Text) result += child.data;
+      if (!deep || !(child instanceof Element) || /^(?:script|style|template|noscript)$/i.test(child.tagName) || child.matches(controls) && !pressed.has(child) || child.checkVisibility?.() === false) continue;
+      const gap = getComputedStyle(child).display === "inline" ? "" : " "; const own = names(child);
+      result += gap + (own ? ` ${own} ` : "") + text(child, true) + gap;
+      if (result.length > 5_000) break;
+    }
+    return result;
+  };
+  const clean = (value: string): string => value.replace(/\s+/g, " ").trim();
+  let all = "";
   // 사용자에게는 앞부분만 보이므로 눌리는 것에 가까운 이름부터 적는다.
-  const parts = [text(nodes.find(pressable) ?? hit), ...nodes.flatMap(names), text(outer), text(element), ...[...outer.querySelectorAll("[aria-label], [title], [alt]")].flatMap(names)];
-  return [...new Set(parts.map((part) => (part ?? "").replace(/\s+/g, " ").trim()).filter(Boolean))].join(" ").slice(0, 5_000);
+  for (const part of [...[...pressed].flatMap((node) => [text(node, true), names(node)]), ...boxes.flatMap((node) => [names(node), text(node, false)])].map(clean)) if (part && !all.includes(part)) all += ` ${part}`;
+  // 가려진 글까지 견줘, 마우스를 올려 설명이 보이는 것은 바뀐 것으로 보지 않는다.
+  const same = path.find((node) => node.matches(controls)) ?? path.filter(pointer).at(-1) ?? hit;
+  return { key: clean(`${same.tagName} ${names(same)} ${same.textContent ?? ""}`).slice(0, 5_000), names: all.trim().slice(0, 10_000) };
 }
 
-// 페이지 안에서 실행한다. Enter를 누르면 보내질 양식의 단추 글자를 읽는다.
-function focusedActionLabel(): string {
-  const focused = document.activeElement as HTMLInputElement | null;
-  if (!focused || focused === document.body) return "본문";
-  const submit = focused.form?.querySelector<HTMLInputElement>("button[type=submit], button:not([type]), input[type=submit]") ?? null;
-  const target = ["BUTTON", "A"].includes(focused.tagName) ? focused : submit ?? focused;
-  return [target.getAttribute("aria-label"), target.textContent, target.type === "submit" ? target.value : "", target.title, target.placeholder].filter(Boolean).join(" ").replace(/\s+/g, " ").trim().slice(0, 150);
+// 페이지 안에서 실행한다. 글 칸에서 Enter를 누르면 눌리는 양식의 제출 단추. 글 칸이 아니거나 양식이 없으면 null이다.
+function defaultSubmit(element: Element): Element | null {
+  const field = element as HTMLInputElement;
+  if (!field.form || !field.matches("input, textarea, select") || ["submit", "button", "reset", "image"].includes(field.type)) return null;
+  return [...field.form.elements].find((item) => (item as HTMLButtonElement).type === "submit" && !(item as HTMLButtonElement).disabled) ?? field.form.querySelector("input[type=image]");
+}
+
+// 이 키를 누르면 무엇이 실행되는지 읽는다. 단추는 그 단추를, 글 칸의 Enter는 양식의 제출 단추를 본다.
+async function readKeyTarget(page: Page, key: string): Promise<PressInfo> {
+  // 창에 초점이 없으면 키가 닿는 순간 초점이 옮겨 갈 수 있다.
+  await page.wake();
+  const focused = await page.focused();
+  if (!focused) return { key: "본문", names: "본문" };
+  let submit: ElementHandle | null = null;
+  try {
+    const own = await focused.evaluate(pressInfo as (element: Element) => PressInfo);
+    if (key === "Space") return await focused.evaluate((element) => element.matches("textarea, input:not([type=submit], [type=button], [type=reset], [type=image], [type=checkbox], [type=radio])") || (element as HTMLElement).isContentEditable) ? { key: own.key, names: "글 입력" } : own;
+    submit = await focused.find(defaultSubmit);
+    if (!submit) return own;
+    const { key: target, names } = await submit.evaluate(pressInfo as (element: Element) => PressInfo);
+    return { key: `${own.key} ${target}`, names };
+  } finally { await Promise.all([focused.dispose(), submit?.dispose()]); }
 }
