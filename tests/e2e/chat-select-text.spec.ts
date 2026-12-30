@@ -252,15 +252,37 @@ test.describe("터치가 있는 휴대폰 화면", () => {
 });
 
 // 앞줄을 늘리고, 목록이 보정하기 직전에 고른 글이 대화 상자 아래로 완전히 밀렸는지 읽는다.
-async function growAbove(page: Page, growth: number): Promise<boolean> {
-  return page.locator('[data-row-key="m58"]').evaluate(async (row, px) => {
-    row.style.paddingBottom = `${px}px`;
+async function growAbove(page: Page, growth: number, ids = [58]): Promise<boolean> {
+  return page.locator(`[data-row-key="m${ids[0]}"]`).evaluate(async (row, [px, keys]) => {
+    for (const key of keys) document.querySelector<HTMLElement>(`[data-row-key="m${key}"]`)!.style.paddingBottom = `${px}px`;
     const top = document.getSelection()!.getRangeAt(0).getBoundingClientRect().top;
     const bottom = row.closest(".messages")!.getBoundingClientRect().bottom;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     return top >= bottom;
-  }, growth);
+  }, [growth, ids] as const);
 }
+
+test("앞의 두 줄이 한꺼번에 크게 늘어도 고른 글이 제자리에 남는다 (#374)", async ({ page }) => {
+  await open(page);
+  await page.locator('[data-row-key="m59"] p').nth(1).evaluate((p) => document.getSelection()!.setBaseAndExtent(p.firstChild!, 0, p.firstChild!, 6));
+  await expect(page.getByText("[59-1]")).toBeInViewport();
+  const before = await place(page, "[59-1]");
+  expect(await growAbove(page, 450, [57, 58])).toBe(true);
+  expect(Math.abs((await place(page, "[59-1]")).y - before.y)).toBeLessThanOrEqual(1);
+  expect(await selection(page)).toBe("[59-1]");
+});
+
+test("글을 한 번 누른 직후 앞줄이 늘어도 읽던 자리가 밀리지 않는다 (#374)", async ({ page }) => {
+  await open(page);
+  // 57번까지 화면 위로 지나가게 두고 그 아래 글을 누른다.
+  await page.locator(".messages").hover();
+  await page.mouse.wheel(0, 5_000); await page.waitForTimeout(300);
+  const from = await place(page, "[59-1]"); await page.mouse.click(from.x + 4, from.y + 8);
+  const hidden = await page.locator("[data-row-key]").evaluateAll((rows) => { const top = rows[0].closest(".messages")!.getBoundingClientRect().top; return rows.filter((row) => row.getBoundingClientRect().bottom < top).map((row) => Number((row as HTMLElement).dataset.rowKey!.slice(1))); });
+  expect(hidden.length).toBeGreaterThan(0);
+  await growAbove(page, 300, [hidden.at(-1)!]);
+  expect(Math.abs((await place(page, "[59-1]")).y - from.y)).toBeLessThanOrEqual(1);
+});
 
 for (const growth of [60, 900]) {
   test(`선택을 옮긴 뒤 앞줄이 ${growth}px 늘어도 새로 고른 글이 제자리에 남는다 (#374)`, async ({ page }) => {

@@ -181,7 +181,7 @@ function MessageList({ listRef, scrollParent, listScrollTop, textHold, visibleMe
   empty: React.ReactNode;
   children: RenderMessage;
 } & Omit<React.HTMLAttributes<HTMLDivElement>, "children">) {
-  const frozen = textHold.resizeAnchorIndex() !== undefined;
+  const frozen = textHold.isFrozen();
   const keys = useMemo(() => visibleMessages.map((item) => String(item.id)), [visibleMessages]);
   const rowVirtualizer = useVirtualizer({
     count: visibleMessages.length,
@@ -202,12 +202,15 @@ function MessageList({ listRef, scrollParent, listScrollTop, textHold, visibleMe
       const element = scrollParent.current;
       const before = element?.scrollTop;
       elementScroll(offset, options, instance);
-      if (element && before !== element.scrollTop) listScrollTop.current = element.scrollTop;
+      if (!element || before === undefined || before === element.scrollTop) return;
+      listScrollTop.current = element.scrollTop;
+      textHold.moved(before, element.scrollTop);
     },
     initialMeasurementsCache: scrollState.prevChatId === chatId ? scrollState.measurements : undefined,
   });
   // 다시 그리지 않고도 선택을 옮길 수 있어 높이가 바뀌기 직전의 기준 줄을 매번 확인한다.
-  rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = frozen ? (row) => row.index < (textHold.resizeAnchorIndex() ?? 0) : undefined;
+  // 두 번 누르기를 기다리는 때처럼 기준 줄이 없으면 화면 위로 지나간 줄이 늘어난 만큼만 맞춘다.
+  rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = frozen ? (row) => { const index = textHold.resizeAnchorIndex(); return index === undefined ? row.end <= (scrollParent.current?.scrollTop ?? 0) : row.index < index; } : undefined;
   React.useImperativeHandle(listRef, () => rowVirtualizer, [rowVirtualizer]);
   useEffect(() => () => { scrollState.measurements = rowVirtualizer.measurementsCache; }, [rowVirtualizer, scrollState]);
   // 목록 높이가 화면에 반영된 뒤에 재야 하므로 그릴 때마다 확인한다.

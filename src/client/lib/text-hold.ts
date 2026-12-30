@@ -85,10 +85,14 @@ export function useTextHold(box: RefObject<HTMLElement | null>, owner: string) {
     }) ?? null;
   };
   // 앞에 메시지가 붙으면 줄 번호가 달라지므로 높이를 맞출 때 요소에서 다시 읽는다.
+  // 두 번 누르기를 기다리는 때처럼 고른 줄이 없으면 undefined이고, 목록이 하던 대로 자리를 맞춘다.
   const resizeAnchorIndex = (): number | undefined => {
-    const target = anchor(true);
-    if (!target) return undefined;
-    return Number(target.closest<HTMLElement>("[data-index]")?.dataset.index ?? 0);
+    const index = anchor(true)?.closest<HTMLElement>("[data-index]")?.dataset.index;
+    return index === undefined ? undefined : Number(index);
+  };
+  // 목록이 높이를 맞추려고 스스로 굴렸을 때 기준 줄의 자리도 함께 옮긴다. 한 번에 여러 줄이 늘면 다음 줄을 맞출 때 바로 쓴다.
+  const moved = (before: number, after: number): void => {
+    if (lastVisible.current?.scrollTop === before) lastVisible.current.scrollTop = after;
   };
   // 답변을 따라갈 수 있는지 화면을 움직이기 직전에 확인한다.
   const isFrozen = (): boolean => anchor() !== null;
@@ -168,5 +172,5 @@ export function useTextHold(box: RefObject<HTMLElement | null>, owner: string) {
     for (let i = first; i <= last; i++) kept.add(i);
     return [...kept].sort((a, b) => a - b);
   };
-  return { frozen, isFrozen, resizeAnchorIndex, withHeldRows, check, release };
+  return { frozen, isFrozen, resizeAnchorIndex, moved, withHeldRows, check, release };
 }
