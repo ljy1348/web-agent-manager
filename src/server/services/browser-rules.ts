@@ -4,7 +4,7 @@ import path from "node:path";
 import { siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
 
 // 돈이 나가는 단추로 볼 글자. 삭제나 전송은 묻지 않기로 했다(#346). 내역 보기나 결제 수단 고르기는 뺀다.
-const PAYMENT_LABEL = /(?:결제|구매|주문(?!서)|송금|(?<!아)이체|출금|충전(?![기식용]|\s*케이블)|후원|기부(?![가-힣]*니)|입찰|매수|매도|환전|決済|購入|注文|支払い?|送金|振込|购买|支付|付款|下单|结算|转账)(?!\s*(?:내역|목록|기록|조회|상세|방법|수단|안내|문의|후기|현황|관리|번호|취소|해지|履歴|方法|记录|历史|方式))|페이(?![가-힣])|\b(?:pay|buy|purchase|checkout|donate|withdraw|top.?up|(?:place|submit|complete|confirm)\s+(?:your\s+|the\s+|my\s+)?(?:order|bid)|order\s+now|(?:send|transfer)\s+(?:money|funds))\b(?!\s+(?:history|methods?|options?))/gi;
+const PAYMENT_LABEL = /(?:결제|구매|주문(?!서|자|\s*[/·])|송금|(?<!아)이체|납부|출금|(?<!고속|급속|무선)충전(?![기식용]|\s*케이블)|후원|기부(?![가-힣]*니)|입찰|매수|매도|환전|決済|購入|注文|支払い?|送金|振込|购买|支付|付款|下单|提交订单|结算|转账)(?!\s*(?:내역|목록|기록|조회|상세|방법|수단|안내|가이드|문의|후기|현황|관리|번호|취소|해지|履歴|方法|记录|历史|方式))|페이(?![가-힣])|\b(?:pay|buy|purchase|checkout|donate|withdraw|top.?up|(?:place|submit|complete|confirm|make|send|process|authorize)\s+(?:an?\s+|your\s+|the\s+|my\s+)?(?:payment|order|bid)|order\s+now|(?:send|transfer)\s+(?:money|funds))\b(?!\s+(?:history|methods?|options?))/gi;
 
 // 페이지 안에서 실행해, 값을 에이전트에게 보이면 안 되는 입력칸인지 본다.
 export function isSecretField(element: Element): boolean {
@@ -18,7 +18,7 @@ export function isSecretField(element: Element): boolean {
 export function isCardField(element: Element): boolean {
   const input = ((element as HTMLLabelElement).control ?? element) as HTMLInputElement;
   const hints = [input.name, input.id, input.getAttribute("autocomplete"), input.getAttribute("aria-label"), input.placeholder, ...[...input.labels ?? []].map((label) => label.textContent)].filter(Boolean).join(" ");
-  return input.type !== "password" && /\bcvc|\bcvv|\bcc-(?:num|exp|csc)|card.?(?:num|expir|cvc|cvv)|카드\s*번호|유효\s*기간/i.test(hints);
+  return /\bcvc|\bcvv|\bcc-|card.?(?:num|no(?![a-z])|expir|cvc|cvv)|카드\s*번호|유효\s*기간/i.test(hints);
 }
 
 // 비교할 호스트 이름. 같은 곳을 가리키는 다른 표기(끝의 점, IPv4를 담은 IPv6)를 하나로 맞춘다(#303).
@@ -56,7 +56,7 @@ export function paymentWords(labels: readonly string[]): string[] {
 
 // 글에 적힌 금액
 export function amountsIn(text: string): string[] {
-  return [...new Set(text.match(/[₩$€£¥]\s?\d[\d,.]*|\d[\d,.]*\s?(?:[만천억]?\s?원|달러|円|元|USD|KRW|EUR|JPY)/g) ?? [])].sort();
+  return [...new Set(text.match(/(?:[₩￦$€£¥￥]|\b(?:KRW|USD|EUR|GBP|JPY|CNY|RMB))\s?\d+(?:[,.]\d+)*|\d+(?:[,.]\d+)*\s?(?:[만천억]?\s?원|달러|円|元|USD|KRW|EUR|GBP|JPY|CNY)|\d{1,3}(?:,\d{3})+/g) ?? [])].sort();
 }
 
 // 주소창과 에이전트가 준 주소를 정리한다. 파일과 브라우저 내부 주소, WAM 자신은 열지 않는다.

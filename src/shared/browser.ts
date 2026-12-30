@@ -35,6 +35,8 @@ export interface BrowserApproval {
   chatTitle?: string;
   // site는 그 사이트를 계속 허용하고, action은 이번 한 번만 허용한다.
   kind: "site" | "action";
+  // 카드 정보 입력처럼 한 번 허용하면 브라우저를 끌 때까지 이어지는 동작이다. 옛 버전의 컴퓨터는 보내지 않는다(#346).
+  lasting?: boolean;
   site: string;
   summary: string;
 }

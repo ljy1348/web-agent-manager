@@ -114,7 +114,7 @@ function BrowserAutoToggle({ chat, onChanged }: { chat: Json; onChanged: () => P
   }
   return <section><h3>AI 브라우저</h3>
     <label className="chat-detail-switch"><input type="checkbox" role="switch" checked={enabled} disabled={saving} onChange={() => void toggle()} />이 채팅은 결제까지 자동 허용</label>
-    <p>{enabled ? "사이트 접속, 카드 정보 입력, 결제를 묻지 않고 합니다. 실제로 돈이 나갈 수 있습니다." : "처음 쓰는 사이트와 결제 단계에서만 묻습니다. 모든 채팅에 허용하려면 설정에서 켜세요."}</p>
+    <p>{enabled ? "사이트 접속, 카드 정보 입력, 결제를 묻지 않고 합니다. 실제로 돈이 나갈 수 있습니다." : "처음 쓰는 사이트와 결제 단계에서만 묻습니다. 설정에서 모든 채팅에 허용했으면 이 채팅도 묻지 않습니다."}</p>
     {error && <p className="chat-detail-error" role="alert">{error}</p>}
   </section>;
 }

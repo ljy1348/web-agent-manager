@@ -226,6 +226,7 @@ export default {
   "프로젝트를 찾을 수 없습니다.": "Project not found.",
   "한 번 허용": "Allow once",
   "허용": "Allow",
+  "허용하면 브라우저를 끌 때까지 {site}에 카드 정보를 넣습니다.": "If you allow it, the AI can enter card details on {site} until the browser is closed.",
   "허용하면 브라우저를 끌 때까지 {site}을(를) 읽고 조작합니다.": "If allowed, the AI can read and use {site} until the browser is turned off.",
   "화면 언어": "Display language",
   "화면 오류": "Page errors",

@@ -564,7 +564,7 @@ async function main(): Promise<void> {
   app.use("/api", createProjectTransferRouter(database, federation, new ProjectTransferSender(federation), projectTransfers));
   app.use("/api", createCredentialSyncRouter(database, federation, { homeDir: os.homedir(), codexHome: defaultCodexHome(config.homeDir) }, (provider) => cliAuth.refreshDefault(provider)));
   app.use("/api", createWebhookRouter(database, webhook));
-  app.use("/api", createCliPromptRouter(database, cliPrompts));
+  app.use("/api", createCliPromptRouter(database, cliPrompts, () => chatBrowser.releaseAuto()));
   app.use("/api", createAgentIntegrationRouter(database, agentIntegrations));
   app.use("/api", createCliAuthRouter(database, cliAuth));
   app.use("/api", createAgentAccountRouter(database, accounts, cliAuth, usage, sessions));

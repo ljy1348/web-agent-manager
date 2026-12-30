@@ -69,8 +69,11 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
         order: `<h1>주문서</h1><div><p>합계 <b id="price">12,000원</b> · 남은 시간 <i id="tick">600</i>초</p><button class="x">결제하기</button></div><script>let n = 600; setInterval(() => { tick.textContent = --n; }, 100)</script>`,
         goods: `<style>.x:hover .a,.x:not(:hover) .b,.card:hover .x .a{display:none} .card:hover .x .b{display:inline} section{height:600px}</style>${[1, 2, 3].map((n) => `<section class="card"><h2>상품 ${n}</h2><button class="x" id="go${n}" style="width:120px"><span class="a">구매하기</span><span class="b">→</span></button></section>`).join("")}`,
         late: `<h1>운동화</h1><button class="x" style="width:100px" onmouseenter="this.textContent='구매하기'" onmouseleave="this.textContent='89,000원'">89,000원</button>`,
+        checkout: `<h1>주문서</h1><div><b>총 결제금액</b> <b id="price">12,000원</b></div><div><p>위 주문 내용을 확인하였으며, 결제에 동의합니다.</p><button class="x">결제하기</button></div><footer>사업자번호 123-45-67890</footer>`,
+        bare: `<h1>항공권</h1>Total <b id="price">KRW 120,000</b> <button class="x">Submit payment</button><footer>대표 홍길동</footer>`,
+        tip: `<style>.tip{display:none} .goods:hover .tip{display:block}</style><div class="goods"><b>운동화 89,000원</b><p class="tip">무료 배송</p><button class="x">구매하기</button></div>`,
         pay: `<input id="sum" aria-label="금액" value="10000"><button class="x">송금하기</button>`,
-        card: `<input id="no" name="cardnumber" autocomplete="cc-number"><label for="cvc">CVC</label><input id="cvc" name="cvc"><input id="pw" type="password" aria-label="결제 비밀번호"><button class="x">결제하기</button>`,
+        card: `<input id="no" name="cardnumber" autocomplete="cc-number"><label for="cvc">CVC</label><input id="cvc" name="cvc"><input id="owner" autocomplete="cc-name"><input id="code" type="password" name="cvv2"><input id="pw" type="password" aria-label="결제 비밀번호"><button class="x">결제하기</button>`,
       };
       const scene = scenes[request.url?.split("/scene/")[1] ?? ""];
       // doctype이 없으면 크롬이 :hover를 링크에만 맞춰, 실제 사이트와 다르게 움직인다.
@@ -239,6 +242,16 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await until(() => last().approval?.summary.includes("11:00 부산행")); await allow("action", false); expect(await act).toBe("denied");
   }, 60_000);
 
+  outside("단추와 떨어진 합계도 카드에 적고, 허용하기 전에 바뀌면 다시 묻는다 (#346)", async () => {
+    for (const [scene, before, after] of [["checkout", "12,000원", "92,000원"], ["bare", "KRW 120,000", "KRW 920,000"]]) {
+      const { page, click } = await openScene(scene); const act = click(".x"); await until(() => last().approval?.kind === "action"); const { id, summary } = last().approval!; expect(summary).toContain(before);
+      await page.evaluate((text: string) => { document.querySelector("#price")!.textContent = text; }, after); service.decide(1, id, true, 1);
+      await until(() => last().approval && last().approval!.id !== id); expect(last().approval!.summary).toContain(after); await allow("action", false); expect(await act).toBe("denied"); expect(await page.title()).toBe("그대로");
+    }
+    // 마우스를 올리면 안내가 뜨는 상품은 한 번만 묻는다.
+    const { click } = await openScene("tip"); const act = click(".x"); expect(await allow("action")).toContain("89,000원"); expect(await act).toBe("눌림");
+  }, 60_000);
+
   outside("마우스를 올리면 글이 바뀌는 결제 단추도 묻는다 (#346)", async () => {
     let { page, click } = await openScene("goods");
     // 마우스가 같은 카드에 있거나, 화면이 밀려 마우스 밑으로 들어와도 묻는다.
@@ -267,7 +280,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   outside("카드 정보는 사이트마다 한 번만 묻고, 비밀번호는 사용자가 넣는다 (#346)", async () => {
     const { page } = await openScene("card"); const type = async (selector: string, text: string): Promise<any> => service.agentAct(1, { action: "type", ref: await refAt(page, selector), text });
     const denied = type("#no", "4111"); expect(await allow("action", false)).toBe("카드 정보 입력"); expect(await denied).toMatchObject({ status: "denied" }); expect(await page.inputValue("#no")).toBe("");
-    const first = type("#no", "4111"); await allow("action"); await first; await type("#cvc", "123"); expect(last().approval).toBeNull();
+    const first = type("#no", "4111"); await allow("action"); await first; for (const [field, text] of [["#cvc", "123"], ["#owner", "홍길동"], ["#code", "456"]]) await type(field, text); expect(last().approval).toBeNull(); expect(await page.inputValue("#code")).toBe("456");
     expect([await page.inputValue("#no"), await page.inputValue("#cvc")]).toEqual(["4111", "123"]);
     await expect(type("#pw", "1234")).rejects.toThrow("직접 입력"); expect(await page.inputValue("#pw")).toBe("");
   }, 60_000);
@@ -276,6 +289,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     const { page } = await openScene("pay");
     for (const [text, pays] of [["글을 지울까요?", false], ["50,000원을 결제할까요?", true]] as const) {
       await service.agentRead(1, false); void page.evaluate((said: string) => { setTimeout(() => { document.title = confirm(said) ? "예" : "아니요"; }, 0); }, text); await until(() => last().dialog?.message === text);
+      expect(String((await service.agentRead(1, false)).message)).toContain(pays ? "사용자의 답을 기다립니다" : "accept_dialog");
       if (pays) { await expect(service.agentAct(1, { action: "accept_dialog" })).rejects.toThrow("사용자가 직접"); await service.agentAct(1, { action: "dismiss_dialog" }); } else expect(await service.agentAct(1, { action: "accept_dialog" })).toMatchObject({ title: "예" });
     }
     expect(await page.title()).toBe("아니요");
@@ -298,6 +312,12 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       database.prepare("DELETE FROM cli_prompt_automation_settings").run(); await service.agentRead(1, false);
       const again = act(1, { action: "click" }, ".x"); await until(() => last().approval); await allow(last().approval!.kind, false); expect(await again).toMatchObject({ status: "denied" });
       expect(audit()).toHaveLength(2); expect(() => service.setAuto(1, "yes", 1)).toThrow("허용 여부");
+      // 답이 늦은 카드가 떠 있을 때 켰다가 끄면 허용이 남지 않는다. 전체 설정을 켜면 카드를 거둔다.
+      const session = (service as any).sessions.get(1); session.allowedSites.add("1 0.0.0.0"); await service.agentRead(1, false);
+      const late = async (): Promise<void> => { const asked = act(1, { action: "click" }, ".x"); await until(() => last().approval?.kind === "action"); for (const settle of session.approval.settle.splice(0)) settle(); expect(await asked).toMatchObject({ status: "waiting_for_user" }); };
+      await late(); service.setAuto(1, true, 1); expect(last().approval).toBeNull(); service.setAuto(1, false, 1);
+      await page.evaluate(() => { document.title = "그대로"; }); await late(); expect(await page.title()).toBe("그대로");
+      database.prepare("INSERT INTO cli_prompt_automation_settings(id, browser_auto) VALUES (1, 1)").run(); service.releaseAuto(); expect(last().approval).toBeNull(); database.prepare("DELETE FROM cli_prompt_automation_settings").run();
       // 켜도 읽기 전용 채팅은 조작하지 못한다.
       service.setAuto(1, true, 1); database.prepare("UPDATE chats SET preset_config_json = ? WHERE id = 1").run(JSON.stringify({ permissions: { sandbox: "read-only" } })); await expect(service.agentAct(1, { action: "scroll" })).rejects.toThrow("읽기 전용");
     } finally { database.prepare("UPDATE chats SET browser_auto = 0, preset_config_json = NULL").run(); database.prepare("DELETE FROM cli_prompt_automation_settings").run(); }
