@@ -767,9 +767,18 @@ function claudeWorkspaceTrustPromptIndex(lines: string[]): number {
   return /Quick safety check|trust this folder|Accessing workspace/i.test(head) ? yesIndex : -1;
 }
 
-// ANSI 스타일을 보존한 채 tmux 화면 끝의 빈 행만 제거한다.
+// 서브 에이전트가 도는 동안 상태줄 아래에 붙는 목록("● main" 아래로 "◯ 이름  하는 일")을 뗀다(#353).
+// 목록이 길면 입력창과 상태줄이 화면 끝의 몇 줄에서 밀려나, 아래에서 찾는 판정이 모두 놓친다.
+function withoutAgentList(output: string): string {
+  const lines = output.replace(/\s+$/, "").split("\n"); const plain = (index: number): string => stripAnsi(lines[index]).trimEnd();
+  let start = lines.length - 1;
+  while (start > 0 && /^\s{1,3}[❯›]?\s*[●◯◉○]\s+\S/.test(plain(start)) && !/^\s*[❯›]?\s*[●◯◉○]\s+main$/.test(plain(start))) start -= 1;
+  return start > 0 && start < lines.length - 1 && /[●◯◉○]\s+main$/.test(plain(start)) && !plain(start - 1).trim() ? lines.slice(0, start - 1).join("\n") : output;
+}
+
+// ANSI 스타일을 보존한 채 tmux 화면 끝의 에이전트 목록과 빈 행을 제거한다.
 function claudeScreenLines(output: string): string[] {
-  const lines = output.replace(/\r/g, "").split("\n");
+  const lines = withoutAgentList(output).replace(/\r/g, "").split("\n");
   while (lines.length && !stripAnsi(lines.at(-1) ?? "").trim()) lines.pop();
   return lines;
 }
@@ -807,7 +816,7 @@ function isClaudeMenuOpen(output: string): boolean {
 // 선택 메뉴의 커서 줄("❯ 1. Yes")은 입력창이 아니므로 제외하고, dim 스타일 자동 제안과 "Try ..." 안내는
 // 실제로 입력된 글자가 아니라 지울 대상이 없으므로 빈 문자열로 본다.
 function readClaudePromptDraft(output: string): string | null {
-  const shellDraft = readShellModeDraft(output);
+  const shellDraft = readShellModeDraft(withoutAgentList(output));
   if (shellDraft !== null) return shellDraft;
   if (isClaudeMenuOpen(output)) return null;
   const lines = claudeScreenLines(output);
@@ -1123,7 +1132,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   // 첫 실행 화면에는 채팅 입력을 넣지 않고 승인 카드로도 만들지 않는다(#258).
   readStartupBlocker(output: string): StartupBlocker | null {
-    return readStartupBlocker("claude", output);
+    return readStartupBlocker("claude", withoutAgentList(output));
   }
 
   // Claude TUI가 입력 가능한 상태인지 판정한다.
@@ -1218,7 +1227,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   // 그 뒤에 응답 생성/대기 표시가 없는지까지 확인해야 지금도 실제로 떠 있는 프롬프트로 본다.
   detectApproval(output: string): ApprovalHint | null {
     if (this.readStartupBlocker(output)) return null;
-    const lines = stripAnsi(output).replace(/\s+$/, "").split("\n");
+    const lines = stripAnsi(withoutAgentList(output)).replace(/\s+$/, "").split("\n");
     const tailText = lines.slice(-18).join("\n");
     // "Enter y/n:"만 단순히 화면에 있는지 봐서는 안 된다 — 이 문구 자체가 이 기능을 설명하는 우리
     // 코드 주석·문서·커밋 메시지에 리터럴로 들어있어서, 이 채팅 안에서 grep/cat/git show로 그 내용을
@@ -1319,7 +1328,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   answerQuestion(output: string, selected: string[]): QuestionStep[] | null {
-    return answerClaudeQuestion(stripAnsi(output).replace(/\s+$/, "").split("\n"), selected);
+    return answerClaudeQuestion(stripAnsi(withoutAgentList(output)).replace(/\s+$/, "").split("\n"), selected);
   }
 
   readPlanReviewDraft(historyFile: string | null | undefined, sessionId: string | null | undefined): string | null {
@@ -1505,7 +1514,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   // (shift+tab to cycle)", "plan mode on (shift+tab to cycle)")에서 현재 권한 모드를 읽는다. 버전에
   // 따라 문구가 바뀔 수 있어 고정된 이름으로 번역하지 않고 CLI가 실제로 보여주는 문구를 그대로 쓴다.
   detectPermissionMode(output: string): string | null {
-    const lines = stripAnsi(output).replace(/\s+$/, "").split("\n");
+    const lines = stripAnsi(withoutAgentList(output)).replace(/\s+$/, "").split("\n");
     for (const line of lines.slice(-6).reverse()) {
       const match = line.match(/\b([a-z][a-z ]*?\b(?:mode|edits|permissions) on)\b/i);
       if (match) return match[1].trim().replace(/\s+/g, " ");
