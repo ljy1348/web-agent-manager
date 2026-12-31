@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import express from "express";
@@ -12,6 +12,8 @@ import { requireAuth, requireCsrf } from "../src/server/core/auth";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import { createShellRouter } from "../src/server/routes/shell-routes";
+import { agentSocketPath } from "../src/server/core/agent-socket";
+import { AgentBridge } from "../src/server/services/agent-bridge";
 import { ChatShellService } from "../src/server/services/chat-shells";
 import { between, ComputerAccessService, wrap } from "../src/server/services/computer-access";
 import { ChatGrants } from "../src/server/services/chat-grants";
@@ -169,6 +171,44 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     expect(main.database.prepare("SELECT COUNT(*) AS count FROM computer_runs").get()).toEqual({ count: 0 });
     // 연결을 지운 컴퓨터의 허용은 남기지 않는다.
     federation.remove("pc"); expect(new ChatGrants(main.database).find(1, "computer", "pc")).toBeNull();
+  }, 60_000);
+
+  it("결과를 보내다 연결이 끊기면 전한 것으로 보지 않고, 받은 명령만 다시 실행한다 (#387)", async () => {
+    const { service, main, federation, approve, pc } = await connect(); setTerminalBackend("direct"); const file = path.join(pc.root, "작업 폴더", "횟수"); const count = (): number => fs.readFileSync(file, "utf8").trim().split(/\s+/).length;
+    const start = async (computerAccess: ComputerAccessService) => {
+      const socketPath = agentSocketPath(main.root); const bridge = new AgentBridge({ database: main.database, adapters: [], historyCache: {}, sessions: {}, socketPath, computerAccess } as never); await bridge.start(); cleanups.push(() => bridge.close());
+      let server: net.Socket; (bridge as any).server.on("connection", (socket: net.Socket) => { server = socket; });
+      const ask = (params: object): Promise<any> => new Promise((resolve) => {
+        const client = net.createConnection(socketPath); let text = ""; client.setEncoding("utf8"); client.on("error", () => undefined); client.on("close", () => resolve(text ? JSON.parse(text) : null));
+        client.on("data", (chunk) => { text += chunk; if (text.endsWith("\n")) client.end(); }); client.on("connect", () => client.write(`${JSON.stringify({ id: 1, method: "computer.command", params: { sourceChatId: 1, computer: "윈도우", ...params } })}\n`));
+      });
+      // 결과는 나왔지만 보내기 바로 앞에서 끊긴다.
+      const lose = (): void => { const execute = bridge.execute.bind(bridge); vi.spyOn(bridge, "execute").mockImplementationOnce(async (...values) => { const result = await execute(...values); server.destroy(); return result; }); };
+      return { bridge, ask, lose };
+    };
+    const request = { command: windows ? "Add-Content 횟수 'x'; '했음'" : "echo x >> 횟수; echo 했음" }; let now = await start(service);
+    now.lose(); const lost = now.ask(request); await approve("always"); expect(await lost).toBeNull(); expect(count()).toBe(1);
+    // 서버가 그대로면 앞의 결과를 주고, 받은 뒤에는 새로 실행한다.
+    expect((await now.ask(request)).result).toMatchObject({ status: "done", output: "했음", note: expect.stringContaining("다시 실행하지 않았습니다") }); expect(count()).toBe(1);
+    now.lose(); expect(await now.ask(request)).toBeNull(); expect(count()).toBe(2); await now.bridge.close();
+    // 서버가 다시 켜졌으면 먼저 알린다. 알리는 답도 보내지 못했으면 다시 알린다.
+    now = await start(new ComputerAccessService({ database: main.database, federation, changed: vi.fn(), findComputer: () => ({ id: "pc", name: "윈도우" }) }));
+    now.lose(); expect(await now.ask(request)).toBeNull(); expect((await now.ask(request)).result).toMatchObject({ status: "unknown" }); expect(count()).toBe(2);
+    expect((await now.ask(request)).result).toMatchObject({ status: "done" }); expect(count()).toBe(3); expect((await now.ask(request)).result).not.toHaveProperty("note"); expect(count()).toBe(4);
+  }, 90_000);
+
+  it("다시 켠 뒤 같은 명령이 함께 들어오면 모두에게 알리고, 알고 다시 보낸 것만 실행한다 (#387)", async () => {
+    const { service, main, federation, approve, pc } = await connect(); setTerminalBackend("direct"); const file = path.join(pc.root, "작업 폴더", "횟수"); const count = (): number => fs.readFileSync(file, "utf8").trim().split(/\s+/).length;
+    const request = { computer: "윈도우", command: windows ? "Add-Content 횟수 'x'; '했음'" : "echo x >> 횟수; echo 했음" };
+    const first = service.command(1, request, undefined, () => undefined); await approve("always"); await first; expect(count()).toBe(1);
+    const after = new ComputerAccessService({ database: main.database, federation, changed: vi.fn(), findComputer: () => ({ id: "pc", name: "윈도우" }) }); const inner = after as any;
+    // 둘째와 셋째는 첫째가 답을 받은 뒤에야 확인을 마친다. 셋째는 그사이 다시 보낸 명령이 끝난 뒤다.
+    const target = inner.target.bind(after); let release: Array<() => void> = []; vi.spyOn(inner, "target").mockImplementationOnce(target).mockImplementationOnce(async (...values) => { await new Promise<void>((resolve) => release.push(resolve)); return target(...values); }).mockImplementationOnce(async (...values) => { await new Promise<void>((resolve) => release.push(resolve)); return target(...values); });
+    const sent = [after.command(1, request), after.command(1, request), after.command(1, request)]; expect(await sent[0]).toMatchObject({ status: "unknown" });
+    release[0](); expect(await sent[1]).toMatchObject({ status: "unknown" }); expect(count()).toBe(1);
+    expect(await after.command(1, request)).toMatchObject({ status: "done" }); expect(count()).toBe(2);
+    release[1](); expect(await sent[2]).toMatchObject({ status: "unknown" }); expect(count()).toBe(2);
+    expect(await after.command(1, request)).toMatchObject({ status: "done" }); expect(count()).toBe(3);
   }, 60_000);
 
   it("한 채팅의 여러 에이전트가 보낸 명령을 함께 실행하고, 결과는 보낸 명령에만 준다 (#363)", async () => {

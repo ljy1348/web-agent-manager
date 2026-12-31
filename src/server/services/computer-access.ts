@@ -38,6 +38,8 @@ export const COMPUTER_VIEWS = ["status", "chats", "screen", "messages", "log", "
 type Result = Record<string, unknown>;
 const hashOf = (text: string): string => crypto.createHash("sha256").update(text).digest("base64url");
 interface Computer { id: string; name: string }
+// 답이 부른 쪽으로 나간 뒤에 할 일을 맡긴다. 답을 보내지 못하면 하지 않는다.
+export type WhenSent = (run: () => void) => void;
 interface Job { approval: ShellApproval; computer: Computer; command: string; chatId: number; chat: number; folder: string; seconds: number; signature: string; state: "waiting" | "queued" | "running" | "done"; expiresAt: number; grant: number | null; delivered: boolean; promised: boolean; callers: number; live: boolean; since: number; ranAt: number | null; output: () => { text: string; omitted?: number }; result: Result | null; finished: Promise<void>; finish: (result: Result) => void }
 // grant는 계속 허용한 것으로 실행할 때 그 허용의 번호(이번 한 번만 허용했으면 null), delivered는 결과를 받아 간 요청이 있는지, promised는 나중에 다시 부르라고 답한 적이 있는지, callers는 지금 기다리는 요청 수, live는 요청할 때 채팅이 살아 있었는지, since는 그때까지의 감사 기록 번호, ranAt은 실행을 시작한 때다.
 // 컴퓨터마다 실행 중인 수와 차례를 기다리는 명령. 새 터미널이 어느 것인지 알 수 있게 여는 일은 하나씩 한다.
@@ -58,6 +60,8 @@ export class ComputerAccessService {
   private readonly jobs = new Map<string, Job>();
   private readonly lanes = new Map<string, Lane>();
   private readonly grants: ChatGrants;
+  // 이미 실행되었을 수 있다고 알린 명령과, 그 답이 나간 때
+  private readonly warned = new Map<string, number>();
 
   constructor(private readonly dependencies: ComputerAccessDependencies) { this.grants = new ChatGrants(dependencies.database); }
 
@@ -83,8 +87,9 @@ export class ComputerAccessService {
   }
 
   // 그 컴퓨터에서 명령을 실행하고 결과를 받는다. 처음에는 사용자가 허용해야 한다. 한 채팅의 여러 에이전트가 함께 쓸 수 있고, 결과를 전하지 못한 명령은 다시 실행하지 않는다(#363).
-  async command(chatId: number, params: Record<string, unknown>, signal?: AbortSignal): Promise<Result> {
-    const { database } = this.dependencies;
+  // whenSent가 없으면 답을 돌려주는 것으로 전한 것이다.
+  async command(chatId: number, params: Record<string, unknown>, signal?: AbortSignal, whenSent: WhenSent = (run) => run()): Promise<Result> {
+    const { database } = this.dependencies; const askedAt = performance.now();
     if (!Number.isInteger(chatId) || chatId < 1) throw new Error("요청한 채팅을 확인할 수 없습니다.");
     if (isReadOnlyChat(database, chatId)) throw new Error("읽기 전용 채팅은 다른 컴퓨터에 명령할 수 없습니다.");
     this.sweep();
@@ -96,7 +101,7 @@ export class ComputerAccessService {
       if (typeof params.command === "string" && params.command.replace(/\r\n?/g, "\n").trim() !== job.command) throw new Error(`그 작업 번호의 명령은 다른 것입니다: ${maskSecrets(job.command).slice(0, 200)}`);
       // 실행한 뒤 이름을 바꾸거나 연결을 지웠어도 결과는 받게 한다.
       if (params.computer !== undefined && ![job.computer.id, job.computer.name].includes(String(params.computer)) && this.dependencies.findComputer(params.computer).id !== job.computer.id) throw new Error(`그 작업 번호의 명령은 ${job.computer.name}에서 실행한 것입니다.`);
-      return this.deliver(job, signal);
+      return this.deliver(job, signal, whenSent);
     }
     const command = typeof params.command === "string" ? params.command.replace(/\r\n?/g, "\n").trim() : "";
     // 보이지 않는 글자가 섞이면 사용자가 허용한 글과 실행되는 글이 달라진다.
@@ -110,7 +115,7 @@ export class ComputerAccessService {
     const find = (): Job | undefined => [...this.jobs.values()].find((job) => job.chatId === chatId && job.signature === signature && !job.delivered);
     let job = find();
     if (job) {
-      const { ranAt } = job; const done = job.state === "done"; const result = await this.deliver(job, signal);
+      const { ranAt } = job; const done = job.state === "done"; const result = await this.deliver(job, signal, whenSent);
       // 이 요청이 오기 전에 끝나 있던 결과다. 새로 실행한 것으로 알지 않게 밝힌다.
       return done && ranAt ? { ...result, note: `${Math.round((Date.now() - ranAt) / 60_000)}분 전에 실행한 같은 명령의 결과이며 다시 실행하지 않았습니다. 새로 실행하려면 한 번 더 부르세요.` } : result;
     } else {
@@ -118,9 +123,14 @@ export class ComputerAccessService {
       const target = await this.target(computer, chat);
       if (signal?.aborted) throw new Error("도구의 연결이 끊겨 실행하지 않았습니다.");
       // 확인하는 사이 같은 채팅의 다른 요청이 먼저 들어왔으면 처음부터 다시 본다.
-      if (find()) return this.command(chatId, params, signal);
+      if (find()) return this.command(chatId, params, signal, whenSent);
       // 서버가 다시 켜지기 전에 보냈는데 결과를 전하지 못한 명령이다. 이미 실행되었을 수 있어 바로 되풀이하지 않는다.
-      if (this.forget({ chatId, signature })) return { status: "unknown", computer: computer.name, output: "", message: "서버가 다시 켜지기 전에 같은 명령을 보냈고 결과를 받지 못했습니다. 이미 실행되었을 수 있으니 그 컴퓨터의 상태를 먼저 확인하세요. 그래도 실행하려면 같은 요청을 한 번 더 부르세요." };
+      // 그 말을 전하기 전에 들어온 같은 요청에도 모두 알린다. 알고 다시 보낸 것만 실행한다.
+      const run = { chatId, signature }; const key = `${chatId} ${hashOf(signature)}`; const left = this.isUnanswered(run);
+      if (left || askedAt <= (this.warned.get(key) ?? -1)) {
+        whenSent(() => { if (left) this.forget(run); this.warned.set(key, performance.now()); });
+        return { status: "unknown", computer: computer.name, output: "", message: "서버가 다시 켜지기 전에 같은 명령을 보냈고 결과를 받지 못했습니다. 이미 실행되었을 수 있으니 그 컴퓨터의 상태를 먼저 확인하세요. 그래도 실행하려면 같은 요청을 한 번 더 부르세요." };
+      }
       job = this.enqueue({ chatId, computer, command, chat: target.chat, folder: target.folder, seconds, signature }, target.place);
       const grant = this.grants.find(chatId, "computer", computer.id);
       if (grant !== null) this.run(job, grant);
@@ -129,7 +139,7 @@ export class ComputerAccessService {
         void this.dependencies.notifications?.notify(`computer-command:${job.approval.id}`, "approval_requested", `${computer.name}에서 명령 실행 승인 필요`, { push: { title: "다른 컴퓨터 명령 승인 필요", body: `${computer.name}: ${command.slice(0, 100)}`, chatId } }).catch(() => undefined);
       }
     }
-    return this.deliver(job, signal);
+    return this.deliver(job, signal, whenSent);
   }
 
   // 채팅에 띄울 승인 요청. 여럿이면 먼저 온 것부터 하나씩 보인다.
@@ -145,6 +155,7 @@ export class ComputerAccessService {
       if (job.state === "waiting") this.end(job, { status: "stopped", message: "사용자의 허용을 기다리는 시간이 지나 실행하지 않았습니다. 필요하면 job 없이 다시 요청하세요." });
       else if (job.state === "done") this.jobs.delete(key);
     }
+    for (const [key, at] of this.warned) if (performance.now() - at > APPROVAL_LIFE_MS) this.warned.delete(key);
     // 받아 간 결과는 오래된 것부터 지워 메모리에 쌓이지 않게 한다. 번호로 다시 와도 새로 실행하지는 않는다.
     const delivered = [...this.jobs].filter(([, job]) => job.delivered);
     for (const [key] of delivered.slice(0, Math.max(0, delivered.length - MAX_DELIVERED))) this.jobs.delete(key);
@@ -224,9 +235,14 @@ export class ComputerAccessService {
     database.prepare("INSERT OR REPLACE INTO computer_runs(chat_id, signature, ran_at) VALUES (?, ?, ?)").run(chatId, hashOf(signature), Date.now());
   }
 
-  // 적어 둔 것을 지우고, 아직 남아 있던 것이면 true를 준다.
-  private forget({ chatId, signature }: Pick<Job, "chatId" | "signature">): boolean {
-    return this.dependencies.database.prepare("DELETE FROM computer_runs WHERE chat_id = ? AND signature = ? AND ran_at >= ?").run(chatId, hashOf(signature), Date.now() - RESULT_LIFE_MS).changes > 0;
+  // 보냈는데 결과를 전하지 못한 채 남아 있는 명령인지
+  private isUnanswered({ chatId, signature }: Pick<Job, "chatId" | "signature">): boolean {
+    return Boolean(this.dependencies.database.prepare("SELECT 1 FROM computer_runs WHERE chat_id = ? AND signature = ? AND ran_at >= ?").get(chatId, hashOf(signature), Date.now() - RESULT_LIFE_MS));
+  }
+
+  // 결과나 경고를 전했으면 적어 둔 것을 지운다.
+  private forget({ chatId, signature }: Pick<Job, "chatId" | "signature">): void {
+    this.dependencies.database.prepare("DELETE FROM computer_runs WHERE chat_id = ? AND signature = ?").run(chatId, hashOf(signature));
   }
 
   // 요청한 뒤 사용자가 허용을 거두거나 채팅을 멈추거나 지웠으면 실행하지 않는다. 그 뒤 다시 허용했거나 다시 켰어도 멈추기 전의 명령이다.
@@ -253,12 +269,13 @@ export class ComputerAccessService {
   }
 
   // 끝나기를 기다렸다가 결과를 준다. 아직이면 작업 번호를 주어, 다음에는 명령이 아니라 번호로 찾게 한다.
-  private async deliver(job: Job, signal?: AbortSignal): Promise<Result> {
+  private async deliver(job: Job, signal: AbortSignal | undefined, whenSent: WhenSent): Promise<Result> {
     job.callers += 1;
     const result = await this.collect(job, signal).finally(() => { job.callers -= 1; });
     if (!signal?.aborted) {
+      // 답이 나간 뒤에야 전한 것으로 본다. 그 앞에서 서버가 꺼지면 기록이 남아 다시 실행하지 않는다.
       // 받아 간 뒤에 같은 명령을 새로 보냈을 수 있어, 처음 전할 때만 적어 둔 것을 지운다.
-      if (result === job.result) { if (!job.delivered) this.forget(job); job.delivered = true; return result; }
+      if (result === job.result) { whenSent(() => { if (!job.delivered) this.forget(job); job.delivered = true; }); return result; }
       job.promised = true;
       return { ...result, job: job.approval.id };
     }

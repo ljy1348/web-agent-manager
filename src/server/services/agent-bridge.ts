@@ -45,7 +45,7 @@ import { assertTaskBranch, ExternalTaskWorkspaces } from "./task-workspaces";
 import type { ChatCallerRegistry } from "./chat-caller";
 import type { ChatBrowserService } from "./chat-browser";
 import type { ChatShellService } from "./chat-shells";
-import type { ComputerAccessService } from "./computer-access";
+import type { ComputerAccessService, WhenSent } from "./computer-access";
 import { awaitsDeviceTests, type DeviceTestService } from "./device-tests";
 import { canWriteFolder, inheritedRestrictions, withinRestrictions } from "./project-profile-launch";
 import { assertDelegablePrompt } from "../routes/tool-routes";
@@ -433,9 +433,13 @@ export class AgentBridge {
         // 다른 컴퓨터의 상태를 묻고 새 채팅의 CLI가 뜰 때까지 기다린다(#168, #169).
         socket.setTimeout(REMOTE_SEND_TIMEOUT_MS + 10_000, () => socket.destroy());
       }
-      const { callers } = this.dependencies;
-      const result = await this.execute(callers ? { ...request, params: callers.identify(request.caller, request.method, request.params ?? {}) } : request, gone.signal);
-      socket.write(`${JSON.stringify({ id: request.id ?? null, ok: true, result })}\n`);
+      const { callers } = this.dependencies; const sent: Array<() => void> = [];
+      const result = await this.execute(callers ? { ...request, params: callers.identify(request.caller, request.method, request.params ?? {}) } : request, gone.signal, (run) => { sent.push(run); });
+      // 받는 쪽이 읽었는지까지는 알 수 없고, 소켓으로 나갔는지만 안다(#387).
+      socket.write(`${JSON.stringify({ id: request.id ?? null, ok: true, result })}\n`, (error) => {
+        if (error) return;
+        try { for (const run of sent) run(); } catch (caught) { console.warn("[web-agent-manager:bridge]", "after-reply-failed", { error: caught instanceof Error ? caught.message : String(caught) }); }
+      });
     } catch (error) {
       let id: string | number | null = null;
       try {
@@ -448,7 +452,8 @@ export class AgentBridge {
   }
 
   // 허용된 브리지 메서드만 명시적으로 분기해 내부 서비스에 전달한다.
-  async execute(request: AgentBridgeRequest, signal?: AbortSignal): Promise<unknown> {
+  // whenSent는 답이 나간 뒤에 할 일을 맡기는 곳이다. 없으면 답을 돌려주는 것으로 전한 것이다.
+  async execute(request: AgentBridgeRequest, signal?: AbortSignal, whenSent?: WhenSent): Promise<unknown> {
     const params = request.params ?? {};
     switch (request.method) {
       case "ping": return { ready: true };
@@ -471,7 +476,7 @@ export class AgentBridge {
       }
       case "terminal.read": return this.shells().agentRead(Number(params.sourceChatId), params);
       case "computer.read": return this.computerAccess().read(params);
-      case "computer.command": return this.computerAccess().command(Number(params.sourceChatId), params, signal);
+      case "computer.command": return this.computerAccess().command(Number(params.sourceChatId), params, signal, whenSent);
       case "terminal.write": return this.shells().agentWrite(Number(params.sourceChatId), params, signal);
       case "memory.save": return this.memory().remember(params, this.memoryChat(params));
       case "memory.list": return { memories: this.memory().list(this.memoryChat(params).project_id) };
