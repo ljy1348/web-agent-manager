@@ -49,7 +49,7 @@ async function mockApi(page: Page) {
     };
     await route.fulfill({ json: pathname in responses ? responses[pathname] : {} });
   });
-  return { saved, decisions };
+  return { saved, decisions, elsewhere: (changed: Partial<typeof settings>): void => { settings = { ...settings, ...changed }; } };
 }
 
 // 설정 화면의 권한 요청 및 시작 화면 카드를 연다.
@@ -60,6 +60,20 @@ async function openCard(page: Page) {
   await page.getByRole("navigation", { name: "설정 항목" }).getByRole("button", { name: /권한 요청 및 시작 화면/ }).click();
   return page.locator("article.card", { hasText: "권한 요청 및 시작 화면" });
 }
+
+test("다른 기기에서 끈 자동 허용을 오래 열어 둔 화면이 다시 켜지 않는다 (#394)", async ({ page }) => {
+  const { saved, elsewhere } = await mockApi(page);
+  elsewhere({ browserAuto: true, browserSites: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const card = await openCard(page);
+  const pay = card.getByLabel("AI 브라우저에서 결제까지 자동 허용"); await expect(pay).toBeChecked();
+  elsewhere({ browserAuto: false, browserSites: false });
+  await card.getByLabel(/CLI의 새 버전 안내가 뜨면/).check();
+  await card.getByRole("button", { name: "저장", exact: true }).click();
+  await expect(card.getByText("저장했습니다.", { exact: true })).toBeVisible();
+  expect(saved).toEqual([{ autoUpdate: true, autoTrust: true, autoApprove: false, askOutside: true, browserAuto: false, browserSites: false }]);
+  await expect(pay).not.toBeChecked();
+});
 
 test("설정 카드가 저장된 정책을 보여주고 체크한 값을 그대로 저장한다", async ({ page }) => {
   const { saved } = await mockApi(page);

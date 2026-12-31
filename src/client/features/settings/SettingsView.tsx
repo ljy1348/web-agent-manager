@@ -487,20 +487,27 @@ function CliPromptSettingsCard(): React.ReactElement {
   const [askOutside, setAskOutside] = useState(true);
   const [browserAuto, setBrowserAuto] = useState(false);
   const [browserSites, setBrowserSites] = useState(false);
+  const shown = useRef<Record<string, boolean>>({});
   const [loaded, setLoaded] = useState(false);
   const [status, setStatus] = useState("");
   useEffect(() => {
     void api("/admin/cli-prompt-settings")
-      .then((data) => { setAutoUpdate(!!data.autoUpdate); setAutoTrust(!!data.autoTrust); setAutoApprove(!!data.autoApprove); setAskOutside(data.askOutside !== false); setBrowserAuto(!!data.browserAuto); setBrowserSites(!!data.browserSites); setLoaded(true); })
+      .then((data) => { show(data); setLoaded(true); })
       .catch((error: any) => setStatus(error?.message || t("설정을 불러오지 못했습니다.")));
   }, []);
-  // 변경한 자동 처리 항목을 함께 저장하고 서버가 반영한 값으로 표시한다.
+  // 서버의 값을 화면에 보이고, 무엇을 바꿨는지 알 수 있게 적어 둔다.
+  function show(data: Json): void {
+    const next = { autoUpdate: !!data.autoUpdate, autoTrust: !!data.autoTrust, autoApprove: !!data.autoApprove, askOutside: data.askOutside !== false, browserAuto: !!data.browserAuto, browserSites: !!data.browserSites };
+    shown.current = next;
+    setAutoUpdate(next.autoUpdate); setAutoTrust(next.autoTrust); setAutoApprove(next.autoApprove); setAskOutside(next.askOutside); setBrowserAuto(next.browserAuto); setBrowserSites(next.browserSites);
+  }
+  // 여기에서 바꾼 항목만 지금 서버의 값에 얹어 저장한다. 그러지 않으면 다른 기기에서 끈 자동 허용을 오래 열어 둔 화면이 다시 켠다(#394).
   async function save(event: React.FormEvent): Promise<void> {
     event.preventDefault();
     setStatus(t("저장 중…"));
     try {
-      const data = await api("/admin/cli-prompt-settings", { method: "PUT", body: JSON.stringify({ autoUpdate, autoTrust, autoApprove, askOutside, browserAuto, browserSites }) });
-      setAutoUpdate(!!data.autoUpdate); setAutoTrust(!!data.autoTrust); setAutoApprove(!!data.autoApprove); setAskOutside(data.askOutside !== false); setBrowserAuto(!!data.browserAuto); setBrowserSites(!!data.browserSites); setStatus(t("저장했습니다."));
+      const changed = Object.fromEntries(Object.entries({ autoUpdate, autoTrust, autoApprove, askOutside, browserAuto, browserSites }).filter(([key, value]) => value !== shown.current[key]));
+      show(await api("/admin/cli-prompt-settings", { method: "PUT", body: JSON.stringify({ ...await api("/admin/cli-prompt-settings"), ...changed }) })); setStatus(t("저장했습니다."));
     } catch (error: any) {
       setStatus(error?.message || t("저장에 실패했습니다."));
     }

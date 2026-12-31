@@ -75,7 +75,7 @@ export function ChatStatusTab({ notices, onOpenNotice, ...props }: ChatStatusPro
   // 다른 탭을 보는 동안에도 맡긴 채팅이 승인을 기다리는 것을 알 수 있게 한다.
   const waiting = useDetailNotice(t("뒤에서 실행 중"), background.some((item) => delegationActivity(item).className === "needs-approval") ? "need" : null);
   return <>
-    {notices.length > 0 && <ul className="chat-detail-notices" aria-label={t("다른 탭에서 확인할 것")}>{notices.map((notice) => <li key={notice.title}>
+    {notices.length > 0 && <ul className="chat-detail-notices" aria-label={t("다른 탭에서 확인할 것")}>{notices.map((notice) => <li key={`${notice.title} ${notice.text}`}>
       <button type="button" title={`${notice.title} · ${notice.text}`} onClick={() => onOpenNotice(notice)}><span><NoticeMark kind={notice.kind} /> <strong>{notice.title}</strong> {notice.text}</span><ChevronRight size={16} aria-hidden="true" /></button>
     </li>)}</ul>}
     <section>{props.titled && <h3>{t("상태")}</h3>}<dl>

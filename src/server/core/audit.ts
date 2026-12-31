@@ -51,6 +51,11 @@ export function loginRequestIdentifiers(request: IncomingMessage & { ip?: string
   return identifiers;
 }
 
+// 설정을 바꾸고 감사 기록을 남긴다. 더 허용하는 변경은 기록부터, 거두는 변경은 거두는 것부터 해서 기록 없이 허용되거나 기록 때문에 거두지 못하는 일이 없게 한다.
+export function auditedChange(loosens: boolean, change: () => unknown, record: () => void): void {
+  if (loosens) { record(); change(); } else { change(); record(); }
+}
+
 // 감사 이벤트를 민감 정보 없이 데이터베이스에 기록한다.
 export function writeAudit(
   database: AppDatabase,

@@ -28,7 +28,7 @@ interface ChatSwitchProps {
 function ChatSwitch({ follows, title, label, description, enabled, path, risk, onChanged, children }: ChatSwitchProps): React.ReactElement {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const section = useDetailNotice(title, enabled && risk ? "risk" : null, risk);
+  const section = useDetailNotice(title, enabled && risk ? "risk" : null, risk, path);
   async function toggle(): Promise<void> {
     setSaving(true); setError("");
     try { await api(path, { method: "PUT", body: JSON.stringify({ enabled: !enabled }) }); await onChanged(); } catch (caught) {

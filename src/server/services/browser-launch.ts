@@ -380,12 +380,12 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
       // tmux가 앞의 것을 아직 거두지 않았거나, 꺼진 사이에 다른 프로그램이 포트를 가져갔을 수 있어 켤 때마다 이름과 포트를 달리한다.
       const start = async (): Promise<void> => { port = await freePort(); chrome = await startProgram(options, `wam-browser-${port}-${turn += 1}`, env, executablePath, [...args, `--remote-debugging-port=${port}`, ...(as ? [`--user-agent=${as.userAgent}`] : []), "about:blank"]); remember(); };
       await start(); let again = true;
-      for (const until = Date.now() + START_TIMEOUT_MS; Date.now() < until; await sleep(100)) {
+      for (let until = Date.now() + START_TIMEOUT_MS; Date.now() < until; await sleep(100)) {
         if (chrome!.ended()) {
           // 맥에서 크롬이 켜지다 스스로 죽을 때가 있다(SIGABRT). 한 번만 다시 켠다. 종료 코드로 끝났으면 다시 켜도 같지만, 앞서 켜졌던 것이면 다시 켠다.
           const exit = chrome!.exit?.(); again &&= proven || !exit || Boolean(exit.signal); log.warn("브라우저가 켜지자마자 꺼졌습니다", { exit, again });
           if (!again) throw new TextError("브라우저가 켜지자마자 꺼졌습니다. 이 프로젝트의 브라우저 창이 이미 열려 있는지 확인해 주세요.");
-          again = false; await start(); continue;
+          again = false; await start(); until = Date.now() + START_TIMEOUT_MS; continue;
         }
         const described = await describeChrome(port);
         if (typeof described?.webSocketDebuggerUrl === "string") return { url: described.webSocketDebuggerUrl, major: /\/(\d+)/.exec(String(described.Browser))?.[1] ?? "" };

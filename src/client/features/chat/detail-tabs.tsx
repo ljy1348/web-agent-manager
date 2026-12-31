@@ -20,16 +20,17 @@ export function useDetailVisible(): boolean {
 }
 
 // 항목에서 다른 탭에도 알릴 것을 올린다. kind가 null이면 알리지 않는다. 돌려준 ref를 항목에 달면 알림을 눌렀을 때 그 자리로 간다.
-export function useDetailNotice(title: string, kind: NoticeKind | null, text = ""): React.RefObject<HTMLElement | null> {
+// 제목이 같은 항목이 있으면 key로 구분한다.
+export function useDetailNotice(title: string, kind: NoticeKind | null, text = "", key = title): React.RefObject<HTMLElement | null> {
   const section = useRef<HTMLElement>(null);
   const scope = useContext(TabScopeContext);
   const tab = scope?.tab;
   const report = scope?.report;
   useLayoutEffect(() => {
     if (!tab || !report || !kind) return;
-    report(title, { tab, kind, title, text, section });
-    return () => report(title, null);
-  }, [tab, report, kind, title, text]);
+    report(key, { tab, kind, title, text, section });
+    return () => report(key, null);
+  }, [tab, report, kind, title, text, key]);
   return section;
 }
 

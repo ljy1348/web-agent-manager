@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -49,7 +50,9 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   };
 
   // 사용자가 전에 계속 허용해 둔 것처럼 만든다.
-  const permit = (chatId: number, site: string): void => { const inner = service as any; inner.grants.add(chatId, "site", `${inner.projectOf(chatId)} 2 ${site}`); };
+  const permit = (chatId: number, site: string): void => { const inner = service as any; const projectId = inner.projectOf(chatId); const sites = inner.sitesOf(projectId);
+    // 화면에서 계속 허용한 것처럼 그 로그인의 번호를 적고, 그 번호에 허용한다.
+    const login = (sites.logins ??= {})[site] ??= randomUUID(); fs.mkdirSync(inner.profileDir(projectId), { recursive: true }); inner.saveSites(projectId, sites); inner.grants.add(chatId, "site", `${projectId} ${site} ${login}`); };
   const granted = (chatId: number): string[] => service.siteGrants(chatId).map(({ kind, target }) => `${kind} ${target}`);
 
   const create = (capacity = { cpuCores: 2, availableMemory: 8e9, cpuUsage: 0 }): ChatBrowserService => new ChatBrowserService({
@@ -386,6 +389,9 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       const pay = ref((await service.agentRead(1, false) as any).content, "결제"); const paying = service.agentAct(1, { action: "click", ref: pay }); await allow("action", false); expect(await paying).toMatchObject({ status: "denied" });
       // 결제를 묻는 카드는 사이트 자동 허용을 켜도 거두지 않는다.
       const again = service.agentAct(1, { action: "click", ref: ref((await service.agentRead(1, false) as any).content, "결제") }); await until(() => last().approval?.kind === "action"); service.setAutoSites(1, true, 1); expect(last().approval?.kind).toBe("action"); await allow("action", false); await again;
+      // 카드 칸은 묻고 비밀번호 칸은 넣지 않는다.
+      await service.open(1, `${page}/scene/card`, 1); const form = (service as any).sessions.get(1).page; await service.agentRead(1, false); const typing = service.agentAct(1, { action: "type", text: "123", ref: await refAt(form, "#cvc") }); await allow("action", false); expect(await typing).toMatchObject({ status: "denied" }); expect(await form.inputValue("#cvc")).toBe("");
+      await service.agentRead(1, false); await expect(service.agentAct(1, { action: "type", text: "1234", ref: await refAt(form, "#pw") })).rejects.toThrow("비밀번호"); expect(await form.inputValue("#pw")).toBe(""); await service.open(1, page, 1);
       // 허용을 남기지 않아, 끄면 다시 묻는다. 전체로 켜면 다른 채팅도 묻지 않는다.
       service.setAutoSites(1, false, 1); expect(granted(1)).toEqual([]); const asked = service.agentRead(1, false); await allow("site", false); expect(await asked).toMatchObject({ status: "denied" });
       database.prepare("INSERT INTO cli_prompt_automation_settings(id, browser_sites) VALUES (1, 1)").run(); expect(await service.agentRead(3, false)).toHaveProperty("content"); expect(() => service.setAutoSites(1, 1, 1)).toThrow("허용 여부");
@@ -507,26 +513,71 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       for (const act of [() => service.agentRead(1, false), () => service.agentAct(1, { action: "click", ref: pay })]) { const asking = act(); await allow("site", false); expect(await asking).toMatchObject({ status: "denied" }); }
       expect(await session.page.title()).toBe(title); await inner.sweep();
     } finally { fix(); }
-    await inner.sweep(); expect(granted(1)).toEqual(["site example.com"]); const again = service.agentRead(1, false); await allow("site"); expect(await again).toHaveProperty("content"); expect(granted(1)).toEqual(["site example.com", `site ${site}`]);
+    const again = service.agentRead(1, false); await allow("site"); expect(await again).toHaveProperty("content"); expect(granted(1)).toEqual(["site example.com", `site ${site}`]);
+    // 끝내 치우지 못한 채 껐다 켜도 새 로그인에는 쓰이지 않는다. 사용자가 직접 표시해도 같다.
+    const stuck = breakGrants("DELETE");
+    try {
+      await service.command(1, "markSignedIn"); expect(granted(1)).toEqual(["site example.com"]); await service.shutdown(); service = create(); expect(granted(1)).toEqual(["site example.com"]);
+      const reopened = service.agentOpen(1, page); await allow("site", false); expect(await reopened).toMatchObject({ status: "denied" });
+    } finally { stuck(); }
+    // 반대로 파일에만 적지 못했으면 허용을 지워 두어, 껐다 켜도 묻는다.
+    await service.open(1, page, 1); permit(1, site); const broken = breakSaving(); try { await service.command(1, "markSignedIn"); await service.shutdown(); } finally { broken.mockRestore(); }
+    service = create(); expect(granted(1)).toEqual(["site example.com"]);
   }, 60_000);
 
-  it("허용을 거두지 못하거나 로그인 표시를 적지 못하면 새 로그인을 넣지 않는다 (#387)", async () => {
+  it("프로필이 없어지거나 백업을 다른 컴퓨터에 되살리면 앞의 사이트 허용을 쓰지 않는다 (#387)", async () => {
+    const page = internal || external; const site = new URL(page).hostname; await service.clear(1, 1); await service.open(1, page, 1); permit(1, site); expect(await service.agentRead(1, false)).toHaveProperty("content");
+    // 데이터베이스에는 허용이 남고, 프로필 폴더는 새로 생긴다.
+    await service.close(1); for (const name of ["project-1", "project-1-own"]) fs.rmSync(path.join(root, "browser-profiles", name), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    expect(database.prepare("SELECT COUNT(*) FROM chat_grants").pluck().get()).toBe(1); expect(granted(1)).toEqual([]);
+    const reading = service.agentOpen(1, page); await allow("site"); expect(await reading).toHaveProperty("content"); expect(granted(1)).toEqual([`site ${site}`]);
+  }, 60_000);
+
+  it("꺼져 있는 동안 로그아웃한 것은 켤 때 정보를 저장하지 못해도 되살아나지 않는다 (#387)", async () => {
+    const page = internal || external; const site = new URL(page).hostname; await service.clear(1, 1); await service.open(1, page, 1); const inner = service as any;
+    const session = async (): Promise<string | undefined> => (await inner.sessions.get(1).context.cookies()).find((cookie: any) => cookie.name === "session")?.value;
+    const login = (cookies: Array<Record<string, unknown>>): Promise<void> => service.importLogin(1, { kind: "site", site, sender: "one", cookies } as any); const cookie = { name: "session", value: "A", domain: site, path: "/", secure: false, httpOnly: false, expires: -1 };
+    await login([cookie]); await service.close(1); await service.open(1, page, 1); expect(await session()).toBe("A"); await service.close(1); await login([]);
+    let broken = breakSaving(); try { await service.open(1, page, 1); expect(await session()).toBeUndefined(); await service.close(1); } finally { broken.mockRestore(); }
+    await service.open(1, page, 1); expect(await session()).toBeUndefined(); await service.close(1);
+    // 바뀐 쿠키를 보관하지도 못했으면 로그아웃하라는 것을 남겨 두고 다음에 다시 한다.
+    await login([cookie]); await service.open(1, page, 1); await service.close(1); await login([]); const put = vi.spyOn(inner.dependencies.vault, "put").mockImplementation(() => { throw new Error("보관하지 못함"); });
+    try { await service.open(1, page, 1); expect(await session()).toBeUndefined(); await service.close(1); } finally { put.mockRestore(); }
+    await service.open(1, page, 1); expect(await session()).toBeUndefined();
+  }, 60_000);
+
+  it("기다리는 동안 사이트 자동 허용이나 허용을 거두면 하던 조작을 하지 않는다 (#394)", async () => {
+    const page = `${internal || external}/covered`; await service.clear(1, 1); await service.open(1, page, 1); const tab = (service as any).sessions.get(1).page; const all = (on: number): void => { database.prepare("INSERT INTO cli_prompt_automation_settings(id, browser_sites) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET browser_sites = excluded.browser_sites").run(on); };
+    try {
+      for (const [on, off] of [[() => service.setAutoSites(1, true, 1), () => service.setAutoSites(1, false, 1)], [() => all(1), () => all(0)]]) {
+        on!(); await service.open(1, page, 1); const { content } = await service.agentRead(1, false) as any; const pressing = service.agentAct(1, { action: "click", ref: ref(content, "검색") }).catch((error: Error) => error.message);
+        await new Promise((resolve) => setTimeout(resolve, 700)); off!(); await tab.evaluate(() => document.querySelector("div")!.remove()); expect(await pressing).toMatch(/바뀌|다시/); expect(await tab.title()).toBe("그대로");
+      }
+      // 켰다는 기록을 남기지 못하면 켜지 않고, 끄는 것은 기록하지 못해도 끈다.
+      const auto = (): unknown => database.prepare("SELECT browser_sites, browser_auto FROM chats WHERE id = 1").get(); const lose = (run: () => void): void => { database.exec("CREATE TRIGGER lost BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(ABORT, '기록 실패'); END"); try { expect(run).toThrow("기록 실패"); } finally { database.exec("DROP TRIGGER lost"); } };
+      lose(() => service.setAutoSites(1, true, 1)); lose(() => service.setAuto(1, true, 1)); expect(auto()).toEqual({ browser_sites: 0, browser_auto: 0 });
+      service.setAutoSites(1, true, 1); service.setAuto(1, true, 1); lose(() => service.setAutoSites(1, false, 1)); lose(() => service.setAuto(1, false, 1)); expect(auto()).toEqual({ browser_sites: 0, browser_auto: 0 });
+    } finally { database.prepare("UPDATE chats SET browser_sites = 0, browser_auto = 0").run(); database.prepare("DELETE FROM cli_prompt_automation_settings").run(); }
+  }, 60_000);
+
+  it("로그인 표시를 적지 못하면 새 로그인을 넣지 않는다 (#387)", async () => {
     const page = internal || external; const site = new URL(page).hostname; await service.clear(1, 1);
     const login = (sender: string, value: string): Promise<void> => service.importLogin(1, { kind: "site", site, sender, cookies: [{ name: "session", value, domain: site, path: "/", secure: false, httpOnly: false, expires: -1 }] });
     await service.open(1, page, 1); const { context } = (service as any).sessions.get(1); const value = async (): Promise<string | undefined> => (await context.cookies()).find((cookie: any) => cookie.name === "session")?.value;
     // 처음 로그인하는 사이트다. 표시 없이 쿠키만 남으면 다시 켠 뒤 AI가 묻지 않고 읽는다.
     let broken = breakSaving(); try { await expect(login("one", "A")).rejects.toThrow("저장하지 못했습니다"); expect(await value()).toBeUndefined(); await context.addCookies([{ name: "later", value: "1", domain: site, path: "/" }]); await (service as any).sweep(); expect(JSON.stringify(await (service as any).savedCookies(1))).not.toContain("later"); } finally { broken.mockRestore(); }
     await login("one", "A"); permit(1, site); const fix = breakGrants("DELETE");
-    try { await expect(login("two", "B")).rejects.toThrow("저장 실패"); expect(await value()).toBe("A"); } finally { fix(); }
-    permit(1, site); broken = breakSaving(); try { await expect(login("two", "B")).rejects.toThrow("저장하지 못했습니다"); expect(await value()).toBe("A"); expect(granted(1)).toEqual([]); } finally { broken.mockRestore(); }
+    // 앞의 허용을 지우지 못해도 새 로그인에는 쓰이지 않는다.
+    try { await login("two", "B"); expect(await value()).toBe("B"); expect(granted(1)).toEqual([]); } finally { fix(); }
+    await login("one", "A"); permit(1, site); broken = breakSaving(); try { await expect(login("two", "B")).rejects.toThrow("저장하지 못했습니다"); expect(await value()).toBe("A"); expect(granted(1)).toEqual([]); } finally { broken.mockRestore(); }
     await login("two", "B"); expect(await value()).toBe("B");
   }, 60_000);
 
   it("기록을 지우다 멈춰도 사이트 허용은 이미 거두었다 (#387)", async () => {
-    await service.clear(1, 1); await service.open(1, local, 1); permit(1, "example.com"); permit(3, "example.com"); database.prepare("INSERT INTO chat_grants(chat_id, kind, target) VALUES (1, 'site', '11 2 example.com')").run();
+    await service.clear(1, 1); await service.open(1, local, 1); permit(1, "example.com"); permit(3, "example.com"); database.prepare("INSERT INTO chat_grants(chat_id, kind, target) VALUES (1, 'site', '11 example.com one')").run();
     const removing = vi.spyOn(fs.promises, "rm").mockRejectedValue(new Error("지우지 못함"));
     try { await expect(service.clear(1, 1)).rejects.toThrow("지우지 못함"); } finally { removing.mockRestore(); }
-    expect([granted(1), granted(3)]).toEqual([[], []]); expect(database.prepare("SELECT target FROM chat_grants").pluck().all()).toEqual(["11 2 example.com"]);
+    expect([granted(1), granted(3)]).toEqual([[], []]); expect(database.prepare("SELECT target FROM chat_grants").pluck().all()).toEqual(["11 example.com one"]);
   }, 40_000);
 
   it("쓰던 브라우저에서 허용한 사이트는 연결을 끊으면 없어지고, 이 프로젝트의 허용과 섞이지 않는다 (#387)", async () => {
@@ -555,6 +606,9 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     service.decide(1, last().approval!.id, true, 1); expect(await act).toContain("바뀌"); expect(await page.title()).toBe("찾음");
     await service.agentOpen(1, `${external}/keys`); session = (service as any).sessions.get(1); ({ page } = session);
     expect((await press("#word", "Enter")).title).toBe("조회됨");
+    // Enter로 결제하는 칸이어도, 거절한 뒤 그 칸에 띄어쓰기를 넣는 것은 결제가 아니다.
+    await page.evaluate(() => { document.querySelector("form button")!.textContent = "결제"; }); const paid = press("#word", "Enter"); expect(await allow("action", false)).toContain("결제"); expect(await paid).toMatchObject({ status: "denied" });
+    expect(await service.agentAct(1, { action: "press", key: "Space" })).toHaveProperty("content"); expect(await page.inputValue("#word")).toBe(" ");
     for (const key of ["Enter", "Space"]) { const pay = press("#drop", key); expect(await allow("action", false)).toContain("결제"); expect(await pay).toMatchObject({ status: "denied" }); }
     await vi.waitFor(async () => expect(page.frames()).toHaveLength(2)); const inner = page.frames().find((frame: any) => frame !== page.mainFrame());
     await vi.waitFor(async () => { await page.wake(); await page.focus("iframe"); await inner.evaluate(() => document.querySelector("button")!.focus()); const at = await page.focused(); expect(await at?.evaluate((el: Element) => el.textContent)).toBe("후원하기"); }, { timeout: 8_000 });
