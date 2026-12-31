@@ -17,11 +17,13 @@ APT_UPDATED=0
 can_apt_install() {
   [[ "$(uname -s)" == "Linux" ]] && [[ "$(id -u)" -eq 0 ]] && command -v apt-get >/dev/null 2>&1
 }
+apt_update_once() {
+  [[ "$APT_UPDATED" -eq 0 ]] || return 0
+  apt-get update -qq
+  APT_UPDATED=1
+}
 apt_install_once() {
-  if [[ "$APT_UPDATED" -eq 0 ]]; then
-    apt-get update -qq
-    APT_UPDATED=1
-  fi
+  apt_update_once
   apt-get install -y --no-install-recommends "$@" >/dev/null
 }
 
@@ -115,6 +117,8 @@ ensure_browser_libraries() {
     libxkbcommon.so.0:libxkbcommon0 libpango-1.0.so.0:libpango-1.0-0 libcairo.so.2:libcairo2 libXcomposite.so.1:libxcomposite1 libXdamage.so.1:libxdamage1 libXfixes.so.3:libxfixes3 libXrandr.so.2:libxrandr2; do
     file="${entry%%:*}"; package="${entry#*:}"
     if grep -qF "$file " <<<"$installed"; then continue; fi
+    # 목록을 받아야 이 버전의 이름을 알 수 있다.
+    if can_apt_install; then apt_update_once || true; fi
     # Ubuntu 24.04부터는 이름이 바뀌었고, 옛 이름으로는 설치되지 않는 것이 있다.
     if apt-cache show "${package}t64" >/dev/null 2>&1; then package="${package}t64"; fi
     missing+=("$package")
