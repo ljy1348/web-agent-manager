@@ -1146,12 +1146,22 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     // 옛 화면이 쉬지 않고 바뀌어도 새 페이지를 기다리는 동안에는 작게, 1초에 16번쯤까지만 받는다.
     await page.evaluate(() => { const box = document.createElement("div"); box.style.cssText = "position:fixed;left:0;top:0;width:120px;height:60px"; document.body.append(box); let count = 0; setInterval(() => { box.style.background = `rgb(${count = (count + 9) % 255},0,0)`; }, 10); });
     let release!: () => void; hold = new Promise((resolve) => { release = resolve; }); await page.evaluate(() => { location.href = "/sniff?slow"; }); await until(() => last().opening); await until(() => Math.abs(wide(frames.at(-1)!) - small) < 2);
-    const before = frames.length; await new Promise((resolve) => setTimeout(resolve, 1_000)); expect(frames.length - before).toBeGreaterThan(3); expect(frames.length - before).toBeLessThan(25); release();
+    const before = frames.length; await new Promise((resolve) => setTimeout(resolve, 1_000)); expect(frames.length - before).toBeGreaterThan(3); expect(frames.length - before).toBeLessThan(25);
+    // 여는 동안에도 손가락을 움직이면 쉬지 않고 받는다.
+    const waiting = frames.length; for (let step = 0; step < 50; step += 1) { service.input(1, { kind: "touch", type: "move", id: "여는 중", page: page.documentKey(), x: 200, y: 300 - step, t: step * 20 }); await new Promise((resolve) => setTimeout(resolve, 20)); } expect(frames.length - waiting).toBeGreaterThan(25); release();
     await until(() => !last().opening); await until(() => wide(frames.at(-1)!) === 900 && frames.at(-1)!.page === page.documentKey()); expect(await page.title()).toBe("늦게 온 것");
     gone = 1; await page.evaluate(() => { location.href = "/sniff?gone"; }); await until(() => gone === 2); await until(() => !last().opening);
     // 주소의 # 뒤만 바뀌는 이동에는 뜨지 않는다.
     const count = states.length; await page.evaluate(() => { location.hash = "b"; }); await until(() => last().url.endsWith("#b")); expect(states.slice(count).some((state) => state.opening)).toBe(false);
   }, 60_000);
+
+  it("페이지가 보던 주소를 그대로 다시 적어도 AI가 읽은 화면으로 이어서 하고, 다른 주소로 바꾸면 다시 읽게 한다", async () => {
+    await service.open(1, `${local}/names`, 1); const { page } = (service as any).sessions.get(1); const scroll = (): Promise<unknown> => service.agentAct(1, { action: "scroll", direction: "down" }); let heard = 0; page.mainSession.on("Page.navigatedWithinDocument", () => { heard += 1; });
+    const ref = async (): Promise<string> => /\[ref=(\w+)\]/.exec(String((await service.agentRead(1, false)).content))![1]; const press = (at: string): Promise<unknown> => service.agentAct(1, { action: "click", ref: at });
+    await page.evaluate(() => { document.body.innerHTML = "<button onclick='document.title=`눌림`'>누르기</button>"; }); const first = await ref();
+    await page.evaluate(() => { history.replaceState({}, "", location.href); }); await until(() => heard === 1); await press(first); expect(await page.title()).toBe("눌림");
+    const second = await ref(); await page.evaluate(() => { history.replaceState({}, "", "?b"); }); await until(() => heard === 2); await expect(press(second)).rejects.toThrow("다시 읽고"); await scroll();
+  }, 30_000);
 
   it("미리 켠 빈 화면은 보내지 않고, 연 페이지부터 보낸다", async () => {
     await service.warm(1, 1); await service.view(1, { width: 900, height: 700, scale: 1 }); await new Promise((resolve) => setTimeout(resolve, 1_000)); expect(frames).toHaveLength(0);

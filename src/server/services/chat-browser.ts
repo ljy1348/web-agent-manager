@@ -552,7 +552,8 @@ export class ChatBrowserService {
     if (session && input.kind === "touch") {
       this.touch(session); session.lastTouchedAt = session.lastUserInputAt = Date.now(); session.queuedWheel = null; session.queuedScroll = null; session.coast = null;
       // 누른 것과 똑같이 받자마자 센다. 굴리기만 한 것인지는 페이지마다 달라 가리지 않는다.
-      if (input.type !== "move") session.userInputs += 1;
+      // 여는 동안 쉬며 받던 장면도, 손가락을 움직이는 동안에는 쉬지 않고 받는다.
+      if (input.type === "move") session.hurry?.(); else session.userInputs += 1;
       const { scene } = session; if (input.type !== "start" || !session.dialog) this.enqueue(session, () => this.applyTouch(session, input, scene)); return;
     }
     // 밀린 이동은 버려도 되지만 누름과 글자는 버리면 안 된다.

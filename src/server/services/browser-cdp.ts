@@ -84,8 +84,9 @@ interface TargetInfo {
 const MAX_OPENED = 50;
 const MAX_REDIRECTS = 2_000;
 const MAX_RECEIVED = 1_000;
-// 다시 여는 것이 이보다 오래 걸리면 옛 화면이라도 다시 쓸 수 있게 한다.
+// 끝까지 읽히지 않는 페이지도 있어 이만큼만 여는 중으로 본다.
 const OPENING_LIMIT_MS = 15_000;
+// 다시 여는 것이 이보다 오래 걸리면 옛 화면이라도 다시 쓸 수 있게 한다.
 const RENEW_LIMIT_MS = 20_000;
 // 페이지를 만졌는지 물을 때 기다리는 시간
 const USED_WAIT_MS = 1_000;
@@ -942,11 +943,12 @@ export class CdpPage extends EventEmitter {
     session.on("Page.navigatedWithinDocument", (params: { frameId: string; url: string }) => {
       const frame = this.frameMap.get(params.frameId);
       if (!frame) return;
-      frame.urlValue = params.url;
+      const moved = frame.urlValue !== params.url; frame.urlValue = params.url;
       // 문서를 새로 읽지 않는 이동은 읽기를 마쳤다는 신호가 따로 오지 않는다.
       // 다른 문서를 받는 중에 옛 문서가 주소를 고쳐 쓴 것은 이동이 끝난 것이 아니다.
       if (isMain && params.frameId === this.mainFrameId && !this.moving?.id && !this.moving?.renew) { this.moving = null; this.markLoaded(); }
-      this.emit("framenavigated", frame);
+      // 보던 주소를 그대로 다시 적은 것은 옮겨 간 것이 아니다. 다 열린 뒤에 이렇게 하는 사이트가 있어 AI의 누르기가 거절됐다(#369).
+      if (moved) this.emit("framenavigated", frame);
     });
     session.on("Page.frameDetached", (params: { frameId: string; reason?: string }) => {
       // 다른 프로세스로 옮겨 간 것이면 틀은 그대로 있다.
