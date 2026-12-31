@@ -13,7 +13,7 @@ export function createShellRouter(shells: ChatShellService): Router {
   };
   const guards = [requireAdmin, requireNonTemporarySession];
   router.get("/chats/:id/shells", ...guards, handle((chatId) => shells.state(chatId)));
-  router.post("/chats/:id/shells", ...guards, handle((chatId, request) => shells.create(chatId, request.authUser!.id)));
+  router.post("/chats/:id/shells", ...guards, handle((chatId, request) => shells.create(chatId, request.authUser!.id, request.body?.forCommand === true)));
   router.post("/chats/:id/shells/approval", ...guards, handle((chatId, request) => shells.decide(chatId, request.body?.id, request.body?.decision, request.authUser!.id)));
   router.delete("/chats/:id/shells/:shellId", ...guards, handle((chatId, request) => shells.close(chatId, request.params.shellId, request.authUser!.id)));
   return router;

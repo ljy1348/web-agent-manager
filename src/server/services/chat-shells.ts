@@ -25,6 +25,8 @@ const DEFAULT_ROWS = 36;
 const APPROVAL_WAIT_MS = 25_000;
 const APPROVAL_LIFE_MS = 10 * 60_000;
 const SWEEP_MS = 60_000;
+// 명령용 터미널을 열고 명령을 보낸 쪽이 붙을 때까지 기다리는 시간. 지나도 보는 쪽이 없으면 닫지 못하고 끊긴 것이다.
+const COMMAND_IDLE = "-2 minutes";
 const USER_TYPING_MS = 2_000;
 const SETTLE_MS = 3_000;
 const DEFAULT_LINES = 200;
@@ -41,6 +43,7 @@ const PASSWORD_WORDS = /password|passphrase|passcode|verification code|\bPIN\b|\
 const PASSWORD_PROMPT = /(?:password|passphrase|passcode|verification code|\bPIN\b|\bOTP\b|암호|비밀번호|인증 ?번호)[^\n]{0,80}[:：]\s*$/i;
 const KEYS: Record<string, string> = { Enter: "Enter", "Ctrl+C": "C-c", Escape: "Escape", Tab: "Tab", ArrowUp: "Up", ArrowDown: "Down" };
 
+// number가 음수면 다른 컴퓨터의 에이전트가 명령 하나를 실행하려고 연 터미널이다. 사용자와 에이전트의 목록에 넣지 않는다(#381).
 interface ShellRow { id: string; chat_id: number; number: number; cwd: string; tmux_name: string }
 // 입력줄에 남은 글. 숫자는 그 채팅의 에이전트가 넣고 아직 실행하지 않은 것이고, unknown은 서버를 다시 켜 알 수 없는 것이다.
 type Unsent = "user" | "unknown" | number | null;
@@ -154,8 +157,8 @@ export class ChatShellService {
 
   state(chatId: number): ShellState { this.assertChat(chatId); return this.stateOf(chatId); }
 
-  // 채팅의 작업 폴더에서 새 터미널을 연다.
-  create(chatId: number, userId: number): ShellState {
+  // 채팅의 작업 폴더에서 새 터미널을 연다. 명령용은 목록에 없으므로 연 것을 opened로 따로 알린다.
+  create(chatId: number, userId: number, forCommand = false): ShellState & { opened: Pick<ShellInfo, "id" | "cwd"> } {
     const { database, capacity } = this.dependencies;
     this.assertChat(chatId);
     const { workspace } = database.prepare("SELECT COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { workspace: string };
@@ -165,8 +168,9 @@ export class ChatShellService {
     const open = this.rows();
     if (open.length >= limit) throw new TextError("이 컴퓨터에서 동시에 켤 수 있는 터미널은 {max}개입니다. 쓰지 않는 터미널을 닫아 주세요.", { max: limit });
     const used = new Set(open.filter((row) => row.chat_id === chatId).map((row) => row.number));
-    let number = 1;
-    while (used.has(number)) number += 1;
+    const step = forCommand ? -1 : 1;
+    let number = step;
+    while (used.has(number)) number += step;
     const id = crypto.randomUUID();
     const row: ShellRow = { id, chat_id: chatId, number, cwd: workspace, tmux_name: `wam_shell_${id.slice(0, 8)}` };
     const { command, args } = userShell();
@@ -197,9 +201,9 @@ export class ChatShellService {
       spawnSync("tmux", ["set-option", "-w", "-t", exactTmuxTarget(row.tmux_name), "window-size", "smallest"], { stdio: "ignore" });
     }
     database.prepare("INSERT INTO chat_shells(id, chat_id, number, cwd, tmux_name) VALUES (?, ?, ?, ?, ?)").run(id, chatId, number, workspace, row.tmux_name);
-    this.lastUsed.set(chatId, id);
+    this.touch(row);
     writeAudit(database, userId, "shell.open", "chat", String(chatId), { number });
-    return this.publish(chatId);
+    return { ...this.changed(row), opened: { id, cwd: workspace } };
   }
 
   close(chatId: number, shellId: unknown, userId: number): ShellState {
@@ -208,6 +212,7 @@ export class ChatShellService {
     if (row) {
       this.kill(row);
       writeAudit(this.dependencies.database, userId, "shell.close", "chat", String(chatId), { number: row.number });
+      return this.changed(row);
     }
     return this.publish(chatId);
   }
@@ -248,7 +253,7 @@ export class ChatShellService {
     const viewer: Viewer = { client: null, cols: clamp(cols, SHELL_MIN_COLS, SHELL_MAX_COLS, DEFAULT_COLS), rows: clamp(rows, SHELL_MIN_ROWS, SHELL_MAX_ROWS, DEFAULT_ROWS), held: false, lost: 0 };
     if (!watched) { exitTmuxCopyMode(row.tmux_name); live.scrolled = false; }
     live.viewers.set(key, viewer);
-    this.lastUsed.set(row.chat_id, row.id);
+    this.touch(row);
     if (directTerminalExists(row.tmux_name)) {
       viewer.held = true;
       this.fitDirect(row, live);
@@ -305,7 +310,7 @@ export class ChatShellService {
       live.lastUserInputAt = Date.now();
       const unsent = leavesUnsentText(data, live.typing !== null);
       if (!unsent) live.typing = null; else if (live.typing !== "unknown") live.typing = "user";
-      this.lastUsed.set(row.chat_id, row.id);
+      this.touch(row);
       if (this.cancelWaiting(row.id)) this.publish(row.chat_id);
     }
     target.write(data);
@@ -393,10 +398,12 @@ export class ChatShellService {
     this.live.clear();
   }
 
-  // 지운 채팅의 터미널을 끝내고, 이미 끝난 터미널을 목록에서 뺀다.
+  // 지운 채팅의 터미널과 버려진 명령용 터미널을 끝내고, 이미 끝난 터미널을 목록에서 뺀다.
   sweep(): void {
     const { database } = this.dependencies;
     for (const row of this.rows()) if (!database.prepare("SELECT 1 FROM chats WHERE id = ?").get(row.chat_id)) this.kill(row);
+    const old = database.prepare("SELECT id, chat_id, number, cwd, tmux_name FROM chat_shells WHERE number < 0 AND created_at < datetime('now', ?)").all(COMMAND_IDLE) as ShellRow[];
+    for (const row of old) if (!this.live.get(row.id)?.viewers.size) this.kill(row);
     this.forgetEnded();
     // 넣은 요청은 결과를 전할 때까지 남긴다.
     for (const request of this.requests.values()) if (request.state !== "sent" && request.expiresAt < Date.now()) {
@@ -536,7 +543,7 @@ export class ChatShellService {
 
   private pick(chatId: number, number: unknown): ShellRow {
     const panes = this.panes();
-    const rows = this.rows(chatId).filter((row) => panes.has(row.tmux_name) || directTerminalExists(row.tmux_name));
+    const rows = this.rows(chatId).filter((row) => row.number > 0 && (panes.has(row.tmux_name) || directTerminalExists(row.tmux_name)));
     const last = this.lastUsed.get(chatId);
     const found = number === undefined || number === null ? rows.find((row) => row.id === last) ?? rows.at(-1) : rows.find((row) => row.number === Number(number));
     if (!found) throw new Error(rows.length ? `터미널 번호를 확인하세요. 열린 터미널: ${rows.map((row) => row.number).join(", ")}` : "열린 WAM 터미널이 없습니다. 사용자에게 채팅 위의 터미널 단추로 열어 달라고 알려 주세요.");
@@ -545,7 +552,7 @@ export class ChatShellService {
 
   private stateOf(chatId: number): ShellState {
     const panes = this.panes();
-    const shells = this.rows(chatId).flatMap((row): ShellInfo[] => {
+    const shells = this.rows(chatId).filter((row) => row.number > 0).flatMap((row): ShellInfo[] => {
       const direct = directTerminalExists(row.tmux_name);
       const pane = panes.get(row.tmux_name);
       return direct || pane ? [{ id: row.id, number: row.number, cwd: pane?.cwd || row.cwd, command: direct ? null : SHELL_NAMES.test(pane!.command) ? "" : pane!.command, direct }] : [];
@@ -562,6 +569,12 @@ export class ChatShellService {
     this.dependencies.transport.shellState(state);
     return state;
   }
+
+  // 터미널이 생기거나 없어진 것을 화면에 알린다. 명령용은 목록에 없어 알릴 것이 없다.
+  private changed(row: ShellRow): ShellState { return row.number > 0 ? this.publish(row.chat_id) : this.stateOf(row.chat_id); }
+
+  // 사용자가 마지막으로 쓴 터미널로 적는다.
+  private touch(row: ShellRow): void { if (row.number > 0) this.lastUsed.set(row.chat_id, row.id); }
 
   private command(row: ShellRow): string | null { return this.stateOf(row.chat_id).shells.find((item) => item.id === row.id)?.command ?? null; }
 
@@ -633,7 +646,7 @@ export class ChatShellService {
     // 넣은 요청은 남겨, 다시 부른 도구가 다른 터미널에 또 넣지 않고 끝났다는 결과를 받게 한다.
     for (const request of this.requests.values()) if (request.row.id === row.id) this.finish(request, { status: "closed", message: "터미널이 끝났습니다." });
     if (this.lastUsed.get(row.chat_id) === row.id) this.lastUsed.delete(row.chat_id);
-    if (this.dependencies.database.prepare("DELETE FROM chat_shells WHERE id = ?").run(row.id).changes) this.publish(row.chat_id);
+    if (this.dependencies.database.prepare("DELETE FROM chat_shells WHERE id = ?").run(row.id).changes) this.changed(row);
   }
 
   private release(live: Live, key: object): void {

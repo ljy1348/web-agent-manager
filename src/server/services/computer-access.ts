@@ -261,8 +261,8 @@ export class ComputerAccessService {
     return job.result;
   }
 
-  private async call(computer: Computer, path: string, method = "GET"): Promise<Result> {
-    const reply = await this.dependencies.federation.request(computer.id, path, method, method === "GET" ? undefined : {}, REQUEST_TIMEOUT_MS);
+  private async call(computer: Computer, path: string, method = "GET", data: object = {}): Promise<Result> {
+    const reply = await this.dependencies.federation.request(computer.id, path, method, method === "GET" ? undefined : data, REQUEST_TIMEOUT_MS);
     let body: Result = {};
     try { body = JSON.parse(Buffer.from(reply.body).toString("utf8")) as Result; } catch { /* 옛 버전이나 중간 서버의 답 */ }
     if (reply.status >= 300 || !reply.contentType.includes("json")) throw new Error(`${computer.name}: ${String(body.error ?? `요청이 실패했습니다(${reply.status}). 그 컴퓨터의 WAM이 이 기능을 모르는 옛 버전일 수 있습니다.`)}`);
@@ -293,11 +293,13 @@ export class ComputerAccessService {
   // 새 터미널을 열어 명령 하나를 실행하고 닫는다. 사용자가 쓰는 터미널은 건드리지 않는다.
   private async execute(job: Job): Promise<Result> {
     const { computer, chat } = job;
-    type Shells = { shells: { shells: Array<{ id: string; cwd: string }> } };
+    type Shell = { id: string; cwd: string }; type Shells = { shells: { shells: Shell[]; opened?: Shell } };
     const lane = this.laneOf(computer.id);
     const opening = lane.opening.then(async () => {
       const known = new Set((await this.call(computer, `/chats/${chat}/shells`) as Shells).shells.shells.map((item) => item.id));
-      return (await this.call(computer, `/chats/${chat}/shells`, "POST") as Shells).shells.shells.filter((item) => !known.has(item.id));
+      const { shells, opened: mine } = (await this.call(computer, `/chats/${chat}/shells`, "POST", { forCommand: true }) as Shells).shells;
+      // TODO(#381): 옛 버전은 명령용인 줄 모르고 사용자의 목록에 넣으므로 거기서 새로 생긴 것을 찾는다. 연결된 컴퓨터가 모두 1.0.0-preview.76 이상이면 목록을 보지 않게 한다.
+      return mine ? [mine] : shells.filter((item) => !known.has(item.id));
     });
     lane.opening = opening.catch(() => undefined);
     const opened = await opening;

@@ -77,6 +77,8 @@ export function ShellPanel({ chat, state, onState, socket, onClose, onAsk, float
   const [error, setError] = useState("");
   const shells = state?.shells ?? [];
   const current = shells.find((item) => item.id === selected) ?? shells.at(-1) ?? null;
+  // 고르지 않았어도 보던 탭을 붙들어, 다른 곳에서 터미널이 생기거나 닫혀도 화면이 바뀌지 않게 한다(#381).
+  if (current && current.id !== selected) setSelected(current.id);
   const run = async (request: () => Promise<Json>, after?: (next: ShellState) => void): Promise<void> => {
     setBusy(true); setError("");
     try { const { shells: next } = await request() as { shells: ShellState }; onState(next); after?.(next); } catch (caught) { setError(message(caught)); } finally { setBusy(false); }

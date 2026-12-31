@@ -94,6 +94,23 @@ test("실행 중인 터미널은 물어본 뒤에만 닫는다", async ({ page }
   expect(asked).toHaveLength(2); expect(log.calls).toEqual(["DELETE shells/s2", "DELETE shells/s1"]);
 });
 
+for (const chosen of [true, false]) test(`다른 곳에서 터미널이 생기거나 닫혀도 보던 탭을 그대로 둔다 (${chosen ? "고른 탭" : "고르지 않은 탭"}, #381)`, async ({ page }) => {
+  const { log, push } = await open(page, 1440, 900, { ...EMPTY, shells: [shell(1), shell(2)] });
+  await toggle(page).click();
+  const seen = page.getByRole("button", { name: chosen ? "터미널 1" : "터미널 2", exact: true });
+  if (chosen) await seen.click();
+  await expect(seen).toHaveAttribute("aria-pressed", "true"); await expect(page.locator(".shell-screen .xterm-rows")).toContainText("expected 5");
+  await expect.poll(() => log.sent.at(-1)?.type).not.toBe("shell_leave"); const before = log.sent.length;
+  for (let turn = 0; turn < 3; turn += 1) {
+    push({ ...EMPTY, shells: [shell(1), shell(2), shell(3)] }); await expect(page.getByRole("button", { name: "터미널 3", exact: true })).toBeVisible(); await expect(seen).toHaveAttribute("aria-pressed", "true");
+    push({ ...EMPTY, shells: [shell(1), shell(2)] }); await expect(page.getByRole("button", { name: "터미널 3", exact: true })).toHaveCount(0); await expect(seen).toHaveAttribute("aria-pressed", "true");
+  }
+  // 화면을 떠났다가 다시 청하지도 않는다.
+  expect(log.sent.slice(before).map((item) => item.type).filter((type) => type !== "shell_resize")).toEqual([]);
+  // 보던 탭이 닫히면 남은 탭을 보인다.
+  push({ ...EMPTY, shells: [shell(chosen ? 2 : 1)] }); await expect(page.getByRole("button", { name: chosen ? "터미널 2" : "터미널 1", exact: true })).toHaveAttribute("aria-pressed", "true");
+});
+
 test("AI가 넣으려는 글을 패널을 열지 않아도 보고 정한다", async ({ page }) => {
   const { log, push } = await open(page, 1440, 900, { ...EMPTY, shells: [shell(1, "ssh")] });
   push({ ...log.state, approval: APPROVAL });

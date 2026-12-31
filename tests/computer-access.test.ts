@@ -91,6 +91,41 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     expect(main.database.prepare("SELECT COUNT(*) AS count FROM audit_logs WHERE action = 'computer.command'").get()).toEqual({ count: 3 });
   }, 90_000);
 
+  for (const backend of ["direct", "tmux"] as const) it.skipIf(backend === "tmux" && (!hasTmux || windows))(`명령용 임시 터미널은 사용자의 목록에 넣지도 알리지도 않는다 (${backend}, #381)`, async () => {
+    useTestTerminal(backend);
+    const { service, shells, approve, pc } = await connect(); const mine = shells.create(1, 1).shells[0];
+    const told = vi.spyOn((shells as any).dependencies.transport, "shellState"); const lists: string[][] = []; let most = 0;
+    const count = (): number => (pc.database.prepare("SELECT COUNT(*) AS count FROM chat_shells").get() as { count: number }).count;
+    const watch = setInterval(() => { most = Math.max(most, count()); lists.push(shells.state(1).shells.map((item) => item.id)); }, 100);
+    const first = service.command(1, { computer: "윈도우", command: windows ? "Start-Sleep 1; '하나'" : "sleep 1; echo 하나" }); await approve("always");
+    await vi.waitFor(() => expect(count()).toBe(2), 20_000);
+    // 도는 동안에도 에이전트가 번호 없이 읽는 터미널은 사용자의 것이고, 새로 여는 터미널의 번호도 밀리지 않는다.
+    expect(shells.agentRead(1, {})).toMatchObject({ terminal: 1, terminals: [{ terminal: 1 }] }); expect(() => (shells as any).pick(1, -1)).toThrow("열린 터미널: 1");
+    expect(await first).toMatchObject({ status: "done", output: "하나" });
+    expect(await service.command(1, { computer: "윈도우", command: "echo two" })).toMatchObject({ status: "done", output: "two" }); clearInterval(watch);
+    expect(most).toBe(2); expect(count()).toBe(1); expect(new Set(lists.map(String))).toEqual(new Set([mine.id])); expect(told).not.toHaveBeenCalled();
+    // 누가 열고 닫았는지는 그대로 남는다.
+    expect(pc.database.prepare("SELECT action, COUNT(*) AS count FROM audit_logs WHERE action LIKE 'shell.%' GROUP BY action ORDER BY action").all()).toEqual([{ action: "shell.close", count: 2 }, { action: "shell.open", count: 3 }]);
+  }, 60_000);
+
+  it("임시 터미널을 구분하지 못하는 옛 버전의 컴퓨터에서도 명령을 실행하고 닫는다 (#381)", async () => {
+    const { service, shells, approve } = await connect(); setTerminalBackend("direct"); const mine = shells.create(1, 1).shells[0]; const create = shells.create.bind(shells);
+    vi.spyOn(shells, "create").mockImplementation((chatId, userId) => { const { opened: _opened, ...state } = create(chatId, userId); return state as ReturnType<typeof create>; });
+    const running = service.command(1, { computer: "윈도우", command: "echo old" }); await approve();
+    expect(await running).toMatchObject({ status: "done", output: "old" }); expect(shells.state(1).shells.map((item) => item.id)).toEqual([mine.id]);
+  }, 60_000);
+
+  it("닫지 못하고 끊긴 명령용 터미널은 저절로 끝낸다 (#381)", async () => {
+    const { shells, pc } = await connect(); setTerminalBackend("direct"); const { opened } = shells.create(1, 1, true); const viewer = {};
+    const left = (): boolean => { shells.sweep(); return Boolean(pc.database.prepare("SELECT 1 FROM chat_shells WHERE id = ?").get(opened.id)); };
+    expect(shells.state(1).shells).toEqual([]); expect(left()).toBe(true);
+    pc.database.exec("UPDATE chat_shells SET created_at = datetime('now', '-11 minutes')");
+    shells.view(opened.id, viewer, 80, 24); expect(left()).toBe(true);
+    // 윈도우는 켜지는 중인 터미널을 닫으면 미뤄 둔 크기 조절이 뒤늦게 실패한다.
+    await vi.waitFor(() => expect((shells as any).live.get(opened.id).screen.logicalText()).not.toBe(""), 15_000);
+    shells.unview(opened.id, viewer); expect(left()).toBe(false);
+  }, 30_000);
+
   it("허용하지 않으면 실행하지 않고, 결과를 못 받은 명령은 다시 실행하지 않는다", async () => {
     const { service, approve, pc } = await connect(); setTerminalBackend("direct"); const file = path.join(pc.root, "작업 폴더", "횟수");
     const request = { computer: "윈도우", command: windows ? "Add-Content 횟수 'x'; '했음'" : "echo x >> 횟수; echo 했음" };
