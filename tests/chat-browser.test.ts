@@ -52,7 +52,10 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   // 사용자가 전에 계속 허용해 둔 것처럼 만든다.
   const permit = (chatId: number, site: string): void => { const inner = service as any; const projectId = inner.projectOf(chatId); const sites = inner.sitesOf(projectId);
     // 화면에서 계속 허용한 것처럼 그 로그인의 번호를 적고, 그 번호에 허용한다.
-    const login = (sites.logins ??= {})[site] ??= randomUUID(); fs.mkdirSync(inner.profileDir(projectId), { recursive: true }); inner.saveSites(projectId, sites); inner.grants.add(chatId, "site", `${projectId} ${site} ${login}`); };
+    const login = (sites.logins ??= {})[site] ??= randomUUID(); fs.mkdirSync(inner.profileDir(projectId), { recursive: true }); inner.saveSites(projectId, sites); inner.grants.add(chatId, "site", `${projectId} ${site} ${login}`);
+    // 꺼져 있으면 보관한 쿠키에도 그 번호가 있어야 같은 로그인이다. 켜져 있으면 끌 때 함께 적힌다.
+    const { vault } = inner.dependencies; const id = vault.find("project", String(projectId), "browser", "session-cookies"); if (inner.sessions.has(projectId) || !id) return;
+    void vault.withSecret(id, "test", async (text: string) => { const saved = JSON.parse(text); vault.put("project", String(projectId), "browser", "session-cookies", JSON.stringify({ ...saved, logins: { ...saved.logins, [site]: login } })); }); };
   const granted = (chatId: number): string[] => service.siteGrants(chatId).map(({ kind, target }) => `${kind} ${target}`);
 
   const create = (capacity = { cpuCores: 2, availableMemory: 8e9, cpuUsage: 0 }): ChatBrowserService => new ChatBrowserService({
@@ -544,6 +547,47 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await login([cookie]); await service.open(1, page, 1); await service.close(1); await login([]); const put = vi.spyOn(inner.dependencies.vault, "put").mockImplementation(() => { throw new Error("보관하지 못함"); });
     try { await service.open(1, page, 1); expect(await session()).toBeUndefined(); await service.close(1); } finally { put.mockRestore(); }
     await service.open(1, page, 1); expect(await session()).toBeUndefined();
+  }, 60_000);
+
+  it("보관하거나 넣지 못한 옛 로그인이 나중에 다시 들어와도, 그 뒤의 로그인에 준 허용을 쓰지 않는다 (#387)", async () => {
+    const page = internal || external; const site = new URL(page).hostname; const inner = service as any; const live = (): any => inner.sessions.get(1);
+    const cookie = (value: string): any => ({ name: "session", value, domain: site, path: "/", secure: false, httpOnly: false, expires: -1 });
+    const session = async (): Promise<string | undefined> => (await live().context.cookies()).find((item: any) => item.name === "session")?.value;
+    const received = (value: string): Promise<void> => service.importLogin(1, { kind: "site", site, sender: "one", cookies: [cookie(value)] } as any);
+    // 직접 다른 계정으로 로그인하고, 카드에서 계속 허용한다.
+    const signIn = async (value: string): Promise<void> => { await live().context.addCookies([cookie(value)]); live().loginSites.clear(); await service.command(1, "markSignedIn"); const reading = service.agentRead(1, false); await allow("site"); await reading; expect(granted(1)).toEqual([`site ${site}`]); };
+    const denied = async (): Promise<void> => { const reading = service.agentRead(1, false); await allow("site", false); expect(await reading).toMatchObject({ status: "denied" }); };
+    for (const fail of ["put", "withSecret"]) {
+      await service.clear(1, 1); await service.open(1, page, 1); await service.close(1); await received("A");
+      const { vault } = inner.dependencies; const real = vault[fail].bind(vault); let times = 0;
+      const broken = vi.spyOn(vault, fail as any).mockImplementation((...given: any[]) => { const mine = fail === "put" ? given[3] === "session-cookies" : String(given[0]) === inner.readSites(1).imported?.[site]?.credential; if (mine && times++ < 2) throw new Error("한때 실패함"); return real(...given); });
+      try { await service.open(1, page, 1); } finally { broken.mockRestore(); }
+      expect(times).toBeGreaterThan(0); await signIn("B"); await service.close(1); await service.open(1, page, 1);
+      // 보관만 못 했던 것은 그 뒤의 쿠키를 보관할 때 치워 B가 남고 허용도 이어진다. 넣지 못했던 것은 이제 들어오지만 다시 묻는다.
+      expect(await session()).toBe(fail === "put" ? "B" : "A"); if (fail === "put") expect(await service.agentRead(1, false)).toHaveProperty("content"); else await denied();
+    }
+  }, 90_000);
+
+  it("프로필의 로그인 번호가 보관한 쿠키의 것과 다르면 다시 묻고, 갑자기 꺼져도 방금 한 허용은 이어진다 (#387)", async () => {
+    const page = internal || external; const site = new URL(page).hostname; await service.clear(1, 1); await service.open(1, page, 1); const inner = service as any;
+    const reading = service.agentOpen(1, page); if (!internal) await service.command(1, "markSignedIn"); await allow("site"); await reading.catch(() => undefined);
+    if (!granted(1).length) { const again = service.agentRead(1, false); await allow("site"); await again; }
+    await vi.waitFor(async () => { const { logins } = await inner.savedCookies(1); expect(logins).toEqual(inner.readSites(1).logins); expect(Object.keys(logins)).toEqual([site]); });
+    await service.close(1); const sites = inner.readSites(1); inner.saveSites(1, { ...sites, logins: { [site]: "다른 로그인" } }); inner.grants.add(1, "site", `1 ${site} 다른 로그인`);
+    await service.open(1, page, 1); expect(granted(1)).toEqual([]);
+  }, 60_000);
+
+  it("키를 보내기 바로 앞에서 허용을 거두면 보내지 않는다 (#394)", async () => {
+    const page = internal || external; await service.clear(1, 1); await service.open(1, page, 1); const tab = (service as any).sessions.get(1).page; const main = tab.mainFrame();
+    try {
+      for (const params of [{ action: "press", key: "Delete" }, { action: "press", key: "Enter" }]) {
+        service.setAutoSites(1, true, 1); await service.agentRead(1, false); const sent = vi.spyOn(tab.mainSession, "send");
+        // 새 문서가 그려지기를 기다리는 동안 사용자가 끈다.
+        const wait = vi.spyOn(tab, "waitForPaint").mockImplementation(async () => { service.setAutoSites(1, false, 1); });
+        try { expect(await service.agentAct(1, params).catch((error: Error) => error.message)).toMatch(/바뀌|다시/); expect(wait).toHaveBeenCalled(); expect(sent.mock.calls.filter(([name, given]) => name === "Input.dispatchKeyEvent" && (given as any).key !== "Shift")).toEqual([]); } finally { wait.mockRestore(); sent.mockRestore(); }
+      }
+      expect(main.url()).toContain(new URL(page).host);
+    } finally { service.setAutoSites(1, false, 1); }
   }, 60_000);
 
   it("기다리는 동안 사이트 자동 허용이나 허용을 거두면 하던 조작을 하지 않는다 (#394)", async () => {

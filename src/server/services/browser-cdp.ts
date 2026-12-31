@@ -575,16 +575,17 @@ export class CdpLocator {
   }
 
   // 칸의 글을 바꾼다. 사용자가 치는 것처럼 넣어야 자체 상태를 가진 편집기도 받아들인다. 날짜나 색처럼 글로 칠 수 없는 칸만 값을 직접 넣는다.
-  // 이름표를 골랐으면 그 칸으로 먼저 바꾼다. 써도 되는지(check), 초점, 입력, 확인을 모두 그 칸에 한다.
-  async fill(text: string, options?: { timeout?: number; check?: (field: CdpElementHandle) => Promise<void> }): Promise<void> {
+  // 이름표를 골랐으면 그 칸으로 먼저 바꾼다. 써도 되는지(check), 초점, 입력, 확인을 모두 그 칸에 한다. accept는 글을 보내기 바로 앞에서 묻는다.
+  async fill(text: string, options?: { timeout?: number; accept?: () => boolean; check?: (field: CdpElementHandle) => Promise<void> }): Promise<void> {
     const { handle: picked, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
     const field = await picked.find((el) => (el as HTMLLabelElement).control ?? el) ?? picked;
     const read = (): Promise<string> => field.evaluate((el) => "value" in el ? String((el as HTMLInputElement).value) : el.textContent ?? "");
     try {
-      await options?.check?.(field);
       await this.page.waitForPaint(frame);
       await this.page.wake();
-      const before = await read(); this.page.touch();
+      const before = await read();
+      await options?.check?.(field);
+      this.page.touch();
       const typed = await field.evaluate((el, value) => {
         const input = el as HTMLInputElement | HTMLTextAreaElement; const box = el as HTMLElement;
         const isInput = el instanceof HTMLInputElement; const isText = isInput || el instanceof HTMLTextAreaElement;
@@ -608,8 +609,8 @@ export class CdpLocator {
         if (!await this.page.hasFocus(field, frame)) throw new Error("다른 창이나 칸이 초점을 가져가 글을 넣지 않았습니다. 떠 있는 창을 먼저 닫고 화면을 다시 읽어 주세요.");
         // 초점을 받으면 비밀번호 칸으로 바뀌는 칸도 있다.
         await options?.check?.(field);
-        if (text) await this.page.keyboard.insertText(text);
-        else if (before) await this.page.keyboard.press("Delete");
+        if (text) await this.page.keyboard.insertText(text, options?.accept);
+        else if (before) await this.page.keyboard.press("Delete", options?.accept);
       }
       // 칸이 모양을 고쳐 적는 것은 괜찮지만, 들어가지 않은 것을 넣었다고 답하지 않는다.
       const after = await read(); // 자릿수 구분과 하이픈은 모양이지만, 숫자 앞의 부호나 소수점은 값이다.
@@ -724,9 +725,10 @@ export class CdpPage extends EventEmitter {
   // 손가락 하나. at은 손가락이 실제로 움직인 때(초)다. 크롬이 이것으로 튕긴 속도를 잰다.
   readonly finger: { start: (x: number, y: number, at: number) => Promise<void>; move: (x: number, y: number, at: number) => Promise<void>; end: (at: number) => Promise<void>; cancel: () => Promise<void> };
 
+  // accept가 있으면 보내기 바로 앞에서 물어 받아들일 때만 보낸다.
   readonly keyboard: {
-    insertText: (text: string) => Promise<void>;
-    press: (key: string) => Promise<void>;
+    insertText: (text: string, accept?: () => boolean) => Promise<void>;
+    press: (key: string, accept?: () => boolean) => Promise<void>;
   };
 
   constructor(
@@ -760,14 +762,14 @@ export class CdpPage extends EventEmitter {
     };
 
     this.keyboard = {
-      insertText: async (text) => {
+      insertText: async (text, accept) => {
         this.touch();
-        await this.waitForPaint();
+        await this.waitForPaint(); if (accept && !accept()) throw new PressRefused();
         await this.mainSession.send("Input.insertText", { text });
       },
-      press: async (combo) => {
+      press: async (combo, accept) => {
         this.touch();
-        await this.waitForPaint();
+        await this.waitForPaint(); if (accept && !accept()) throw new PressRefused();
         await dispatchKeyCombo(this.mainSession, combo);
       },
     };
