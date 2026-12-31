@@ -426,7 +426,8 @@ test("칸을 펼치면 주소를 넣기 전에 브라우저를 켜 두고, 빈 �
   await expect.poll(() => log.posts.map((item) => item.path)).toEqual(["warm"]); await expect(page.getByText("주소를 입력해 브라우저를 여세요")).toBeVisible();
   // 안내를 보이는 동안에도 장면을 청해 두어, 주소를 넣으면 바로 나온다.
   await expect.poll(() => log.sent.some((item) => item.type === "browser_view")).toBe(true); await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeHidden(); await page.screenshot({ path: "artifacts/369-browser-warm.png" });
-  await page.getByLabel("주소", { exact: true }).fill("shop.example"); await page.keyboard.press("Enter"); await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeVisible(); await expect(page.getByText("주소를 입력해 브라우저를 여세요")).toHaveCount(0);
+  // 여는 동안에도 빈 화면을 드러내지 않고, 새 주소로 넘어가면 바로 보인다.
+  await page.route("**/browser/open", async (route) => { await new Promise((resolve) => setTimeout(resolve, 700)); return route.fallback(); }); await page.getByLabel("주소", { exact: true }).fill("shop.example"); await page.keyboard.press("Enter"); await expect(page.getByText("브라우저를 켜는 중…")).toBeVisible(); await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeHidden(); await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeVisible(); await expect(page.getByText("주소를 입력해 브라우저를 여세요")).toHaveCount(0);
   // 주소 없이 내용만 든 팝업은 가리지 않는다.
   push({ ...RUNNING, url: "", site: "" }); await expect(page.getByLabel("주소", { exact: true })).toHaveValue(""); await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeVisible();
 });

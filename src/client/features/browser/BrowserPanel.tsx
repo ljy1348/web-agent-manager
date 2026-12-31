@@ -192,6 +192,8 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
   useLayoutEffect(() => view.current?.fit(), [mirrored, frame]);
   useEffect(() => () => send({ type: "browser_leave" }), [chatId, main]);
 
+  // 요소를 고르기 시작하면 대고 있던 손가락은 페이지를 누르는 것이 아니다.
+  useEffect(() => { if (onPick) drop("cancel"); }, [Boolean(onPick)]);
   useEffect(() => () => { cancelAnimationFrame(gliding.current); canvas.current?.close(); canvas.current = null; }, []);
 
   useEffect(() => { const first = early.current; if (first && image.current) { early.current = null; void show(first); } });
@@ -428,7 +430,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   // 표시한 결과는 그 사이트를 보는 동안만 알린다.
   const mark = (): void => { const { site, signedIn } = state!; void command(signedIn ? "unmarkSignedIn" : "markSignedIn").then(() => setMarked(site)); };
   // 팝업은 주소 없이 내용만 있을 수 있으므로, 탭이 하나뿐일 때만 비었다고 본다.
-  const unused = running && !busy && !state!.url && state!.tabs.length < 2;
+  const unused = running && !state!.url && state!.tabs.length < 2;
   const empty = <div className="browser-empty"><Globe size={28} aria-hidden="true" />
     <b>{busy ? t("브라우저를 켜는 중…") : t("주소를 입력해 브라우저를 여세요")}</b>
     <p>{t("여기서 로그인하면 AI가 이어서 작업합니다. 만든 화면은 localhost 주소로 볼 수 있습니다.")}</p>

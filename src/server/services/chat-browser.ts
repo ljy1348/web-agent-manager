@@ -122,6 +122,8 @@ interface Session {
   // 답을 기다리지 않고 보낸 조작이 크롬에 모두 닿을 때와, 뗀 손가락이 내용을 바꿨는지 가릴 때 끝난다. AI는 둘 다 기다린 뒤에 실행한다.
   delivered: Promise<void>;
   settling: Promise<void>;
+  // 뗀 손가락이 내용을 바꾼 것으로 보고 기다리기를 끝낸다.
+  giveUp: (() => void) | null;
   // 화면을 직접 그리는 채팅과, 그 화면에 페이지를 옮겨 주는 것(#376)
   mirrored: Set<number>;
   mirror: PageMirror | null;
@@ -227,7 +229,7 @@ export class ChatBrowserService {
   // 기록을 지우는 중인 프로젝트. 다 지운 뒤에 켜야 지우던 폴더를 쓰지 않는다.
   private readonly discarded = new Set<number>();
   private readonly clearing = new Map<number, Promise<void>>();
-  // 아직 차례를 기다리는, 미리 켜기로만 부른 프로젝트
+  // 미리 켜기만 하고 아직 아무도 열지 않은 프로젝트. 자리가 모자라면 이 빈 브라우저부터 닫는다.
   private readonly spare = new Set<number>();
   private startQueue: Promise<unknown> = Promise.resolve();
   private readonly lookup: (host: string) => Promise<string[]>;
@@ -275,7 +277,7 @@ export class ChatBrowserService {
     if (this.sessions.has(projectId) || this.starting.has(projectId) || this.clearing.has(projectId) || !this.hasRoom()) return this.state(chatId);
     if (isLanguage(language)) this.rememberLanguage(projectId, language);
     this.spare.add(projectId);
-    try { this.publish(await this.ensure(projectId, undefined, true)); } catch (error) { if (!(error instanceof NoSpareRoom)) throw error; return this.state(chatId); }
+    try { this.publish(await this.ensure(projectId, undefined, true)); } catch (error) { this.spare.delete(projectId); if (!(error instanceof NoSpareRoom)) throw error; return this.state(chatId); }
     writeAudit(this.dependencies.database, userId, "browser.open", "chat", String(chatId), {});
     return this.state(chatId);
   }
@@ -532,7 +534,8 @@ export class ChatBrowserService {
     const session = [...this.sessions.values()].find((item) => item.viewers.has(chatId));
     if (session && input.kind === "touch") {
       this.touch(session); session.lastTouchedAt = session.lastUserInputAt = Date.now(); session.queuedWheel = null; session.queuedScroll = null;
-      this.enqueue(session, () => this.applyTouch(session, input)); return;
+      // 확인창이 떠 있을 때 댄 것은, 차례를 기다리는 사이 창이 닫혀도 페이지를 누른 것이 아니다.
+      if (input.type !== "start" || !session.dialog) this.enqueue(session, () => this.applyTouch(session, input)); return;
     }
     // 밀린 이동은 버려도 되지만 누름과 글자는 버리면 안 된다.
     const moving = (input.kind === "mouse" || input.kind === "node") && input.type === "move"; const rolling = input.kind === "wheel" || input.kind === "scroll" || input.kind === "roll"; const releasing = (input.kind === "mouse" || input.kind === "node") && input.type === "up";
@@ -671,13 +674,14 @@ export class ChatBrowserService {
     // 이미 바뀐 화면으로 사용자에게 승인을 묻지 않는다.
     await this.assertAsRead(session, chatId);
     // 요소를 찾고 승인을 받는 일은 앞에서 끝내고, 모든 동작을 여기로 모아 실행하기 바로 앞에서 읽은 화면 그대로인지 본다.
-    const perform = async (run: () => Promise<unknown>): Promise<AgentBrowserResult> => {
-      await this.assertAsRead(session, chatId);
+    // 누를 자리를 찾는 동안에도 사용자가 손을 댈 수 있어, 누르거나 넣기 바로 앞에서 unmoved로 한 번 더 본다.
+    const perform = async (run: (unmoved: () => boolean) => Promise<unknown>): Promise<AgentBrowserResult> => {
+      await this.assertAsRead(session, chatId); const { userInputs } = session; const unmoved = (): boolean => !session.finger && session.userInputs === userInputs;
       this.assertUnchanged(session, page, url);
       if (page.renewing()) throw new Error("고른 화면 크기에 맞게 페이지를 다시 여는 중입니다. 다시 읽고 시도해 주세요.");
       // 누르거나 넣은 뒤에는 앞서 읽은 화면과 받아 둔 허용을 쓰지 않는다. 글은 넣다가 실패해도 이미 바뀌었을 수 있지만, 거절한 것은 넣지 않은 것이다.
       const acted = (): void => { session.userInputs += 1; };
-      return this.finish(session, chatId, run().then(acted, (error: unknown) => { if (action === "type" && !refused) acted(); throw error; }));
+      return this.finish(session, chatId, run(unmoved).then(acted, (error: unknown) => { if (action === "type" && !refused) acted(); throw error; }));
     };
     let refused = false;
     if (action === "press") {
@@ -686,8 +690,8 @@ export class ChatBrowserService {
       if (!local && (key === "Enter" || key === "Space")) {
         const read = (): Promise<PressInfo> => readKeyTarget(page, key);
         // 기다리는 동안, 또는 누르기 바로 앞에서 고른 칸이 바뀌면 다른 것을 실행하게 된다.
-        return this.approve(session, chatId, url, `${key} 키`, read, (accept) => perform(async () => {
-          if (!accept(await read())) throw new PressRefused();
+        return this.approve(session, chatId, url, `${key} 키`, read, (accept) => perform(async (unmoved) => {
+          if (!accept(await read()) || !unmoved()) throw new PressRefused();
           await page.keyboard.press(key);
         }));
       }
@@ -701,7 +705,7 @@ export class ChatBrowserService {
       if (local) return perform(() => target.click({ timeout: ACTION_TIMEOUT_MS }));
       // 요소의 번호(ref)는 화면을 다시 읽으면 달라질 수 있어, 바뀌지 않는 번호를 함께 읽는다.
       const read = async (): Promise<PressInfo> => ({ ...await target.evaluate(readPressInfo as (element: Element) => PressInfo), id: String(await target.nodeId()) });
-      return this.approve(session, chatId, url, "누르기", read, (accept) => perform(() => target.click({ timeout: ACTION_TIMEOUT_MS, expected: { read: readPressInfo, accept } })));
+      return this.approve(session, chatId, url, "누르기", read, (accept) => perform((unmoved) => target.click({ timeout: ACTION_TIMEOUT_MS, expected: { read: readPressInfo, accept: (now) => unmoved() && accept(now) } })));
     }
     if (action === "type") {
       const text = typeof params.text === "string" ? params.text : "";
@@ -714,9 +718,9 @@ export class ChatBrowserService {
         if (waiting) return waiting;
         if (!this.isAuto(chatId)) session.allowedSites.add(allowed);
       }
-      return perform(() => target.fill(text, { timeout: ACTION_TIMEOUT_MS, check: async (field) => {
+      return perform((unmoved) => target.fill(text, { timeout: ACTION_TIMEOUT_MS, check: async (field) => {
         // 기다리는 사이 자동 허용이나 카드 허용이 바뀔 수 있어, 넣기 바로 앞에서 다시 본다.
-        const kind = await field.evaluate(fieldKind);
+        const kind = await field.evaluate(fieldKind); if (!unmoved()) { refused = true; throw new Error(SCREEN_CHANGED); }
         if (local || !kind || this.isAuto(chatId) || kind === "card" && session.allowedSites.has(allowed)) return;
         refused = true; if (kind === "card") throw new Error("카드 정보를 넣어도 되는지 다시 물어야 합니다. 같은 요청을 다시 부르세요."); throw new Error("비밀번호와 인증번호는 사용자가 WAM 브라우저에 직접 입력해야 합니다. 사용자에게 요청하세요.");
       } }));
@@ -987,8 +991,9 @@ export class ChatBrowserService {
     const askUntil = Date.now() + REQUEST_WAIT_MS;
     const task = session.agentQueue.then(async () => {
       const deadline = Date.now() + ACTION_TIMEOUT_MS; session.askUntil = askUntil;
-      while (Date.now() - session.lastUserInputAt < 2_000 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 200));
-      if (session.paused || Date.now() - session.lastUserInputAt < 2_000) throw new Error("사용자가 브라우저를 직접 조작하고 있습니다. 끝날 때까지 기다린 뒤 다시 시도하세요.");
+      const busy = (): boolean => session.finger !== null || Date.now() - session.lastUserInputAt < 2_000;
+      while (busy() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 200));
+      if (session.paused || busy()) throw new Error("사용자가 브라우저를 직접 조작하고 있습니다. 끝날 때까지 기다린 뒤 다시 시도하세요.");
       if (this.sessions.get(session.projectId) !== session) throw new TextError("브라우저가 닫혔습니다. 다시 열어 주세요.");
       this.touch(session);
       session.agentChatId = chatId;
@@ -1036,7 +1041,7 @@ export class ChatBrowserService {
 
   private touch(session: Session): void { session.lastActiveAt = Date.now(); }
 
-  // spare면 미리 켜는 것이다. 차례를 기다리는 동안 사용자나 AI가 열면 보통 여는 것으로 바뀐다.
+  // spare면 미리 켜는 것이다. 사용자나 AI가 열면 그때부터 보통 브라우저가 된다.
   private ensure(projectId: number, channel?: BrowserChannel, spare = false): Promise<Session> {
     if (!spare) this.spare.delete(projectId);
     if (this.discarded.has(projectId)) return Promise.reject(new TextError("이미 지운 브라우저입니다."));
@@ -1060,7 +1065,7 @@ export class ChatBrowserService {
     if (this.discarded.has(projectId)) throw new TextError("이미 지운 브라우저입니다.");
     const { file, own, fallback } = this.app.choose();
     // 미리 켜는 것은 자기 차례가 왔을 때 자리가 있어야만 켠다. 앞에서 켠 것이 자리를 채웠을 수 있다.
-    if (this.spare.delete(projectId)) { if (!this.hasRoom()) throw new NoSpareRoom(); } else await this.makeRoom(!this.isTest(projectId));
+    if (this.spare.has(projectId)) { if (!this.hasRoom()) throw new NoSpareRoom(); } else await this.makeRoom(!this.isTest(projectId));
     fs.mkdirSync(this.profileDir(projectId), { recursive: true, mode: 0o700 });
     const sites = this.readSites(projectId);
     const launch = (executablePath: string, profile: string): Promise<LaunchedBrowser> => launchBrowser({
@@ -1120,7 +1125,7 @@ export class ChatBrowserService {
   private async prepare(projectId: number, launched: LaunchedBrowser, sites: SavedSites, kind: BrowserKind, login: LoginPlan | null, notice: string | null): Promise<Session> {
     const { context } = launched; const standing = notice ?? (launched.limited ? LIMITED_NOTICE : null);
     const session: Session = {
-      projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", agentDevice: null, queuedWheel: null, rolling: null, finger: null, fingerAt: 0, delivered: Promise.resolve(), settling: Promise.resolve(), queuedScroll: null, pressing: null, lookedField: { key: "", at: 0 }, mirrored: new Set(), mirror: null, assets: new MirrorAssets(), behind: null,
+      projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", agentDevice: null, queuedWheel: null, rolling: null, finger: null, fingerAt: 0, delivered: Promise.resolve(), settling: Promise.resolve(), giveUp: null, queuedScroll: null, pressing: null, lookedField: { key: "", at: 0 }, mirrored: new Set(), mirror: null, assets: new MirrorAssets(), behind: null,
       frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, lastTouchedAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: standing, standing, kind, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
@@ -1147,7 +1152,7 @@ export class ChatBrowserService {
   // 사양에 맞는 수만 띄운다. 자리가 없으면 아무도 쓰지 않는 것부터 닫는다.
   private async makeRoom(mayStop: boolean): Promise<void> {
     if (this.hasRoom()) return; const { own, limit } = this.ownSessions();
-    const idle = own.filter((session) => !session.viewers.size && session.agentChatId === null && !session.approval).sort((a, b) => a.lastActiveAt - b.lastActiveAt);
+    const idle = own.filter((session) => (this.spare.has(session.projectId) || !session.viewers.size) && session.agentChatId === null && !session.approval).sort((a, b) => Number(this.spare.has(b.projectId)) - Number(this.spare.has(a.projectId)) || a.lastActiveAt - b.lastActiveAt);
     // 시험 때문에 사용자가 열어 둔 화면을 닫지 않는다(#371).
     if (idle[0] && mayStop) return this.stop(idle[0]);
     throw own.length >= limit ? new TextError("이 컴퓨터에서 동시에 켤 수 있는 브라우저를 모두 쓰고 있습니다. 다른 프로젝트의 브라우저를 닫아 주세요.") : new TextError("메모리가 부족해 브라우저를 켤 수 없습니다.");
@@ -1165,13 +1170,14 @@ export class ChatBrowserService {
       void this.settleDialog(session, false);
       const timer = setTimeout(() => void this.settleDialog(session, false).then(() => this.publish(session)), DIALOG_LIFE_MS);
       timer.unref();
-      session.dialog = { dialog, page, timer };
+      session.dialog = { dialog, page, timer }; this.liftFinger(session);
       for (const wake of session.dialogWaiters) wake();
       this.publish(session);
     });
     page.on("framenavigated", (frame) => {
       session.loads.set(frame, loadsOf(session, frame) + 1);
       if (frame !== page.mainFrame()) return;
+      if (session.finger?.page === page && session.finger.seen !== page.documentKey()) this.liftFinger(session);
       session.notice = session.standing;
       // 새 창의 첫 문서는 기기를 바꾸기 전에 요청이 나갔을 수 있다(#370).
       if (session.page === page && session.page.fitting(deviceKind(shownDevice(session))) === "renew") this.refit(session);
@@ -1222,7 +1228,7 @@ export class ChatBrowserService {
 
   private async show(session: Session, page: Page): Promise<void> {
     if (session.page === page && session.cdp) return;
-    const previous = session.cdp;
+    const previous = session.cdp; this.liftFinger(session);
     session.page = page;
     session.cdp = null;
     this.syncMirror(session);
@@ -1467,22 +1473,24 @@ export class ChatBrowserService {
   private async applyTouch(session: Session, { type, id, page: seen, x, y, t }: TouchInput): Promise<void> {
     if (session.mirror) session.mirror.top = null;
     if (type === "start") {
-      this.liftFinger(session); const { page } = session; await page.waitForPaint();
+      const { page } = session; await page.waitForPaint();
       // 사용자가 보고 누른 문서가 아니면 대지 않는다. 기다리는 사이에 바뀌었을 수 있어 대기 바로 앞에서 본다.
       if (session.page !== page || page.documentKey() !== seen || session.dialog || page.renewing()) return;
+      // 마지막에 댄 손가락만 남긴다. 앞 손가락이 무엇을 했는지 아직 모르면 내용을 바꾼 것으로 본다.
+      this.liftFinger(session); session.giveUp?.();
       const began = Math.max(session.fingerAt, Date.now() / 1_000 - FINGER_PAST_S); session.fingerAt = began;
       session.finger = { id, page, seen, began, x, y, scrolled: page.evaluate(untilScrolled).then((yes) => yes, () => false) };
       this.relay(session, page.finger.start(x, y, began)); return;
     }
+    // 탭이나 문서가 바뀌거나 확인창이 뜨면 그때 이미 거두었다.
     const { finger } = session; if (finger?.id !== id) return;
-    const { page } = finger;
-    if (type === "cancel" || session.page !== page || page.documentKey() !== finger.seen || session.dialog) { this.liftFinger(session); return; }
+    const { page } = finger; if (type === "cancel") { this.liftFinger(session); return; }
     // 회선이 FINGER_PAST_S보다 오래 막혔으면 그만큼 모두 앞으로 당긴다. 지금보다 뒤의 때를 적지 않고 움직인 간격도 지킨다.
     finger.began -= Math.max(0, finger.began + t / 1_000 - Date.now() / 1_000); const at = session.fingerAt = Math.max(session.fingerAt, finger.began + t / 1_000);
     if (finger.x !== x || finger.y !== y) { Object.assign(finger, { x, y }); this.relay(session, page.finger.move(x, y, at)); }
     if (type !== "end") return;
     session.finger = null; this.relay(session, page.finger.end(at));
-    const late = new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), SETTLE_MS).unref(); });
+    const late = new Promise<boolean>((resolve) => { session.giveUp = () => resolve(false); setTimeout(session.giveUp, SETTLE_MS).unref(); });
     // 화면을 굴리기만 한 것은 내용을 바꾼 것이 아니다. 다음 손가락을 막지 않게 따로 기다린다.
     session.settling = Promise.all([session.settling, Promise.race([finger.scrolled, late])]).then(([, scrolled]) => { if (!scrolled) this.changed(session, page); });
   }
@@ -1605,7 +1613,7 @@ export class ChatBrowserService {
 
   private forget(session: Session): void {
     if (this.sessions.get(session.projectId) !== session) return;
-    this.sessions.delete(session.projectId);
+    this.sessions.delete(session.projectId); this.spare.delete(session.projectId);
     session.mirrored.clear(); this.stopMirror(session);
     this.app.prune();
     if (session.dialog) clearTimeout(session.dialog.timer);
