@@ -18,7 +18,7 @@ import { isLanguage, pickLanguage, type Language, phrase, plainText } from "../.
 import type { BrowserApp, BrowserApproval, BrowserChannel, BrowserDevice, BrowserInput, BrowserPick, MirrorInput, BrowserProblem, BrowserState, BrowserViewport } from "../../shared/browser";
 import type { CredentialVault } from "./credential-vault";
 import type { Notifier } from "./notifier";
-import { BrowserProblems, deviceKind, pageSize, parseDevice, pickElement, readZoom, untilScrolled } from "./browser-inspect";
+import { BrowserProblems, deviceKind, pageSize, parseDevice, pickElement, readZoom } from "./browser-inspect";
 import { attachBrowser, browserEnv, closeLeftover, launchBrowser, type LaunchedBrowser } from "./browser-launch";
 import { isSharedDomain, siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
 import { TEST_PROJECT } from "../../shared/test-access";
@@ -61,10 +61,12 @@ const FOLLOW_MS = 2_500;
 // 휠이 이보다 뜸하거나 자리가 이만큼 옮겨 갔으면 새로 굴리는 것으로 보고 페이지의 비율을 다시 읽는다.
 const ROLLING_MS = 400;
 const ROLLING_PX = 40;
+// 한 번에 이보다 많이 굴리면 마우스 휠의 한 칸으로 보고 나눠 굴린다. 터치패드는 이미 잘게 온다. 남은 양은 COAST_MS마다 약 3분의 2씩 준다.
+const NOTCH_PX = 50;
+const COAST_MS = 45;
+const COAST_STEP_MS = 14;
 // 손가락의 때를 이만큼 앞으로 적는다. 회선이 막혔다가 한꺼번에 와도 폰에서 움직인 간격을 그대로 적을 수 있다. 지금보다 뒤의 때를 적으면 크롬이 그때까지 미루고 덜 튕긴다.
 const FINGER_PAST_S = 0.3;
-// 손가락을 뗀 뒤 페이지가 이만큼 답하지 않으면 내용을 바꾼 것으로 본다.
-const SETTLE_MS = 1_000;
 // 크기를 바꾼 뒤 배치가 끝나기를 기다렸다가 장면의 크기를 확인한다.
 const MIRROR_REST_MS = 30_000;
 const FRAME_CHECK_MS = 100;
@@ -83,8 +85,10 @@ interface QueuedWheel { x: number; y: number; dx: number; dy: number; page: stri
 // 이어서 굴리는 동안 다시 묻지 않는 것. scale은 페이지가 줄어 보이는 비율, changes는 굴리면 고른 칸의 값이 바뀔 수 있는지다.
 interface Rolling { page: string; x: number; y: number; at: number; scale: number; changes: boolean }
 type TouchInput = Extract<BrowserInput, { kind: "touch" }>;
-// 대고 있는 손가락. id는 화면이 댈 때마다 새로 붙이는 이름이라 다른 화면이 움직이거나 떼지 못한다. seen은 댄 문서, began은 댄 때(초), scrolled는 크롬이 이 손가락으로 화면을 굴렸는지다.
-interface Finger { id: string; page: Page; seen: string; began: number; x: number; y: number; scrolled: Promise<boolean> }
+// 대고 있는 손가락. id는 화면이 댈 때마다 새로 붙이는 이름이라 다른 화면이 움직이거나 떼지 못한다. seen은 댄 문서, began은 댄 때(초)다.
+interface Finger { id: string; page: Page; seen: string; began: number; x: number; y: number }
+// 아직 아무것도 열지 않은 브라우저인지. 팝업은 주소 없이 내용만 있을 수 있어 탭이 하나뿐일 때만 비었다고 본다.
+const isBlank = (session: Session): boolean => session.page.url() === "about:blank" && session.launched.pages().length < 2;
 
 // imported는 쓰던 브라우저에서 받은 사이트다. credential이 있으면 브라우저가 꺼져 있어 아직 넣지 못했다(#290).
 // legacy는 예전 규칙으로 받아 지금 규칙으로는 나눌 수 없는 이름과 남은 보관함 번호다. 브라우저를 켤 때 지울 쿠키를 골라 지문만 removed로 옮긴다. removed는 다음에 켰을 때 그 쿠키가 하나도 없으면 없앤다. signedOut은 넓게 저장된 로그인 표시에서 사용자가 끈 사이트다.
@@ -116,14 +120,15 @@ interface Session {
   // 아직 처리를 시작하지 않은 휠. 이어서 온 휠을 여기에 합친다(#369).
   queuedWheel: QueuedWheel | null;
   rolling: Rolling | null;
+  // 나눠 굴리는 휠의 남은 양
+  coast: { page: string; x: number; y: number; dx: number; dy: number } | null;
   finger: Finger | null;
   // 마지막 손가락의 때(초). 다음 손가락은 이보다 앞일 수 없다.
   fingerAt: number;
-  // 답을 기다리지 않고 보낸 조작이 크롬에 모두 닿을 때와, 뗀 손가락이 내용을 바꿨는지 가릴 때 끝난다. AI는 둘 다 기다린 뒤에 실행한다.
+  // 탭을 옮기거나 확인창이 뜰 때마다 는다. 줄에 선 손가락이 그 앞의 화면에 댄 것인지 가린다. 문서가 바뀐 것은 문서의 이름으로 안다.
+  scene: number;
+  // 답을 기다리지 않고 보낸 조작이 크롬에 모두 닿으면 끝난다. AI는 이것을 기다린 뒤에 실행한다.
   delivered: Promise<void>;
-  settling: Promise<void>;
-  // 뗀 손가락이 내용을 바꾼 것으로 보고 기다리기를 끝낸다.
-  giveUp: (() => void) | null;
   // 화면을 직접 그리는 채팅과, 그 화면에 페이지를 옮겨 주는 것(#376)
   mirrored: Set<number>;
   mirror: PageMirror | null;
@@ -533,9 +538,10 @@ export class ChatBrowserService {
   input(chatId: number, input: BrowserInput): void {
     const session = [...this.sessions.values()].find((item) => item.viewers.has(chatId));
     if (session && input.kind === "touch") {
-      this.touch(session); session.lastTouchedAt = session.lastUserInputAt = Date.now(); session.queuedWheel = null; session.queuedScroll = null;
-      // 확인창이 떠 있을 때 댄 것은, 차례를 기다리는 사이 창이 닫혀도 페이지를 누른 것이 아니다.
-      if (input.type !== "start" || !session.dialog) this.enqueue(session, () => this.applyTouch(session, input)); return;
+      this.touch(session); session.lastTouchedAt = session.lastUserInputAt = Date.now(); session.queuedWheel = null; session.queuedScroll = null; session.coast = null;
+      // 누른 것과 똑같이 받자마자 센다. 굴리기만 한 것인지는 페이지마다 달라 가리지 않는다.
+      if (input.type !== "move") session.userInputs += 1;
+      const { scene } = session; if (input.type !== "start" || !session.dialog) this.enqueue(session, () => this.applyTouch(session, input, scene)); return;
     }
     // 밀린 이동은 버려도 되지만 누름과 글자는 버리면 안 된다.
     const moving = (input.kind === "mouse" || input.kind === "node") && input.type === "move"; const rolling = input.kind === "wheel" || input.kind === "scroll" || input.kind === "roll"; const releasing = (input.kind === "mouse" || input.kind === "node") && input.type === "up";
@@ -674,9 +680,9 @@ export class ChatBrowserService {
     // 이미 바뀐 화면으로 사용자에게 승인을 묻지 않는다.
     await this.assertAsRead(session, chatId);
     // 요소를 찾고 승인을 받는 일은 앞에서 끝내고, 모든 동작을 여기로 모아 실행하기 바로 앞에서 읽은 화면 그대로인지 본다.
-    // 누를 자리를 찾는 동안에도 사용자가 손을 댈 수 있어, 누르거나 넣기 바로 앞에서 unmoved로 한 번 더 본다.
+    // 누를 자리를 찾는 동안에도 사용자가 손을 대거나 AI를 멈출 수 있어, 누르거나 넣기 바로 앞에서 unmoved로 한 번 더 본다.
     const perform = async (run: (unmoved: () => boolean) => Promise<unknown>): Promise<AgentBrowserResult> => {
-      await this.assertAsRead(session, chatId); const { userInputs } = session; const unmoved = (): boolean => !session.finger && session.userInputs === userInputs;
+      await this.assertAsRead(session, chatId); const { userInputs } = session; const unmoved = (): boolean => session.userInputs === userInputs && !this.hasChanged(session, page, url);
       this.assertUnchanged(session, page, url);
       if (page.renewing()) throw new Error("고른 화면 크기에 맞게 페이지를 다시 여는 중입니다. 다시 읽고 시도해 주세요.");
       // 누르거나 넣은 뒤에는 앞서 읽은 화면과 받아 둔 허용을 쓰지 않는다. 글은 넣다가 실패해도 이미 바뀌었을 수 있지만, 거절한 것은 넣지 않은 것이다.
@@ -702,7 +708,7 @@ export class ChatBrowserService {
     const target = page.locator(`aria-ref=${ref}`);
     await target.evaluate(() => true, undefined, { timeout: 2_000 }).catch(() => { throw new Error("그 요소가 화면에 없습니다. 화면을 다시 읽어 주세요."); });
     if (action === "click") {
-      if (local) return perform(() => target.click({ timeout: ACTION_TIMEOUT_MS }));
+      if (local) return perform((unmoved) => target.click({ timeout: ACTION_TIMEOUT_MS, expected: { read: () => null, accept: unmoved } }));
       // 요소의 번호(ref)는 화면을 다시 읽으면 달라질 수 있어, 바뀌지 않는 번호를 함께 읽는다.
       const read = async (): Promise<PressInfo> => ({ ...await target.evaluate(readPressInfo as (element: Element) => PressInfo), id: String(await target.nodeId()) });
       return this.approve(session, chatId, url, "누르기", read, (accept) => perform((unmoved) => target.click({ timeout: ACTION_TIMEOUT_MS, expected: { read: readPressInfo, accept: (now) => unmoved() && accept(now) } })));
@@ -725,14 +731,13 @@ export class ChatBrowserService {
         refused = true; if (kind === "card") throw new Error("카드 정보를 넣어도 되는지 다시 물어야 합니다. 같은 요청을 다시 부르세요."); throw new Error("비밀번호와 인증번호는 사용자가 WAM 브라우저에 직접 입력해야 합니다. 사용자에게 요청하세요.");
       } }));
     }
-    if (action === "select") return perform(() => target.selectOption(String(params.text ?? ""), { timeout: ACTION_TIMEOUT_MS }));
+    if (action === "select") return perform((unmoved) => target.selectOption(String(params.text ?? ""), { timeout: ACTION_TIMEOUT_MS, accept: unmoved }));
     throw new Error("action은 click, type, select, press, scroll, back, select_tab, set_device, accept_dialog, dismiss_dialog 중 하나입니다.");
   }
 
   // 확인한 뒤에 탭이나 주소가 바뀌었거나 사용자가 직접 쓰기 시작했으면 동작하지 않는다(#308).
-  private assertUnchanged(session: Session, page: Page, url: string): void {
-    if (session.page !== page || page.url() !== url || session.paused) throw new Error(SCREEN_CHANGED);
-  }
+  private assertUnchanged(session: Session, page: Page, url: string): void { if (this.hasChanged(session, page, url)) throw new Error(SCREEN_CHANGED); }
+  private hasChanged(session: Session, page: Page, url: string): boolean { return session.page !== page || page.url() !== url || session.paused || session.finger !== null; }
 
   // 쓰던 브라우저의 창에서 사용자가 누르거나 고치면 바로 센다(#291). 페이지가 보거나 고칠 수 없는 자리에서 듣고, 무엇을 했는지는 받지 않는다.
   private listen(session: Session, page: Page, frame: Frame): void {
@@ -761,7 +766,6 @@ export class ChatBrowserService {
   private async caughtUp(session: Session): Promise<boolean> {
     // 앞서 받은 사용자의 조작이 페이지에 모두 전해진 뒤에 본다.
     await this.untilDialog(session, session.inputQueue); await this.untilDialog(session, session.delivered);
-    for (let last: Promise<void> | null = null; last !== session.settling;) await (last = session.settling);
     if (!session.launched.attached) return true;
     const { page } = session; const listeners = [...session.listeners.get(page) ?? []];
     if (!listeners.length) return false;
@@ -788,8 +792,7 @@ export class ChatBrowserService {
   private async sameLook(session: Session, before: Look): Promise<boolean> {
     if (!await this.caughtUp(session)) return false;
     const now = this.look(session);
-    // 손가락을 대고 있는 동안에는 무엇을 하려는지 아직 알 수 없다.
-    return !session.finger && now.page === before.page && now.url === before.url && now.inputs === before.inputs && [...before.documents].every(([frame, loads]) => now.documents.get(frame) === loads);
+    return now.page === before.page && now.url === before.url && now.inputs === before.inputs && [...before.documents].every(([frame, loads]) => now.documents.get(frame) === loads);
   }
 
   // 에이전트가 읽은 뒤 사용자가 누르거나 입력했거나, 탭이나 주소가 바뀌었으면 다시 읽게 한다(#308).
@@ -1125,7 +1128,7 @@ export class ChatBrowserService {
   private async prepare(projectId: number, launched: LaunchedBrowser, sites: SavedSites, kind: BrowserKind, login: LoginPlan | null, notice: string | null): Promise<Session> {
     const { context } = launched; const standing = notice ?? (launched.limited ? LIMITED_NOTICE : null);
     const session: Session = {
-      projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", agentDevice: null, queuedWheel: null, rolling: null, finger: null, fingerAt: 0, delivered: Promise.resolve(), settling: Promise.resolve(), giveUp: null, queuedScroll: null, pressing: null, lookedField: { key: "", at: 0 }, mirrored: new Set(), mirror: null, assets: new MirrorAssets(), behind: null,
+      projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", agentDevice: null, queuedWheel: null, rolling: null, coast: null, finger: null, fingerAt: 0, scene: 0, delivered: Promise.resolve(), queuedScroll: null, pressing: null, lookedField: { key: "", at: 0 }, mirrored: new Set(), mirror: null, assets: new MirrorAssets(), behind: null,
       frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, lastTouchedAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: standing, standing, kind, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
@@ -1170,13 +1173,14 @@ export class ChatBrowserService {
       void this.settleDialog(session, false);
       const timer = setTimeout(() => void this.settleDialog(session, false).then(() => this.publish(session)), DIALOG_LIFE_MS);
       timer.unref();
-      session.dialog = { dialog, page, timer }; this.liftFinger(session);
+      session.dialog = { dialog, page, timer }; this.turn(session);
       for (const wake of session.dialogWaiters) wake();
       this.publish(session);
     });
     page.on("framenavigated", (frame) => {
       session.loads.set(frame, loadsOf(session, frame) + 1);
       if (frame !== page.mainFrame()) return;
+      // 주소만 바뀌고 문서는 그대로일 수 있다.
       if (session.finger?.page === page && session.finger.seen !== page.documentKey()) this.liftFinger(session);
       session.notice = session.standing;
       // 새 창의 첫 문서는 기기를 바꾸기 전에 요청이 나갔을 수 있다(#370).
@@ -1228,7 +1232,7 @@ export class ChatBrowserService {
 
   private async show(session: Session, page: Page): Promise<void> {
     if (session.page === page && session.cdp) return;
-    const previous = session.cdp; this.liftFinger(session);
+    const previous = session.cdp; this.turn(session);
     session.page = page;
     session.cdp = null;
     this.syncMirror(session);
@@ -1385,7 +1389,8 @@ export class ChatBrowserService {
       // 스크롤 위치는 페이지의 단위로 온다. 화면에 보이는 픽셀로 바꿔 알린다.
       const zoom = metadata?.pageScaleFactor || 1; const top = (session.mirror?.page === page ? session.mirror.top : null) ?? metadata?.scrollOffsetY;
       const frame = { data, width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height, scrollY: top === undefined ? undefined : top * zoom, page: page.documentKey() };
-      const show = still ? still.accept(frame) : true;
+      // 아무것도 열지 않은 빈 화면은 보내지 않는다. 보내 두면 첫 페이지가 그려지기 전까지 흰 화면으로 남는다.
+      const show = !isBlank(session) && (still ? still.accept(frame) : true);
       if (!show || this.dependencies.transport.browserFrame(session.viewers, frame)) next(sessionId); else held.push(sessionId);
       fresh = true; drew?.();
       shown = `${frame.width}x${frame.height}`;
@@ -1470,36 +1475,30 @@ export class ChatBrowserService {
   // 손가락을 원격 페이지에 그대로 댄다. 굴리기, 한 장씩 넘기기, 튕기기는 크롬과 페이지가 휴대폰에서처럼 스스로 한다.
   // 크롬은 받은 차례대로 하므로 답을 기다리지 않고 이어 보낸다. 기다리면 페이지가 그리는 동안 화면이 멈춰 보인다.
   // 누르기도 이것으로 한다. 미끄러지는 중에 누르면 크롬이 서기만 하고 누르지 않는다.
-  private async applyTouch(session: Session, { type, id, page: seen, x, y, t }: TouchInput): Promise<void> {
+  private async applyTouch(session: Session, { type, id, page: seen, x, y, t }: TouchInput, scene: number): Promise<void> {
     if (session.mirror) session.mirror.top = null;
     if (type === "start") {
       const { page } = session; await page.waitForPaint();
-      // 사용자가 보고 누른 문서가 아니면 대지 않는다. 기다리는 사이에 바뀌었을 수 있어 대기 바로 앞에서 본다.
-      if (session.page !== page || page.documentKey() !== seen || session.dialog || page.renewing()) return;
-      // 마지막에 댄 손가락만 남긴다. 앞 손가락이 무엇을 했는지 아직 모르면 내용을 바꾼 것으로 본다.
-      this.liftFinger(session); session.giveUp?.();
-      const began = Math.max(session.fingerAt, Date.now() / 1_000 - FINGER_PAST_S); session.fingerAt = began;
-      session.finger = { id, page, seen, began, x, y, scrolled: page.evaluate(untilScrolled).then((yes) => yes, () => false) };
-      this.relay(session, page.finger.start(x, y, began)); return;
+      // 사용자가 보고 누른 화면이 아니면 대지 않는다. 기다리는 사이에 바뀌었을 수 있어 대기 바로 앞에서 본다.
+      if (session.scene !== scene || page.documentKey() !== seen || page.renewing()) return;
+      // 마지막에 댄 손가락만 남긴다.
+      this.liftFinger(session); const began = session.fingerAt = Math.max(session.fingerAt, Date.now() / 1_000 - FINGER_PAST_S);
+      session.finger = { id, page, seen, began, x, y }; this.relay(session, page.finger.start(x, y, began)); return;
     }
-    // 탭이나 문서가 바뀌거나 확인창이 뜨면 그때 이미 거두었다.
+    // 화면이 바뀌었으면 그때 이미 거두었다.
     const { finger } = session; if (finger?.id !== id) return;
     const { page } = finger; if (type === "cancel") { this.liftFinger(session); return; }
-    // 회선이 FINGER_PAST_S보다 오래 막혔으면 그만큼 모두 앞으로 당긴다. 지금보다 뒤의 때를 적지 않고 움직인 간격도 지킨다.
+    // 회선이 FINGER_PAST_S보다 오래 막혔으면 그만큼 모두 앞으로 당긴다. 지금보다 뒤의 때를 적지 않는다.
     finger.began -= Math.max(0, finger.began + t / 1_000 - Date.now() / 1_000); const at = session.fingerAt = Math.max(session.fingerAt, finger.began + t / 1_000);
     if (finger.x !== x || finger.y !== y) { Object.assign(finger, { x, y }); this.relay(session, page.finger.move(x, y, at)); }
-    if (type !== "end") return;
-    session.finger = null; this.relay(session, page.finger.end(at));
-    const late = new Promise<boolean>((resolve) => { session.giveUp = () => resolve(false); setTimeout(session.giveUp, SETTLE_MS).unref(); });
-    // 화면을 굴리기만 한 것은 내용을 바꾼 것이 아니다. 다음 손가락을 막지 않게 따로 기다린다.
-    session.settling = Promise.all([session.settling, Promise.race([finger.scrolled, late])]).then(([, scrolled]) => { if (!scrolled) this.changed(session, page); });
+    if (type === "end") { session.finger = null; this.relay(session, page.finger.end(at)); }
   }
 
-  // 대고 있던 손가락을 누르지 않은 것으로 하고 뗀다. 페이지는 댄 것만으로도 바뀌었을 수 있다.
-  private liftFinger(session: Session): void { const { finger } = session; if (!finger) return; session.finger = null; this.relay(session, finger.page.finger.cancel()); this.changed(session, finger.page); }
+  // 대고 있던 손가락을 누르지 않은 것으로 하고 뗀다.
+  private liftFinger(session: Session): void { const { finger } = session; if (!finger) return; session.finger = null; this.relay(session, finger.page.finger.cancel()); }
 
-  // 사용자가 페이지의 내용을 바꿨다고 적는다. AI는 다시 읽어야 하고, 이 문서는 저절로 다시 열지 않는다.
-  private changed(session: Session, page: Page): void { session.userInputs += 1; page.touch(); }
+  // 탭을 옮겼거나 확인창이 떴다. 앞 화면에 대고 있던 손가락을 거두고, 줄에 선 것도 대지 않게 한다.
+  private turn(session: Session): void { session.scene += 1; this.liftFinger(session); }
 
   // 답을 기다리지 않고 보낸 조작을 적어 둔다.
   private relay(session: Session, sent: Promise<void>): void { session.delivered = Promise.all([session.delivered, sent.catch(() => undefined)]).then(() => undefined); }
@@ -1517,9 +1516,26 @@ export class ChatBrowserService {
     }
     rolling.at = now;
     // 숫자 칸을 고른 채로 돌리면 화면이 내려가지 않고 값이 바뀐다. 안쪽 틀은 알 수 없어 바뀐 것으로 본다.
-    if (rolling.changes) this.changed(session, page);
+    if (rolling.changes) { session.userInputs += 1; page.touch(); }
     // 크롬은 휠의 양을 페이지의 단위로 쓴다. 줄어 보이는 페이지도 손가락만큼 움직이게 나눈다(#370).
-    this.relay(session, page.mouse.wheel(x, y, dx / rolling.scale, dy / rolling.scale));
+    const step = { dx: dx / rolling.scale, dy: dy / rolling.scale }; const { coast } = session;
+    if (coast?.page === seen) { Object.assign(coast, { x, y, dx: coast.dx + step.dx, dy: coast.dy + step.dy }); return; }
+    if (Math.hypot(dx, dy) < NOTCH_PX) { this.relay(session, page.mouse.wheel(x, y, step.dx, step.dy)); return; }
+    session.coast = { page: seen, x, y, ...step }; void this.coastWheel(session, page);
+  }
+
+  // 휠의 한 칸을 크롬의 창에서처럼 부드럽게 나눠 굴린다. CDP로 보낸 휠은 크롬이 나누지 않아 한 칸씩 뛰어 끊겨 보인다(#369).
+  // 앞의 것이 닿은 뒤에 이어 보내므로 서버가 바쁘면 나누는 수만 줄고, 전체 양과 걸리는 시간은 같다.
+  private async coastWheel(session: Session, page: Page): Promise<void> {
+    const { coast } = session; let last = Date.now() - COAST_STEP_MS;
+    while (coast && session.coast === coast) {
+      if (session.page !== page || page.documentKey() !== coast.page || session.dialog) { session.coast = null; return; }
+      const now = Date.now(); const rest = Math.hypot(coast.dx, coast.dy); const part = rest <= 3 ? 1 : 1 - Math.exp((last - now) / COAST_MS); last = now;
+      const dx = part === 1 ? coast.dx : coast.dx * part; const dy = part === 1 ? coast.dy : coast.dy * part; coast.dx -= dx; coast.dy -= dy;
+      if (part === 1) session.coast = null;
+      const sent = page.mouse.wheel(coast.x, coast.y, dx, dy).catch(() => undefined); this.relay(session, sent);
+      await Promise.all([sent, new Promise((resolve) => setTimeout(resolve, COAST_STEP_MS))]);
+    }
   }
 
   // 사용자가 비밀번호를 넣은 사이트를 기억해 에이전트가 읽기 전에 물어보게 한다. 값은 보지 않는다.

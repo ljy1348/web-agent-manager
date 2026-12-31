@@ -22,12 +22,6 @@ export function parseDevice(value: unknown): BrowserDevice {
 // 고른 크기에서 사이트에 알릴 기기
 export function deviceKind(device: BrowserDevice): DeviceKind { return device === "phone" || device === "tablet" ? device : null; }
 
-// 페이지 안에서, 지금 댄 손가락으로 크롬이 화면을 굴리기 시작하면 true, 굴리지 않고 떼면 false를 준다. 크롬은 굴리기 시작할 때 pointercancel을 보낸다.
-export const untilScrolled = (): Promise<boolean> => new Promise((resolve) => {
-  const stop = new AbortController();
-  for (const type of ["pointercancel", "pointerup"]) window.addEventListener(type, (event) => { if (!event.isTrusted || (event as PointerEvent).pointerType !== "touch") return; stop.abort(); resolve(type === "pointercancel"); }, { capture: true, passive: true, signal: stop.signal });
-});
-
 // 페이지 안에서 돌며 줄어 보이는 비율과, 굴리면 고른 칸의 값이 바뀔 수 있는지 읽는다.
 export function readZoom(): { scale: number; changes: boolean } {
   const focused = document.activeElement;

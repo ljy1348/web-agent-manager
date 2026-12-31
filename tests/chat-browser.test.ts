@@ -683,9 +683,14 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     // 숫자 칸을 고른 채로는 휠로도 값이 바뀐다.
     await session.page.locator("[name=count]").focus();
     expect(await attempt({ kind: "wheel", x: 5, y: 5, dx: 0, dy: 10 })).toContain("다시 읽고 시도해 주세요");
-    // 허용한 뒤 누를 자리를 찾는 사이에 사용자가 손을 대도 누르지 않는다.
-    const { page } = session; const aim = page.clickTarget; await page.evaluate(() => { document.title = "그대로"; }); page.clickTarget = async (...args: unknown[]) => { service.input(1, { kind: "touch", type: "start", id: "z", page: page.documentKey(), x: 5, y: 5, t: 0 }); await session.inputQueue; return aim.apply(page, args); };
-    try { expect(await attempt({ kind: "wheel", x: 5, y: 5, dx: 0, dy: 0 })).toEqual(expect.stringContaining("다시 읽고")); expect(await page.title()).toBe("그대로"); } finally { page.clickTarget = aim; service.input(1, { kind: "touch", type: "cancel", id: "z", page: "", x: 0, y: 0, t: 0 }); }
+    // 허용한 뒤 누를 자리를 찾는 사이에 사용자가 손을 대거나, 댔다가 떼거나, AI를 멈추면 누르지 않는다. 마우스를 옮기는 것은 상관없다.
+    const { page } = session; const aim = page.clickTarget; const hover = { kind: "mouse", type: "move", x: 5, y: 5, button: "left", clicks: 1 } as const; await page.evaluate(() => { (document.activeElement as HTMLElement).blur(); document.title = "그대로"; });
+    const touch = (type: "start" | "end" | "cancel"): void => service.input(1, { kind: "touch", type, id: "z", page: page.documentKey(), x: 5, y: 5, t: 0 });
+    for (const between of [() => touch("start"), () => { touch("start"); touch("end"); }, () => service.command(1, "pause")]) {
+      let count = 0; page.clickTarget = async (...args: unknown[]) => { if (count++ === 0) await between(); return aim.apply(page, args); };
+      try { expect(await attempt(hover)).toEqual(expect.stringMatching(/다시 읽고|화면이 바뀌었/)); expect(count).toBeGreaterThan(0); expect(await page.title()).toBe("그대로"); } finally { page.clickTarget = aim; touch("cancel"); await service.command(1, "resume"); await session.inputQueue; }
+    }
+    expect(await attempt(hover)).toHaveProperty("content");
   }, 40_000);
 
   outside("사이트 허용을 기다리는 사이 사용자가 고친 화면은 다시 읽어야 조작한다 (#308)", async () => {
@@ -1096,24 +1101,35 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     touch("b", "start", 600, 0); touch("c", "start", 250, 0, "옛 문서"); await session.inputQueue; expect(session.finger?.id).toBe("b"); touch("b", "cancel", 0, 0); await session.inputQueue;
     // 확인창이 떠 있을 때 누른 것은, 앞의 조작을 기다리는 사이 창이 닫혀도 누르지 않는다.
     touch("d", "start", 600, 0); await session.inputQueue; void page.evaluate(() => { setTimeout(() => confirm("지울까요?"), 0); }); await until(() => session.dialog); expect(session.finger).toBeNull(); let free = (): void => undefined; session.inputQueue = new Promise<void>((resolve) => { free = resolve; }); tap("e"); await service.answerDialog(1, true, undefined); free(); await session.inputQueue; await new Promise((resolve) => setTimeout(resolve, 300));
+    // 줄에 선 채로 탭을 옮겼다가 돌아오거나 확인창이 떴다 닫혀도 누르지 않는다.
+    const stall = (): (() => void) => { let go = (): void => undefined; session.inputQueue = new Promise<void>((resolve) => { go = resolve; }); return go; };
+    let go = stall(); tap("g"); await service.command(1, "newTab"); await service.command(1, "selectTab", first); go(); await session.inputQueue;
+    go = stall(); tap("i"); void page.evaluate(() => { setTimeout(() => confirm("또 지울까요?"), 0); }); await until(() => session.dialog); await service.answerDialog(1, true, undefined); go(); await session.inputQueue; await new Promise((resolve) => setTimeout(resolve, 300));
     expect(await seen()).not.toContain("click"); tap("f"); await vi.waitFor(async () => expect(await seen()).toContain("click"));
   }, 40_000);
 
-  it("손가락으로 굴리기만 하면 AI가 읽은 화면이 그대로인 것으로 보고, 누르거나 대고 있으면 다시 읽게 한다", async () => {
+  it("AI가 읽은 뒤 손가락을 대면 굴리기만 했어도 다시 읽게 하고, 대고 있는 동안에는 뗄 때까지 기다린다", async () => {
     const { session, page, touch, swipe } = await openTouch(); const press = async (between: () => unknown): Promise<unknown> => {
       session.lastUserInputAt = 0; await page.evaluate(() => { scrollTo(0, 0); document.title = ""; }); const button = ref((await service.agentRead(1, false)).content, "누르기"); await between(); session.lastUserInputAt = 0;
       return service.agentAct(1, { action: "click", ref: button }).then(() => page.title(), (error: Error) => error.message);
     };
-    // 페이지와 안쪽 칸을 굴린 것
-    expect(await press(() => swipe(600, 480))).toBe("눌림"); expect(await press(() => swipe(150, 60))).toBe("눌림"); expect(await page.evaluate(() => document.querySelector("#inner")!.scrollTop)).toBeGreaterThan(0);
-    // 누른 것, 대고 있는 것, 대었다가 거둔 것
-    expect(await press(() => { touch("t", "start", 600, 0); touch("t", "end", 600, 40); })).toContain("다시 읽고"); expect(await press(async () => { touch("h", "start", 600, 0); await session.inputQueue; setTimeout(() => { touch("h", "cancel", 0, 0); void session.inputQueue.then(() => { session.lastUserInputAt = 0; }); }, 600); })).toContain("다시 읽고"); touch("h", "cancel", 0, 0); await session.inputQueue; expect(await press(() => undefined)).toBe("눌림");
-    // 안쪽 틀에서 누른 것은 바깥에 신호가 오지 않는다. 바로 이어 굴려도 앞의 것까지 굴린 것으로 보지 않는다.
-    await page.evaluate(() => { const frame = document.createElement("iframe"); frame.srcdoc = "<body style='margin:0;height:100px;background:#eee'>안쪽 틀</body>"; frame.style.cssText = "display:block;width:100%;height:100px;border:0"; document.querySelector("#inner")!.replaceWith(frame); }); await new Promise((resolve) => setTimeout(resolve, 500));
-    expect(await press(async () => { touch("i", "start", 50, 0); touch("i", "end", 50, 30); await swipe(600, 480); })).toContain("다시 읽고");
-    // 대고 있는 동안에는 뒤로 가기나 탭 옮기기도 뗄 때까지 기다린다.
-    let moved = false; touch("w", "start", 600, 0); await session.inputQueue; session.lastUserInputAt = 0; const acting = service.agentAct(1, { action: "scroll" }).then(() => { moved = true; }); await new Promise((resolve) => setTimeout(resolve, 1_000)); expect(moved).toBe(false); touch("w", "cancel", 0, 0); await session.inputQueue; session.lastUserInputAt = 0; await acting; expect(moved).toBe(true);
+    expect(await press(() => undefined)).toBe("눌림"); expect(await press(() => swipe(600, 480))).toContain("다시 읽고"); expect(await press(() => { touch("t", "start", 600, 0); touch("t", "end", 600, 40); })).toContain("다시 읽고");
+    // 대고 있으면 굴리거나 탭을 옮기는 것도 기다린다.
+    await new Promise((resolve) => setTimeout(resolve, 1_500)); await page.evaluate(() => scrollTo(0, 0)); touch("w", "start", 600, 0); await session.inputQueue; session.lastUserInputAt = 0; const acting = service.agentAct(1, { action: "scroll" }); await new Promise((resolve) => setTimeout(resolve, 1_000)); expect(await page.evaluate(() => scrollY)).toBe(0);
+    touch("w", "cancel", 0, 0); await session.inputQueue; session.lastUserInputAt = 0; await acting; await vi.waitFor(async () => expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0));
   }, 40_000);
+
+  it("마우스 휠의 한 칸은 나눠 굴려 전체 양은 그대로이고, 손가락을 대면 멈춘다", async () => {
+    const { session, page, touch } = await openTouch(); await page.evaluate(() => { const tops: number[] = (window as any).tops = []; addEventListener("scroll", () => tops.push(scrollY)); }); const roll = (dy: number): void => service.input(1, { kind: "wheel", x: 300, y: 500, dx: 0, dy }); const top = (): Promise<number> => page.evaluate(() => scrollY);
+    for (let count = 0; count < 5; count += 1) { roll(100); await new Promise((resolve) => setTimeout(resolve, 60)); } await vi.waitFor(async () => expect(await top()).toBe(500)); expect(session.coast).toBeNull(); expect(await page.evaluate(() => (window as any).tops.length)).toBeGreaterThan(9);
+    roll(-100); await vi.waitFor(async () => expect(await top()).toBe(400)); roll(20); await vi.waitFor(async () => expect(await top()).toBe(420));
+    roll(3_000); await new Promise((resolve) => setTimeout(resolve, 40)); touch("w", "start", 600, 0); expect(session.coast).toBeNull(); await new Promise((resolve) => setTimeout(resolve, 300)); expect(await top()).toBeLessThan(3_300); touch("w", "cancel", 0, 0);
+  }, 40_000);
+
+  it("미리 켠 빈 화면은 보내지 않고, 연 페이지부터 보낸다", async () => {
+    await service.warm(1, 1); await service.view(1, { width: 900, height: 700, scale: 1 }); await new Promise((resolve) => setTimeout(resolve, 1_000)); expect(frames).toHaveLength(0);
+    await service.open(1, `${local}/names`, 1); await until(() => frames.length); expect(frames[0].page).toBe((service as any).sessions.get(1).page.documentKey());
+  }, 30_000);
 
   it("모두 직접 그려 장면을 만들지 않는 동안에도 크기, 기기, 탭, 확인창, AI의 조작이 되고, 필요해지면 다시 켠다 (#376)", async () => {
     try {

@@ -4,7 +4,7 @@ import type { BrowserInput, BrowserPick, BrowserState } from "../../../shared/br
 import type { MirrorPiece } from "../../../shared/browser-mirror";
 import { api, resolveApiUrl } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
-import { sendScreen, useScreenLink } from "../../lib/direct-socket";
+import { sendScreen, useScreenLink, widenLink } from "../../lib/direct-socket";
 import { FrameCanvas } from "./frame-canvas";
 import { canMirror, PageView, type FrameWant } from "./page-view";
 import { Glide } from "./glide";
@@ -15,9 +15,11 @@ import { BrowserPickForm, BrowserProblemList, BrowserSizeSelect, BrowserTools, t
 import "./browser-panel.css";
 
 type Send = (message: Record<string, unknown>) => void;
-// 원격에 대고 있는 손가락. id는 댈 때마다 새로 붙이고, page는 보고 누른 장면의 문서다. timer는 다음 움직임을 묶어 보내려고 기다리는 것이다.
-interface Finger { id: string; page: string; x: number; y: number; at: number; timer: number }
-interface Frame { data: string; width: number; height: number; scrollY?: number; page?: string }
+// 원격에 대고 있는 손가락. id는 댈 때마다 새로 붙이고, page는 보고 누른 장면의 문서다. view는 댈 때 그림이 놓여 있던 자리다. timer는 다음 움직임을 묶어 보내려고 기다리는 것이다.
+interface Shown { rect: DOMRect; width: number; height: number }
+interface Finger { id: string; page: string; view: Shown; x: number; y: number; at: number; timer: number }
+type Shot = Frame & { chatId: number; id?: number };
+interface Frame { data: string | Uint8Array; width: number; height: number; scrollY?: number; page?: string }
 
 // 채팅의 브라우저 상태를 받아 온다. 같은 프로젝트의 다른 채팅에서 바뀐 것도 함께 반영한다(#288).
 export function useChatBrowser(chatId: number | undefined, projectId: number | undefined, socket: WebSocket | null, enabled: boolean): { state: BrowserState | null; setState: (state: BrowserState) => void } {
@@ -159,7 +161,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
       const first = !size; size = next;
       // 자판을 올린 채 연결만 바뀌었으면 앞서 알린 크기를 그대로 알린다.
       if (!first || !page?.writing || !told.current) told.current = { width, height };
-      send({ type: "browser_view", ...told.current, scale: window.devicePixelRatio, touch: kind });
+      send({ type: "browser_view", ...told.current, scale: window.devicePixelRatio, touch: kind, binary: true }); widenLink(main);
       if (first) { if (page) page.restart(); else send({ type: "browser_mirror", on: false }); }
     };
     const receive = (event: MessageEvent): void => {
@@ -169,19 +171,23 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
         if (payload.chatId === chatId) page?.receive(payload);
         return;
       }
-      if (!event.data.startsWith('{"type":"browser_frame"')) return;
-      const { payload } = JSON.parse(event.data) as { payload: Frame & { chatId: number; id?: number } };
+      if (event.data.startsWith('{"type":"browser_frame"')) draw((JSON.parse(event.data) as { payload: Shot }).payload);
+    };
+    // 장면은 여러 길로 와서 차례가 바뀔 수 있다. 이미 보인 것보다 옛것은 그리지 않는다.
+    let newest = 0;
+    const draw = (payload: Shot): void => {
       if (payload.chatId !== chatId) return;
-      send({ type: "browser_ack", id: payload.id });
+      send({ type: "browser_ack", id: payload.id }); if (payload.id !== undefined && payload.id < newest) return; newest = payload.id ?? 0;
       setFrame((current) => current?.width === payload.width && current.height === payload.height ? current : { width: payload.width, height: payload.height });
       frameRef.current ??= payload;
       void show(payload);
     };
     const observer = new ResizeObserver(() => { window.clearTimeout(timer); page?.fit(); timer = window.setTimeout(tell, 200); });
-    socket.addEventListener("message", receive);
+    const picture = (event: Event): void => draw((event as MessageEvent<Shot>).data);
+    socket.addEventListener("message", receive); socket.addEventListener("frame", picture);
     observer.observe(element);
     tell();
-    return () => { window.clearTimeout(timer); observer.disconnect(); socket.removeEventListener("message", receive); };
+    return () => { window.clearTimeout(timer); observer.disconnect(); socket.removeEventListener("message", receive); socket.removeEventListener("frame", picture); };
   }, [chatId, link, direct]);
   // 직접 그리는 동안에는 옮겨 그릴 수 없는 곳이 보일 때만 장면을 받는다. 옛 서버는 이 요청을 모르고 계속 보낸다.
   const wanted = mirrored ? want : "all";
@@ -204,7 +210,8 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
     if (!image.current) { early.current = next; return; }
     const target = canvas.current ??= new FrameCanvas(image.current);
     if (!await target.show(next.data).catch(() => false) || canvas.current !== target) return;
-    if (frameRef.current?.page !== next.page) glide.current.stop();
+    // 새 문서가 보이면 앞 문서에 대고 있던 손가락과 미끄러지던 것은 끝난 것이다.
+    if (frameRef.current?.page !== next.page) { glide.current.stop(); drop("cancel"); }
     frameRef.current = next;
     if (target.picture) view.current?.frame(target.picture, next);
   }
@@ -232,11 +239,17 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
 
   // 화면의 위치를 원격 페이지의 좌표로 바꾼다. 누른 채 밖으로 나갔으면(outside) 가장자리로 본다.
   function point(clientX: number, clientY: number, outside = false): { x: number; y: number } | null {
+    const view = shown(); return view && place(view, clientX, clientY, outside);
+  }
+  // 지금 그림이 놓인 자리와 원격 화면의 크기
+  function shown(): Shown | null {
     const rect = image.current?.getBoundingClientRect(); const current = frameRef.current;
-    if (!rect || !current || !rect.width) return null;
-    const x = (clientX - rect.left) * current.width / rect.width; const y = (clientY - rect.top) * current.height / rect.height;
-    if (outside) return { x: Math.min(current.width - 1, Math.max(0, x)), y: Math.min(current.height - 1, Math.max(0, y)) };
-    return x < 0 || y < 0 || x > current.width || y > current.height ? null : { x, y };
+    return rect?.width && current ? { rect, width: current.width, height: current.height } : null;
+  }
+  function place({ rect, width, height }: Shown, clientX: number, clientY: number, outside: boolean): { x: number; y: number } | null {
+    const x = (clientX - rect.left) * width / rect.width; const y = (clientY - rect.top) * height / rect.height;
+    if (outside) return { x: Math.min(width - 1, Math.max(0, x)), y: Math.min(height - 1, Math.max(0, y)) };
+    return x < 0 || y < 0 || x > width || y > height ? null : { x, y };
   }
   function scroll(clientX: number, clientY: number, dx: number, dy: number): void {
     const at = point(clientX, clientY);
@@ -256,10 +269,10 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
     input({ kind: "wheel", x: pending.x, y: pending.y, dx: pending.dx, dy: pending.dy }); pending.dx = 0; pending.dy = 0;
     pending.timer = window.setTimeout(flushScroll, MOVE_GAP_MS);
   }
-  // 손가락의 지금 자리를 전한다. 그림 밖으로 나갔으면 가장자리로 보고, 그림이 가려져 자리를 알 수 없으면 거둔다.
+  // 손가락의 지금 자리를 전한다. 그림 밖으로 나갔으면 가장자리로 본다. 대고 있는 동안 화면의 크기나 자리가 바뀌어도 움직인 것이 되지 않게, 댈 때의 자리로 잰다.
   function finger(type: "start" | "move" | "end" | "cancel"): void {
     const now = touch.current; const held = now?.finger; if (!held) return;
-    const at = type === "cancel" ? null : point(held.x, held.y, true);
+    const at = type === "cancel" ? null : place(held.view, held.x, held.y, true);
     input({ kind: "touch", type: at ? type : "cancel", id: held.id, page: held.page, x: at?.x ?? 0, y: at?.y ?? 0, t: Math.max(0, held.at - now.from) });
   }
   // 처음 움직임은 바로, 이어지는 것은 묶어서 전한다.
@@ -302,10 +315,10 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
           if (!event.isPrimary) { drop("cancel"); return; }
           const spot = { x: event.clientX, y: event.clientY };
           // 그림 옆의 빈 곳을 누른 것은 페이지를 누른 것이 아니다.
-          if (fingers && !point(spot.x, spot.y)) { touch.current = null; return; }
+          const view = shown(); if (fingers && !(view && place(view, spot.x, spot.y, false))) { touch.current = null; return; }
           // 미끄러지는 중에 누르면 서기만 하고 페이지를 누르지 않는다.
           const stopped = glide.current.step(performance.now()) !== null; glide.current.press(event.timeStamp);
-          touch.current = { ...spot, moved: false, stopped, from: event.timeStamp, ...(fingers ? { finger: { ...spot, id: Math.random().toString(36).slice(2), page: frameRef.current?.page ?? "", at: event.timeStamp, timer: 0 } } : {}) }; finger("start"); return;
+          touch.current = { ...spot, moved: false, stopped, from: event.timeStamp, ...(fingers && view ? { finger: { ...spot, view, id: Math.random().toString(36).slice(2), page: frameRef.current?.page ?? "", at: event.timeStamp, timer: 0 } } : {}) }; finger("start"); return;
         }
         event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
         keyboard.current?.focus({ preventScroll: true }); press("down", event.clientX, event.clientY, buttonOf(event));

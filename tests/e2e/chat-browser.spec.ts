@@ -26,7 +26,7 @@ const PICK = { url: "http://localhost:3000/orders", selector: "main.orders > sec
 
 // relay를 주면 가짜 장면 대신 그쪽이 실시간 연결을 맡는다.
 async function open(page: Page, width: number, height: number, state: Json = IDLE, relay?: (socket: WebSocketRoute) => void) {
-  const log = { sent: [] as Json[], posts: [] as Array<{ path: string; body: Json }>, socket: null as WebSocketRoute | null, state, imported: { sites: [], bookmarks: [] } as Json, app: undefined as Json | undefined, appDelay: 0 };
+  const log = { sent: [] as Json[], posts: [] as Array<{ path: string; body: Json }>, socket: null as WebSocketRoute | null, state, imported: { sites: [], bookmarks: [] } as Json, app: undefined as Json | undefined, appDelay: 0, still: false };
   const push = (next: Json): void => { log.state = next; log.socket?.send(JSON.stringify({ type: "browser_state", payload: next })); };
   await page.setViewportSize({ width, height });
   await page.routeWebSocket("**/ws**", (socket) => {
@@ -36,7 +36,7 @@ async function open(page: Page, width: number, height: number, state: Json = IDL
       const message = JSON.parse(String(text)) as Json;
       if (!String(message.type).startsWith("browser_")) return;
       log.sent.push(message);
-      if (message.type === "browser_view") socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: message.chatId, data: SHOT, width: message.width, height: message.height } }));
+      if (message.type === "browser_view" && !log.still) socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: message.chatId, data: SHOT, width: message.width, height: message.height } }));
     });
   });
   await page.route("**/api/**", async (route) => {
@@ -419,15 +419,17 @@ test("휴대폰 화면이 서버와 직접 이어지면 장면과 입력이 먼 
 });
 
 test("칸을 펼치면 주소를 넣기 전에 브라우저를 켜 두고, 빈 화면 대신 안내를 보인다", async ({ page }) => {
-  const { log, push } = await open(page, 1_280, 800); log.app = { supported: true, version: "1", hasInstalled: true, useInstalled: false, available: null, job: null, error: null };
+  // 서버는 빈 화면의 장면을 보내지 않는다.
+  const { log, push } = await open(page, 1_280, 800); log.still = true; log.app = { supported: true, version: "1", hasInstalled: true, useInstalled: false, available: null, job: null, error: null };
   // 미리 켠 브라우저는 아직 아무것도 열지 않았다. 켜졌다는 소식은 실시간 연결로 오고, 늦게 온 답은 쓰지 않는다.
   await page.route("**/browser/warm", (route) => { log.posts.push({ path: "warm", body: route.request().postDataJSON() }); push({ ...RUNNING, url: "", site: "", tabs: [{ index: 0, label: "새 탭", active: true }] }); return route.fulfill({ json: { browser: IDLE } }); });
   await page.getByRole("button", { name: "브라우저", exact: true }).click();
   await expect.poll(() => log.posts.map((item) => item.path)).toEqual(["warm"]); await expect(page.getByText("주소를 입력해 브라우저를 여세요")).toBeVisible();
   // 안내를 보이는 동안에도 장면을 청해 두어, 주소를 넣으면 바로 나온다.
   await expect.poll(() => log.sent.some((item) => item.type === "browser_view")).toBe(true); await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeHidden(); await page.screenshot({ path: "artifacts/369-browser-warm.png" });
-  // 여는 동안에도 빈 화면을 드러내지 않고, 새 주소로 넘어가면 바로 보인다.
-  await page.route("**/browser/open", async (route) => { await new Promise((resolve) => setTimeout(resolve, 700)); return route.fallback(); }); await page.getByLabel("주소", { exact: true }).fill("shop.example"); await page.keyboard.press("Enter"); await expect(page.getByText("브라우저를 켜는 중…")).toBeVisible(); await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeHidden(); await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeVisible(); await expect(page.getByText("주소를 입력해 브라우저를 여세요")).toHaveCount(0);
+  // 여는 동안에도, 주소가 바뀌고 첫 장면이 오기 전에도 흰 화면을 드러내지 않는다.
+  await page.route("**/browser/open", async (route) => { await new Promise((resolve) => setTimeout(resolve, 700)); return route.fallback(); }); await page.getByLabel("주소", { exact: true }).fill("shop.example"); await page.keyboard.press("Enter"); await expect(page.getByText("브라우저를 켜는 중…")).toBeVisible(); await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeHidden(); await expect(page.getByText("화면을 불러오는 중…")).toBeVisible(); await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeHidden();
+  log.socket!.send(JSON.stringify({ type: "browser_frame", payload: { chatId: 1, data: SHOT, width: 384, height: 700, page: "a" } })); await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeVisible(); await expect(page.getByText("주소를 입력해 브라우저를 여세요")).toHaveCount(0);
   // 주소 없이 내용만 든 팝업은 가리지 않는다.
   push({ ...RUNNING, url: "", site: "" }); await expect(page.getByLabel("주소", { exact: true })).toHaveValue(""); await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeVisible();
 });
@@ -464,6 +466,9 @@ for (const fingers of [true, false]) test(`휴대폰에서 끌고 튕기고 누�
       const picture = await page.evaluate(() => { const canvas = document.createElement("canvas"); canvas.width = 384; canvas.height = 300; return canvas.toDataURL("image/jpeg").split(",")[1]; });
       const names = touches.map((item) => item.id); expect(new Set(names).size).toBe(1); live!.send(JSON.stringify({ type: "browser_frame", payload: { chatId: 1, id: 2, data: picture, width: 384, height: 300, scrollY: 0, page: "b" } })); await expect.poll(async () => (await screen.boundingBox())!.height).toBeLessThan(400);
       touches.length = 0; await finger("touchStart", 500); await finger("touchEnd"); await page.waitForTimeout(200); expect(touches).toEqual([]); await finger("touchStart", 100); await finger("touchEnd"); await expect.poll(kinds).toBe("start end"); expect(touches[0].page).toBe("b"); expect(touches[0].id).not.toBe(names[0]);
+      // 대고 있는 동안 화면의 크기가 바뀌어도 움직인 것이 되지 않고, 다른 문서가 보이면 거둔다.
+      const draw = (id: number, height: number, name: string): void => live!.send(JSON.stringify({ type: "browser_frame", payload: { chatId: 1, id, data: picture, width: 384, height, scrollY: 0, page: name } })); touches.length = 0; await finger("touchStart", 100); draw(3, 600, "b"); await expect.poll(async () => (await screen.boundingBox())!.height).toBeGreaterThan(450); await finger("touchEnd"); await expect.poll(kinds).toBe("start end"); expect([touches[1].x, touches[1].y]).toEqual([touches[0].x, touches[0].y]);
+      touches.length = 0; await finger("touchStart", 100); await expect.poll(kinds).toBe("start"); draw(4, 600, "c"); await expect.poll(kinds).toBe("start cancel"); await finger("touchEnd"); await page.waitForTimeout(200); expect(kinds()).toBe("start cancel");
     } else {
       // 손가락이 움직인 180px 뒤로 튕긴 만큼 더 가고, 다시 누르면 서고 페이지를 누르지 않는다.
       await drag(600, 420, 8); await finger("touchEnd"); await page.waitForTimeout(350); expect(y).toBeGreaterThan(200); await finger("touchStart", 400); await finger("touchEnd"); await page.waitForTimeout(200); const stopped = y; await page.waitForTimeout(500); expect([y, clicks, touches]).toEqual([stopped, [], []]);

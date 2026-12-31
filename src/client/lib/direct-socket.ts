@@ -15,11 +15,14 @@ const PEER_STEADY_MS = 20_000;
 const PEER_BLOCKED_RETRY_MS = 15_000;
 // 보는 화면이 없으면 이만큼 뒤에 닫는다. 휴대폰이 쓰지 않는 연결을 붙들고 있지 않게 한다.
 const PEER_IDLE_MS = 30_000;
+// 브라우저의 장면을 나눠 받을 보조 길의 수와, 끊긴 길을 다시 열기까지 쉬는 시간. 신호가 빠져 한 길이 막혀도 다음 장면은 다른 길로 온다(#369).
+const LANES = 3;
+const LANE_RETRY_MS = 5_000;
 
 // 직접 연결을 끝낸 까닭. 서버의 기록에서 가릴 수 있게 함께 보낸다(#378).
 export type DirectEnd = "idle" | "lost" | "timeout" | "failed" | "main" | "gone";
 
-interface Shortcut { socket: WebSocket | null; held: string[] | null; listeners: Set<() => void>; stop(why?: DirectEnd): void; idle?: number; retryMs: number }
+interface Shortcut { socket: WebSocket | null; held: string[] | null; listeners: Set<() => void>; stop(why?: DirectEnd): void; widen?(): void; idle?: number; retryMs: number }
 const shortcuts = new WeakMap<WebSocket, Shortcut>();
 
 // 앱이 다른 컴퓨터의 채팅을 메인을 거쳐 보고 있거나 WebRTC를 쓸 수 있을 때만 시도한다.
@@ -45,6 +48,17 @@ function seek(main: WebSocket, shortcut: Shortcut): void {
   let peer: PeerSocket | null = null;
   let over = false;
   let movedAt = 0;
+  const lanes = new Map<string, PeerSocket | null>();
+  const askLane = (name: string): void => { if (over || !peer || shortcut.socket !== direct || lanes.has(name) || main.readyState !== WebSocket.OPEN) return; lanes.set(name, null); main.send(JSON.stringify({ type: "direct_lane", lane: name })); };
+  shortcut.widen = () => { if (peer && direct === (peer as unknown as WebSocket)) for (let index = 0; index < LANES; index += 1) askLane(String(index)); };
+  // 서버가 준 접속 정보로 보조 길을 하나 연다. 여기로 온 장면은 본 연결로 온 것처럼 넘긴다.
+  const openLane = async (name: string, sdp: string, stun: string[]): Promise<void> => {
+    if (over || lanes.get(name) !== null || !lanes.has(name)) return;
+    const lane = new PeerSocket(stun); lanes.set(name, lane);
+    lane.addEventListener("frame", (event) => { if (!over) peer?.dispatchEvent(new MessageEvent("frame", { data: (event as MessageEvent).data })); });
+    lane.addEventListener("close", () => { if (over || lanes.get(name) !== lane) return; lanes.delete(name); window.setTimeout(() => askLane(name), LANE_RETRY_MS); });
+    try { const answer = await lane.answer(sdp); if (!over && main.readyState === WebSocket.OPEN) main.send(JSON.stringify({ type: "direct_lane_answer", lane: name, sdp: answer })); } catch { lane.close(); }
+  };
   let asked = false;
   // 옮긴 뒤 모아 둔 요청을 보내고, 화면이 새 길에서 다시 그리게 한다.
   const move = (target: WebSocket | null): void => {
@@ -66,6 +80,8 @@ function seek(main: WebSocket, shortcut: Shortcut): void {
     if (peer && main.readyState === WebSocket.OPEN) main.send(JSON.stringify({ type: "direct_stop", why }));
     direct?.close();
     peer?.close();
+    for (const lane of lanes.values()) lane?.close();
+    shortcut.widen = undefined;
     move(null);
     if (!asked || why === "idle" || why === "main") return;
     if (used && Date.now() - movedAt >= PEER_STEADY_MS) shortcut.retryMs = PEER_RETRY_MS;
@@ -94,7 +110,8 @@ function seek(main: WebSocket, shortcut: Shortcut): void {
   };
   const offered = async (event: MessageEvent): Promise<void> => {
     if (typeof event.data !== "string" || !event.data.startsWith('{"type":"direct_')) return;
-    const { type, payload } = JSON.parse(event.data) as { type: string; payload: { port: number; ticket: string; peer?: boolean; sdp: string; stun: string[] } };
+    const { type, payload } = JSON.parse(event.data) as { type: string; payload: { port: number; ticket: string; peer?: boolean; lane: string; sdp: string; stun: string[] } };
+    if (type === "direct_lane_sdp") { void openLane(payload.lane, payload.sdp, payload.stun); return; }
     if (type === "direct_gone") { if (peer) stop("gone"); return; }
     if (type === "direct_offer") {
       const port = Number(payload.port);
@@ -158,6 +175,9 @@ function sendText(main: WebSocket, text: string): void {
   const target = linkSocket(main);
   if (target.readyState === WebSocket.OPEN) target.send(text);
 }
+
+// 브라우저를 보는 화면이 장면을 받을 보조 길을 연다. 서버와 직접 이었을 때만 열리고, 옛 서버는 이 요청을 모른다.
+export function widenLink(main: WebSocket | null): void { if (main) shortcuts.get(main)?.widen?.(); }
 
 // 화면의 요청을 보낸다. 길을 옮기는 중이면 모아 두었다가 순서대로 보낸다.
 export function sendScreen(main: WebSocket | null, message: object): void {

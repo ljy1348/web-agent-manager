@@ -65,8 +65,14 @@ export class PeerSocket extends EventTarget {
         this.need = new DataView(head.buffer, head.byteOffset).getUint32(0);
       }
       if (this.size < this.need) return;
-      const data = new TextDecoder().decode(this.take(this.need));
+      const body = this.take(this.need);
       this.need = 0;
+      // 0으로 시작하면 장면이다: 설명의 길이 4바이트, 설명, 사진. 글로 바꾸지 않고 그대로 준다.
+      if (body[0] === 0) {
+        const end = 5 + new DataView(body.buffer, body.byteOffset).getUint32(1); const about = JSON.parse(new TextDecoder().decode(body.subarray(5, end))) as object;
+        this.dispatchEvent(new MessageEvent("frame", { data: { ...about, data: body.subarray(end) } })); continue;
+      }
+      const data = new TextDecoder().decode(body);
       // 서버 쪽까지 이어졌다는 첫 글을 받은 뒤에 열린 것으로 본다.
       if (this.readyState === 0) { this.readyState = 1; this.dispatchEvent(new Event("open")); } else this.dispatchEvent(new MessageEvent("message", { data }));
     }

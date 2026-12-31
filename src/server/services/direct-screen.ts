@@ -33,12 +33,19 @@ export class PeerScreen extends EventEmitter implements ScreenSocket {
   get readyState(): number { return this.stream.destroyed ? 3 : 1; }
   get bufferedAmount(): number { return this.stream.writableLength; }
 
-  send(text: string): void {
+  send(text: string): void { this.write(Buffer.from(text)); }
+
+  // 장면을 사진 그대로 보낸다. 0, 설명의 길이 4바이트, 설명, 사진의 순서다. 글은 0으로 시작하지 않는다.
+  sendFrame(about: object, picture: Buffer): void {
+    const text = Buffer.from(JSON.stringify(about)); const head = Buffer.alloc(5);
+    head.writeUInt32BE(text.length, 1); this.write(head, text, picture);
+  }
+
+  private write(...body: Buffer[]): void {
     if (this.stream.destroyed) return;
     if (this.stream.writableLength > MAX_BACKLOG_BYTES) { this.stream.destroy(); return; }
-    const body = Buffer.from(text); const head = Buffer.alloc(4);
-    head.writeUInt32BE(body.length);
-    this.stream.write(Buffer.concat([head, body]));
+    const head = Buffer.alloc(4); head.writeUInt32BE(body.reduce((sum, part) => sum + part.length, 0));
+    this.stream.write(Buffer.concat([head, ...body]));
   }
 
   terminate(): void { this.stream.destroy(); }

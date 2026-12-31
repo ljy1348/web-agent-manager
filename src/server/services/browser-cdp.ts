@@ -615,9 +615,12 @@ export class CdpLocator {
     } finally { await field.dispose(); await picked.dispose(); }
   }
 
-  async selectOption(value: string, options?: { timeout?: number }): Promise<void> {
-    const { handle } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS); this.page.touch();
+  // 항목을 고른다. accept가 있으면 고르기 바로 앞에서 물어 받아들일 때만 한다.
+  async selectOption(value: string, options?: { timeout?: number; accept?: () => boolean }): Promise<void> {
+    const { handle } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
     try {
+      if (options?.accept && !options.accept()) throw new PressRefused();
+      this.page.touch();
       await handle.evaluate((el, wanted) => {
         const select = el as HTMLSelectElement;
         const option = [...select.options].find((item) => item.value === wanted || item.label === wanted || item.text === wanted);

@@ -7,7 +7,7 @@ import { Duplex, PassThrough } from "node:stream";
 import { RTCPeerConnection } from "node-datachannel/polyfill";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket as NodeWebSocket } from "ws";
-import { linkSocket, sendScreen, watchLink } from "../src/client/lib/direct-socket";
+import { linkSocket, sendScreen, watchLink, widenLink } from "../src/client/lib/direct-socket";
 import type { AppConfig } from "../src/server/core/config";
 import { createWebSession } from "../src/server/core/auth";
 import { openDatabase } from "../src/server/core/database";
@@ -41,6 +41,22 @@ describe("휴대폰·일반 브라우저와 서버의 직접 연결 (#367)", () 
     const type = (text: string): void => sendScreen(main, { type: "browser_input", chatId: 1, input: { kind: "text", text } });
     return { cookie: `web_agent_manager_session=${token}`, hub, settings, main, said, changed, seen, input, type, client: () => [...(hub as any).clients][0], typed: () => input.mock.calls.map((call) => call.flat().find((value: any) => value?.kind === "text")?.text).join("") };
   }
+
+  it("보조 길을 열어 장면을 사진 그대로 나눠 보내고, 한 길이 끊겨도 이어지며, 본 연결이 끊기면 함께 닫는다 (#369)", async () => {
+    const view = await open(); await vi.waitFor(() => expect(linkSocket(view.main)).not.toBe(view.main), { timeout: 15_000 });
+    sendScreen(view.main, { type: "browser_view", chatId: 1, width: 800, height: 600, scale: 1, binary: true }); widenLink(view.main); widenLink(view.main);
+    const client = view.client(); const open_ = (): number => [...client.lanes?.values() ?? []].filter((lane: any) => lane.screen).length; await vi.waitFor(() => expect(open_()).toBe(3), { timeout: 15_000 });
+    const got: any[] = []; linkSocket(view.main).addEventListener("frame", (event) => got.push((event as MessageEvent).data)); const picture = Buffer.alloc(90_000, 7); picture[0] = 255;
+    // 답을 미뤄 두면 네 길에 한 장씩 나뉜다.
+    client.frames = { next: 1, sent: [], latest: null, window: 4, base: Infinity, basedAt: 0 }; for (let count = 0; count < 4; count += 1) view.hub.browserFrame(new Set([1]), { data: picture.toString("base64"), width: 8, height: 6, page: "p" });
+    expect(new Set(client.frames.sent.map((frame: any) => frame.lane)).size).toBe(4); await vi.waitFor(() => expect(got).toHaveLength(4), { timeout: 5_000 }); expect(got.map((frame) => frame.id).sort()).toEqual([1, 2, 3, 4]); expect(got[0]).toMatchObject({ chatId: 1, width: 8, page: "p" }); expect(Buffer.from(got[0].data).equals(picture)).toBe(true); expect(view.said).not.toContain("browser_frame");
+    // 뒤의 장면이 먼저 도착하면 앞의 것은 그 길만 막힌 것이라, 다른 길로 계속 보낸다.
+    sendScreen(view.main, { type: "browser_ack", chatId: 1, id: 4 }); await vi.waitFor(() => expect(client.frames.acked).toBe(4)); expect(client.frames.sent.map((frame: any) => frame.id)).toEqual([1, 2, 3]); const stuck = client.frames.sent.map((frame: any) => frame.lane);
+    view.hub.browserFrame(new Set([1]), { data: picture.toString("base64"), width: 8, height: 6 }); expect(stuck).not.toContain(client.frames.sent.at(-1).lane); for (const id of [1, 2, 3, 5]) sendScreen(view.main, { type: "browser_ack", chatId: 1, id }); await vi.waitFor(() => expect(client.frames.sent).toEqual([]));
+    // 한 길이 끊기면 남은 길로 보내고 잠시 뒤 다시 연다.
+    [...client.lanes.values()][0].screen.terminate(); await vi.waitFor(() => expect(open_()).toBe(2)); view.hub.browserFrame(new Set([1]), { data: picture.toString("base64"), width: 8, height: 6 }); await vi.waitFor(() => expect(got).toHaveLength(6)); await vi.waitFor(() => expect(open_()).toBe(3), { timeout: 15_000 });
+    client.direct.terminate(); await vi.waitFor(() => expect(client.lanes).toBeUndefined(), { timeout: 5_000 });
+  }, 60_000);
 
   it("장면과 입력을 직접 연결로 옮기고, 끊기면 원래 연결로 돌아갔다가 다시 잇는다", async () => {
     const view = await open();
