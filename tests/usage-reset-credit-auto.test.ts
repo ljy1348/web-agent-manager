@@ -259,9 +259,23 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
     vi.setSystemTime(new Date("2026-10-05T00:32:00.000Z")); await poll(list(1)); expect(consume).toHaveBeenCalledTimes(2);
   });
 
+  it("쓰는 동안 정기 조회가 끝나도 새 사용량을 되돌리지 않고, 그때 예약한 것으로 또 쓰지 않는다 (#352)", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z")); const expiresAt = "2026-10-05T00:20:00.000Z"; const later = "2026-10-05T00:20:20.000Z";
+    for (const polled of [{ availableCount: 2, expiresAt }, { availableCount: 1, expiresAt: later }]) {
+      const { monitor, state, details, consume } = buildMonitor({ availableCount: 2, expiresAt }); const row = () => JSON.parse((monitor as any).database.prepare("SELECT details_json FROM usage_status WHERE provider = 'codex'").pluck().get());
+      const poll = (): void => { const next = JSON.stringify({ windows: [{ id: "new" }], rateLimitResetCredits: polled }); (monitor as any).database.prepare("UPDATE usage_status SET details_json = ? WHERE provider = 'codex'").run(next); (monitor as any).scheduleResetCreditAutoRedeem(state, next); };
+      consume.mockImplementationOnce(async () => { poll(); return { outcome: "reset", before: { availableCount: 2, expiresAt }, after: null } as never; });
+      (monitor as any).scheduleResetCreditAutoRedeem(state, details); await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(consume).toHaveBeenCalledTimes(1); expect(row()).toEqual({ windows: [{ id: "new" }], rateLimitResetCredits: polled });
+      // 목록이 바뀐 것을 본 다음 조회부터 다시 쓴다.
+      poll(); await vi.advanceTimersByTimeAsync(0); expect(consume).toHaveBeenCalledTimes(polled.expiresAt === later ? 2 : 1); vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z"));
+    }
+  });
+
   it("초기화권이 바뀔 때마다 다른 번호로, 같은 계정이면 어느 컴퓨터나 같은 번호로 알린다 (#393)", () => {
-    const steps = [0, 1, 2, 1].map((count) => JSON.stringify({ windows: [], rateLimitResetCredits: { availableCount: count, expiresAt: count ? "2026-12-26T01:00:00.000Z" : null, ...(count ? { kinds: [{ id: "full", label: null, count, expiresAt: "2026-12-26T01:00:00.000Z" }] } : {}) } }));
-    const sent = [1, 2].map(() => {
+    const read = (known: boolean): string[] => [0, 1, 2, 1].map((count) => JSON.stringify({ windows: [], rateLimitResetCredits: { availableCount: count, expiresAt: count ? "2026-12-26T01:00:00.000Z" : null, ...(count && known ? { kinds: [{ id: "full", label: null, count, expiresAt: "2026-12-26T01:00:00.000Z" }] } : {}) } }));
+    // 한 컴퓨터는 종류를 읽지 못했다.
+    const sent = [true, false].map((known) => { const steps = read(known);
       const { monitor, state, notifications } = buildMonitor({ availableCount: 0, expiresAt: null }); (monitor as any).database.prepare("UPDATE usage_status SET account_key = 'same'").run();
       for (let index = 1; index < steps.length; index += 1) (monitor as any).notifyResetCreditsChanged(state, steps[index - 1], steps[index]);
       return (notifications.notify.mock.calls as unknown as Array<[string, string, string, { shared: string }]>).map(([id, , , { shared }]) => ({ id, shared }));

@@ -984,14 +984,11 @@ export class UsageMonitor {
     if (!monitor) throw new TextError("{label} 사용량 조회 계정을 찾을 수 없습니다.", { label });
     const key = monitorKey(provider, monitor.account.id);
     if (this.resetCreditRedemptions.has(key)) throw new TextError("{label} 초기화권을 이미 사용 중입니다.", { label });
-    const row = this.database.prepare("SELECT details_json FROM usage_status WHERE provider = ? AND account_id = ?")
-      .get(provider, monitor.account.id) as { details_json: string | null } | undefined;
-    let stored: CodexResetCredits | null = null;
-    try {
-      stored = row?.details_json ? readResetCredits(JSON.parse(row.details_json).rateLimitResetCredits) : null;
-    } catch {
-      stored = null;
-    }
+    const readDetails = (): string | null => (this.database.prepare("SELECT details_json FROM usage_status WHERE provider = ? AND account_id = ?")
+      .get(provider, monitor.account.id) as { details_json: string | null } | undefined)?.details_json ?? null;
+    // 공급자의 답을 기다리는 동안 조회가 새로 적은 사용량을 되돌리지 않게, 적을 때마다 지금 값을 읽어 초기화권만 바꾼다.
+    const latest = (): Record<string, unknown> => { try { return JSON.parse(readDetails() ?? "{}") as Record<string, unknown>; } catch { return {}; } };
+    const stored = readResetCredits(latest().rateLimitResetCredits);
     if (!stored || stored.availableCount < 1) throw new TextError("대시보드에 사용 가능한 {label} 초기화권이 없습니다.", { label });
     this.resetCreditRedemptions.add(key);
     try {
@@ -1007,10 +1004,12 @@ export class UsageMonitor {
       if (after) {
         const now = new Date().toISOString();
         monitor.usageDetailsCheckedAt = Date.now();
-        this.update(monitor, { details_json: JSON.stringify({ ...JSON.parse(row!.details_json!), rateLimitResetCredits: after }), last_checked_at: now, last_success_at: now });
+        this.update(monitor, { details_json: JSON.stringify({ ...latest(), rateLimitResetCredits: after }), last_checked_at: now, last_success_at: now });
       } else {
         // 짐작해서 뺀 값을 적지 않고 쓰기 직전에 확인한 목록을 적은 뒤, 다음 조회에서 바로 다시 읽는다.
-        this.update(monitor, { details_json: JSON.stringify({ ...JSON.parse(row!.details_json!), rateLimitResetCredits: before }) });
+        const details = latest(); const read = readResetCredits(details.rateLimitResetCredits);
+        // 기다리는 동안 정기 조회가 새 목록을 읽었으면 그것이 더 새것이다.
+        if (!read || sameResetCredits(read, stored)) this.update(monitor, { details_json: JSON.stringify({ ...details, rateLimitResetCredits: before }) });
         monitor.usageDetailsCheckedAt = undefined;
         monitor.resetCreditsCheckedAt = undefined;
       }
@@ -1036,6 +1035,8 @@ export class UsageMonitor {
   // 저장된 가장 이른 초기화권 만료 30분 전에 자동 사용 타이머를 잡는다. 초기화권이 없거나 기한을
   // 모르면 타이머를 지우고, 이미 같은 기한으로 잡혀 있으면 그대로 둔다.
   private scheduleResetCreditAutoRedeem(monitor: MonitorState, detailsJson: string | null | undefined): void {
+    // 쓰는 동안에는 예약하지 않는다. 끝난 뒤의 조회가 남은 것으로 다시 예약한다.
+    if (this.resetCreditRedemptions.has(monitorKey(monitor.adapter.id, monitor.account.id))) return;
     let credits: CodexResetCredits | null = null;
     try {
       credits = detailsJson ? readResetCredits(JSON.parse(detailsJson).rateLimitResetCredits) : null;
@@ -1875,8 +1876,9 @@ export class UsageMonitor {
         ? `${owner}의 주 1회 초기화를 지금은 쓸 수 없습니다. 한도가 풀렸거나 이미 사용했습니다.`
         : `${owner} 초기화권이 ${previous.availableCount === current.availableCount ? `${current.availableCount}개 그대로이고 종류나 기한이` : `${previous.availableCount}개에서 ${current.availableCount}개로`} 변경되었습니다${expiry}.${kinds}`;
     const eventName = `${provider}_reset_credits_changed`;
-    // 0개에서 1개가 된 것과 2개에서 1개가 된 것은 다른 일이므로, 앞뒤 목록을 모두 번호에 넣는다.
-    const change = [previous, current].map((credits) => `${credits.availableCount}:${credits.expiresAt ?? ""}:${resetCreditCounts(credits)}`).join(">");
+    // 0개에서 1개가 된 것과 2개에서 1개가 된 것은 다른 일이므로, 앞뒤를 모두 번호에 넣는다. 종류는 종류만 바뀐 때에 넣는다. 한 컴퓨터만 종류를 모를 수 있다.
+    const sameCount = previous.availableCount === current.availableCount && previous.expiresAt === current.expiresAt;
+    const change = [previous, current].map((credits) => `${credits.availableCount}:${credits.expiresAt ?? ""}${sameCount ? `:${resetCreditCounts(credits)}` : ""}`).join(">");
     const eventId = `${provider}-reset-credits:${monitor.account.id}:${change}`;
     void this.notifications?.notify(eventId, eventName, body, { title, shared: sharedEventId(this.database, provider, monitor.account.id, `credits:${change}`) });
     this.realtime.broadcast(eventName, {
