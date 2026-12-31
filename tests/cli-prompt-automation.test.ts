@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { AntigravityAdapter } from "../src/server/providers/antigravity";
@@ -8,6 +9,7 @@ import { ClaudeAdapter } from "../src/server/providers/claude";
 import { CodexAdapter } from "../src/server/providers/codex";
 import { GrokAdapter } from "../src/server/providers/grok";
 import type { ProviderAdapter } from "../src/server/providers/provider";
+import { createCliPromptRouter } from "../src/server/routes/cli-prompt-routes";
 import { CliPromptAutomation } from "../src/server/services/cli-prompt-automation";
 import { SessionManager } from "../src/server/services/session-manager";
 
@@ -28,6 +30,36 @@ function createDatabase(dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-age
     allowedRoots: ["/"], sessionTtlHours: 1, runtimeEnabled: false, slack: {}, ntfy: { serverUrl: "https://ntfy.sh" },
   });
 }
+
+describe("자동 허용 설정 저장 (#394)", () => {
+  // 관리자로 로그인한 화면의 요청을 보낸다.
+  async function screen() {
+    const database = createDatabase(); const automation = new CliPromptAutomation(database, [], { notify: async () => undefined }); const app = express(); app.use(express.json());
+    app.use((request, _response, next) => { (request as any).authUser = { id: null, role: "admin" }; next(); }); app.use(createCliPromptRouter(database, automation)); app.use((_error: Error, _request: express.Request, response: express.Response, _next: express.NextFunction) => { response.status(500).json({}); });
+    const server = app.listen(0, "127.0.0.1"); await new Promise((resolve) => server.once("listening", resolve)); const { port } = server.address() as { port: number };
+    const put = async (body: object): Promise<number> => (await fetch(`http://127.0.0.1:${port}/admin/cli-prompt-settings`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).status;
+    return { database, automation, put, close: () => new Promise((resolve) => server.close(resolve)) };
+  }
+  const off = { autoUpdate: false, autoTrust: false, autoApprove: false, askOutside: true, browserAuto: false, browserSites: false };
+
+  it("바꿨다고 알려 준 항목만 바꾸고, 알려 주지 않는 옛 화면의 것은 모두 바꾼다", async () => {
+    const { automation, put, close } = await screen();
+    try {
+      // 화면이 읽은 뒤 다른 기기에서 결제 자동 허용을 껐다.
+      expect(await put({ ...off, browserAuto: true, autoTrust: true, changed: ["autoTrust"] })).toBe(200); expect(automation.settings()).toEqual({ ...off, autoTrust: true });
+      expect(await put({ ...off, browserAuto: true })).toBe(200); expect(automation.settings()).toEqual({ ...off, browserAuto: true });
+    } finally { await close(); }
+  });
+
+  it("거두는 것과 더 허용하는 것을 함께 저장하다 기록하지 못하면, 거두는 것만 된다", async () => {
+    const { database, automation, put, close } = await screen(); const lose = "CREATE TRIGGER lost BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(ABORT, '기록 실패'); END";
+    try {
+      automation.updateSettings({ ...off, browserAuto: true, askOutside: false }); database.exec(lose);
+      expect(await put({ ...off, browserSites: true, autoApprove: true })).toBe(500); expect(automation.settings()).toEqual(off);
+      database.exec("DROP TRIGGER lost"); expect(await put({ ...off, browserSites: true })).toBe(200); expect(automation.settings()).toEqual({ ...off, browserSites: true });
+    } finally { await close(); }
+  });
+});
 
 describe("CLI 시작 화면 자동 처리 정책", () => {
   const codex = { id: "codex", displayLabel: "Codex", cliUpdateCommand: { command: "codex", args: ["update"] } } as unknown as ProviderAdapter;

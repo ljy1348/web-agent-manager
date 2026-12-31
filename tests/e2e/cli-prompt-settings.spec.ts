@@ -71,8 +71,20 @@ test("다른 기기에서 끈 자동 허용을 오래 열어 둔 화면이 다�
   await card.getByLabel(/CLI의 새 버전 안내가 뜨면/).check();
   await card.getByRole("button", { name: "저장", exact: true }).click();
   await expect(card.getByText("저장했습니다.", { exact: true })).toBeVisible();
-  expect(saved).toEqual([{ autoUpdate: true, autoTrust: true, autoApprove: false, askOutside: true, browserAuto: false, browserSites: false }]);
+  expect(saved).toEqual([{ autoUpdate: true, autoTrust: true, autoApprove: false, askOutside: true, browserAuto: false, browserSites: false, changed: ["autoUpdate"] }]);
   await expect(pay).not.toBeChecked();
+});
+
+test("저장의 답을 받지 못한 뒤 자동 허용을 다시 끄고 저장하면 꺼진다 (#394)", async ({ page }) => {
+  const { saved, elsewhere } = await mockApi(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const card = await openCard(page); const save = card.getByRole("button", { name: "저장", exact: true });
+  const pay = card.getByLabel("AI 브라우저에서 결제까지 자동 허용"); await expect(pay).not.toBeChecked();
+  // 서버는 켰지만 답이 끊긴다.
+  await page.route("**/api/admin/cli-prompt-settings", (route) => { if (route.request().method() !== "PUT") return route.fallback(); elsewhere({ browserAuto: true }); return route.abort(); });
+  await pay.check(); await save.click(); await expect(save).toBeEnabled(); await expect(card.getByText("저장했습니다.", { exact: true })).toHaveCount(0);
+  await page.unroute("**/api/admin/cli-prompt-settings"); await pay.uncheck(); await save.click();
+  await expect(card.getByText("저장했습니다.", { exact: true })).toBeVisible(); expect(saved.at(-1)).toMatchObject({ browserAuto: false, changed: ["browserAuto"] }); await expect(pay).not.toBeChecked();
 });
 
 test("설정 카드가 저장된 정책을 보여주고 체크한 값을 그대로 저장한다", async ({ page }) => {
@@ -92,7 +104,7 @@ test("설정 카드가 저장된 정책을 보여주고 체크한 값을 그대�
   await trust.uncheck();
   await card.getByRole("button", { name: "저장", exact: true }).click();
   await expect(card.getByText("저장했습니다.", { exact: true })).toBeVisible();
-  expect(saved).toEqual([{ autoUpdate: false, autoTrust: false, autoApprove: true, askOutside: true, browserAuto: false, browserSites: false }]);
+  expect(saved).toEqual([{ autoUpdate: false, autoTrust: false, autoApprove: true, askOutside: true, browserAuto: false, browserSites: false, changed: ["autoTrust", "autoApprove"] }]);
   await card.screenshot({ path: "artifacts/ui-cli-prompt-settings-mobile.png" });
 
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -106,7 +118,7 @@ test("설정 카드가 저장된 정책을 보여주고 체크한 값을 그대�
   await update.check();
   await trust.check();
   await card.getByRole("button", { name: "저장", exact: true }).click();
-  await expect.poll(() => saved.at(-1)).toEqual({ autoUpdate: true, autoTrust: true, autoApprove: false, askOutside: false, browserAuto: true, browserSites: true });
+  await expect.poll(() => saved.at(-1)).toEqual({ autoUpdate: true, autoTrust: true, autoApprove: false, askOutside: false, browserAuto: true, browserSites: true, changed: ["autoUpdate", "autoTrust", "autoApprove", "askOutside", "browserAuto", "browserSites"] });
 });
 
 test("업데이트 안내 카드는 업데이트·건너뛰기 두 버튼을 보여주고 건너뛰기를 거부로 전달한다", async ({ page }) => {

@@ -487,7 +487,8 @@ function CliPromptSettingsCard(): React.ReactElement {
   const [askOutside, setAskOutside] = useState(true);
   const [browserAuto, setBrowserAuto] = useState(false);
   const [browserSites, setBrowserSites] = useState(false);
-  const shown = useRef<Record<string, boolean>>({});
+  // 사용자가 누른 항목. 저장에 성공할 때까지 남긴다.
+  const touched = useRef(new Set<string>());
   const [loaded, setLoaded] = useState(false);
   const [status, setStatus] = useState("");
   useEffect(() => {
@@ -495,35 +496,36 @@ function CliPromptSettingsCard(): React.ReactElement {
       .then((data) => { show(data); setLoaded(true); })
       .catch((error: any) => setStatus(error?.message || t("설정을 불러오지 못했습니다.")));
   }, []);
-  // 서버의 값을 화면에 보이고, 무엇을 바꿨는지 알 수 있게 적어 둔다.
+  // 서버의 값을 화면에 보인다.
   function show(data: Json): void {
     const next = { autoUpdate: !!data.autoUpdate, autoTrust: !!data.autoTrust, autoApprove: !!data.autoApprove, askOutside: data.askOutside !== false, browserAuto: !!data.browserAuto, browserSites: !!data.browserSites };
-    shown.current = next;
+    touched.current.clear();
     setAutoUpdate(next.autoUpdate); setAutoTrust(next.autoTrust); setAutoApprove(next.autoApprove); setAskOutside(next.askOutside); setBrowserAuto(next.browserAuto); setBrowserSites(next.browserSites);
   }
-  // 여기에서 바꾼 항목만 지금 서버의 값에 얹어 저장한다. 그러지 않으면 다른 기기에서 끈 자동 허용을 오래 열어 둔 화면이 다시 켠다(#394).
+  // 누른 항목만 저장한다. 그러지 않으면 다른 기기에서 끈 자동 허용을 오래 열어 둔 화면이 다시 켠다. 값을 견주지 않는 것은, 저장의 답을 받지 못하면 화면이 아는 값이 틀리기 때문이다(#394).
+  // 옛 버전 컴퓨터는 changed를 모르고 모든 값을 저장하므로, 지금 서버의 값에 얹어 함께 보낸다.
   async function save(event: React.FormEvent): Promise<void> {
     event.preventDefault();
     setStatus(t("저장 중…"));
     try {
-      const changed = Object.fromEntries(Object.entries({ autoUpdate, autoTrust, autoApprove, askOutside, browserAuto, browserSites }).filter(([key, value]) => value !== shown.current[key]));
-      show(await api("/admin/cli-prompt-settings", { method: "PUT", body: JSON.stringify({ ...await api("/admin/cli-prompt-settings"), ...changed }) })); setStatus(t("저장했습니다."));
+      const picked = Object.fromEntries(Object.entries({ autoUpdate, autoTrust, autoApprove, askOutside, browserAuto, browserSites }).filter(([key]) => touched.current.has(key)));
+      show(await api("/admin/cli-prompt-settings", { method: "PUT", body: JSON.stringify({ ...await api("/admin/cli-prompt-settings"), ...picked, changed: Object.keys(picked) }) })); setStatus(t("저장했습니다."));
     } catch (error: any) {
       setStatus(error?.message || t("저장에 실패했습니다."));
     }
   }
   return <article className="card"><div className="card-top">{t("권한 요청 및 시작 화면")}</div>
     <form className="slack-settings-form" onSubmit={save}>
-      <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={autoApprove} onChange={(event) => setAutoApprove(event.target.checked)} />{t("권한 요청 자동 승인")}</label>
+      <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={autoApprove} onChange={(event) => { touched.current.add("autoApprove"); setAutoApprove(event.target.checked); }} />{t("권한 요청 자동 승인")}</label>
       <p className="muted idle-note">{t("모든 채팅에서 명령 실행, 파일 변경, MCP 호출을 확인 없이 허용합니다. 질문과 선택지는 직접 답합니다.")}</p>
-      <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={!askOutside} onChange={(event) => setAskOutside(!event.target.checked)} />{t("작업 폴더 밖의 파일도 항상 허용")}</label>
+      <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={!askOutside} onChange={(event) => { touched.current.add("askOutside"); setAskOutside(!event.target.checked); }} />{t("작업 폴더 밖의 파일도 항상 허용")}</label>
       <p className="muted idle-note">{t("모든 채팅이 다른 폴더의 파일을 묻지 않고 읽고 고칩니다. 자동 승인도 켜져 있으면 삭제 같은 명령도 묻지 않습니다. 끄면 자동 승인과 상관없이 묻고, 채팅마다 따로 허용할 수 있습니다. 명령은 적힌 경로로만 확인하므로 실행 중에 만들어지는 경로는 찾지 못할 수 있습니다.")}</p>
-      <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={browserSites} onChange={(event) => setBrowserSites(event.target.checked)} />{t("AI 브라우저에서 사이트 조작 자동 허용")}</label>
+      <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={browserSites} onChange={(event) => { touched.current.add("browserSites"); setBrowserSites(event.target.checked); }} />{t("AI 브라우저에서 사이트 조작 자동 허용")}</label>
       <p className="muted idle-note">{t("모든 채팅의 AI가 로그인한 사이트까지 묻지 않고 읽고 조작합니다. 글을 올리거나 지우는 것도 묻지 않습니다. 카드 정보 입력과 결제는 그대로 묻습니다.")}</p>
-      <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={browserAuto} onChange={(event) => setBrowserAuto(event.target.checked)} />{t("AI 브라우저에서 결제까지 자동 허용")}</label>
+      <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={browserAuto} onChange={(event) => { touched.current.add("browserAuto"); setBrowserAuto(event.target.checked); }} />{t("AI 브라우저에서 결제까지 자동 허용")}</label>
       <p className="muted idle-note">{t("모든 채팅의 AI가 사이트 접속, 카드 정보 입력, 결제를 묻지 않고 합니다. 실제로 돈이 나갈 수 있습니다. 끄면 처음 쓰는 사이트와 결제 단계에서만 묻고, 채팅마다 따로 허용할 수 있습니다.")}</p>
-      <label className="idle-toggle"><input type="checkbox" checked={autoUpdate} onChange={(event) => setAutoUpdate(event.target.checked)} />{t("CLI의 새 버전 안내가 뜨면 WAM이 백그라운드에서 업데이트")}</label>
-      <label className="idle-toggle"><input type="checkbox" checked={autoTrust} onChange={(event) => setAutoTrust(event.target.checked)} />{t("작업 폴더 신뢰 확인에 자동으로 신뢰함 선택")}</label>
+      <label className="idle-toggle"><input type="checkbox" checked={autoUpdate} onChange={(event) => { touched.current.add("autoUpdate"); setAutoUpdate(event.target.checked); }} />{t("CLI의 새 버전 안내가 뜨면 WAM이 백그라운드에서 업데이트")}</label>
+      <label className="idle-toggle"><input type="checkbox" checked={autoTrust} onChange={(event) => { touched.current.add("autoTrust"); setAutoTrust(event.target.checked); }} />{t("작업 폴더 신뢰 확인에 자동으로 신뢰함 선택")}</label>
       <p className="muted idle-note">{t("업데이트 안내 화면은 끄거나 켜거나 자동으로 건너뜁니다. 업데이트는 실행 중인 채팅을 끊지 않고, 새로 시작하는 채팅부터 새 버전을 씁니다. 폴더 신뢰를 끄면 권한 요청 카드와 알림으로 묻습니다. 폴더 신뢰를 자동으로 켜면 처음 여는 폴더의 설정·훅도 확인 없이 실행될 수 있습니다.")}</p>
       <div className="slack-settings-actions"><button className="primary" disabled={!loaded || status === t("저장 중…")}>{t("저장")}</button></div>
       {status && <span className="attachment-status">{status}</span>}
