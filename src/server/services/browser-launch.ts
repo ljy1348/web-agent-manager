@@ -41,7 +41,11 @@ export interface LaunchedBrowser {
   // 스스로 끝나 프로필까지 저장했으면 true. 멈춰서 강제로 끝냈거나 갑자기 꺼졌으면 false다.
   close(): Promise<boolean>;
 }
-export interface LaunchOptions { executablePath: string; profile: string; env: Record<string, string>; language?: Language; onDownload: () => void; findProgram?: (name: string) => string | null; throughTmux?: boolean }
+export interface LaunchOptions {
+  executablePath: string; profile: string; env: Record<string, string>; language?: Language; onDownload: () => void; findProgram?: (name: string) => string | null; throughTmux?: boolean;
+  // 이 서버가 쓸 수 있는 CPU 코어 수. 컨테이너의 한도면 호스트의 코어보다 적다.
+  cpuCores?: number;
+}
 // 켜 둔 크롬의 프로세스. tmux를 거쳐 켜면 우리의 자식이 아니라서 번호로 다룬다.
 // exit는 끝난 이유다. tmux를 거치면 알 수 없다.
 interface Running { pid: number | undefined; ended(): boolean; exit?(): { code: number | null; signal: string | null }; kill(): void }
@@ -296,12 +300,33 @@ export async function attachBrowser(channel: BrowserChannel, endpointUrl: string
   };
 }
 
+// 이 프로세스가 쓸 수 있는 CPU 번호. 리눅스가 아니면 비어 있다.
+function allowedCpus(): number[] {
+  if (process.platform !== "linux") return [];
+  try { return cpuList(/^Cpus_allowed_list:\s*(\S+)/m.exec(fs.readFileSync("/proc/self/status", "utf8"))?.[1] ?? ""); } catch { return []; }
+}
+
+// "0-3,8"을 번호로 푼다.
+export function cpuList(text: string): number[] {
+  return text.split(",").filter(Boolean).flatMap((part) => { const [from, to = from] = part.split("-").map(Number); return Array.from({ length: to - from + 1 }, (_, index) => from + index); });
+}
+
+// 컨테이너의 CPU 한도가 호스트의 코어보다 적으면 브라우저를 한도만큼의 코어에 묶는다. 묶지 않으면 크롬이 모든 코어로 한꺼번에 일해
+// 0.1초치 한도를 앞에서 다 쓰고, 남은 시간에는 WAM까지 함께 멈춘다. 페이지를 여는 내내 이것이 되풀이됐다(#369).
+export function keepWithinCores(program: string, args: string[], cores: number | undefined, cpus: number[], taskset: string | null): { program: string; args: string[] } {
+  const count = Math.ceil(cores ?? Infinity);
+  if (!taskset || count < 1 || count >= cpus.length) return { program, args };
+  return { program: taskset, args: ["-c", cpus.slice(0, count).join(","), program, ...args] };
+}
+
 // 맥에서는 기존 tmux 서버를 거쳐 실행하고, 그 외에는 직접 실행한다.
 function startProgram(options: LaunchOptions, name: string, env: Record<string, string>, program: string, args: string[]): Running {
   const throughTmux = options.throughTmux ?? (process.platform === "darwin" && !usesDirectTerminals());
   const child = throughTmux ? startThroughTmux(name, options.profile, program, args, env) : null;
   if (throughTmux && !child) log.warn("tmux가 꺼져 있어 브라우저를 직접 켭니다. 맥에서는 같은 네트워크의 기기에 접속하지 못할 수 있습니다.");
-  return child ?? startDirectly(program, args, env);
+  if (child) return child;
+  const cpus = allowedCpus(); const kept = keepWithinCores(program, args, options.cpuCores, cpus, cpus.length ? (options.findProgram ?? findProgram)("taskset") : null);
+  return startDirectly(kept.program, kept.args, env);
 }
 
 // 프로필 하나로 브라우저를 켠다.

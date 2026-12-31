@@ -330,6 +330,7 @@
 | `src/server/services/browser-links.ts`, `src/server/routes/browser-link-routes.ts`, `tests/browser-links.test.ts` | `BrowserLinkService`, `createBrowserLinkSyncRouter`, `createBrowserLinkRouter` | 쓰던 브라우저의 확장 프로그램과 프로젝트를 잇는 연결 코드. 받은 것을 프로젝트가 있는 컴퓨터로 전한다(#290) |
 | `src/server/services/browser-login-import.ts` | `parseLoginImport`, `replaceCookies`, `countCookies`, `removeLegacy`, `withoutOwnLogin` | 확장 프로그램이 보낸 쿠키와 북마크를 검사하고 브라우저에 넣는다(#290) |
 | `src/server/services/dedicated-browser.ts`, `src/client/features/browser/BrowserAppCard.tsx`, `tests/dedicated-browser.test.ts` | `DedicatedBrowser`, `prepareBraveProfile`, `useBrowserApp`, `BrowserAppCard`, `BrowserAppStatus` | 전용 브라우저(Brave) 받기·확인·업데이트·옛 버전 지우기와, 열 프로그램 고르기(`choose`)(#355). 전용과 설치된 브라우저는 로그인 폴더를 따로 쓰고, `chat-browser.ts`의 `prepareOwnProfile`과 `restoreCookies`가 로그인을 옮긴다. |
+| `src/server/services/browser-launch.ts` | `keepWithinCores`, `cpuList` | 컨테이너의 CPU 한도가 호스트의 코어보다 적으면 브라우저를 한도만큼의 코어에 묶어, 한도를 몰아 쓰고 WAM까지 멈추는 것을 막는다(#369) |
 | `src/server/services/browser-launch.ts` | `probeBrowser`, `browserEnv` | 창 없이 한 번 켜서 버전을 확인하고, 브라우저에 넘길 환경변수를 고른다(#355) |
 | `src/server/services/browser-launch.ts` | `attachBrowser` | 켜져 있는 사용자의 Chrome·Edge에 연결해 WAM의 탭만 다룬다(#291) |
 | `src/client/public/browser-extension/` | `rules.js`(`siteOf`, `isSharedDomain`, `belongsTo`), `suffixes.js`, `background.js`, `popup.js` | 고른 사이트의 로그인을 보내는 Chrome·Edge 확장 프로그램. 빌드하지 않고 그대로 배포한다(#290) |

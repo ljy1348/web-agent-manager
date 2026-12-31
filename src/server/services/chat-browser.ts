@@ -1084,7 +1084,7 @@ export class ChatBrowserService {
     fs.mkdirSync(this.profileDir(projectId), { recursive: true, mode: 0o700 });
     const sites = this.readSites(projectId);
     const launch = (executablePath: string, profile: string): Promise<LaunchedBrowser> => launchBrowser({
-      executablePath, profile, env: browserEnv(), language: sites.language ?? defaultBrowserLanguage(), findProgram: this.dependencies.findProgram,
+      executablePath, profile, env: browserEnv(), language: sites.language ?? defaultBrowserLanguage(), findProgram: this.dependencies.findProgram, cpuCores: this.dependencies.capacity().cpuCores,
       onDownload: () => { const session = this.sessions.get(projectId); if (session) { session.notice = phrase("이 브라우저에서는 아직 파일을 내려받을 수 없습니다."); this.publish(session); } },
     });
     const saved = await this.savedCookies(projectId);

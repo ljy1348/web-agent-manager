@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { launchBrowser } from "../src/server/services/browser-launch";
+import { cpuList, keepWithinCores, launchBrowser } from "../src/server/services/browser-launch";
 import { findBrowserExecutable } from "../src/server/services/browser-rules";
 import { closeLeftBrowsers, quietBrowser } from "./quiet-browser";
 
@@ -17,6 +17,18 @@ function parentPid(pid: number): string {
 }
 const hasTmux = !spawnSync("tmux", ["-V"]).error;
 const hasScreen = process.platform !== "linux" || (process.env.PATH ?? "").split(":").some((folder) => fs.existsSync(path.join(folder, "Xvfb")));
+
+describe("CPU 한도에 맞춰 켜기 (#369)", () => {
+  it("컨테이너의 한도가 호스트의 코어보다 적을 때만 한도만큼의 코어에 묶는다", () => {
+    const kept = (cores: number | undefined, cpus: number[], taskset: string | null = "/usr/bin/taskset") => keepWithinCores("/b/chrome", ["--a"], cores, cpus, taskset);
+    const plain = { program: "/b/chrome", args: ["--a"] };
+    expect(kept(2, [0, 1, 2, 3])).toEqual({ program: "/usr/bin/taskset", args: ["-c", "0,1", "/b/chrome", "--a"] });
+    expect(kept(1.5, [4, 6, 8])).toEqual({ program: "/usr/bin/taskset", args: ["-c", "4,6", "/b/chrome", "--a"] });
+    expect(kept(0.5, [0, 1])).toEqual({ program: "/usr/bin/taskset", args: ["-c", "0", "/b/chrome", "--a"] });
+    for (const same of [kept(4, [0, 1, 2, 3]), kept(8, [0, 1, 2, 3]), kept(undefined, [0, 1]), kept(2, []), kept(2, [0, 1, 2, 3], null)]) expect(same).toEqual(plain);
+  });
+  it("커널이 적은 코어 번호를 푼다", () => { expect(cpuList("0-3")).toEqual([0, 1, 2, 3]); expect(cpuList("1,4-5")).toEqual([1, 4, 5]); expect(cpuList("")).toEqual([]); });
+});
 
 describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
   let root = ""; let server: http.Server; let url = "";
@@ -36,6 +48,13 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   });
   afterEach(async () => { await closeLeftBrowsers(profiles); profiles.clear(); }, 60_000);
+  it.skipIf(process.platform !== "linux" || os.availableParallelism() < 2 || spawnSync("taskset", ["-V"]).error)("묶어 켠 브라우저의 모든 프로그램이 그 코어만 쓰고, 닫으면 함께 끝난다 #369", async () => {
+    const browser = await launch("cores", { cpuCores: 1 });
+    const lines = spawnSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" }).stdout.split("\n").filter((line) => line.includes(path.join(root, "cores")));
+    const allowed = lines.map((line) => fs.readFileSync(`/proc/${line.trim().split(" ")[0]}/status`, "utf8").match(/^Cpus_allowed_list:\s*(\S+)/m)![1]);
+    expect(allowed.length).toBeGreaterThan(0); expect(new Set(allowed).size).toBe(1); expect(cpuList(allowed[0])).toHaveLength(1);
+    expect(await browser.close()).toBe(true);
+  }, 60_000);
   afterAll(() => { server.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
 
   it.skipIf(!hasScreen)("평소 쓰는 크롬과 같은 모습으로 켜고, 내려받기는 막는다", async () => {
