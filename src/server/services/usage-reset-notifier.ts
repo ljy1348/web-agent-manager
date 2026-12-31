@@ -262,11 +262,14 @@ export class UsageResetNotifier {
   // DB 상태 전환을 먼저 선점한 호출만 외부 채널과 브라우저에 같은 제목·본문을 보낸다.
   private async notify(schedule: ResetScheduleRow, detectedEarly: boolean): Promise<void> {
     const adapter = this.adapters.get(schedule.provider);
-    const label = adapter?.displayLabel ?? schedule.provider;
+    // 같은 공급자의 계정이 여럿이면 어느 계정인지 밝힌다. 그러지 않으면 같은 알림이 되풀이된 것처럼 보인다(#393).
+    const accounts = this.database.prepare("SELECT id, label FROM agent_accounts WHERE provider = ?").all(schedule.provider) as Array<{ id: number; label: string }>;
+    const name = accounts.length > 1 ? accounts.find((account) => account.id === schedule.account_id)?.label : undefined;
+    const label = `${adapter?.displayLabel ?? schedule.provider}${name ? `(${name})` : ""}`;
     const windowLabel = usageWindowLabel(adapter, schedule.window_id);
     const { title, body } = usageResetMessage(label, windowLabel, schedule.scheduled_reset_at, detectedEarly);
     const eventId = `usage-reset:${schedule.provider}:${schedule.account_id}:${schedule.window_id}:${resetEventKey(schedule.scheduled_reset_at)}`;
-    const presentation: NotificationPresentation = { title };
+    const presentation: NotificationPresentation = { title, account: { provider: schedule.provider, id: schedule.account_id } };
     await this.notifications.notify(eventId, "usage_session_reset", body, presentation);
     this.realtime.broadcast("usage_session_reset", {
       provider: schedule.provider,

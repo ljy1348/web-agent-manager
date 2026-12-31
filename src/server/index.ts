@@ -216,7 +216,7 @@ async function main(): Promise<void> {
   const slack = new SlackNotifier(config, database, credentialVault);
   const ntfy = new NtfyNotifier(config, database);
   const fcm = new FcmNotifier(config, database);
-  const pushEvents = new PushEventJournal(database);
+  const pushEvents: PushEventJournal = new PushEventJournal(database, (row) => keepaliveOwner.covers(row));
   const federationPush = new FederationPushPoller(database, federation, fcm);
   const webhook = new WebhookNotifier(database, credentialVault);
   const mobileTrust = new MobileDeviceTrustService(database);

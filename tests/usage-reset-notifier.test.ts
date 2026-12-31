@@ -9,6 +9,8 @@ import type { NotificationPresentation, Notifier } from "../src/server/services/
 import type { RealtimeHub } from "../src/server/services/realtime";
 import { formatResetMoment, parseUsageResetMoment, resetEventKey, UsageResetNotifier, usageResetMessage, withAbsoluteResets } from "../src/server/services/usage-reset-notifier";
 import { CodexAdapter } from "../src/server/providers/codex";
+import { KeepaliveOwner } from "../src/server/services/keepalive-owner";
+import { PushEventJournal } from "../src/server/services/push-event-journal";
 
 const temporaryDirectories: string[] = [];
 
@@ -265,7 +267,7 @@ describe("UsageResetNotifier", () => {
 
     expect(notificationsSent).toEqual([expect.objectContaining({
       text: "Grok 주간 사용량 초기화가 확인되었습니다.",
-      presentation: { title: "Grok 주간 사용량 초기화" },
+      presentation: expect.objectContaining({ title: "Grok 주간 사용량 초기화" }),
     })]);
     expect(realtimeSent).toEqual([expect.objectContaining({ payload: expect.objectContaining({
       provider: "grok", windowId: "weekly", windowLabel: "주간",
@@ -291,7 +293,7 @@ describe("UsageResetNotifier", () => {
     // 예정(01:00Z) 전에 감지했으므로 조기 초기화임을 모든 채널 문구에 밝힌다(#133).
     const scheduled = formatResetMoment("2026-08-05T01:00:00.000Z");
     expect(notificationsSent[0].text).toBe(`Claude 5시간 사용량이 예정(${scheduled})보다 먼저 초기화된 것을 감지했습니다.`);
-    expect(notificationsSent[0].presentation).toEqual({ title: "Claude 5시간 사용량 조기 초기화" });
+    expect(notificationsSent[0].presentation).toMatchObject({ title: "Claude 5시간 사용량 조기 초기화" });
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(notificationsSent).toHaveLength(1);
   });
@@ -379,6 +381,38 @@ describe("parseUsageResetMoment", () => {
     expect(early.title).toBe("Codex 주간 사용량 조기 초기화");
     expect(early.body).toBe(`Codex 주간 사용량이 예정(${formatResetMoment("2026-10-03T08:15:00.000Z")})보다 먼저 초기화된 것을 감지했습니다.`);
     expect(formatResetMoment("2026-10-03T08:15:00.000Z")).toMatch(/^10월 3일 \d{2}:\d{2}$/);
+  });
+});
+
+describe("같은 계정의 알림은 한 번만 (#393)", () => {
+  // 5시간 창이 끝나고 새로 시작한 것을 알아채게 한다. usage_status도 실제처럼 함께 바뀐다.
+  function reset(built: ReturnType<typeof buildService>, accountId: number, key: string | null): void {
+    const read = (used: number, at: string, now: string): void => {
+      const details = JSON.stringify({ windows: [{ id: "session", usedPercent: used, resetAt: at }, { id: "weekly_all", usedPercent: 30, resetAt: "2026-08-09T00:00:00.000Z" }] });
+      built.database.prepare("INSERT OR REPLACE INTO usage_status(provider, account_id, details_json, account_key) VALUES ('claude', ?, ?, ?)").run(accountId, details, key);
+      built.service.observe("claude", details, new Date(now), accountId);
+    };
+    read(80, "2026-08-05T00:01:00.000Z", "2026-08-05T00:00:00.000Z"); read(0, "2026-08-05T05:01:00.000Z", "2026-08-05T00:02:00.000Z");
+  }
+
+  it.each([["계정 비교값으로", "shared", "shared"], ["비교값이 없으면 주간 초기화 시각으로", null, null]])("메인이 보는 계정의 초기화는 연결된 컴퓨터가 메인에 넘기지 않는다: %s", async (_name, mine, main) => {
+    const now = new Date("2026-08-05T00:00:00.000Z"); const built = buildService(now); const id = (built.database.prepare("SELECT id FROM agent_accounts WHERE provider = 'claude'").get() as { id: number }).id;
+    const owner = new KeepaliveOwner({ list: () => [], request: vi.fn() } as never, () => []); const journal = new PushEventJournal(built.database, (row) => owner.covers(row));
+    const sent = async (): Promise<Array<{ title?: string | null }>> => { for (const item of built.notificationsSent.splice(0)) await journal.notify(item.eventId, item.eventType, item.text, item.presentation); return journal.list(0); };
+    // 메인이 아직 알려 오지 않았거나 다른 계정만 보면 그대로 넘긴다.
+    owner.accept([{ provider: "claude", account_key: "other", details_json: null }]); reset(built, id, mine); expect(await sent()).toMatchObject([{ title: "Claude 5시간 사용량 초기화" }]);
+    built.database.exec("DELETE FROM push_event_journal; DELETE FROM usage_reset_schedules");
+    owner.accept([{ provider: "claude", account_key: main, details_json: JSON.stringify({ windows: [{ id: "weekly_all", usedPercent: 31, resetAt: "2026-08-09T00:00:30.000Z" }] }) }]); reset(built, id, mine); expect(built.notificationsSent).toHaveLength(1); expect(await sent()).toEqual([]);
+    // 이 컴퓨터의 채팅에 생긴 일은 그대로 넘긴다.
+    await journal.notify("task", "task_completed", "끝났습니다."); expect(journal.list(0)).toHaveLength(1);
+    // 메인이 꺼져 5분 넘게 알려 오지 않으면 다시 넘긴다.
+    built.database.exec("DELETE FROM push_event_journal; DELETE FROM usage_reset_schedules"); vi.setSystemTime(now.getTime() + 6 * 60_000); reset(built, id, mine); expect(await sent()).toHaveLength(1);
+  });
+
+  it("같은 공급자의 계정이 여럿이면 어느 계정인지 알린다", () => {
+    const built = buildService(new Date("2026-08-05T00:00:00.000Z")); built.database.prepare("INSERT INTO agent_accounts(provider, label, slug, config_dir, is_default) VALUES ('claude', '회사', 'work', '/tmp/work', 0)").run();
+    for (const { id } of built.database.prepare("SELECT id FROM agent_accounts WHERE provider = 'claude' ORDER BY id").all() as Array<{ id: number }>) reset(built, id, `key-${id}`);
+    const titles = built.notificationsSent.map((item) => item.presentation?.title); expect(new Set(titles).size).toBe(2); expect(titles[1]).toBe("Claude(회사) 5시간 사용량 초기화");
   });
 });
 

@@ -1864,7 +1864,7 @@ export class UsageMonitor {
         : `${owner} 초기화권이 ${previous.availableCount === current.availableCount ? `${current.availableCount}개 그대로이고 종류나 기한이` : `${previous.availableCount}개에서 ${current.availableCount}개로`} 변경되었습니다${expiry}.${kinds}`;
     const eventName = `${provider}_reset_credits_changed`;
     const eventId = `${provider}-reset-credits:${monitor.account.id}:${current.availableCount}:${current.expiresAt ?? "none"}${kindsChanged ? `:${resetCreditCounts(current)}` : ""}`;
-    void this.notifications?.notify(eventId, eventName, body, { title });
+    void this.notifications?.notify(eventId, eventName, body, { title, account: { provider, id: monitor.account.id } });
     this.realtime.broadcast(eventName, {
       provider,
       accountId: monitor.account.id,
