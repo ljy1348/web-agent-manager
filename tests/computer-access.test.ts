@@ -119,7 +119,9 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     const { shells, pc } = await connect(); setTerminalBackend("direct"); const { opened } = shells.create(1, 1, true); const viewer = {};
     const left = (): boolean => { shells.sweep(); return Boolean(pc.database.prepare("SELECT 1 FROM chat_shells WHERE id = ?").get(opened.id)); };
     expect(shells.state(1).shells).toEqual([]); expect(left()).toBe(true);
-    pc.database.exec("UPDATE chat_shells SET created_at = datetime('now', '-11 minutes')");
+    // 명령은 길어야 10분이다. 그 안에는 메인이 재시작해 끊겼어도 명령이 돌고 있을 수 있어 끄지 않는다.
+    pc.database.exec("UPDATE chat_shells SET created_at = datetime('now', '-11 minutes')"); expect(left()).toBe(true);
+    pc.database.exec("UPDATE chat_shells SET created_at = datetime('now', '-16 minutes')");
     shells.view(opened.id, viewer, 80, 24); expect(left()).toBe(true);
     // 윈도우는 켜지는 중인 터미널을 닫으면 미뤄 둔 크기 조절이 뒤늦게 실패한다.
     await vi.waitFor(() => expect((shells as any).live.get(opened.id).screen.logicalText()).not.toBe(""), 15_000);

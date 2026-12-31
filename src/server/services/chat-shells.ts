@@ -25,8 +25,8 @@ const DEFAULT_ROWS = 36;
 const APPROVAL_WAIT_MS = 25_000;
 const APPROVAL_LIFE_MS = 10 * 60_000;
 const SWEEP_MS = 60_000;
-// 명령용 터미널을 열고 명령을 보낸 쪽이 붙을 때까지 기다리는 시간. 지나도 보는 쪽이 없으면 닫지 못하고 끊긴 것이다.
-const COMMAND_IDLE = "-2 minutes";
+// 명령 하나는 길어야 10분이다. 이만큼 지나도 보는 쪽이 없는 명령용 터미널은 닫지 못하고 끊긴 것이다. 그 전에는 끊겼어도 명령이 돌고 있을 수 있어 두고 본다.
+const COMMAND_IDLE = "-15 minutes";
 const USER_TYPING_MS = 2_000;
 const SETTLE_MS = 3_000;
 const DEFAULT_LINES = 200;
