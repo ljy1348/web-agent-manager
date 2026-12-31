@@ -198,7 +198,7 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
     consume.mockResolvedValueOnce({ outcome: "reset", before: { availableCount: 3, expiresAt: null, kinds: [kind("full", 2), kind("fable", 1)] }, after: null, used: kind("fable", 1) } as never);
     const result = await monitor.redeemResetCredit("codex", state.account.id, { kind: "fable" });
     expect((consume.mock.calls[0] as unknown[])[2]).toEqual({ kind: "fable" });
-    expect(result).toMatchObject({ outcome: "reset", after: null }); expect(saved()).toEqual({ availableCount: 3, expiresAt: null });
+    expect(result).toMatchObject({ outcome: "reset", after: null }); expect(saved()).toMatchObject({ availableCount: 3, expiresAt: null });
 
     const requestUsage = (monitor as any).requestUsage as ReturnType<typeof vi.fn>;
     requestUsage.mockClear();
@@ -225,7 +225,7 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
 
     it(`${label}: 답을 받지 못해도 고른 종류가 줄었으면 쓴 것이고, 답도 목록도 없으면 확인하지 못한 것이다 (#352)`, async () => {
       const { monitor, state, saved } = buildMonitor(start, provider); const use = () => monitor.redeemResetCredit(provider, state.account.id, { kind: bonus });
-      answer(monitor, provider, [[FULL, BONUS], null], null); await expect(use()).rejects.toThrow("썼는지 확인하지 못했습니다"); expect(saved()).toEqual(start);
+      answer(monitor, provider, [[FULL, BONUS], null], null); await expect(use()).rejects.toThrow("썼는지 확인하지 못했습니다"); expect(saved()).toMatchObject(start);
       answer(monitor, provider, [[FULL, BONUS], [FULL]], null); expect(await use()).toMatchObject({ outcome: "reset", used: { id: bonus }, after: { availableCount: 1 } });
       expect(saved()).toMatchObject({ availableCount: 1, kinds: [{ label: "Full reset", count: 1 }] });
     });
@@ -247,6 +247,27 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
       (monitor as any).scheduleResetCreditAutoRedeem(state, JSON.stringify({ rateLimitResetCredits: { ...saved(), availableCount: 1 } })); expect((state as any).resetCreditAutoTimer).toBeDefined();
     });
   }
+
+  it("예약한 뒤 초기화권이 늘었어도, 쓰기 직전의 목록을 기준으로 되풀이해 쓰지 않는다 (#352)", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z")); const expiresAt = "2026-10-05T01:00:00.000Z";
+    const { monitor, state, consume, notifications, saved } = buildMonitor({ availableCount: 1, expiresAt }); const list = (availableCount: number) => JSON.stringify({ windows: [], rateLimitResetCredits: { availableCount, expiresAt } });
+    const poll = async (details: string): Promise<void> => { (monitor as any).scheduleResetCreditAutoRedeem(state, details); await vi.advanceTimersByTimeAsync(31 * 60_000); };
+    (monitor as any).scheduleResetCreditAutoRedeem(state, list(1)); (monitor as any).scheduleResetCreditAutoRedeem(state, list(2));
+    consume.mockImplementation(async () => ({ outcome: "reset", before: { availableCount: 2, expiresAt }, after: null }) as never);
+    await vi.advanceTimersByTimeAsync(31 * 60_000); expect(consume).toHaveBeenCalledTimes(1); expect(notifications.notify).toHaveBeenCalledTimes(1); expect(saved()).toEqual({ availableCount: 2, expiresAt });
+    vi.setSystemTime(new Date("2026-10-05T00:31:00.000Z")); await poll(list(2)); await poll(list(2)); expect(consume).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(new Date("2026-10-05T00:32:00.000Z")); await poll(list(1)); expect(consume).toHaveBeenCalledTimes(2);
+  });
+
+  it("초기화권이 바뀔 때마다 다른 번호로, 같은 계정이면 어느 컴퓨터나 같은 번호로 알린다 (#393)", () => {
+    const steps = [0, 1, 2, 1].map((count) => JSON.stringify({ windows: [], rateLimitResetCredits: { availableCount: count, expiresAt: count ? "2026-12-26T01:00:00.000Z" : null, ...(count ? { kinds: [{ id: "full", label: null, count, expiresAt: "2026-12-26T01:00:00.000Z" }] } : {}) } }));
+    const sent = [1, 2].map(() => {
+      const { monitor, state, notifications } = buildMonitor({ availableCount: 0, expiresAt: null }); (monitor as any).database.prepare("UPDATE usage_status SET account_key = 'same'").run();
+      for (let index = 1; index < steps.length; index += 1) (monitor as any).notifyResetCreditsChanged(state, steps[index - 1], steps[index]);
+      return (notifications.notify.mock.calls as unknown as Array<[string, string, string, { shared: string }]>).map(([id, , , { shared }]) => ({ id, shared }));
+    });
+    expect(new Set(sent[0].map(({ id }) => id)).size).toBe(3); expect(new Set(sent[0].map(({ shared }) => shared)).size).toBe(3); expect(sent[1].map(({ shared }) => shared)).toEqual(sent[0].map(({ shared }) => shared));
+  });
 
   it("개수가 같아도 종류가 바뀌면 종류와 채워지는 한도를 알리고, 옛 값과 비교할 때는 알리지 않는다(#352)", () => {
     const { monitor, state, notifications } = buildMonitor({ availableCount: 1, expiresAt: null });

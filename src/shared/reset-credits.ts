@@ -138,6 +138,11 @@ export function resetCreditKindsChanged(previous: ResetCredits, current: ResetCr
   return resetCreditCounts(previous) !== resetCreditCounts(current);
 }
 
+// 두 목록이 같은지. 개수, 종류, 가장 이른 만료를 본다.
+export function sameResetCredits(a: ResetCredits, b: ResetCredits): boolean {
+  return a.availableCount === b.availableCount && a.expiresAt === b.expiresAt && !resetCreditKindsChanged(a, b);
+}
+
 // 부여받은 초기화권의 종류별 개수를 비교할 수 있는 글로 만든다.
 export function resetCreditCounts(credits: ResetCredits): string {
   return (credits.kinds ?? []).filter((kind) => !kind.limitOnly).map((kind) => `${kind.id}×${kind.count}`).sort().join(",");
