@@ -14,9 +14,8 @@ export class Screencast {
   private work: Promise<void> | null = null;
   private rest: NodeJS.Timeout | undefined;
   private ended = false;
-  private end!: () => void;
-  // 그만두면 크롬의 답을 기다리지 않는다.
-  private readonly over = new Promise<void>((resolve) => { this.end = resolve; });
+  // 맞추는 일이 지금 기다리는 것을 그만 기다리게 한다.
+  private leave: (() => void) | null = null;
 
   constructor(private readonly cdp: Pick<CdpSession, "send">, private readonly wanted: () => object | null, private readonly halted: () => void) {}
 
@@ -30,19 +29,24 @@ export class Screencast {
     clearTimeout(this.rest); return this.work = this.settle();
   }
 
-  // 다시 켜지 않는다.
-  stop(): Promise<void> { this.ended = true; this.end(); clearTimeout(this.rest); return this.halt(); }
+  // 다시 켜지 않는다. 크롬의 답은 기다리지 않는다. 명령은 보낸 차례로 처리되므로, 같은 연결에서 이어 켜도 앞의 장면이 섞이지 않는다.
+  stop(): void { if (this.ended) return; this.ended = true; clearTimeout(this.rest); void this.halt(); this.leave?.(); }
+
+  // 끝나거나 그만둘 때까지 기다린다.
+  private until(task: Promise<unknown>): Promise<void> {
+    return new Promise<void>((resolve, reject) => { this.leave = resolve; task.then(() => resolve(), reject); }).finally(() => { this.leave = null; });
+  }
 
   private async settle(): Promise<void> {
     let tries = 0;
     // 마지막으로 견준 뒤 곧바로 work를 비워야, 그 틈에 바뀐 것을 놓치지 않는다.
     try {
       while (!this.ended && this.on !== this.wanted()) {
-        if (this.on) { await this.halt(); continue; }
+        if (this.on) { await this.until(this.halt()); continue; }
         const next = this.wanted()!; this.on = next;
-        try { await Promise.race([this.cdp.send("Page.startScreencast", { ...next }), this.over]); } catch (error) {
+        try { await this.until(this.cdp.send("Page.startScreencast", { ...next })); } catch (error) {
           this.on = null; tries += 1; if (tries >= RETRIES && this.wanted() === next) throw error;
-          await Promise.race([new Promise((resolve) => setTimeout(resolve, RETRY_MS)), this.over]);
+          if (!this.ended) await this.until(new Promise((resolve) => setTimeout(resolve, RETRY_MS)));
         }
       }
     } catch (error) {

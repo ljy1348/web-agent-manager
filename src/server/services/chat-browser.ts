@@ -33,6 +33,7 @@ import { writeFileAtomic } from "../routes/helpers";
 
 const log = createLogger("browser");
 const SCREEN_CHANGED = "기다리는 동안 화면이 바뀌었습니다. 다시 읽고 시도해 주세요.";
+const READ_AGAIN = "화면을 읽은 뒤 화면이 바뀌었거나 사용자가 직접 조작했습니다. 다시 읽고 시도해 주세요.";
 const LIMITED_NOTICE = phrase("이 서버에 가상 화면(Xvfb)이 없어 자동화 방식으로 켰습니다. 막는 사이트가 있을 수 있습니다.");
 const FALLBACK_NOTICE = phrase("전용 브라우저가 켜지지 않아 설치된 브라우저로 열었습니다. 일부 사이트의 로그인은 예전 상태일 수 있습니다.");
 // 켜지지 않은 전용 브라우저를 다시 시도하기까지. 멈춘 것이면 열 때마다 제한 시간을 다 기다린다.
@@ -163,7 +164,7 @@ interface Session {
   // 숨은 채로 그리게 한 연결(#355)
   behind: CDPSession | null;
   frameAck: (() => void) | null;
-  stopFrames: (() => Promise<void>) | null;
+  stopFrames: (() => void) | null;
   // 굴리기 시작했거나 굴러가는 중임을 장면 보내기에 알린다. 그동안은 장면을 작게 받는다
   hurry: (() => void) | null;
   castQueue: Promise<unknown>;
@@ -182,6 +183,8 @@ interface Session {
   listeners: WeakMap<Page, Map<Frame, Promise<CDPSession | null>>>;
   // 채팅마다 마지막으로 읽은 화면. 읽은 뒤 사용자가 고친 화면은 다시 읽어야 조작한다(#308).
   readAt: Map<number, Look>;
+  // 마지막으로 맞춘 배치의 크기
+  laidOut: string;
   // 틀마다 문서를 연 횟수. 같은 주소를 다시 열어도 다른 화면으로 본다(#308).
   loads: WeakMap<Frame, number>;
   loginUntil: number;
@@ -674,6 +677,8 @@ export class ChatBrowserService {
     this.assertAgent(chatId);
     this.assertCanAct(chatId);
     const session = this.require(chatId);
+    // 이 조작을 고를 때 본 화면. 차례를 기다리는 사이 앞의 조작이 새로 읽은 화면은 아직 보지 못한 것이다.
+    const seen = session.readAt.get(chatId);
     return this.asAgent(session, chatId, async () => {
       // 허용을 받는 사이 사용자가 탭을 바꾸면 다른 화면을 조작하게 되므로, 확인한 탭과 주소를 끝까지 쓴다(#308).
       const { page } = session;
@@ -725,7 +730,7 @@ export class ChatBrowserService {
       const waiting = await this.requireSite(session, chatId, url, "act");
       if (waiting) return waiting;
       this.assertUnchanged(session, page, url);
-      return this.actOnElement(session, chatId, action, params);
+      return this.actOnElement(session, chatId, action, params, seen);
     });
   }
 
@@ -738,21 +743,19 @@ export class ChatBrowserService {
 
   // ── 안쪽 ──
 
-  private async actOnElement(session: Session, chatId: number, action: string, params: Record<string, unknown>): Promise<AgentBrowserResult> {
+  private async actOnElement(session: Session, chatId: number, action: string, params: Record<string, unknown>, seen: Look | undefined): Promise<AgentBrowserResult> {
     const { page } = session;
     const url = page.url();
     const local = isLocalPage(url);
     // 이미 바뀐 화면으로 사용자에게 승인을 묻지 않는다.
-    // 네이버처럼 다 열린 뒤 스스로 화면을 새로 고쳐 적는 사이트가 있다. 사용자가 손대지 않았으면 새로 읽어 바로 돌려줘, AI가 이어서 고르게 한다(#369).
-    const read = session.readAt.get(chatId);
-    if (read && read.page === page && read.url === url && read.inputs === session.userInputs && !await this.sameLook(session, read) && read.inputs === session.userInputs) {
+    // 네이버처럼 다 열린 뒤 스스로 화면을 새로 고쳐 적는 사이트가 있다. 문서만 바뀌었으면 새로 읽어 바로 돌려줘, AI가 이어서 고르게 한다(#369).
+    if (await this.sinceRead(session, chatId, seen) === "rewritten") {
       return { ...await this.read(session, chatId, false), acted: false, message: "읽은 뒤에 페이지가 스스로 바뀌어 이 조작은 하지 않았습니다. 아래는 새로 읽은 화면입니다. 여기에서 다시 골라 조작하세요." };
     }
-    await this.assertAsRead(session, chatId);
     // 요소를 찾고 승인을 받는 일은 앞에서 끝내고, 모든 동작을 여기로 모아 실행하기 바로 앞에서 읽은 화면 그대로인지 본다.
     // 누를 자리를 찾는 동안에도 사용자가 손을 대거나 AI를 멈출 수 있어, 누르거나 넣기 바로 앞에서 unmoved로 한 번 더 본다.
     const perform = async (run: (unmoved: () => boolean) => Promise<unknown>): Promise<AgentBrowserResult> => {
-      await this.assertAsRead(session, chatId); const { userInputs } = session; const main = page.mainFrame(); const loads = loadsOf(session, main); const unmoved = (): boolean => session.userInputs === userInputs && loadsOf(session, main) === loads && !this.hasChanged(session, page, url);
+      if (await this.sinceRead(session, chatId, seen) !== "same") throw new Error(READ_AGAIN); const { userInputs } = session; const main = page.mainFrame(); const loads = loadsOf(session, main); const unmoved = (): boolean => session.userInputs === userInputs && loadsOf(session, main) === loads && !this.hasChanged(session, page, url);
       this.assertUnchanged(session, page, url);
       if (page.renewing()) throw new Error("고른 화면 크기에 맞게 페이지를 다시 여는 중입니다. 다시 읽고 시도해 주세요.");
       // 누르거나 넣은 뒤에는 앞서 읽은 화면과 받아 둔 허용을 쓰지 않는다. 글은 넣다가 실패해도 이미 바뀌었을 수 있지만, 거절한 것은 넣지 않은 것이다.
@@ -859,18 +862,20 @@ export class ChatBrowserService {
     return { page, url: page.url(), documents: new Map(frames.map((frame) => [frame, loadsOf(session, frame)])), inputs: session.userInputs };
   }
 
-  // 그때 본 화면이 그대로인지 본다. 기다리는 일을 모두 마친 뒤에 한 번에 견준다.
-  private async sameLook(session: Session, before: Look): Promise<boolean> {
-    if (!await this.caughtUp(session)) return false;
+  // 그때 본 화면과 견준다. rewritten은 사용자가 손대지 않았고 탭과 주소도 같은데 문서만 바뀐 것이다. 기다리는 일을 모두 마친 뒤에 한 번에 본다.
+  private async compare(session: Session, before: Look): Promise<"same" | "rewritten" | "changed"> {
+    if (!await this.caughtUp(session)) return "changed";
     const now = this.look(session);
-    return now.page === before.page && now.url === before.url && now.inputs === before.inputs && [...before.documents].every(([frame, loads]) => now.documents.get(frame) === loads);
+    if (now.page !== before.page || now.url !== before.url || now.inputs !== before.inputs) return "changed";
+    return [...before.documents].every(([frame, loads]) => now.documents.get(frame) === loads) ? "same" : "rewritten";
   }
 
-  // 에이전트가 읽은 뒤 사용자가 누르거나 입력했거나, 탭이나 주소가 바뀌었으면 다시 읽게 한다(#308).
-  private async assertAsRead(session: Session, chatId: number): Promise<void> {
-    const read = session.readAt.get(chatId);
-    if (!read) throw new Error("먼저 화면을 읽어 주세요.");
-    if (!await this.sameLook(session, read)) throw new Error("화면을 읽은 뒤 화면이 바뀌었거나 사용자가 직접 조작했습니다. 다시 읽고 시도해 주세요.");
+  // 에이전트가 조작을 고를 때 본 화면(seen)이 그대로인지 본다. 읽은 뒤 사용자가 손댔거나, 탭이나 주소가 바뀌었거나, 그사이 새로 읽었으면 다시 읽게 한다(#308).
+  private async sinceRead(session: Session, chatId: number, seen: Look | undefined): Promise<"same" | "rewritten"> {
+    if (!session.readAt.has(chatId)) throw new Error("먼저 화면을 읽어 주세요.");
+    const now = seen && seen === session.readAt.get(chatId) ? await this.compare(session, seen) : "changed";
+    if (now === "changed") throw new Error(READ_AGAIN);
+    return now;
   }
 
   // 동작을 끝내고 바뀐 화면을 돌려준다. 확인창이 뜨면 동작이 끝나지 않으므로 먼저 알린다.
@@ -1023,7 +1028,7 @@ export class ChatBrowserService {
     // 물어본 뒤 사용자가 금액이나 수량을 고쳤으면 앞서 받은 승인을 쓰지 않는다. 읽기 허용은 화면과 상관없다(#308).
     const waiting = session.approval;
     const same = waiting?.signature === signature && (!payment || waiting.payment !== null && samePress(waiting.payment, payment.info));
-    const stale = Boolean(same && waiting.look && !await this.sameLook(session, waiting.look));
+    const stale = Boolean(same && waiting.look && await this.compare(session, waiting.look) !== "same");
     const look = request.kind === "action" ? session.readAt.get(request.chatId) ?? null : null;
     let approval = session.approval;
     // 답을 기다리는 다른 채팅의 요청을 지우지 않는다.
@@ -1202,7 +1207,7 @@ export class ChatBrowserService {
     const { context } = launched; const standing = notice ?? (launched.limited ? LIMITED_NOTICE : null);
     const session: Session = {
       projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", agentDevice: null, queuedWheel: null, rolling: null, coast: null, wheelTurn: 0, finger: null, fingerAt: 0, scene: 0, delivered: Promise.resolve(), queuedScroll: null, pressing: null, lookedField: { key: "", at: 0 }, mirrored: new Set(), mirror: null, assets: new MirrorAssets(), behind: null,
-      frameAck: null, stopFrames: null, hurry: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, lastTouchedAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, cardSites: new Set(), loginSites: new Set(), briefSites: new Set(), unsaved: false,
+      frameAck: null, stopFrames: null, laidOut: "", hurry: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, lastTouchedAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, cardSites: new Set(), loginSites: new Set(), briefSites: new Set(), unsaved: false,
       approval: null, dialog: null, dialogWaiters: new Set(), notice: standing, standing, kind, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
     if (login) {
@@ -1307,15 +1312,15 @@ export class ChatBrowserService {
   private async show(session: Session, page: Page): Promise<void> {
     if (session.page === page && session.cdp) return;
     // 앞 탭의 장면 보내기를 바로 그만둔다. 멈춘 탭이면 켜기를 되풀이하느라 새 탭이 오래 기다린다.
-    const previous = session.cdp; this.turn(session); void session.stopFrames?.().catch(() => undefined);
+    const previous = session.cdp; this.turn(session); session.stopFrames?.(); session.stopFrames = null;
     session.page = page;
     session.cdp = null;
     this.syncMirror(session);
     // 확인창이 떠 있는 탭에서는 bringToFront·Emulation 명령이 확인창을 닫을 때까지 답하지 않아 탭 전환이 막힌다.
     // 사람이 쓰는 화면에서는 창이 앞으로 나와 하던 일을 끊으므로, 가려진 탭을 applyViewport에서 그대로 그린다(#355).
     if (!session.launched.quiet && session.dialog?.page !== page) await this.untilDialog(session, page.bringToFront().catch(() => undefined));
-    await this.cast(session);
-    void previous?.detach().catch(() => undefined);
+    // 새 탭의 크기를 맞추지 못해도 앞 탭은 놓고, 고른 탭은 화면에 알린다.
+    try { await this.cast(session); } catch (error) { this.publish(session); throw error; } finally { void previous?.detach().catch(() => undefined); }
   }
 
   // 마지막 탭을 닫으면 크롬이 꺼지므로 새 탭을 먼저 연다.
@@ -1326,7 +1331,7 @@ export class ChatBrowserService {
 
   // 휴대폰이나 태블릿 크기로 바꾼다. 배치가 달라지므로 앞서 읽은 화면으로는 조작하지 못하게 한다(#292).
   private async resize(session: Session): Promise<void> {
-    session.userInputs += 1; this.stopWheel(session);
+    session.userInputs += 1;
     await this.cast(session);
     this.publish(session);
   }
@@ -1347,6 +1352,8 @@ export class ChatBrowserService {
     const cdp = session.cdp ?? await session.context.newCDPSession(page);
     if (session.page !== page) return cdp;
     session.cdp = page.sizer = cdp; session.rolling = null;
+    // 배치가 달라지면 구르던 자리에 다른 칸이 올 수 있어, 크기가 정말 바뀌는 여기에서 휠을 멈춘다.
+    const laidOut = `${width} ${height} ${mobile}`; if (session.laidOut !== laidOut) { session.laidOut = laidOut; this.stopWheel(session); }
     if (session.dialog?.page !== page) {
       const behind = await this.drawBehind(session, page, cdp);
       if (shownDevice(session) === "fit" && !session.launched.attached) {
@@ -1423,8 +1430,7 @@ export class ChatBrowserService {
 
   // 화면이 바뀔 때만 장면이 온다. 보는 쪽이 아직 받지 못한 장면이 쌓이면 멈춰 느린 회선에서 밀리지 않게 한다.
   private async restartCast(session: Session, retries: number): Promise<void> {
-    await session.stopFrames?.();
-    session.stopFrames = null;
+    session.stopFrames?.(); session.stopFrames = null;
     session.frameAck = null; session.hurry = null;
     // 찍는 중에 크기를 바꾸면 다 찍은 크롬이 옛 크기로 되돌린다. 오래 걸리면 다른 탭으로 옮기는 일까지 막지 않게, 다 찍은 뒤 다시 한다.
     const { page } = session;
@@ -1499,10 +1505,11 @@ export class ChatBrowserService {
     session.hurry = () => { settle(); resize(true); };
     const onOpening = (next: boolean): void => { opening = next; if (next) { clearTimeout(settling); settling = undefined; resize(true); } else settle(); };
     page.on("opening", onOpening);
-    const stop = async (): Promise<void> => { ended = true; page.off("opening", onOpening); clearInterval(looking); clearTimeout(settling); if (page.cast === cast) page.cast = null; still?.stop(); cdp.off("Page.screencastFrame", onFrame); await screencast.stop(); drew?.(); };
+    const stop = (): void => { ended = true; page.off("opening", onOpening); clearInterval(looking); clearTimeout(settling); if (page.cast === cast) page.cast = null; still?.stop(); cdp.off("Page.screencastFrame", onFrame); screencast.stop(); drew?.(); };
     cdp.on("Page.screencastFrame", onFrame);
     session.stopFrames = stop;
-    await screencast.sync();
+    // 켜지 못해도 스스로 다시 켜므로, 탭을 옮기거나 여는 일까지 실패로 하지 않는다.
+    await screencast.sync().catch((error: unknown) => log.warn("장면을 켜지 못해 잠시 뒤 다시 켭니다", { error }));
   }
 
   // 화면의 5분의 1이 넘는 영상을 틀고 있는지. 유튜브처럼 틀 안에 있는 것도 본다.

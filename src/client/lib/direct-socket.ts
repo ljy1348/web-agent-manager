@@ -53,34 +53,39 @@ function seek(main: WebSocket, shortcut: Shortcut): void {
   // 보조 길을 여는 시도. 청할 때 만들고, 접속 정보가 오면 연결을 담는다. 앞 시도의 늦은 답이나 끊김은 지금의 시도와 달라 세지 않는다.
   interface Lane { id: number; socket: PeerSocket | null; timer: number }
   const lanes = new Map<string, Lane>();
-  const endLane = (name: string, lane: Lane, wait: number): void => {
+  const endLane = (name: string, lane: Lane): void => {
     if (lanes.get(name) !== lane) return;
-    window.clearTimeout(lane.timer); lanes.delete(name); lane.socket?.close(); window.setTimeout(() => askLane(name), wait);
+    window.clearTimeout(lane.timer); lanes.delete(name); lane.socket?.close();
   };
   const closeLanes = (): void => { const open = [...lanes.values()]; lanes.clear(); for (const { socket, timer: waiting } of open) { window.clearTimeout(waiting); socket?.close(); } };
-  let wide = false; let narrowing = 0; let attempts = 0; let restUntil = 0;
-  const askLane = (name: string): void => {
-    if (over || !wide || !peer || shortcut.socket !== direct || Date.now() < restUntil || lanes.has(name) || main.readyState !== WebSocket.OPEN) return;
-    // 끝까지 열리지 않으면 다시 한다. 아예 답이 없으면 보조 길을 모르는 옛 서버일 수 있어 한동안 청하지 않는다.
-    const lane: Lane = { id: ++attempts, socket: null, timer: window.setTimeout(() => {
-      if (!lane.socket) restUntil = Date.now() + LANE_REST_MS;
-      endLane(name, lane, lane.socket ? LANE_RETRY_MS : LANE_REST_MS);
-    }, PEER_TIMEOUT_MS) };
-    lanes.set(name, lane); main.send(JSON.stringify({ type: "direct_lane", lane: name, attempt: lane.id }));
+  let wide = false; let narrowing = 0; let filling = 0; let attempts = 0; let answered = false; let restUntil = 0;
+  // 모자란 보조 길을 청한다. 브라우저를 보는 동안 이따금 불러, 열리지 않았거나 끊긴 것을 여기에서만 다시 채운다.
+  const fillLanes = (): void => {
+    if (over || !peer || direct !== (peer as unknown as WebSocket) || shortcut.socket !== direct || Date.now() < restUntil || main.readyState !== WebSocket.OPEN) return;
+    for (let index = 0; index < LANES; index += 1) {
+      const name = String(index); if (lanes.has(name)) continue;
+      const lane: Lane = { id: ++attempts, socket: null, timer: window.setTimeout(() => {
+        // 한 번도 답이 없으면 보조 길을 모르는 옛 서버일 수 있어 한동안 청하지 않는다.
+        if (!answered) restUntil = Date.now() + LANE_REST_MS;
+        endLane(name, lane);
+      }, PEER_TIMEOUT_MS) };
+      lanes.set(name, lane); main.send(JSON.stringify({ type: "direct_lane", lane: name, attempt: lane.id }));
+    }
   };
+  const narrow = (): void => { wide = false; clearInterval(filling); closeLanes(); };
   // 브라우저를 보는 동안에만 보조 길을 둔다. 크기나 채팅을 바꾸며 잠깐 놓는 것에는 닫지 않는다.
   shortcut.widen = (on) => {
     window.clearTimeout(narrowing);
-    if (!on) { narrowing = window.setTimeout(() => { wide = false; closeLanes(); }, LANE_RETRY_MS); return; }
-    wide = true; if (peer && direct === (peer as unknown as WebSocket)) for (let index = 0; index < LANES; index += 1) askLane(String(index));
+    if (!on) { narrowing = window.setTimeout(narrow, LANE_RETRY_MS); return; }
+    if (!wide) { wide = true; filling = window.setInterval(fillLanes, LANE_RETRY_MS); } fillLanes();
   };
   // 서버가 준 접속 정보로 보조 길을 하나 연다. 여기로 온 장면은 본 연결로 온 것처럼 넘긴다.
   const openLane = async (name: string, attempt: number | undefined, sdp: string, stun: string[]): Promise<void> => {
     const lane = lanes.get(name); if (over || !lane || lane.socket || attempt !== undefined && attempt !== lane.id) return;
-    const socket = lane.socket = new PeerSocket(stun);
+    answered = true; const socket = lane.socket = new PeerSocket(stun);
     socket.addEventListener("open", () => window.clearTimeout(lane.timer));
     socket.addEventListener("frame", (event) => { if (!over) peer?.dispatchEvent(new MessageEvent("frame", { data: (event as MessageEvent).data })); });
-    socket.addEventListener("close", () => { if (!over) endLane(name, lane, LANE_RETRY_MS); });
+    socket.addEventListener("close", () => { endLane(name, lane); });
     try { const answer = await socket.answer(sdp); if (!over && lanes.get(name) === lane && main.readyState === WebSocket.OPEN) main.send(JSON.stringify({ type: "direct_lane_answer", lane: name, attempt: lane.id, sdp: answer })); } catch { socket.close(); }
   };
   let asked = false;
@@ -104,7 +109,7 @@ function seek(main: WebSocket, shortcut: Shortcut): void {
     if (peer && main.readyState === WebSocket.OPEN) main.send(JSON.stringify({ type: "direct_stop", why }));
     direct?.close();
     peer?.close();
-    closeLanes();
+    clearTimeout(narrowing); narrow();
     shortcut.widen = undefined;
     move(null);
     if (!asked || why === "idle" || why === "main") return;
