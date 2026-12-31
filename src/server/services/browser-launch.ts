@@ -109,7 +109,7 @@ async function describeChrome(port: number): Promise<Record<string, unknown> | n
 
 // 같은 브라우저를 창으로 켰을 때의 이름과 상표 정보(Client Hints). 창 없이 켜면 이름에만 Headless가 붙는다.
 // program은 그 브라우저의 실행 파일이다. 프로필은 다른 브라우저로 옮겨 갈 수 있다.
-interface BrowserName { program: string; major: string; userAgent: string; metadata: Record<string, unknown> }
+interface BrowserName { program: string; version: string; userAgent: string; metadata: Record<string, unknown> }
 
 // 켜진 브라우저가 페이지에 알리는 이름과 상표 정보를 읽는다. 크롬은 빈 페이지에는 상표 정보를 알려 주지 않아 크롬 안의 페이지에서 읽는다.
 async function readName(context: CdpContext): Promise<Pick<BrowserName, "userAgent" | "metadata">> {
@@ -375,7 +375,7 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
     const remember = (url?: string): void => fs.writeFileSync(path.join(profile, PORT_FILE), JSON.stringify({ port, pid: chrome?.pid, url }), { mode: 0o600 });
     let turn = 0;
     // 그 이름으로 켜서 답할 때까지 기다린다. proven은 이 브라우저가 이번에 이미 한 번 켜졌는지다.
-    const bring = async (as: BrowserName | null, proven: boolean): Promise<{ url: string; major: string }> => {
+    const bring = async (as: BrowserName | null, proven: boolean): Promise<{ url: string; version: string }> => {
       // tmux가 앞의 것을 아직 거두지 않았거나, 꺼진 사이에 다른 프로그램이 포트를 가져갔을 수 있어 켤 때마다 이름과 포트를 달리한다.
       // Brave는 크롬과 달리 지난번 탭을 되살리는 것이 기본이라, 이름을 읽고 다시 켤 때도 앞의 탭이 남는다. 로그인은 여기에 없다(#355).
       const start = async (): Promise<void> => { fs.rmSync(path.join(profile, "Default", "Sessions"), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); port = await freePort(); chrome = await startProgram(options, `wam-browser-${port}-${turn += 1}`, env, executablePath, [...args, `--remote-debugging-port=${port}`, ...(as ? [`--user-agent=${as.userAgent}`] : []), "about:blank"]); remember(); };
@@ -388,17 +388,17 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
           again = false; await start(); until = Date.now() + START_TIMEOUT_MS; continue;
         }
         const described = await describeChrome(port);
-        if (typeof described?.webSocketDebuggerUrl === "string") return { url: described.webSocketDebuggerUrl, major: /\/(\d+)/.exec(String(described.Browser))?.[1] ?? "" };
+        if (typeof described?.webSocketDebuggerUrl === "string") return { url: described.webSocketDebuggerUrl, version: /\/([\d.]+)/.exec(String(described.Browser))?.[1] ?? "" };
       }
       throw new TextError("브라우저가 제때 켜지지 않았습니다. 다시 열어 주세요.");
     };
     const quit = async (url: string): Promise<void> => { const running = await CdpBrowser.connect(url, { timeout: START_TIMEOUT_MS }); await closeChrome(chrome!, running, profile); };
     let ready = await bring(name, false);
     // 처음 켰거나 브라우저의 버전이 바뀌었으면 이름을 정하지 않고 켜서 읽은 뒤 다시 켠다. 다음부터는 한 번에 켜진다.
-    if (name?.major !== ready.major) {
+    if (name?.version !== ready.version) {
       if (name) { await quit(ready.url); name = null; ready = await bring(null, true); }
       const running = await CdpBrowser.connect(ready.url, { timeout: START_TIMEOUT_MS });
-      try { name = { program: executablePath, major: ready.major, ...await learnName(running) }; } catch (error) { log.warn("브라우저의 이름을 읽지 못해 그대로 켭니다", { error }); }
+      try { name = { program: executablePath, version: ready.version, ...await learnName(running) }; } catch (error) { log.warn("브라우저의 이름을 읽지 못해 그대로 켭니다", { error }); }
       if (name) { fs.writeFileSync(nameFile, JSON.stringify(name), { mode: 0o600 }); await closeChrome(chrome!, running, profile); ready = await bring(name, true); } else void running.close().catch(() => undefined);
     }
     const { url } = ready;

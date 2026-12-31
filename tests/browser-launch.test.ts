@@ -148,6 +148,26 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     } finally { await browser.close(); }
   }, 60_000);
 
+  it("서비스 워커가 죽어도 새 탭과 그 사이트가 바로 열리고, 새 버전으로 바뀐 옛 워커는 남지 않는다 (#389)", async () => {
+    let version = 1; const site = http.createServer((request, response) => {
+      const script = request.url === "/service.js"; response.setHeader("content-type", script ? "text/javascript" : "text/html; charset=utf-8"); response.setHeader("cache-control", "no-store");
+      response.end(script ? `// ${version}\noninstall = () => skipWaiting(); onactivate = (event) => event.waitUntil(clients.claim()); onfetch = (event) => event.respondWith(fetch(event.request));` : "<title>열림</title>");
+    }).listen(0); await new Promise((resolve) => site.once("listening", resolve)); const at = `http://127.0.0.1:${(site.address() as { port: number }).port}/`;
+    const browser = await launch("crash", { throughTmux: false }); const cdp = await browser.context.browser().newBrowserCDPSession();
+    const running = async (): Promise<number> => (await cdp.send<{ targetInfos: Array<{ type: string }> }>("Target.getTargets")).targetInfos.filter(({ type }) => type === "service_worker").length;
+    try {
+      const [page] = browser.pages(); await page.goto(at);
+      await page.evaluate(async () => { await navigator.serviceWorker.register("/service.js"); await navigator.serviceWorker.ready; });
+      for (version = 2; version < 4; version += 1) await page.evaluate(async () => { const next = new Promise((resolve) => { navigator.serviceWorker.oncontrollerchange = resolve; }); await (await navigator.serviceWorker.ready).update(); await next; });
+      await vi.waitFor(async () => expect(await running()).toBe(1), { timeout: 5_000 });
+      // 워커만 남긴 채 프로세스를 죽인다. 사이트를 떠난 직후에는 크롬이 새 버전을 확인하느라 워커를 스스로 되살리므로 그 뒤에 한다.
+      await page.goto(at.replace("127.0.0.1", "localhost")); await new Promise((resolve) => setTimeout(resolve, 2_000)); const { processInfo } = await cdp.send<{ processInfo: Array<{ type: string; id: number }> }>("SystemInfo.getProcessInfo");
+      for (const { id } of processInfo.filter(({ type }) => type === "renderer")) process.kill(id, "SIGKILL");
+      await new Promise((resolve) => setTimeout(resolve, 500)); let began = Date.now(); const tab = await browser.newPage(); expect(Date.now() - began).toBeLessThan(5_000);
+      began = Date.now(); await tab.goto(at); expect(await tab.title()).toBe("열림"); expect(Date.now() - began).toBeLessThan(5_000);
+    } finally { await browser.close(); site.closeAllConnections(); site.close(); }
+  }, 60_000);
+
   it("본문, 워커, 다른 사이트의 틀과 그 요청이 모두 창으로 켠 크롬과 같은 이름을 쓴다 (#389)", async () => {
     const heard = new Map<string, http.IncomingHttpHeaders>();
     const tell = "const tell = async (from) => fetch('/heard?' + from + '&' + encodeURIComponent(JSON.stringify({ ua: navigator.userAgent, metadata: await navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness', 'fullVersionList', 'model', 'platformVersion', 'wow64', 'formFactors']) })));";
@@ -163,11 +183,12 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     try {
       // 처음에는 이름을 알아내려고 한 번 더 켜고, 다음부터는 한 번에 켠다. 버전이 바뀌면 다시 맞춘다.
       await (await launch("name", { throughTmux: false })).close(); expect(starts()).toBe(2);
-      const file = path.join(root, "name", "wam-browser-name"); const saved = fs.readFileSync(file, "utf8"); const { major, userAgent: right } = JSON.parse(saved) as { major: string; userAgent: string }; expect(right).toContain(` Chrome/${major}.`);
+      const file = path.join(root, "name", "wam-browser-name"); const saved = fs.readFileSync(file, "utf8"); const { version, userAgent: right } = JSON.parse(saved) as { version: string; userAgent: string }; expect(right).toContain(` Chrome/${version.split(".")[0]}.`);
       started.mockClear(); await (await launch("name", { throughTmux: false })).close(); expect(starts()).toBe(1);
       // 프로필을 다른 브라우저로 옮겼으면, 큰 버전이 같아도 앞 브라우저의 이름을 쓰지 않는다.
       fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(saved), program: "/다른/브라우저", userAgent: "다른 이름" })); started.mockClear(); await (await launch("name", { throughTmux: false })).close(); expect(starts()).toBe(2); expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(JSON.parse(saved));
-      fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(saved), major: "99", userAgent: right.replace(/Chrome\/\d+/, "Chrome/99") })); const browser = await launch("name", { throughTmux: false }); expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(JSON.parse(saved));
+      // 작은 버전만 바뀌어도 자세한 버전이 달라지므로 다시 읽는다.
+      fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(saved), version: `${version}1`, userAgent: "옛 이름" })); const browser = await launch("name", { throughTmux: false }); expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(JSON.parse(saved));
       try {
         const page = browser.pages()[0]; await page.goto(`http://127.0.0.1:${port}/`);
         await vi.waitFor(() => expect([...names.keys()].sort()).toEqual(["frame", "page", "service", "shared", "worker"]), { timeout: 10_000 });

@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { BrowserChannel } from "../../shared/browser";
 import { createLogger } from "../core/logger";
 import { isLocalPage } from "./browser-rules";
@@ -186,8 +187,11 @@ class CdpConnection extends EventEmitter {
         return;
       }
       if (message.method) {
-        // 닫힌 탭이나 워커에 보낸 명령에는 답이 오지 않는다. 시간이 다 될 때까지 기다리지 않고 바로 끝낸다.
+        // 닫히거나 죽은 탭과 워커에 보낸 명령에는 답이 오지 않는다. 시간이 다 될 때까지 기다리지 않고 바로 끝낸다.
         if (message.method === "Target.detachedFromTarget") this.dropPending(message.params?.sessionId);
+        if (message.method === "Inspector.targetCrashed") this.dropPending(message.sessionId);
+        // 붙은 채 죽은 서비스 워커는 되살아날 때 다시 멈춘 채로 뜨는데, 새로 붙었다는 알림은 오지 않는다. 풀지 않으면 그 사이트가 열리지 않는다.
+        if (message.method === "Inspector.targetReloadedAfterCrash") void this.send("Runtime.runIfWaitingForDebugger", {}, message.sessionId).catch(() => undefined);
         this.emit("cdpEvent", { method: message.method, params: message.params ?? {}, sessionId: message.sessionId });
       }
     });
@@ -206,7 +210,7 @@ class CdpConnection extends EventEmitter {
     ws.addEventListener("error", onClose, { once: true });
   }
 
-  // 떨어진 연결이 기다리던 명령을 모두 실패로 끝낸다.
+  // 떨어지거나 죽은 연결이 기다리던 명령을 모두 실패로 끝낸다.
   private dropPending(sessionId: unknown): void {
     for (const [id, entry] of this.pending) if (entry.sessionId && entry.sessionId === sessionId) { this.pending.delete(id); clearTimeout(entry.timer); entry.reject(new Error("CDP 대상이 닫혔습니다.")); }
   }
@@ -1478,8 +1482,8 @@ export class CdpContext extends EventEmitter {
   private readonly pagesByTarget = new Map<string, CdpPage>();
   private readonly pendingTargets = new Map<string, Promise<CdpPage | null>>();
   private closed = false;
-  // 워커에 알릴 이름과, 붙어 있는 워커의 연결 번호
-  private workerName: Record<string, unknown> | null = null; private readonly workers = new Set<string>();
+  // 워커에 알릴 이름과, 붙어 있는 워커(연결 번호로 찾는다). 죽은 워커는 명령에 답하지 않으므로 되살아날 때까지 보내지 않는다.
+  private workerName: Record<string, unknown> | null = null; private readonly workers = new Map<string, { type: string; url: string; crashed: boolean }>();
   // 새로 생기는 탭이 따를 기기(#370)
   device: DeviceKind = null;
   // 사용자가 쓰던 브라우저에 연결한 것인지. 사용자가 만졌는지 알 수 없다.
@@ -1505,18 +1509,28 @@ export class CdpContext extends EventEmitter {
   // 페이지에 알린 이름을 여러 탭이 함께 쓰는 워커에도 알린다. 휴대폰으로 볼 때 알리지 않으면 서비스 워커를 거친 화면이 PC용으로 오고(#391), 창 없이 켠 브라우저는 워커의 상표나 운영체제가 비어 창으로 켠 것과 달라진다(#389).
   // 붙어 있는 동안에는 크롬이 서비스 워커를 쉬게 하지 못하므로, 알릴 이름이 없으면 붙지 않는다. 사용자가 쓰던 브라우저의 워커도 건드리지 않는다.
   async nameWorkers(name: Record<string, unknown> | null): Promise<void> {
-    if (this.noDefaults) return;
+    if (this.noDefaults || isDeepStrictEqual(this.workerName, name)) return;
     const before = this.workerName; this.workerName = name;
-    if (name) await Promise.all([...this.workers].map((id) => this.connection.send("Emulation.setUserAgentOverride", name, id).catch(() => undefined)));
+    if (name) await Promise.all([...this.workers].filter(([, { crashed }]) => !crashed).map(([id]) => this.connection.send("Emulation.setUserAgentOverride", name, id).catch(() => undefined)));
     if (Boolean(before) !== Boolean(name)) await this.connection.send("Target.setAutoAttach", { autoAttach: Boolean(name), waitForDebuggerOnStart: Boolean(name), flatten: true, ...(name ? { filter: [{ type: "service_worker" }, { type: "shared_worker" }] } : {}) }).catch(() => undefined);
   }
 
   // 붙은 워커에 이름을 알리고, 멈춰 있으면 풀어 준다. 이미 돌던 워커는 멈추지 않고 온다.
-  handleAttached(sessionId: string, type: string): void {
+  handleAttached(sessionId: string, { type, url }: TargetInfo): void {
     if (type !== "service_worker" && type !== "shared_worker") return;
-    this.workers.add(sessionId);
-    if (this.workerName) void this.connection.send("Emulation.setUserAgentOverride", this.workerName, sessionId).catch(() => undefined);
+    // 붙어 있으면 크롬이 새 버전으로 바뀐 옛 서비스 워커를 끄지 못한다. 같은 주소의 새것이 오면 옛것에서 뗀다.
+    if (type === "service_worker") for (const [id, old] of this.workers) if (old.type === type && old.url === url) void this.connection.send("Target.detachFromTarget", { sessionId: id }).catch(() => undefined);
+    this.workers.set(sessionId, { type, url: url ?? "", crashed: false }); this.nameWorker(sessionId);
     void this.connection.send("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => undefined);
+  }
+
+  // 워커 하나에 지금 이름을 알린다.
+  private nameWorker(sessionId: string): void { if (this.workerName) void this.connection.send("Emulation.setUserAgentOverride", this.workerName, sessionId).catch(() => undefined); }
+
+  // 워커가 죽거나 되살아난 것을 적는다. 죽어 있는 동안 이름이 바뀌었을 수 있어 되살아나면 다시 알린다.
+  handleCrashed(sessionId: string, crashed: boolean): void {
+    const worker = this.workers.get(sessionId); if (!worker) return;
+    worker.crashed = crashed; if (!crashed) this.nameWorker(sessionId);
   }
 
   handleDetached(sessionId: string): void { this.workers.delete(sessionId); }
@@ -1656,13 +1670,16 @@ export class CdpBrowser extends EventEmitter {
     super();
     this.context = new CdpContext(this, connection, noDefaults);
     connection.on("cdpEvent", ({ method, params, sessionId }: { method: string; params: Record<string, unknown>; sessionId?: string }) => {
-      if (sessionId) return;
+      if (sessionId) {
+        if (method === "Inspector.targetCrashed" || method === "Inspector.targetReloadedAfterCrash") this.context.handleCrashed(sessionId, method === "Inspector.targetCrashed");
+        return;
+      }
       if (method === "Target.targetCreated") {
         const info = params.targetInfo as TargetInfo | undefined;
         if (info && this.context.shouldAutoAttach(info)) void this.context.attachTarget(info, true);
       } else if (method === "Target.targetDestroyed") {
         if (typeof params.targetId === "string") this.context.handleTargetDestroyed(params.targetId);
-      } else if (method === "Target.attachedToTarget") this.context.handleAttached(String(params.sessionId), (params.targetInfo as TargetInfo).type);
+      } else if (method === "Target.attachedToTarget") this.context.handleAttached(String(params.sessionId), params.targetInfo as TargetInfo);
       else if (method === "Target.detachedFromTarget") this.context.handleDetached(String(params.sessionId));
     });
     connection.on("close", () => {
