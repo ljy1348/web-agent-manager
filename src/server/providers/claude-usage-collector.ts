@@ -7,7 +7,7 @@ import type { UsageRecord, UsageWindow } from "../../shared/types";
 import type { ModelChoice, ModelOptions } from "./provider";
 import { directSnapshot, normalizedPercent, normalizedResetAt, parseRetryAfterMs, UsageThrottledError, type CredentialsReader, type UsageCollection, type UsageCollectorContext } from "./usage-collector";
 import type { ModelOptionsCollectorContext } from "./model-options-collector";
-import { resetCreditGoneError, type CodexResetCreditConsumeOptions, type CodexResetCreditConsumeOutcome, type CodexResetCreditConsumeResult, type CodexResetCredits } from "./codex-rate-limits";
+import { assertConfirmedResetCredit, resetCreditGoneError, type CodexResetCreditConsumeOptions, type CodexResetCreditConsumeOutcome, type CodexResetCreditConsumeResult, type CodexResetCredits } from "./codex-rate-limits";
 import { groupResetCredits, otherResetCreditId, wasResetCreditSpent, type ResetCreditKind } from "../../shared/reset-credits";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
@@ -393,6 +393,7 @@ export async function consumeClaudeResetCredit(
   if (!selection) throw new TextError("Claude 초기화권 정보를 확인할 수 없습니다.");
   if (options.kind !== undefined && !selection.kind) throw resetCreditGoneError("Claude");
   if (selection.credits.availableCount < 1) throw new TextError("사용 가능한 Claude 초기화권이 없습니다.");
+  assertConfirmedResetCredit("Claude", selection.kind, options.confirmed);
   if (options.expiringBefore && (selection.creditExpiresAtMs === null || selection.creditExpiresAtMs > options.expiringBefore.getTime())) {
     throw new TextError("곧 만료되는 Claude 초기화권이 없습니다.");
   }

@@ -55,6 +55,6 @@ for (const [name, width, height] of [["desktop", 1280, 900], ["mobile", 390, 844
     await page.locator(".usage-card").filter({ hasText: "Codex" }).getByRole("button", { name: "사용하기" }).click();
     await expect.poll(() => dialogs.length).toBe(6);
     expect(dialogs[4]).toContain("채워지는 한도: 확인할 수 없음");
-    expect(sent).toEqual([["/api/usage/claude/reset-credit/redeem", { accountId: 2, kind: `other:${LONG}` }], ["/api/usage/claude/reset-credit/redeem", { accountId: 2, kind: "fable" }], ["/api/usage/codex/reset-credit/redeem", { accountId: 1 }]]);
+    expect(sent).toEqual([["/api/usage/claude/reset-credit/redeem", { accountId: 2, kind: `other:${LONG}`, confirmed: { label: LONG, expiresAt: null } }], ["/api/usage/claude/reset-credit/redeem", { accountId: 2, kind: "fable", confirmed: kinds[1].next }], ["/api/usage/codex/reset-credit/redeem", { accountId: 1, confirmed: { expiresAt: "2027-01-02T07:59:00.000Z" } }]]);
   });
 }

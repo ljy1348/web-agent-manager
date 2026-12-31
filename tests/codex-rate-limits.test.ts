@@ -34,6 +34,10 @@ describe("Codex 초기화권 응답 파싱", () => {
   it("상세가 일부 빠졌으면 종류별 개수로 썼다고 판단하지 않고, 마지막 부여형을 쓰면 주 1회 것만 남은 값을 만든다 (#352)", () => {
     const full = { id: "full", label: null, count: 1, expiresAt: null }; const other = { id: "other:B", label: "B", count: 1, expiresAt: null }; const before = { availableCount: 2, expiresAt: null, kinds: [full, other] };
     expect(wasResetCreditSpent(before, { availableCount: 2, expiresAt: null, kinds: [other] }, "full")).toBe(false); expect(wasResetCreditSpent(before, { availableCount: 1, expiresAt: null, kinds: [other] }, "full")).toBe(true); expect(wasResetCreditSpent(before, { availableCount: 1, expiresAt: null, kinds: [full] }, "full")).toBe(false);
+    // 상세가 모자란데 고른 종류가 그대로 보이거나, 다른 종류가 줄었을 수 있으면 썼다고 하지 않는다.
+    const three = { availableCount: 3, expiresAt: null, kinds: [full, { ...other, count: 2 }] };
+    expect(wasResetCreditSpent(three, { availableCount: 2, expiresAt: null, kinds: [full] }, "full")).toBe(false); expect(wasResetCreditSpent(three, { availableCount: 2, expiresAt: null }, "full")).toBe(false); expect(wasResetCreditSpent(three, { availableCount: 2, expiresAt: null, kinds: [other] }, "full")).toBe(false);
+    expect(wasResetCreditSpent({ availableCount: 2, expiresAt: null, kinds: [{ ...full, count: 2 }] }, { availableCount: 1, expiresAt: null }, "full")).toBe(true);
     const weekly = { id: "weekly_five_hour", label: null, count: 1, expiresAt: "2027-01-01T00:00:00.000Z", limitOnly: true as const };
     expect(spendResetCredit({ availableCount: 1, expiresAt: null, kinds: [full, weekly] }, "full")).toEqual({ availableCount: 1, expiresAt: weekly.expiresAt, limitOnly: true, kinds: [weekly] });
     expect(spendResetCredit({ availableCount: 1, expiresAt: null, kinds: [full, weekly] }, weekly.id)).toEqual({ availableCount: 1, expiresAt: null, kinds: [full] });
@@ -56,6 +60,22 @@ describe("Codex 초기화권 응답 파싱", () => {
     // 상세 없이 개수만 오면 공급자가 대신 고르게 되므로 쓰지 않는다.
     await expect(consumeCodexResetCredit({}, async (method) => { methods.push(method); return { result: { rateLimitResetCredits: { availableCount: 1, credits: null } } }; }, { kind: "full" })).rejects.toThrow("고른 Codex 초기화권이 더 없습니다.");
     expect(methods).toEqual(["account/rateLimits/read", "account/rateLimits/read"]);
+  });
+
+  it("확인한 것과 다른 초기화권을 쓰게 되면 쓰지 않는다(#352)", async () => {
+    const credit = (id: string, expiresAt: number) => ({ id, resetType: "codexRateLimits", title: "Full reset", status: "available", expiresAt });
+    const run = async (label: string | undefined, expiresAt: string | null, kind?: string) => {
+      const posts: unknown[] = []; const lists = [[credit("b", 500), credit("a", 90_000)], [credit("a", 90_000)]];
+      const result = await consumeCodexResetCredit({}, async (method, params) => {
+        if (method.endsWith("/consume")) { posts.push(params.creditId); return { result: { outcome: "reset" } }; }
+        const credits = lists.shift()!; return { result: { rateLimitResetCredits: { availableCount: credits.length, credits } } };
+      }, { kind, confirmed: { label, expiresAt } }).then(({ outcome }) => outcome, (error: Error) => error.message);
+      return [result, posts];
+    };
+    const changed = [expect.stringContaining("Codex 초기화권이 바뀌어 쓰지 않았습니다"), []];
+    // 조회할 때마다 조금 다르게 오는 기한은 같은 것으로 본다.
+    expect(await run("Full reset", "1970-01-01T00:08:00.000Z", "full")).toEqual(["reset", ["b"]]); expect(await run(undefined, "1970-01-01T00:08:20.000Z")).toEqual(["reset", ["b"]]);
+    expect(await run("Full reset", "1970-01-02T01:00:00.000Z", "full")).toEqual(changed); expect(await run("Weekly bonus", "1970-01-01T00:08:20.000Z", "full")).toEqual(changed); expect(await run(undefined, null)).toEqual(changed);
   });
 
   it("상세 목록 없이 개수만 온 응답도 표시할 수 있게 보존한다", () => {

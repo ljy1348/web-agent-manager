@@ -1015,8 +1015,8 @@ export class UsageMonitor {
       this.requestUsage(monitor, true);
       return { ...result, after: current };
     } catch (error) {
-      // 고른 종류가 사라졌다면 목록이 옛것이다. Claude 초기화권은 1시간마다만 읽으므로 바로 다시 읽는다.
-      if (options?.kind !== undefined) {
+      // 고른 것이 사라졌거나 바뀌었다면 목록이 옛것이다. Claude 초기화권은 1시간마다만 읽으므로 바로 다시 읽는다.
+      if (options?.kind !== undefined || options?.confirmed) {
         monitor.resetCreditsCheckedAt = undefined;
         this.requestUsage(monitor, true);
       }

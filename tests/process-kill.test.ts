@@ -91,7 +91,7 @@ describe("초기화권 사용 API 안전장치", () => {
     const response = await fetch(`http://127.0.0.1:${port}/usage/codex/reset-credit/redeem`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accountId: 7 }),
+      body: JSON.stringify({ accountId: 7, confirmed: { expiresAt: null } }),
     });
 
     expect(response.status).toBe(200);
@@ -104,11 +104,15 @@ describe("초기화권 사용 API 안전장치", () => {
     const used = { id: "fable", label: "Fable reset", count: 1, expiresAt: null };
     const usage = { list: () => [], redeemResetCredit: async (...args: unknown[]) => { calls.push(args); return { outcome: "reset", before: { availableCount: 1, expiresAt: null }, after: { availableCount: 0, expiresAt: null }, used }; } } as unknown as UsageMonitor;
     const port = await listen(buildApp("admin", undefined, undefined, true, usage));
-    const redeem = (kind: unknown) => fetch(`http://127.0.0.1:${port}/usage/codex/reset-credit/redeem`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountId: 7, kind }) });
+    const seen = { label: "Fable reset", expiresAt: null };
+    const redeem = (kind: unknown, confirmed: unknown = seen) => fetch(`http://127.0.0.1:${port}/usage/codex/reset-credit/redeem`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountId: 7, kind, confirmed }) });
     expect(await (await redeem("fable")).json()).toMatchObject({ outcome: "reset", used });
     expect((await redeem("")).status).toBe(400);
     expect((await redeem({ id: "fable" })).status).toBe(400);
-    expect(calls).toEqual([["codex", 7, { kind: "fable" }]]);
+    // 무엇을 확인했는지 보내지 않는 옛 화면의 요청으로는 쓰지 않는다.
+    const old = await redeem("fable", null); expect(old.status).toBe(400); expect((await old.json()).error).toContain("쓴 초기화권은 없습니다");
+    expect((await redeem("fable", { label: 1, expiresAt: null })).status).toBe(400); expect((await redeem("fable", { label: null })).status).toBe(400);
+    expect(calls).toEqual([["codex", 7, { kind: "fable", confirmed: seen }]]);
   });
 
   it("일반 사용자는 초기화권 사용을 거부한다", async () => {
@@ -117,7 +121,7 @@ describe("초기화권 사용 API 안전장치", () => {
     const response = await fetch(`http://127.0.0.1:${port}/usage/codex/reset-credit/redeem`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accountId: 7 }),
+      body: JSON.stringify({ accountId: 7, confirmed: { expiresAt: null } }),
     });
 
     expect(response.status).toBe(403);
@@ -129,7 +133,7 @@ describe("초기화권 사용 API 안전장치", () => {
     const response = await fetch(`http://127.0.0.1:${port}/usage/codex/reset-credit/redeem`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accountId: 7 }),
+      body: JSON.stringify({ accountId: 7, confirmed: { expiresAt: null } }),
     });
 
     expect(response.status).toBe(400);
@@ -184,7 +188,7 @@ describe("초기화권 사용 API 안전장치", () => {
     const response = await fetch(`http://127.0.0.1:${port}/usage/claude/reset-credit/redeem`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accountId: 2 }),
+      body: JSON.stringify({ accountId: 2, confirmed: { expiresAt: null } }),
     });
 
     expect(response.status).toBe(200);

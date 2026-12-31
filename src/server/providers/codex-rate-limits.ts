@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { CodexAppServerClient, codexAppServerClientVersion } from "./codex-app-server";
 import { TextError } from "../core/text-error";
-import { groupResetCredits, otherResetCreditId, wasResetCreditSpent, type ResetCreditKind, type ResetCredits } from "../../shared/reset-credits";
+import { groupResetCredits, isConfirmedResetCredit, otherResetCreditId, wasResetCreditSpent, type ConfirmedResetCredit, type ResetCreditKind, type ResetCredits } from "../../shared/reset-credits";
 
 export { codexAppServerClientVersion } from "./codex-app-server";
 
@@ -41,9 +41,16 @@ interface CodexResetCreditSelection {
 // 초기화권 사용 옵션. expiringBefore를 주면 맨 위 대신 가장 이른 만료 초기화권을 고르고, 그 만료가
 // 이 시각보다 늦으면 사용하지 않는다(만료 임박 자동 사용이 다른 초기화권을 대신 소모하지 않도록).
 // kind를 주면 그 종류만 쓰고, 남아 있지 않으면 다른 것을 대신 쓰지 않는다(#352).
+// confirmed는 사용자가 확인한 것이다. 그사이 차례가 바뀌어 다른 것을 쓰게 되면 쓰지 않는다.
 export interface CodexResetCreditConsumeOptions {
   expiringBefore?: Date;
   kind?: string;
+  confirmed?: ConfirmedResetCredit;
+}
+
+// 쓰려는 초기화권이 사용자가 확인한 것과 다르면 멈춘다. 공급자가 개수만 알려 주어 무엇을 쓸지 모르면 견줄 것이 없다.
+export function assertConfirmedResetCredit(label: string, chosen: ResetCreditKind | null, confirmed: ConfirmedResetCredit | undefined): void {
+  if (chosen && confirmed && !isConfirmedResetCredit(chosen, confirmed)) throw new TextError("확인하는 사이 쓰일 {label} 초기화권이 바뀌어 쓰지 않았습니다. 목록을 확인하고 다시 눌러 주세요.", { label });
 }
 
 // 고른 종류가 확인하는 사이 없어졌을 때의 오류
@@ -171,6 +178,7 @@ export async function consumeCodexResetCredit(environment: Record<string, string
   // ID 없이 요청하면 공급자가 다른 초기화권을 고르므로, 고른 종류는 ID까지 확인된 것만 쓴다.
   if (options.kind !== undefined && !selection.creditId) throw resetCreditGoneError("Codex");
   if (selection.credits.availableCount < 1) throw new TextError("사용 가능한 Codex 초기화권이 없습니다.");
+  assertConfirmedResetCredit("Codex", selection.kind, options.confirmed);
   if (options.expiringBefore && (!selection.creditId || selection.creditExpiresAt === null || selection.creditExpiresAt * 1_000 > options.expiringBefore.getTime())) {
     throw new TextError("곧 만료되는 Codex 초기화권이 없습니다.");
   }

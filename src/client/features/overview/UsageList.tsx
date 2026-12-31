@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Ellipsis } from "lucide-react";
 import { supportsFeature } from "../../../shared/providers";
-import { resetCreditName, resetCreditRefills, type ResetCreditKind } from "../../../shared/reset-credits";
+import { resetCreditName, resetCreditRefills, type ConfirmedResetCredit, type ResetCreditKind } from "../../../shared/reset-credits";
 import { ActionMenu } from "../../components/ActionMenu";
 import { useComputerApi } from "../../computer-scope";
 import { formatUsageResetAt, needsClaudeKeychain, usageAccountLabel, usageResetCredits, usageWindowText } from "../../lib/format";
@@ -132,10 +132,12 @@ export function UsageList({ usage, providers, admin, refresh }: { usage: Json[];
       ...(using?.label && using.label !== kindName ? [t("공급자가 준 이름: {name}", { name: using.label })] : []),
       ...(expiresAt ? [t("기한: {time}", { time: formatUsageResetAt(expiresAt) })] : []),
     ];
+    // 확인하는 사이 다른 것이 쓰일 차례가 되면 서버가 쓰지 않게, 확인한 것을 함께 보낸다.
+    const confirmed: ConfirmedResetCredit = using ? { label: using.label, expiresAt } : { expiresAt };
     if (!window.confirm(`${lines.join("\n")}\n\n${t("사용한 초기화권은 되돌릴 수 없습니다.")}`)) return;
     setRedeemingResetCredit({ key: usageKey(record), kind: kind?.id ?? "" });
     try {
-      await api(`/usage/${record.provider}/reset-credit/redeem`, { method: "POST", body: JSON.stringify({ accountId: record.account_id, kind: kind?.id }) });
+      await api(`/usage/${record.provider}/reset-credit/redeem`, { method: "POST", body: JSON.stringify({ accountId: record.account_id, kind: kind?.id, confirmed }) });
       await refresh();
       window.alert(`${t("{name} 초기화권을 사용했습니다.", { name: label })}${kindName ? `\n${t("종류: {kind}", { kind: kindName })}` : ""}`);
     } catch (error: any) {

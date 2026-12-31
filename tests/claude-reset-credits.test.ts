@@ -181,6 +181,21 @@ describe("Claude 초기화권 파싱 및 사용", () => {
     expect(posts).toEqual(error ? [] : ["fable-1"]);
   });
 
+  it("확인하는 사이 같은 종류의 다음 차례가 바뀌면 쓰지 않는다(#352)", async () => {
+    const dir = createClaudeCredentialsDir(); const { cedar_ember: cedar } = KINDS_PAYLOAD;
+    const run = async (nextGrantId: string, confirmed: { label?: string | null; expiresAt: string | null }) => {
+      const posts: string[] = [];
+      const result = await consumeClaudeResetCredit({ CLAUDE_CONFIG_DIR: dir }, async (_url, init) => {
+        if (init.method !== "GET") posts.push(JSON.parse(String(init.body)).grant_id);
+        return { ok: true, status: 200, json: async () => init.method === "GET" ? { cedar_ember: { ...cedar, next_grant_id: nextGrantId } } : { status: "ok" } };
+      }, { kind: "full", confirmed }).then(({ outcome }) => outcome, (error: Error) => error.message);
+      return [result, posts];
+    };
+    const seen = selectClaudeResetCredit({ cedar_ember: { ...cedar, next_grant_id: "full-january" } }, "first", "full")!.kind!; const confirmed = { label: seen.label, expiresAt: seen.expiresAt };
+    expect(await run("full-january", confirmed)).toEqual(["reset", ["full-january"]]);
+    expect(await run("full-december", confirmed)).toEqual([expect.stringContaining("Claude 초기화권이 바뀌어 쓰지 않았습니다"), []]);
+  });
+
   it("사용 응답을 받지 못해도 고른 종류가 줄었는지로 성공을 가린다(#352)", async () => {
     const dir = createClaudeCredentialsDir();
     const { grants } = KINDS_PAYLOAD.cedar_ember;

@@ -115,7 +115,7 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
     await page.getByRole("button", { name: "조회 원본" }).click();
     await expect(view).toContainText("맥에서 읽은 원본");
     await view.getByRole("button", { name: "사용하기" }).click();
-    await expect.poll(() => sent.at(-1)).toBe('mac POST /usage/claude/reset-credit/redeem {"accountId":1}');
+    await expect.poll(() => sent.at(-1)).toBe('mac POST /usage/claude/reset-credit/redeem {"accountId":1,"confirmed":{"expiresAt":"2027-01-05T00:00:00Z"}}');
     expect(sent.filter((line) => line.startsWith("main POST /usage") || line.startsWith("main POST /providers"))).toEqual([]);
     expect(await noOverflow(page)).toBe(true);
     await page.screenshot({ path: `artifacts/311-usage-${device}.png`, fullPage: true });

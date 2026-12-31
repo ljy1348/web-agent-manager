@@ -293,7 +293,11 @@ export function createOperationsRouter(
       if (!Number.isInteger(accountId) || accountId < 1) throw new TextError("유효한 {label} 계정을 지정해주세요.", { label });
       const kind: unknown = request.body?.kind;
       if (kind !== undefined && (typeof kind !== "string" || !kind || kind.length > 300)) throw new TextError("초기화권 종류가 올바르지 않습니다.");
-      const result = await usage.redeemResetCredit(provider, accountId, kind === undefined ? undefined : { kind });
+      // 되돌릴 수 없는 일이라, 사용자가 무엇을 확인했는지 보내지 않는 옛 화면의 요청으로는 쓰지 않는다(#352).
+      const confirmed = request.body?.confirmed as Record<string, unknown> | undefined; const text = (value: unknown): value is string | null => value === null || typeof value === "string" && value.length <= 300;
+      if (!confirmed || typeof confirmed !== "object") throw new TextError("화면이나 메인 컴퓨터가 옛 버전이라 어떤 초기화권을 쓸지 확인하지 못했습니다. 쓴 초기화권은 없습니다. 업데이트하거나 새로고침한 뒤 다시 눌러 주세요.");
+      if (!text(confirmed.expiresAt) || confirmed.label !== undefined && !text(confirmed.label)) throw new TextError("초기화권 종류가 올바르지 않습니다.");
+      const result = await usage.redeemResetCredit(provider, accountId, { ...(kind === undefined ? {} : { kind }), confirmed: { expiresAt: confirmed.expiresAt, ...(confirmed.label === undefined ? {} : { label: confirmed.label }) } });
       writeAudit(database, request.authUser!.id, "usage.reset_credit.redeem", "provider", provider, {
         accountId,
         outcome: result.outcome,

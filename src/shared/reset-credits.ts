@@ -110,12 +110,23 @@ function hasEveryKind({ kinds, availableCount, limitOnly }: ResetCredits): boole
   return (kinds ?? []).reduce((sum, kind) => sum + (kind.limitOnly && !limitOnly ? 0 : kind.count), 0) >= availableCount;
 }
 
-// 고른 종류가 실제로 줄었는지 본다. 종류를 모르거나 일부가 빠진 값은 전체 개수로 비교한다.
+// 사용자가 확인 창에서 보고 사용하기로 한 것. label은 종류를 골랐을 때만 있다.
+export interface ConfirmedResetCredit { label?: string | null; expiresAt: string | null }
+
+// 이제 쓰려는 것이 사용자가 확인한 그것인지. 이름과 기한이 같으면 사용자에게는 같은 것이다. 같은 기한도 조회할 때마다 조금씩 다르게 올 수 있다.
+export function isConfirmedResetCredit(chosen: Pick<ResetCreditKind, "label" | "expiresAt">, confirmed: ConfirmedResetCredit): boolean {
+  const apart = Math.abs(Date.parse(chosen.expiresAt ?? "") - Date.parse(confirmed.expiresAt ?? ""));
+  return (chosen.expiresAt === confirmed.expiresAt || apart < 60_000) && (confirmed.label === undefined || (chosen.label?.slice(0, NAME_LENGTH) ?? null) === confirmed.label);
+}
+
+// 고른 종류를 실제로 썼는지 본다. 다른 종류가 줄었거나 상세가 모자라 가릴 수 없으면 썼다고 하지 않는다.
 export function wasResetCreditSpent(before: ResetCredits, after: ResetCredits, kindId: string | null): boolean {
   const count = (credits: ResetCredits): number => credits.kinds?.find((kind) => kind.id === kindId)?.count ?? 0;
-  return kindId && before.kinds && hasEveryKind(before) && hasEveryKind(after)
-    ? count(after) < count(before)
-    : after.availableCount < before.availableCount;
+  const fewer = after.availableCount < before.availableCount;
+  if (!kindId || !before.kinds) return fewer;
+  if (count(after) >= count(before)) return false;
+  // 그 종류뿐이었으면 상세 없이 개수만 와도 줄어든 것이 그 종류다.
+  return hasEveryKind(after) || fewer && count(before) >= before.availableCount;
 }
 
 // 잔여량을 다시 읽지 못했을 때 고른 종류에서 하나를 뺀 값을 만든다. 남은 것의 기한은 다음 조회에서 채운다.
