@@ -75,9 +75,10 @@ export async function addEach(context: CdpContext, cookies: Parameters<CdpContex
 }
 
 // 그 사이트의 쿠키를 받은 것으로 바꾼다. 받을 때와 같은 규칙으로 그 사이트의 것만 지우고 넣는다.
+// 같은 로그인을 갱신할 때(renewed)는 나뉜 쿠키를 남긴다. 확장 프로그램은 나뉜 쿠키를 보내지 않으므로, 지우면 사람 확인을 통과한 표시 등이 갱신할 때마다 없어진다.
 // 지우라는 요청은 실패해도 알려 주지 않으므로, 앞의 쿠키가 정말 없어졌는지 다시 읽어 본다. 남아 있으면 바꾼 것이 아니다.
-export async function replaceCookies(context: CdpContext, site: string, received: ImportedCookie[]): Promise<void> {
-  const present = async (): Promise<StoredCookie[]> => (await context.cookies()).filter(({ domain }) => siteOfHost(domain) === site);
+export async function replaceCookies(context: CdpContext, site: string, received: ImportedCookie[], renewed = false): Promise<void> {
+  const present = async (): Promise<StoredCookie[]> => (await context.cookies()).filter(({ domain, partitionKey }) => siteOfHost(domain) === site && !(renewed && partitionKey));
   let now = await present(); const old = new Set(now.map(fingerprint));
   for (let left = 3; old.size; left -= 1) {
     await context.removeCookies(now); now = await present();

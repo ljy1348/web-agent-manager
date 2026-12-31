@@ -1557,8 +1557,8 @@ export class CdpContext extends EventEmitter {
 
   async cookies(): Promise<BrowserCookie[]> {
     const { cookies } = await this.connection.send<{ cookies: Array<Record<string, unknown>> }>("Storage.getCookies");
-    // 임시 틀이 심은 쿠키는 가리킬 이름이 없어 따로 지우거나 보관할 수 없고, 그 틀과 함께 없어진다.
-    return cookies.filter((item) => item.partitionKeyOpaque !== true).map((item) => ({
+    // 임시 틀이 심은 쿠키는 가리킬 이름이 없어 따로 지우거나 보관할 수 없고, 그 틀과 함께 없어진다. 크롬은 그런 쿠키에만 이 값을 적고, false일 때도 있다.
+    return cookies.filter((item) => item.partitionKeyOpaque === undefined).map((item) => ({
       name: String(item.name ?? ""),
       value: String(item.value ?? ""),
       domain: String(item.domain ?? ""),

@@ -617,12 +617,17 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
 
   it("사이트별로 나뉜 쿠키가 있어도 로그인을 받고 지우며, 껐다 켜도 나뉜 채로 남긴다 (#387)", async () => {
     const inner = service as any; const live = (): any => inner.sessions.get(1).context; const page = internal || external; const partitionKey = { topLevelSite: "https://example.com", hasCrossSiteAncestor: false };
-    const send = (site: string, value: string): Promise<void> => service.importLogin(1, { kind: "site", site, sender: "one", cookies: value ? [{ name: "session", value, domain: `.${site}`, path: "/", secure: true, httpOnly: false, expires: -1 }] : [] } as any);
+    const send = (site: string, value: string, renewed = false): Promise<void> => service.importLogin(1, { kind: "site", site, sender: "one", renewed, cookies: value ? [{ name: "session", value, domain: `.${site}`, path: "/", secure: true, httpOnly: false, expires: -1 }] : [] } as any);
     const split = (value: string): Promise<void> => live().addCookies([{ name: "session", value, domain: ".example.com", path: "/", secure: true, sameSite: "None", partitionKey }]);
     const all = async (): Promise<unknown[]> => (await live().cookies()).filter(({ domain }: any) => domain === ".example.com").map((item: any) => [item.value, item.partitionKey ?? null]);
     await service.clear(1, 1); await service.open(1, page, 1); await split("P"); expect(await all()).toEqual([["P", partitionKey]]);
     await send("example.com", "A"); expect(await all()).toEqual([["A", null]]); await split("Q");
     await service.close(1); await service.open(1, page, 1); expect((await all()).sort()).toEqual([["A", null], ["Q", partitionKey]]);
+    // 같은 로그인의 갱신은 나뉜 쿠키를 남긴다. 켜져 있을 때도, 꺼져 있는 동안 받아 켤 때 넣어도 같다.
+    await send("example.com", "A2", true); expect((await all()).sort()).toEqual([["A2", null], ["Q", partitionKey]]);
+    await service.close(1); await send("example.com", "A3", true); await send("example.com", "A4", true); await service.open(1, page, 1); expect((await all()).sort()).toEqual([["A4", null], ["Q", partitionKey]]);
+    // 아직 넣지 못한 새 로그인을 갱신한 것은 새 로그인이다.
+    await service.close(1); await send("example.com", "B1"); await send("example.com", "B2", true); await service.open(1, page, 1); expect(await all()).toEqual([["B2", null]]); await split("Q");
     // 한 사이트를 지우지 못해도 나머지는 모두 지운다.
     await send("example.org", "B"); const target = live().pages()[0].mainSession; const post = target.send.bind(target);
     const stuck = vi.spyOn(target, "send").mockImplementation(async (...given: any[]) => { if (given[0] === "Network.deleteCookies" && given[1].domain === ".example.com") return {}; return post(...given); });
