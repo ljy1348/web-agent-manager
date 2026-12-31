@@ -9,7 +9,7 @@ import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import { createWebSession } from "../src/server/core/auth";
 import { RealtimeHub } from "../src/server/services/realtime";
-import { linkSocket, sendScreen, watchLink } from "../src/client/lib/direct-socket";
+import { isDirect, linkSocket, sendScreen, watchLink } from "../src/client/lib/direct-socket";
 
 // 화면이 쓰는 WebSocket 흉내. 보낸 글과 붙은 주소를 남긴다.
 class FakeSocket extends EventTarget {
@@ -49,12 +49,18 @@ describe("이 컴퓨터로 바로 붙는 화면 (#331)", () => {
     direct.say({ type: "direct_ready" });
     expect(types(direct)).toEqual(["shell_leave", "shell_view", "shell_input:ls"]);
     expect(changed).toHaveBeenCalledTimes(1);
-    expect(linkSocket(socket)).toBe(direct);
+    expect([linkSocket(socket), isDirect(socket)]).toEqual([direct, true]);
     // 지름길이 끊기면 원래 길로 돌아가고 화면이 다시 보기를 요청하게 한다.
     direct.close();
     expect(changed).toHaveBeenCalledTimes(2);
     sendScreen(socket, { type: "shell_input", data: "b" });
     expect(types(main).at(-1)).toBe("shell_input:b");
+  });
+
+  it("이 컴퓨터의 WAM을 바로 연 것만 처음부터 직접 연결로 본다 (#367)", () => {
+    const direct = (url: string): boolean => isDirect({ url } as WebSocket);
+    expect(["ws://127.0.0.1:4100/ws", "ws://localhost:4100/ws", "ws://[::1]:4100/ws"].map(direct)).toEqual([true, true, true]);
+    expect(["wss://wam.example/ws", "wss://wam.example/ws?node=mac", "ws://127.0.0.1:4100/ws?node=mac"].map(direct)).toEqual([false, false, false]);
   });
 
   it("옮기다 실패하면 모아 둔 요청을 원래 길로 보내고 화면을 다시 그린다", async () => {

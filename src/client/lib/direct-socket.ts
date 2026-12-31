@@ -173,11 +173,17 @@ export function watchLink(main: WebSocket, listener: () => void): () => void {
 // 장면을 받을 연결
 export function linkSocket(main: WebSocket): WebSocket { return shortcuts.get(main)?.socket ?? main; }
 
+// 장면이 메인 주소를 거치지 않고 서버와 바로 오가는지. 지름길로 옮겼거나, 이 컴퓨터의 WAM을 바로 열어 그 WAM의 채팅을 볼 때다(#367).
+export function isDirect(main: WebSocket): boolean {
+  const { hostname, searchParams } = new URL(main.url);
+  return linkSocket(main) !== main || ["localhost", "127.0.0.1", "[::1]"].includes(hostname) && !searchParams.has("node");
+}
+
 // 터미널과 브라우저가 장면을 받을 연결. 지름길이 열리거나 끊길 때마다 새 값이 되므로, 화면은 이 값이 바뀌면 다시 보기를 요청한다.
-export function useScreenLink(main: WebSocket | null): { socket: WebSocket } | null {
+export function useScreenLink(main: WebSocket | null): { socket: WebSocket; direct: boolean } | null {
   const [turn, refresh] = useState(0);
   useEffect(() => main ? watchLink(main, () => refresh((value) => value + 1)) : undefined, [main]);
-  return useMemo(() => main && { socket: linkSocket(main) }, [main, turn]);
+  return useMemo(() => main && { socket: linkSocket(main), direct: isDirect(main) }, [main, turn]);
 }
 
 function sendText(main: WebSocket, text: string): void {

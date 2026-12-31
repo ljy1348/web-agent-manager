@@ -4,6 +4,7 @@ import type { BrowserInput, BrowserPick, BrowserState } from "../../../shared/br
 import type { MirrorPiece } from "../../../shared/browser-mirror";
 import { api, resolveApiUrl } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
+import { LinkState } from "../../components/LinkState";
 import { sendScreen, useScreenLink, widenLink } from "../../lib/direct-socket";
 import { FrameCanvas } from "./frame-canvas";
 import { canMirror, PageView, type FrameWant } from "./page-view";
@@ -463,7 +464,8 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
         {running && <button type="button" className="icon-button" aria-label={t("새로고침")} title={t("새로고침")} onClick={() => void command("reload")}><RotateCw size={15} aria-hidden="true" /></button>}
       </form>
       {running && <button type="button" className="icon-button" aria-label={t("직접 조작")} title={state!.paused ? t("AI가 다시 쓸 수 있게 하기") : t("AI의 조작을 멈추고 직접 쓰기")} aria-pressed={state!.paused} onClick={() => void command(state!.paused ? "resume" : "pause")}><Hand size={17} aria-hidden="true" /></button>}
-      <ActionMenu label={t("브라우저 메뉴")} trigger={<Ellipsis size={18} aria-hidden="true" />}>
+      <ActionMenu label={t("브라우저 메뉴")} trigger={<><Ellipsis size={18} aria-hidden="true" />{running && <LinkState socket={socket} />}</>}>
+        {running && <LinkState socket={socket} />}
         {running && state!.device && <BrowserSizeSelect mine={touchKind()} byAgent={Boolean(state!.deviceByAgent)} device={state!.device} onDevice={(device) => void run("command", { command: "device", device })} />}
         {running && canMirror() && <button type="button" onClick={() => { saveFast(!direct); setFast(!direct); }}>{direct ? t("원래 화면으로 보기") : t("빠른 화면으로 보기 (시험 중)")}</button>}
         {running && !attached && state!.site && <button type="button" onClick={mark}>{state!.signedIn ? t("로그인한 사이트 표시 지우기") : t("로그인한 사이트로 표시")}</button>}

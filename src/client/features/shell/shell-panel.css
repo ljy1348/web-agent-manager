@@ -1,7 +1,7 @@
 /* 채팅 옆 터미널(#313). 자리와 승인 카드는 브라우저와 같은 모양을 쓴다. */
 .shell-bar { display: flex; align-items: center; gap: 4px; padding: 8px; }
 .shell-bar > button { flex: none; }
-.shell-tabs { display: flex; flex: 1; min-width: 0; gap: 4px; overflow-x: auto; }
+.shell-tabs { display: flex; flex: 1 1 auto; min-width: 0; gap: 4px; overflow-x: auto; }
 .shell-tabs span { display: flex; flex: none; align-items: center; border-radius: 7px; }
 .shell-tabs span.active { background: #fff; }
 .shell-tabs button { min-height: 32px; padding: 0 4px 0 10px; border: 0; background: transparent; font-size: 13px; white-space: nowrap; }

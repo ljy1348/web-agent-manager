@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Bot, Plus, SquareTerminal, X } from "lucide-react";
 import type { ShellState } from "../../../shared/shells";
 import { api } from "../../api";
+import { LinkState } from "../../components/LinkState";
 import { t } from "../../lib/i18n";
 import type { Json } from "../../types";
 import { TerminalPanel } from "../terminal/TerminalPanel";
@@ -100,6 +101,7 @@ export function ShellPanel({ chat, state, onState, socket, onClose, onAsk, float
         <button type="button" aria-pressed={item.id === current?.id} title={item.cwd} onClick={() => setSelected(item.id)}>{t("터미널 {number}", { number: item.number })}</button>
         <button type="button" className="icon-button" disabled={busy} aria-label={t("터미널 {number} 닫기", { number: item.number })} onClick={() => close(item.id, item.number)}><X size={14} aria-hidden="true" /></button>
       </span>)}</div>
+      {current && <LinkState socket={socket} />}
       {current && <button type="button" className="icon-button" disabled={busy} aria-label={t("새 터미널")} title={t("새 터미널")} onClick={open}><Plus size={17} aria-hidden="true" /></button>}
       {current && <button type="button" className="shell-ask" title={t("입력창에 이 터미널을 봐 달라는 글을 넣습니다")} onClick={() => onAsk(current.number)}><Bot size={16} aria-hidden="true" />{t("AI에게 보여주기")}</button>}
       <button type="button" className="icon-button" aria-label={t("터미널 접기")} title={t("접기 · 명령은 계속 실행됩니다")} onClick={onClose}><X size={18} aria-hidden="true" /></button>
