@@ -173,6 +173,32 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     } finally { site.closeAllConnections(); site.close(); }
   }, 60_000);
 
+  it("휴대폰으로 보면 다른 사이트의 틀과 워커, 서비스 워커를 거친 화면 요청도 휴대폰 이름을 쓰고, 되돌리면 모두 PC로 돌아온다 (#391)", async () => {
+    const heard = new Map<string, string>(); const said = new Map<string, string>(); const isPhone = (text = ""): string => /Android.*Mobile/.test(text) ? "휴대폰" : text ? "PC" : "없음";
+    const tell = "const tell = (from) => fetch('/heard?' + from + '&' + encodeURIComponent(navigator.userAgent));";
+    const site = http.createServer((request, response) => {
+      const [file, query = ""] = request.url!.split("?"); const [from, value] = query.split("&");
+      if (file === "/heard") { said.set(from, isPhone(decodeURIComponent(value))); heard.set(from, isPhone(request.headers["user-agent"])); response.end(); return; }
+      heard.set(file, isPhone(request.headers["user-agent"])); response.setHeader("content-type", file.endsWith(".js") ? "text/javascript" : "text/html");
+      const bodies: Record<string, string> = { "/shared.js": `${tell} onconnect = () => tell("shared"); tell("shared");`, "/service.js": "oninstall = () => skipWaiting(); onactivate = (event) => event.waitUntil(clients.claim()); onfetch = (event) => event.respondWith(fetch(event.request));", "/worker.js": `${tell} tell("worker");`, "/frame-worker.js": `${tell} tell("frame-worker");`, "/frame": `<script>${tell} tell("frame"); new Worker("/frame-worker.js")</script>` };
+      response.end(bodies[file] ?? `<iframe src="http://localhost:${port}/frame"></iframe><script>${tell} tell("page"); new Worker("/worker.js"); new SharedWorker("/shared.js"); navigator.serviceWorker.register("/service.js");</script>`);
+    }).listen(0); await new Promise((resolve) => site.once("listening", resolve)); const { port } = site.address() as { port: number };
+    const browser = await launch("phone-name", { throughTmux: false });
+    try {
+      const [page] = browser.pages();
+      const visit = async (at: string, kind: string): Promise<void> => {
+        said.clear(); heard.clear(); const began = Date.now(); await page.goto(`http://127.0.0.1:${port}${at}`); expect(Date.now() - began).toBeLessThan(4_000); await page.evaluate(async () => { await navigator.serviceWorker.ready; for (let i = 0; i < 50 && !navigator.serviceWorker.controller; i += 1) await new Promise((resolve) => setTimeout(resolve, 100)); });
+        await vi.waitFor(() => expect([...said.keys()].sort()).toEqual(["frame", "frame-worker", "page", "shared", "worker"]), { timeout: 10_000 });
+        expect(Object.fromEntries(heard)).toMatchObject({ [at]: kind, "/frame": kind, page: kind, frame: kind, worker: kind, "frame-worker": kind, shared: kind });
+        // 공유 워커가 읽는 값은 만들어질 때 정해져 바꿀 수 없다. 나머지는 값도 본다.
+        said.delete("shared"); expect([...said.values()]).toEqual([kind, kind, kind, kind]);
+      };
+      // 앞서 연 서비스 워커가 돌고 있을 때 바꿔도 같다. 처음 화면은 워커를 거치지 않고, 다음부터 거친다.
+      await visit("/", "PC"); await visit("/one", "PC"); await page.setDevice("phone"); await visit("/two", "휴대폰"); await visit("/three", "휴대폰");
+      await page.setDevice(null); await visit("/four", "PC"); await visit("/five", "PC");
+    } finally { await browser.close(); site.closeAllConnections(); site.close(); }
+  }, 60_000);
+
   it("스스로 끝나 저장까지 했는지 알려 준다", async () => {
     expect(await (await launch("clean")).close()).toBe(true);
     const crashed = await launch("crashed"); const closed = vi.fn(); crashed.context.on("close", closed);

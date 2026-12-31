@@ -798,7 +798,7 @@ export class CdpPage extends EventEmitter {
     await this.mainSession.send("DOM.enable");
     await this.mainSession.send("Network.enable");
     await this.mainSession.send("Accessibility.enable").catch(() => undefined);
-    await this.mainSession.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => undefined);
+    await this.watchFrames(this.mainSession);
     const { frameTree } = await this.mainSession.send<{ frameTree: FrameTree }>("Page.getFrameTree");
     this.syncFrameTree(frameTree);
     if (this.context.device || this.context.ownName) await this.rename(this.context.device);
@@ -810,11 +810,18 @@ export class CdpPage extends EventEmitter {
     if (this.device !== device) await this.rename(device);
   }
 
-  // 그 기기에 맞는 이름을 이 탭과 그 안의 다른 사이트 틀에 알린다.
+  // 그 기기에 맞는 이름을 이 탭과 그 안의 다른 사이트 틀, 탭들이 함께 쓰는 워커에 알린다.
   async rename(device: DeviceKind = this.device): Promise<void> {
-    this.userAgent = device ? await this.context.mobileUserAgent(device) : this.context.ownName;
-    await Promise.all([this.mainSession, ...this.extraSessions.values()].map((session) => session.send("Emulation.setUserAgentOverride", this.userAgent ?? { userAgent: "" }).catch(() => undefined)));
+    const mobile = device ? await this.context.mobileUserAgent(device) : null; const paused = Boolean(this.userAgent);
+    this.userAgent = mobile ?? this.context.ownName; const sessions = [this.mainSession, ...this.extraSessions.values()];
+    await Promise.all([this.context.nameWorkers(mobile), ...sessions.map((session) => session.send("Emulation.setUserAgentOverride", this.userAgent ?? { userAgent: "" }).catch(() => undefined))]);
+    if (paused !== Boolean(this.userAgent)) await Promise.all(sessions.map((session) => this.watchFrames(session)));
     this.device = device;
+  }
+
+  // 다른 사이트의 틀이 생기면 붙는다. 알릴 이름이 있으면 틀을 멈춘 채로 받아, 이름을 정한 뒤에 스크립트를 돌린다. 늦으면 틀만 브라우저의 원래 이름을 쓴다(#391).
+  private async watchFrames(session: CdpSession): Promise<void> {
+    await session.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: Boolean(this.userAgent), flatten: true }).catch(() => undefined);
   }
 
   // 붙기 전에 열려 요청을 보지 못한 문서면, 방문 기록에 남은 여는 방법으로 폼을 보낸 결과인지 알아 둔다. 알 수 없으면 그런 것으로 본다.
@@ -1042,7 +1049,8 @@ export class CdpPage extends EventEmitter {
       this.emit("pageerror", error);
     });
     session.on("Target.attachedToTarget", (params: { sessionId: string; targetInfo: TargetInfo }) => {
-      if (params.targetInfo.type !== "iframe") return;
+      // 틀이나 페이지가 만든 워커는 만든 쪽의 이름을 쓴다. 멈춘 채로 오므로 풀어 주기만 한다. 붙을 것을 틀로만 거르면 크롬이 페이지를 5초 넘게 붙잡는다(#391).
+      if (params.targetInfo.type !== "iframe") { void this.connection.send("Runtime.runIfWaitingForDebugger", {}, params.sessionId).catch(() => undefined); return; }
       const childSession = new CdpSession(this.connection, params.sessionId, true);
       this.extraSessions.set(params.targetInfo.targetId, childSession);
       this.oopifTargets.set(params.targetInfo.targetId, params.targetInfo.targetId);
@@ -1062,8 +1070,10 @@ export class CdpPage extends EventEmitter {
           if (frame.urlValue !== frameTree.frame.url) { frame.urlValue = frameTree.frame.url; this.emit("framenavigated", frame); }
         }).catch(() => undefined);
       void childSession.send("DOM.enable").catch(() => undefined);
-      void childSession.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => undefined);
+      void this.watchFrames(childSession);
       if (this.userAgent) void childSession.send("Emulation.setUserAgentOverride", this.userAgent).catch(() => undefined);
+      // 멈춘 틀을 풀어 준다. 위의 명령은 보낸 차례대로 처리된다.
+      void childSession.send("Runtime.runIfWaitingForDebugger").catch(() => undefined);
     });
     session.on("Target.detachedFromTarget", (params: { targetId?: string }) => {
       if (!params.targetId) return;
@@ -1460,6 +1470,8 @@ export class CdpContext extends EventEmitter {
   private readonly pagesByTarget = new Map<string, CdpPage>();
   private readonly pendingTargets = new Map<string, Promise<CdpPage | null>>();
   private closed = false;
+  // 워커에 알릴 이름과, 붙어 있는 워커의 연결 번호
+  private workerName: Record<string, unknown> | null = null; private readonly workers = new Set<string>();
   // 새로 생기는 탭이 따를 기기(#370)
   device: DeviceKind = null;
   // 사용자가 쓰던 브라우저에 연결한 것인지. 사용자가 만졌는지 알 수 없다.
@@ -1481,6 +1493,26 @@ export class CdpContext extends EventEmitter {
 
   // PC로 볼 때 쓸 이름을 정한다. 지금 열린 탭과 앞으로 열 탭에 모두 쓴다.
   async setName(name: Record<string, unknown>): Promise<void> { this.ownName = name; await Promise.all(this.pageList.map((page) => page.rename())); }
+
+  // 휴대폰으로 볼 때 여러 탭이 함께 쓰는 워커에도 같은 이름을 붙인다(#391). 서비스 워커가 있는 사이트에서는 화면을 받는 요청도 워커가 보내, 붙이지 않으면 PC용 페이지가 온다.
+  // 붙어 있는 동안에는 크롬이 서비스 워커를 쉬게 하지 못하므로, PC로 볼 때는 붙지 않는다. 사용자가 쓰던 브라우저의 워커도 건드리지 않는다.
+  async nameWorkers(name: Record<string, unknown> | null): Promise<void> {
+    if (this.noDefaults) return;
+    const before = this.workerName; this.workerName = name;
+    if (name) await Promise.all([...this.workers].map((id) => this.connection.send("Emulation.setUserAgentOverride", name, id).catch(() => undefined)));
+    if (Boolean(before) !== Boolean(name)) await this.connection.send("Target.setAutoAttach", { autoAttach: Boolean(name), waitForDebuggerOnStart: Boolean(name), flatten: true, ...(name ? { filter: [{ type: "service_worker" }, { type: "shared_worker" }] } : {}) }).catch(() => undefined);
+  }
+
+  // 붙은 워커에 이름을 알리고, 멈춰 있으면 풀어 준다. 이미 돌던 워커는 멈추지 않고 온다.
+  handleAttached(sessionId: string, type: string): void {
+    if (type !== "service_worker" && type !== "shared_worker") return;
+    this.workers.add(sessionId);
+    if (this.workerName) void this.connection.send("Emulation.setUserAgentOverride", this.workerName, sessionId).catch(() => undefined);
+    void this.connection.send("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => undefined);
+  }
+
+  handleDetached(sessionId: string): void { this.workers.delete(sessionId); }
+
   pageByTargetId(targetId: string): CdpPage | null { return this.pagesByTarget.get(targetId) ?? null; }
 
   // 이 브라우저와 같은 버전의 안드로이드 크롬 표기. 버전은 페이지가 아니라 브라우저에 물어, 확인창이 떠 있어도 답이 온다.
@@ -1622,7 +1654,8 @@ export class CdpBrowser extends EventEmitter {
         if (info && this.context.shouldAutoAttach(info)) void this.context.attachTarget(info, true);
       } else if (method === "Target.targetDestroyed") {
         if (typeof params.targetId === "string") this.context.handleTargetDestroyed(params.targetId);
-      }
+      } else if (method === "Target.attachedToTarget") this.context.handleAttached(String(params.sessionId), (params.targetInfo as TargetInfo).type);
+      else if (method === "Target.detachedFromTarget") this.context.handleDetached(String(params.sessionId));
     });
     connection.on("close", () => {
       this.context.markClosed();
