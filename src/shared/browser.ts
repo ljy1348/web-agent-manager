@@ -47,10 +47,12 @@ export interface BrowserApproval {
   chatId: number;
   // 같은 프로젝트의 다른 채팅에서도 누구의 요청인지 알 수 있게 보여준다(#308).
   chatTitle?: string;
-  // site는 그 사이트를 계속 허용하고, action은 이번 한 번만 허용한다.
+  // site는 그 사이트를 이어서 허용하고, action은 이번 한 번만 허용한다.
   kind: "site" | "action";
   // 카드 정보 입력처럼 한 번 허용하면 브라우저를 끌 때까지 이어지는 동작이다. 옛 버전의 컴퓨터는 보내지 않는다(#346).
   lasting?: boolean;
+  // 이 사이트 허용을 저장해 브라우저를 껐다 켜도 남길 수 있는지. 그렇게 보여 주고 받은 답에는 keep을 함께 보낸다. 옛 버전의 컴퓨터는 보내지 않고, 브라우저를 끌 때까지만 허용한다(#387).
+  keep?: boolean;
   site: string;
   summary: string;
   // summary에 값이 끼었을 때의 틀과 값(#280).

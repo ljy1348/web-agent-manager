@@ -128,15 +128,15 @@ test("화살표로 탭을 옮기고, 탭과 채팅을 바꿔도 고른 탭과 �
 
 for (const width of [390, 1440]) test(`계속 허용한 것을 보여 주고 하나씩 거둔다 (${width}px)`, async ({ page }) => {
   await mockApi(page); const sent: unknown[] = [];
-  let grants = [{ kind: "computer", target: "mac", name: "거실에 있는 아주 긴 이름의 맥미니" }, { kind: "computer", target: "pc", name: "작업용 윈도우" }, { kind: "shell", target: "s1", name: "1" }, { kind: "site", target: "example.com", name: "example.com" },
+  let grants = [{ kind: "computer", target: "mac", name: "거실에 있는 아주 긴 이름의 맥미니" }, { kind: "computer", target: "pc", name: "작업용 윈도우" }, { kind: "shell", target: "s1", name: "1" }, { kind: "site", target: "example.com", name: "example.com" }, { kind: "site", target: "old.example", name: "old.example", brief: true },
     { kind: "attached-site", target: "example.com", name: "example.com" }, { kind: "folder", target: "/w", name: "/workspace/아주/긴/폴더/이름/shared-components-for-checkout" }];
   await page.route("**/api/chats/21/grants", (route) => route.fulfill({ json: { grants } }));
   await page.route("**/api/chats/21/grants/revoke", (route) => { const { kind, target } = route.request().postDataJSON(); sent.push({ kind, target }); grants = grants.filter((item) => item.kind !== kind || item.target !== target); return route.fulfill({ json: { grants } }); });
-  const detail = await openChat(page, width, 900); await tab(detail, "설정").click(); const list = detail.locator(".chat-detail-grants"); await expect(list.getByRole("listitem")).toHaveCount(6);
+  const detail = await openChat(page, width, 900); await tab(detail, "설정").click(); const list = detail.locator(".chat-detail-grants"); await expect(list.getByRole("listitem")).toHaveCount(7);
   await list.scrollIntoViewIfNeeded(); expect(await detail.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true); await page.screenshot({ path: `artifacts/chat-grants-${width}.png` });
   // 고른 하나만 거두고 나머지는 둔다.
-  await list.getByRole("button", { name: /맥미니.* 거두기/ }).click(); await expect(list.getByRole("listitem")).toHaveCount(5); await expect(list).not.toContainText("맥미니"); expect(sent).toEqual([{ kind: "computer", target: "mac" }]);
-  await list.getByRole("button", { name: "사이트 example.com 거두기", exact: true }).click(); await expect(list.getByRole("listitem")).toHaveCount(4); await expect(list).toContainText("쓰던 브라우저의 사이트 example.com");
+  await list.getByRole("button", { name: /맥미니.* 거두기/ }).click(); await expect(list.getByRole("listitem")).toHaveCount(6); await expect(list).not.toContainText("맥미니"); expect(sent).toEqual([{ kind: "computer", target: "mac" }]);
+  await list.getByRole("button", { name: "사이트 example.com 거두기", exact: true }).click(); await expect(list.getByRole("listitem")).toHaveCount(5); await expect(list).toContainText("쓰던 브라우저의 사이트 example.com (연결을 끊을 때까지)"); await expect(list).toContainText("사이트 old.example (브라우저를 끌 때까지)");
 });
 
 test("설정 탭을 열 때마다 계속 허용한 것을 새로 읽고, 읽지 못하면 알린다", async ({ page }) => {

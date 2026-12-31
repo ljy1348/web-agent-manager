@@ -3,7 +3,8 @@ import { writeAudit } from "../core/audit";
 import { TextError } from "../core/text-error";
 
 export type GrantKind = "computer" | "shell";
-export interface ChatGrant { kind: GrantKind | "folder" | "site" | "attached-site"; target: string; name: string }
+// brief는 저장하지 않아 브라우저를 끄면 없어지는 사이트 허용이다.
+export interface ChatGrant { kind: GrantKind | "folder" | "site" | "attached-site"; target: string; name: string; brief?: true }
 
 // 사용자가 채팅에 계속 허용한 컴퓨터와 터미널(#387). 서버를 다시 켜도 남고, 사용자가 채팅 설정에서 거둔다.
 // 사이트 허용은 여기에 두지 않는다. 그 로그인이 있는 브라우저 프로필에 함께 두어, 프로필이 바뀌거나 지워지면 허용도 저절로 없어진다(chat-browser.ts).

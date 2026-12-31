@@ -42,7 +42,7 @@ function ChatSwitch({ title, label, description, enabled, path, risk, onChanged,
 }
 
 const GRANTS_POLL_MS = 10_000;
-interface ChatGrant { kind: "computer" | "shell" | "site" | "attached-site" | "folder"; target: string; name: string }
+interface ChatGrant { kind: "computer" | "shell" | "site" | "attached-site" | "folder"; target: string; name: string; brief?: boolean }
 
 // 이 채팅에 계속 허용한 것을 보여 주고 하나씩 거둔다(#387). 없으면 보이지 않는다.
 function ChatGrantList({ chatId }: { chatId: number }): React.ReactElement | null {
@@ -66,8 +66,8 @@ function ChatGrantList({ chatId }: { chatId: number }): React.ReactElement | nul
     load(); const timer = window.setInterval(load, GRANTS_POLL_MS);
     return () => { turn.current += 1; window.clearInterval(timer); };
   }, [path, visible]);
-  const label = ({ kind, name }: ChatGrant): string => kind === "computer" ? t("{name}에서 명령 실행", { name }) : kind === "shell" ? t("터미널 {number}에 입력", { number: name })
-    : kind === "folder" ? t("폴더 {path}", { path: name }) : kind === "site" ? t("사이트 {site}", { site: name }) : t("쓰던 브라우저의 사이트 {site}", { site: name });
+  const label = ({ kind, name, brief }: ChatGrant): string => kind === "computer" ? t("{name}에서 명령 실행", { name }) : kind === "shell" ? t("터미널 {number}에 입력", { number: name })
+    : kind === "folder" ? t("폴더 {path}", { path: name }) : kind === "site" ? brief ? t("사이트 {site} (브라우저를 끌 때까지)", { site: name }) : t("사이트 {site}", { site: name }) : t("쓰던 브라우저의 사이트 {site} (연결을 끊을 때까지)", { site: name });
   async function revoke(grant: ChatGrant): Promise<void> {
     setBusy(true); setError("");
     try {

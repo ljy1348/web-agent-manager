@@ -187,6 +187,10 @@ interface Session {
   loginUntil: number;
   // 이번 로그인에서 이미 허용을 거둔 사이트. 거둔 뒤 새로 받은 허용까지 다시 거두지 않게 한다.
   loginSites: Set<string>;
+  // 저장하지 않는 사이트 허용("채팅 번호 사이트"). 쓰던 브라우저에 연결해 받은 것과, 기간을 밝히지 않는 옛 화면에서 허용한 것이다. 브라우저를 끄거나 연결을 끊으면 없어진다(#387).
+  briefSites: Set<string>;
+  // 파일에 적지 못한 바뀜이 메모리에만 있는지. 거둔 허용이 되살아나지 않게 다시 적는다.
+  unsaved: boolean;
   // 사용자가 허용한 "채팅 사이트". 같은 프로젝트의 다른 채팅에는 따로 묻는다(#303).
   // 카드 정보를 넣어도 된다고 한 채팅과 사이트. 브라우저를 끌 때까지만 둔다. 사이트 허용은 sites에 있다(#387).
   cardSites: Set<string>;
@@ -433,17 +437,20 @@ export class ChatBrowserService {
     await clearing;
   }
 
-  decide(chatId: number, approvalId: unknown, allow: unknown, userId: number): BrowserState {
+  // keep는 화면이 계속 허용한다고 보여 주고 받은 답인지. 옛 화면은 브라우저를 끌 때까지라고 보여 주므로 보내지 않는다(#387).
+  decide(chatId: number, approvalId: unknown, allow: unknown, userId: number, keep?: unknown): BrowserState {
     const session = this.require(chatId);
     const approval = session.approval;
     if (!approval || approval.decision || approval.id !== approvalId && !approval.renewedAt) throw new TextError("이미 끝난 승인 요청입니다.");
     if (approval.chatId !== chatId) throw new TextError("다른 채팅의 승인 요청입니다. 요청한 채팅을 확인해 주세요.");
     if (typeof allow !== "boolean") throw new TextError("승인 여부를 확인해 주세요.");
     if (approval.id !== approvalId || allow && approval.renewedAt && Date.now() - approval.renewedAt < RENEWED_HOLD_MS) throw new TextError("기다리는 동안 화면이 바뀌어 요청의 내용도 바뀌었습니다. 지금 보이는 내용을 확인하고 다시 눌러 주세요.");
+    // 저장하지 못하면 허용하지 않은 채로 둔다. 다시 누를 수 있다.
+    if (allow && approval.kind === "site") this.grantSite(session, approval.chatId, approval.site, keep === true);
     writeAudit(this.dependencies.database, userId, "browser.approval", "chat", String(approval.chatId), { kind: approval.kind, site: approval.site, allow });
     approval.decision = allow ? "allow" : "deny";
-    // 사이트 허용은 프로필의 정보에만 둔다. 요청에도 남기면 거둔 허용이 되살아난다. 쓰던 브라우저에 연결한 것은 저장하지 않아 연결을 끊으면 없어진다.
-    if (allow && approval.kind === "site") { session.sites.allowed = [...new Set([...session.sites.allowed ?? [], `${approval.chatId} ${approval.site}`])]; this.writeSites(session); session.approval = null; }
+    // 요청에도 허용을 남기면 거둔 뒤에 되살아난다.
+    if (allow && approval.kind === "site") session.approval = null;
     for (const settle of approval.settle.splice(0)) settle();
     return this.publish(session);
   }
@@ -458,26 +465,35 @@ export class ChatBrowserService {
     return { enabled };
   }
 
-  // 이 채팅에 허용한 사이트. 쓰던 브라우저에 연결했으면 그 허용도 함께 보인다(#387).
+  // 사이트를 허용한다. 계속 허용한 것은 프로필의 정보에 저장하고, 나머지는 이 브라우저를 쓰는 동안만 둔다. 쓰던 브라우저의 것은 저장하지 않는다.
+  private grantSite(session: Session, chatId: number, site: string, keep: boolean): void {
+    const item = `${chatId} ${site}`;
+    if (!keep || session.launched.attached) { session.briefSites.add(item); return; }
+    const allowed = [...new Set([...session.sites.allowed ?? [], item])];
+    this.saveSites(session.projectId, { ...session.sites, allowed }); session.sites.allowed = allowed;
+  }
+
+  // 이 채팅에 허용한 사이트. 브라우저를 끄면 없어질 것은 brief로 알리고, 쓰던 브라우저에 연결했으면 그 허용도 함께 보인다(#387).
   siteGrants(chatId: number): ChatGrant[] {
-    const projectId = this.projectOf(chatId); const session = this.sessions.get(projectId);
-    const named = (kind: "site" | "attached-site", sites: SavedSites): ChatGrant[] => (sites.allowed ?? []).flatMap((item) => { const [chat, site] = item.split(" "); return Number(chat) === chatId ? [{ kind, target: site, name: site }] : []; });
-    return [...named("site", this.sitesOf(projectId)), ...(session?.launched.attached ? named("attached-site", session.sites) : [])];
+    const projectId = this.projectOf(chatId); const session = this.sessions.get(projectId); const attached = Boolean(session?.launched.attached);
+    const named = (items: Iterable<string>, rest: Pick<ChatGrant, "kind" | "brief">): ChatGrant[] => [...items].flatMap((item) => { const [chat, site] = item.split(" "); return Number(chat) === chatId ? [{ ...rest, target: site, name: site }] : []; });
+    const kept = this.sitesOf(projectId).allowed ?? [];
+    return [...named(kept, { kind: "site" }), ...named([...session?.briefSites ?? []].filter((item) => attached || !kept.includes(item)), attached ? { kind: "attached-site" } : { kind: "site", brief: true })];
   }
 
   // 사용자가 사이트 허용을 거둔다. 기다리던 승인과 읽어 둔 화면도 함께 버려, 하던 조작이 이어지지 않게 한다.
   async revokeSite(chatId: number, kind: "site" | "attached-site", site: unknown, userId: number): Promise<void> {
     if (typeof site !== "string") throw new TextError("거둘 허용을 확인해 주세요.");
-    const projectId = this.projectOf(chatId);
+    const projectId = this.projectOf(chatId); const item = `${chatId} ${site}`;
     // 켜는 중인 브라우저는 거두기 전의 정보를 들고 있어, 다 켜진 뒤에 거둔다.
     await this.starting.get(projectId)?.catch(() => undefined);
     const running = this.sessions.get(projectId); const session = running && (running.launched.attached !== null) === (kind === "attached-site") ? running : undefined;
-    const sites = session?.sites ?? (kind === "site" ? this.readSites(projectId) : null);
-    if (!sites || !allowsSite(sites, chatId, site)) return;
+    const sites = kind === "site" ? this.sitesOf(projectId) : null; const kept = sites?.allowed?.includes(item) ?? false;
+    if (!kept && !session?.briefSites.has(item)) return;
+    // 먼저 저장한다. 저장하지 못하면 아무것도 바꾸지 않아, 목록에 남고 다시 거둘 수 있다.
+    if (kept) this.saveSites(projectId, { ...sites!, allowed: sites!.allowed!.filter((one) => one !== item) });
     writeAudit(this.dependencies.database, userId, "chat.grant_revoke", "chat", String(chatId), { kind });
-    if (session) { this.askAgain(session, site, chatId); this.publish(session); } else { dropAllowed(sites, site, chatId); this.saveSites(projectId, sites); }
-    // 파일에 남으면 다음에 켰을 때 되살아나므로, 거두지 못했다고 알린다.
-    if (kind === "site" && allowsSite(this.readSites(projectId), chatId, site)) throw new TextError("바꾸지 못했습니다.");
+    if (session) { this.askAgain(session, site, chatId); this.publish(session); }
   }
 
   // 자동 허용이 켜진 채팅의 승인 카드를 거둔다. 허용을 남기지 않으므로 다시 끄면 처음부터 묻는다.
@@ -966,7 +982,7 @@ export class ChatBrowserService {
     if (!site || !attached && isLocalPage(url) || this.isAuto(chatId)) return false;
     // 주소를 찾는 동안 로그인이나 허용이 바뀔 수 있어, 기다리는 일을 마친 뒤에 지금 상태로 정한다.
     const internal = await isInternalPage(url, this.lookup);
-    return !allowsSite(session.sites, chatId, site) && (purpose === "act" || attached || isSignedIn(session.sites, site) || internal);
+    return !allowsSite(session, chatId, site) && (purpose === "act" || attached || isSignedIn(session.sites, site) || internal);
   }
 
   // 사용자가 이 채팅이나 전체에 묻지 말라고 켜 두었는지(#346)
@@ -1031,7 +1047,7 @@ export class ChatBrowserService {
         current.settle.push(() => { clearTimeout(timer); resolve(); });
       });
     }
-    if (this.isAuto(request.chatId) || request.kind === "site" && allowsSite(session.sites, request.chatId, request.site)) return null;
+    if (this.isAuto(request.chatId) || request.kind === "site" && allowsSite(session, request.chatId, request.site)) return null;
     if (session.approval !== approval) return session.paused ? { status: "stopped", message: "사용자가 요청을 멈췄습니다." } : { status: "waiting_for_user", message: "로그인이나 화면이 바뀌어 앞선 승인 요청을 거뒀습니다. 같은 요청을 다시 부르면 사용자에게 다시 묻습니다." };
     if (!approval.decision) return { status: "waiting_for_user", message: `사용자의 승인을 기다립니다(${request.summary}). 사용자에게 WAM의 브라우저에서 확인해 달라고 알리고, 승인되면 같은 요청을 다시 부르세요.` };
     session.approval = null; if (payment && approval.payment) payment.info = approval.payment;
@@ -1186,7 +1202,7 @@ export class ChatBrowserService {
     const { context } = launched; const standing = notice ?? (launched.limited ? LIMITED_NOTICE : null);
     const session: Session = {
       projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", agentDevice: null, queuedWheel: null, rolling: null, coast: null, wheelTurn: 0, finger: null, fingerAt: 0, scene: 0, delivered: Promise.resolve(), queuedScroll: null, pressing: null, lookedField: { key: "", at: 0 }, mirrored: new Set(), mirror: null, assets: new MirrorAssets(), behind: null,
-      frameAck: null, stopFrames: null, hurry: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, lastTouchedAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, cardSites: new Set(), loginSites: new Set(),
+      frameAck: null, stopFrames: null, hurry: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, lastTouchedAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, cardSites: new Set(), loginSites: new Set(), briefSites: new Set(), unsaved: false,
       approval: null, dialog: null, dialogWaiters: new Set(), notice: standing, standing, kind, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
     if (login) {
@@ -1655,9 +1671,10 @@ export class ChatBrowserService {
   }
 
   // 로그인이 새로 생기거나 사라지면 그 사이트에 받은 허용과 승인을 모두 거두고, 화면도 다시 읽게 한다. 다른 계정으로 로그인했을 수 있다.
-  // chatId를 주면 그 채팅의 것만 거둔다.
+  // chatId를 주면 그 채팅의 것만 거둔다. 저장하지 못해도 지금 브라우저에서는 바로 거둔다.
   private askAgain(session: Session, site: string, chatId?: number): void {
     dropAllowed(session.sites, site, chatId); this.writeSites(session);
+    for (const item of session.briefSites) if (chatId === undefined ? item.endsWith(` ${site}`) : item === `${chatId} ${site}`) session.briefSites.delete(item);
     if (session.approval?.site === site && (chatId === undefined || session.approval.chatId === chatId)) this.dropApproval(session);
     session.userInputs += 1;
   }
@@ -1692,7 +1709,7 @@ export class ChatBrowserService {
       projectId, running: true, url: url === "about:blank" ? "" : url, site, signedIn: isSignedIn(session.sites, site), opening: session.page.opening(),
       tabs: pages.map((page, index) => ({ index, label: siteOf(page.url()) || phrase("새 탭"), active: page === session.page })),
       paused: session.paused, agentChatId: session.agentChatId,
-      approval: approval && !approval.decision && approval.expiresAt > Date.now() ? { id: approval.id, chatId: approval.chatId, chatTitle: approval.chatTitle, kind: approval.kind, ...(approval.lasting ? { lasting: true } : {}), site: approval.site, summary: approval.summary, summaryText: approval.summaryText } : null,
+      approval: approval && !approval.decision && approval.expiresAt > Date.now() ? { id: approval.id, chatId: approval.chatId, chatTitle: approval.chatTitle, kind: approval.kind, ...(approval.lasting ? { lasting: true } : {}), ...(approval.kind === "site" && !session.launched.attached ? { keep: true } : {}), site: approval.site, summary: approval.summary, summaryText: approval.summaryText } : null,
       dialog: session.dialog ? { type: session.dialog.dialog.type(), message: session.dialog.dialog.message().slice(0, 1_000) } : null,
       // 켤 때부터 늘 떠 있는 안내보다 지금 화면의 안내를 먼저 보인다.
       notice: (session.notice === session.standing ? null : session.notice) ?? (session.page.fitting(deviceKind(shownDevice(session))) === "keep" ? phrase("새로고침하면 고른 화면 크기에 맞는 페이지가 열립니다. 쓰던 내용이 사라질 수 있어 저절로 열지 않았습니다.") : null) ?? session.standing, device: shownDevice(session), ...(session.agentDevice ? { deviceByAgent: true } : {}), ...(session.page.renewing() ? { renewing: true } : {}), touch: true, problems: this.problems.list(session.page).length, attached: session.launched.attached,
@@ -1721,6 +1738,7 @@ export class ChatBrowserService {
 
   private forget(session: Session): void {
     if (this.sessions.get(session.projectId) !== session) return;
+    if (session.unsaved) this.writeSites(session);
     this.sessions.delete(session.projectId); this.spare.delete(session.projectId);
     session.mirrored.clear(); this.stopMirror(session); void session.stopFrames?.(); this.stopWheel(session);
     this.app.prune();
@@ -1732,6 +1750,7 @@ export class ChatBrowserService {
   private async sweep(): Promise<void> {
     await this.removeOrphans();
     for (const session of [...this.sessions.values()]) {
+      if (session.unsaved) this.writeSites(session);
       if (!session.viewers.size && session.agentChatId === null && Date.now() - session.lastActiveAt > IDLE_CLOSE_MS) await this.stop(session);
       else await this.saveCookies(session).catch((error) => log.warn("로그인을 저장하지 못했습니다", { projectId: session.projectId, error }));
     }
@@ -1778,24 +1797,24 @@ export class ChatBrowserService {
   // 켜져 있으면 바로 넣고, 꺼져 있으면 켤 때 넣도록 남긴다. 쿠키가 없으면 그 사이트에서 로그아웃한 것이다.
   private async importSite(projectId: number, { site, cookies, from, renewed }: Omit<Extract<LoginImport, { kind: "site" }>, "kind">): Promise<void> {
     const session = this.ownSession(projectId);
-    const sites = this.sitesOf(projectId);
     const { vault } = this.dependencies;
-    const before = sites.imported?.[site]; const previous = before?.credential;
-    // 로그인을 지워도 표시는 남긴다. 이미 열린 화면과 사이트 저장소에 내용이 남아 있을 수 있어 AI는 계속 먼저 묻는다. 필요 없으면 사용자가 끈다.
-    if (cookies.length) setSignedIn(sites, site, true);
+    const before = this.sitesOf(projectId).imported?.[site]; const previous = before?.credential;
     // 쿠키를 넣거나 지우기 전에 거둬야, 그사이에 새 로그인으로 연 화면을 앞의 허용으로 읽지 않는다.
     // 다른 계정이 아니라고 볼 수 있을 때만 앞의 허용을 남긴다. 같은 브라우저가 로그아웃 없이 값만 갱신했고, 그 쿠키가 모두 여기에 있어야 한다.
     // 허용은 꺼진 브라우저에도 남아 있으므로, 꺼져 있을 때 받은 로그인도 같은 기준으로 본다(#387).
     const same = renewed && cookies.length > 0 && before?.from === from && hasAll(session ? await session.context.cookies() : await this.storedCookies(projectId, previous), cookies);
-    if (!same) { if (session) this.askAgain(session, site); else dropAllowed(sites, site); }
+    // 견주는 동안 사용자가 거둔 허용이 되살아나지 않게, 고칠 정보는 견준 뒤에 읽는다.
+    const sites = session?.sites ?? this.readSites(projectId);
+    // 로그인을 지워도 표시는 남긴다. 이미 열린 화면과 사이트 저장소에 내용이 남아 있을 수 있어 AI는 계속 먼저 묻는다. 필요 없으면 사용자가 끈다.
+    if (cookies.length) setSignedIn(sites, site, true);
+    if (!same) { if (session) this.askAgain(session, site); else { dropAllowed(sites, site); this.saveSites(projectId, sites); } }
     const stored = session ? await replaceCookies(session.context, site, cookies) : 0;
     if (session && previous) vault.remove(previous);
     // 지우라는 것도 켤 때 해야 하므로 빈 목록으로 남긴다.
     const credential = session ? undefined : vault.put("project", String(projectId), "browser", `imported:${site}`, JSON.stringify(cookies));
     if (stored || credential) sites.imported = { ...sites.imported, [site]: { at: new Date().toISOString(), from, ...(credential ? { credential } : {}) } };
     else delete sites.imported?.[site];
-    this.saveSites(projectId, sites);
-    if (session) this.publish(session);
+    if (session) { this.writeSites(session); this.publish(session); } else this.saveSites(projectId, sites);
   }
 
   // 꺼져 있는 동안 받은 로그인을 넣는다. imported에는 브라우저에 실제로 쿠키가 있는 것만 남긴다.
@@ -1832,9 +1851,14 @@ export class ChatBrowserService {
   // 켜져 있으면 브라우저가 들고 있는 것이 최신이다.
   private sitesOf(projectId: number): SavedSites { return this.ownSession(projectId)?.sites ?? this.readSites(projectId); }
 
+  // 읽지 못한 것을 빈 것으로 보면, 거둔 줄 안 허용이 되살아나거나 로그인 표시를 덮어쓴다. 파일이 없거나 내용이 깨진 때만 빈 것으로 본다(#387).
   private readSites(projectId: number): SavedSites {
+    let text = "";
+    try { text = fs.readFileSync(this.sitesFile(projectId), "utf8"); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") { log.warn("브라우저 정보를 읽지 못했습니다", { projectId, error }); throw new TextError("이 프로젝트의 브라우저 정보를 읽지 못했습니다. 잠시 뒤 다시 시도해 주세요."); }
+    }
     try {
-      const saved = JSON.parse(fs.readFileSync(this.sitesFile(projectId), "utf8")) as SavedSites;
+      const saved = JSON.parse(text) as SavedSites;
       return withCurrentRules({ ...saved, signedIn: Array.isArray(saved.signedIn) ? saved.signedIn : [] });
     } catch { return { rules: SITE_RULES, signedIn: [] }; }
   }
@@ -1852,13 +1876,19 @@ export class ChatBrowserService {
     if (sites.language === language) return;
     fs.mkdirSync(this.profileDir(projectId), { recursive: true, mode: 0o700 });
     sites.language = language;
-    this.saveSites(projectId, sites);
+    // 언어를 적지 못했다고 브라우저를 열지 못하게 하지는 않는다.
+    try { this.saveSites(projectId, sites); } catch { /* saveSites가 기록한다. */ }
   }
 
-  private writeSites(session: Session): void { if (!session.launched.attached) this.saveSites(session.projectId, session.sites); }
+  // 켜져 있는 브라우저의 정보를 적는다. 적지 못하면 표시해 두었다가 다시 적는다.
+  private writeSites(session: Session): void {
+    if (session.launched.attached) return;
+    try { this.saveSites(session.projectId, session.sites); session.unsaved = false; } catch { session.unsaved = true; }
+  }
 
+  // 저장하지 못하면 오류를 낸다.
   private saveSites(projectId: number, sites: SavedSites): void {
-    try { writeFileAtomic(this.sitesFile(projectId), JSON.stringify(sites)); } catch (error) { log.warn("브라우저 정보를 저장하지 못했습니다", { error }); }
+    try { writeFileAtomic(this.sitesFile(projectId), JSON.stringify(sites)); } catch (error) { log.warn("브라우저 정보를 저장하지 못했습니다", { projectId, error }); throw new TextError("이 프로젝트의 브라우저 정보를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요."); }
   }
 
   // 프로필과 저장한 로그인을 지운다. 남은 크롬이 있으면 먼저 닫고, 닫지 못하면 지우지 않는다.
@@ -1898,8 +1928,8 @@ function isSignedIn(sites: SavedSites, site: string): boolean {
   return includesSite(sites.signedIn, site) && !sites.signedOut?.includes(site);
 }
 
-// 이 프로필의 그 사이트를 쓰도록 허용받은 채팅인지
-const allowsSite = (sites: SavedSites, chatId: number, site: string): boolean => sites.allowed?.includes(`${chatId} ${site}`) ?? false;
+// 이 브라우저의 그 사이트를 쓰도록 허용받은 채팅인지. 저장한 허용과 이번에만 둔 허용을 함께 본다.
+const allowsSite = ({ sites, briefSites }: Session, chatId: number, site: string): boolean => briefSites.has(`${chatId} ${site}`) || Boolean(sites.allowed?.includes(`${chatId} ${site}`));
 
 // 사이트의 허용을 거둔다. chatId가 없으면 모든 채팅의 것이다.
 function dropAllowed(sites: SavedSites, site: string, chatId?: number): void {

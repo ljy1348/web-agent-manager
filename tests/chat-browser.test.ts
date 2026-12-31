@@ -258,7 +258,12 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     }
   }, 60_000);
 
-  const allow = async (kind: "site" | "action", yes = true): Promise<string> => { await until(() => last().approval?.kind === kind); const { id, summary } = last().approval!; service.decide(1, id, yes, 1); return summary; };
+  // 새 화면처럼, 계속 허용한다고 보여 준 카드면 keep을 함께 보낸다.
+  const allow = async (kind: "site" | "action", yes = true): Promise<string> => { await until(() => last().approval?.kind === kind); const { id, summary, keep } = last().approval!; service.decide(1, id, yes, 1, keep); return summary; };
+  // 이 프로젝트의 허용과 로그인 표시를 적는 파일
+  const sitesFile = (): string => path.join(root, "browser-profiles", "project-1", "wam-sites.json");
+  // 그 파일에만 쓰지 못하게 한다.
+  const breakSaving = () => { const rename = fs.renameSync; return vi.spyOn(fs, "renameSync").mockImplementation((from, to) => { if (to === sitesFile()) throw new Error("디스크가 가득 찼습니다"); rename(from, to); }); };
   // 시험 화면의 요소를 읽기 결과의 번호로 바꾼다.
   const refAt = async (page: any, selector: string, index = 0): Promise<string> => {
     await page.evaluate(([where, at]: [string, number]) => { document.querySelectorAll(".pick").forEach((item) => item.classList.remove("pick")); document.querySelectorAll(where)[at].classList.add("pick"); }, [selector, index]);
@@ -441,6 +446,50 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await service.clear(1, 1); expect(granted(1)).toEqual([]);
     fs.mkdirSync(path.join(root, "browser-profiles", "project-1"), { recursive: true }); permit(1, site); expect(granted(1)).toEqual([`site ${site}`]);
     database.exec("UPDATE projects SET active = 0 WHERE id = 1"); try { await inner.removeOrphans(); } finally { database.exec("UPDATE projects SET active = 1 WHERE id = 1"); } expect(granted(1)).toEqual([]);
+  }, 60_000);
+
+  it("기간을 밝히지 않는 옛 화면에서 허용한 사이트는 브라우저를 끌 때까지만 두고, 목록에서 거둘 수 있다 (#387)", async () => {
+    const page = internal || external; const site = new URL(page).hostname; await service.clear(1, 1);
+    const old = async (): Promise<void> => { await until(() => last().approval?.kind === "site"); expect(last().approval).toMatchObject({ keep: true }); service.decide(1, last().approval!.id, true, 1); };
+    const reading = service.agentOpen(1, page); await old(); expect(await reading).toHaveProperty("content"); expect(service.siteGrants(1)).toEqual([{ kind: "site", target: site, name: site, brief: true }]); expect(fs.readFileSync(sitesFile(), "utf8")).not.toContain(`1 ${site}`);
+    // 켜 둔 동안에는 묻지 않고, 거두면 바로 다시 묻는다.
+    expect(await service.agentRead(1, false)).toHaveProperty("content"); await service.revokeSite(1, "site", site, 1); expect(granted(1)).toEqual([]); let again = service.agentRead(1, false); await old(); expect(await again).toHaveProperty("content");
+    // 로그인이 바뀌어도 거둔다.
+    await service.command(1, "markSignedIn"); expect(granted(1)).toEqual([]); again = service.agentRead(1, false); await old(); await again; await service.close(1); expect(granted(1)).toEqual([]);
+    const closed = service.agentOpen(1, page); await allow("site", false); expect(await closed).toMatchObject({ status: "denied" });
+  }, 60_000);
+
+  it("저장하지 못하면 허용도 거두기도 되지 않은 것으로 알리고, 다시 하면 된다 (#387)", async () => {
+    const page = internal || external; const site = new URL(page).hostname; await service.clear(1, 1);
+    let reading = service.agentOpen(1, page); await until(() => last().approval?.kind === "site"); let broken = breakSaving();
+    try { expect(() => service.decide(1, last().approval!.id, true, 1, true)).toThrow("저장하지 못했습니다"); expect(granted(1)).toEqual([]); } finally { broken.mockRestore(); }
+    await allow("site"); expect(await reading).toHaveProperty("content"); expect(granted(1)).toEqual([`site ${site}`]);
+    // 켜져 있든 꺼져 있든, 거두지 못했으면 몇 번을 해도 알리고 목록에 남긴다.
+    for (const running of [true, false]) {
+      if (!running) await service.close(1); broken = breakSaving();
+      try { for (let turn = 0; turn < 2; turn += 1) { await expect(service.revokeSite(1, "site", site, 1)).rejects.toThrow("저장하지 못했습니다"); expect(granted(1)).toEqual([`site ${site}`]); } } finally { broken.mockRestore(); }
+    }
+    // 읽지 못한 것을 허용한 것이 없다고 보지 않는다.
+    fs.renameSync(sitesFile(), `${sitesFile()}.keep`); fs.mkdirSync(sitesFile());
+    try { expect(() => granted(1)).toThrow("읽지 못했습니다"); await expect(service.revokeSite(1, "site", site, 1)).rejects.toThrow("읽지 못했습니다"); await expect(service.open(1, page, 1)).rejects.toThrow("읽지 못했습니다"); } finally { fs.rmdirSync(sitesFile()); fs.renameSync(`${sitesFile()}.keep`, sitesFile()); }
+    await service.revokeSite(1, "site", site, 1); await service.shutdown(); service = create(); expect(granted(1)).toEqual([]);
+    reading = service.agentOpen(1, page); await allow("site", false); expect(await reading).toMatchObject({ status: "denied" });
+  }, 60_000);
+
+  it("계정이 바뀌면 저장하지 못했어도 읽기와 누르기를 모두 다시 묻고, 서버를 다시 켜도 되살아나지 않는다 (#387)", async () => {
+    const page = internal || external; const site = new URL(page).hostname; await service.clear(1, 1);
+    const login = (sender: string, value: string): Promise<void> => service.importLogin(1, { kind: "site", site, sender, cookies: [{ name: "session", value, domain: site, path: "/", secure: false, httpOnly: false, expires: -1 }] });
+    await service.open(1, page, 1); await login("one", "A"); permit(1, site); const { content } = await service.agentRead(1, false) as any; const pay = ref(content, "결제"); const tab = (service as any).sessions.get(1).page; const title = await tab.title();
+    const broken = breakSaving();
+    try {
+      await login("two", "B"); expect(granted(1)).toEqual([]); expect(fs.readFileSync(sitesFile(), "utf8")).toContain(`1 ${site}`);
+      const reading = service.agentRead(1, false); await allow("site", false); expect(await reading).toMatchObject({ status: "denied" });
+      const pressing = service.agentAct(1, { action: "click", ref: pay }); await allow("site", false); expect(await pressing).toMatchObject({ status: "denied" }); expect(await tab.title()).toBe(title);
+      // 저장하지 못하는 동안 주기 점검이 새 쿠키를 보관해, 끌 때는 바뀐 쿠키가 없다.
+      await (service as any).sweep();
+    } finally { broken.mockRestore(); }
+    // 바뀐 쿠키가 없어도 거둔 것을 다시 적는다.
+    await service.shutdown(); service = create(); expect(granted(1)).toEqual([]); const reopened = service.agentOpen(1, page); await allow("site", false); expect(await reopened).toMatchObject({ status: "denied" });
   }, 60_000);
 
   it("쓰던 브라우저에서 허용한 사이트는 연결을 끊으면 없어지고, 이 프로젝트의 허용과 섞이지 않는다 (#387)", async () => {
