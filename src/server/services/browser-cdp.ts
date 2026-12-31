@@ -60,6 +60,7 @@ interface PendingCall {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timer?: NodeJS.Timeout;
+  sessionId?: string;
 }
 
 interface CdpMessage {
@@ -185,6 +186,8 @@ class CdpConnection extends EventEmitter {
         return;
       }
       if (message.method) {
+        // 닫힌 탭이나 워커에 보낸 명령에는 답이 오지 않는다. 시간이 다 될 때까지 기다리지 않고 바로 끝낸다.
+        if (message.method === "Target.detachedFromTarget") this.dropPending(message.params?.sessionId);
         this.emit("cdpEvent", { method: message.method, params: message.params ?? {}, sessionId: message.sessionId });
       }
     });
@@ -201,6 +204,11 @@ class CdpConnection extends EventEmitter {
     };
     ws.addEventListener("close", onClose, { once: true });
     ws.addEventListener("error", onClose, { once: true });
+  }
+
+  // 떨어진 연결이 기다리던 명령을 모두 실패로 끝낸다.
+  private dropPending(sessionId: unknown): void {
+    for (const [id, entry] of this.pending) if (entry.sessionId && entry.sessionId === sessionId) { this.pending.delete(id); clearTimeout(entry.timer); entry.reject(new Error("CDP 대상이 닫혔습니다.")); }
   }
 
   // HTTP 또는 WS 주소로 CDP WebSocket을 연다.
@@ -229,7 +237,7 @@ class CdpConnection extends EventEmitter {
         reject(new Error(`CDP 명령(${method}) 응답 시간이 지났습니다.`));
       }, timeoutMs);
       timer.unref();
-      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer });
+      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer, sessionId });
       try {
         this.ws.send(JSON.stringify(payload));
       } catch (error) {
@@ -814,7 +822,7 @@ export class CdpPage extends EventEmitter {
   async rename(device: DeviceKind = this.device): Promise<void> {
     const mobile = device ? await this.context.mobileUserAgent(device) : null; const paused = Boolean(this.userAgent);
     this.userAgent = mobile ?? this.context.ownName; const sessions = [this.mainSession, ...this.extraSessions.values()];
-    await Promise.all([this.context.nameWorkers(mobile), ...sessions.map((session) => session.send("Emulation.setUserAgentOverride", this.userAgent ?? { userAgent: "" }).catch(() => undefined))]);
+    await Promise.all([this.context.nameWorkers(this.userAgent), ...sessions.map((session) => session.send("Emulation.setUserAgentOverride", this.userAgent ?? { userAgent: "" }).catch(() => undefined))]);
     if (paused !== Boolean(this.userAgent)) await Promise.all(sessions.map((session) => this.watchFrames(session)));
     this.device = device;
   }
@@ -1494,8 +1502,8 @@ export class CdpContext extends EventEmitter {
   // PC로 볼 때 쓸 이름을 정한다. 지금 열린 탭과 앞으로 열 탭에 모두 쓴다.
   async setName(name: Record<string, unknown>): Promise<void> { this.ownName = name; await Promise.all(this.pageList.map((page) => page.rename())); }
 
-  // 휴대폰으로 볼 때 여러 탭이 함께 쓰는 워커에도 같은 이름을 붙인다(#391). 서비스 워커가 있는 사이트에서는 화면을 받는 요청도 워커가 보내, 붙이지 않으면 PC용 페이지가 온다.
-  // 붙어 있는 동안에는 크롬이 서비스 워커를 쉬게 하지 못하므로, PC로 볼 때는 붙지 않는다. 사용자가 쓰던 브라우저의 워커도 건드리지 않는다.
+  // 페이지에 알린 이름을 여러 탭이 함께 쓰는 워커에도 알린다. 휴대폰으로 볼 때 알리지 않으면 서비스 워커를 거친 화면이 PC용으로 오고(#391), 창 없이 켠 브라우저는 워커의 상표나 운영체제가 비어 창으로 켠 것과 달라진다(#389).
+  // 붙어 있는 동안에는 크롬이 서비스 워커를 쉬게 하지 못하므로, 알릴 이름이 없으면 붙지 않는다. 사용자가 쓰던 브라우저의 워커도 건드리지 않는다.
   async nameWorkers(name: Record<string, unknown> | null): Promise<void> {
     if (this.noDefaults) return;
     const before = this.workerName; this.workerName = name;

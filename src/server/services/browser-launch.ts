@@ -3,6 +3,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { BrowserChannel } from "../../shared/browser";
 import { LANGUAGES, type Language } from "../../shared/i18n";
 import { createLogger } from "../core/logger";
@@ -110,27 +111,27 @@ async function describeChrome(port: number): Promise<Record<string, unknown> | n
 // program은 그 브라우저의 실행 파일이다. 프로필은 다른 브라우저로 옮겨 갈 수 있다.
 interface BrowserName { program: string; major: string; userAgent: string; metadata: Record<string, unknown> }
 
-// 이름을 정하지 않고 켠 브라우저에서 읽는다. 크롬은 빈 페이지에는 상표 정보를 알려 주지 않아 크롬 안의 페이지에서 읽는다.
-async function learnName(browser: CdpBrowser): Promise<Pick<BrowserName, "userAgent" | "metadata">> {
-  const page = await browser.contexts()[0].newPage();
-  try {
-    await page.goto("chrome://version");
-    const { userAgent, metadata } = await page.evaluate(async () => ({
-      userAgent: navigator.userAgent,
-      metadata: await (navigator as unknown as { userAgentData: { getHighEntropyValues(hints: string[]): Promise<Record<string, unknown>> } }).userAgentData.getHighEntropyValues(["architecture", "bitness", "fullVersionList", "model", "platformVersion", "wow64", "formFactors"]),
-    }));
-    return { userAgent: userAgent.replace("HeadlessChrome/", "Chrome/"), metadata };
-  } finally { await page.close(); }
-}
-
-// 실행 옵션으로 이름을 정하면 Brave는 상표 정보를 비운다. 그때만 앞서 읽은 원래 값을 페이지에 돌려준다(#389).
-async function restoreMetadata(context: CdpContext, { userAgent, metadata }: BrowserName): Promise<void> {
+// 켜진 브라우저가 페이지에 알리는 이름과 상표 정보를 읽는다. 크롬은 빈 페이지에는 상표 정보를 알려 주지 않아 크롬 안의 페이지에서 읽는다.
+async function readName(context: CdpContext): Promise<Pick<BrowserName, "userAgent" | "metadata">> {
   const page = await context.newPage();
   try {
     await page.goto("chrome://version");
-    if (await page.evaluate(() => (navigator as unknown as { userAgentData: { brands: unknown[] } }).userAgentData.brands.length)) return;
-    await context.setName({ userAgent, userAgentMetadata: metadata });
+    return await page.evaluate(async () => ({
+      userAgent: navigator.userAgent,
+      metadata: await (navigator as unknown as { userAgentData: { getHighEntropyValues(hints: string[]): Promise<Record<string, unknown>> } }).userAgentData.getHighEntropyValues(["architecture", "bitness", "fullVersionList", "model", "platformVersion", "wow64", "formFactors"]),
+    }));
   } finally { await page.close(); }
+}
+
+// 이름을 정하지 않고 켠 브라우저에서, 창으로 켰을 때의 이름을 알아낸다.
+async function learnName(browser: CdpBrowser): Promise<Pick<BrowserName, "userAgent" | "metadata">> {
+  const { userAgent, metadata } = await readName(browser.contexts()[0]);
+  return { userAgent: userAgent.replace("HeadlessChrome/", "Chrome/"), metadata };
+}
+
+// 실행 옵션으로 이름을 정하면 Brave는 상표를, 크롬은 CPU 종류 같은 자세한 값을 비운다. 원래와 다르면 앞서 읽은 값을 페이지와 워커에 돌려준다(#389).
+async function restoreMetadata(context: CdpContext, { userAgent, metadata }: BrowserName): Promise<void> {
+  if (!isDeepStrictEqual((await readName(context)).metadata, metadata)) await context.setName({ userAgent, userAgentMetadata: metadata });
 }
 
 // 그 포트에서 답하는 크롬의 연결 주소. 없으면 null이다.

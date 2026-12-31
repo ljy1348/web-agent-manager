@@ -138,10 +138,20 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     } finally { await second.close(); await first.close(); }
   }, 60_000);
 
+  it("닫히는 탭에 보낸 명령은 시간이 다 될 때까지 기다리지 않는다 (#389)", async () => {
+    const browser = await launch("closing", { throughTmux: false });
+    try {
+      for (let turn = 0; turn < 5; turn += 1) {
+        const tab = await browser.newPage(); await tab.goto(url); const began = Date.now(); const sent = tab.evaluate(() => new Promise(() => undefined)).catch(() => "끝남");
+        await tab.close(); expect(await sent).toBe("끝남"); expect(Date.now() - began).toBeLessThan(5_000);
+      }
+    } finally { await browser.close(); }
+  }, 60_000);
+
   it("본문, 워커, 다른 사이트의 틀과 그 요청이 모두 창으로 켠 크롬과 같은 이름을 쓴다 (#389)", async () => {
     const heard = new Map<string, http.IncomingHttpHeaders>();
-    const tell = "const tell = async (from) => fetch('/heard?' + from + '&' + encodeURIComponent(JSON.stringify({ ua: navigator.userAgent, brands: navigator.userAgentData?.brands?.map(({ brand }) => brand).sort() })));";
-    const names = new Map<string, { ua: string; brands?: string[] }>();
+    const tell = "const tell = async (from) => fetch('/heard?' + from + '&' + encodeURIComponent(JSON.stringify({ ua: navigator.userAgent, metadata: await navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness', 'fullVersionList', 'model', 'platformVersion', 'wow64', 'formFactors']) })));";
+    const names = new Map<string, { ua: string; metadata: { brands: Array<{ brand: string }> } }>();
     const site = http.createServer((request, response) => {
       const [file, query = ""] = request.url!.split("?"); heard.set(file, request.headers);
       if (file === "/heard") { const [from, said] = query.split("&"); names.set(from, JSON.parse(decodeURIComponent(said))); heard.set(`/heard ${from}`, request.headers); response.end(); return; }
@@ -162,9 +172,10 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
         const page = browser.pages()[0]; await page.goto(`http://127.0.0.1:${port}/`);
         await vi.waitFor(() => expect([...names.keys()].sort()).toEqual(["frame", "page", "service", "shared", "worker"]), { timeout: 10_000 });
         for (const [from, name] of names) expect([from, name.ua]).toEqual([from, right]);
-        // Brave는 이름을 정하면 상표 정보를 비운다. 페이지와 그 안의 틀에는 원래 값을 돌려주지만 워커에는 돌려줄 수 없다.
-        for (const from of ["page", "frame"]) expect([from, names.get(from)!.brands]).toEqual([from, names.get("page")!.brands]);
-        expect(names.get("page")!.brands).toContain("Chromium"); expect(names.get("page")!.brands!.join()).not.toContain("Headless");
+        // 이름을 정하면 비는 상표 정보도 어디에서나 이름을 정하지 않고 켰을 때와 같다.
+        const { metadata } = JSON.parse(saved) as { metadata: { brands: Array<{ brand: string }>; architecture: string } }; expect(metadata.architecture).not.toBe("");
+        for (const [from, name] of names) expect([from, name.metadata]).toEqual([from, metadata]);
+        const brands = metadata.brands.map(({ brand }) => brand).join(); expect(brands).toContain("Chromium"); expect(brands).not.toContain("Headless");
         for (const [from, headers] of heard) if (from !== "/favicon.ico") { expect([from, headers["user-agent"]]).toEqual([from, right]); }
         // 워커의 요청에는 창으로 켠 크롬도 이 헤더를 보내지 않는다.
         for (const from of ["/frame", "/heard page", "/heard frame"]) expect(heard.get(from)!["sec-ch-ua"]).toBe(heard.get("/")!["sec-ch-ua"]);
