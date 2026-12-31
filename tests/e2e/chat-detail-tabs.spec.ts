@@ -39,6 +39,7 @@ async function mockApi(page: Page): Promise<MockState> {
       "device-tests": { tests: { commands: { prepare: "npm ci", tests: ["npm test", "npm run test:ui"] }, agentAllowed: false, computers: [{ id: "", name: "이 컴퓨터", online: true }, { id: "mac", name: "거실에 있는 아주 긴 이름의 맥미니", online: true }],
         runs: busy ? [{ id: "r1", place: "mac", name: "거실에 있는 아주 긴 이름의 맥미니", commit: "0123456789abcdef", stopping: false, offline: false, status: "running", createdAt: ago(3), finishedAt: null, failures: [], tail: "", error: null, steps: [{ command: "npm ci", status: "passed", seconds: 42 }, { command: "npm test", status: "running", seconds: null }] }] : [] } },
       "pr-watch": { watch: { enabled: busy, prNumber: busy ? 128 : null, manual: false, url: "https://github.com/o/r/pull/128", title: "주문 버튼을 연달아 눌러도 결제가 한 번만 되도록 합니다", maxRounds: 5, rounds: 2, state: "watching", detail: "", bots: ["chatgpt-codex-connector"], checkedAt: null } },
+      grants: { grants: busy ? [{ kind: "computer", target: "mac", name: "거실에 있는 아주 긴 이름의 맥미니" }, { kind: "folder", target: "/workspace/shared", name: "/workspace/아주/긴/폴더/이름/shared-components-for-checkout" }, { kind: "site", target: "example.com", name: "example.com" }] : [] },
       "limit-handover": { handover: { enabled: false, provider: null, accountId: null, waiting: false, detail: "", next: null } },
       "review-models": { chat: null, defaults: [{ provider: "codex", model: "gpt-6.2-sol", effort: null }], providers: [{ provider: "codex", label: "Codex", models: [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol" }], efforts: [] }] },
     };
@@ -123,6 +124,31 @@ test("화살표로 탭을 옮기고, 탭과 채팅을 바꿔도 고른 탭과 �
   // 모델 이름을 누르면 어느 탭을 보고 있든 상태 탭의 모델 선택으로 간다.
   await page.locator(".model-chip").click();
   await expect(tab(detail, "상태")).toHaveAttribute("aria-selected", "true"); await expect(detail.locator(".model-bar select").first()).toBeFocused();
+});
+
+for (const width of [390, 1440]) test(`계속 허용한 것을 보여 주고 하나씩 거둔다 (${width}px)`, async ({ page }) => {
+  await mockApi(page); const sent: unknown[] = [];
+  let grants = [{ kind: "computer", target: "mac", name: "거실에 있는 아주 긴 이름의 맥미니" }, { kind: "computer", target: "pc", name: "작업용 윈도우" }, { kind: "shell", target: "s1", name: "1" }, { kind: "site", target: "example.com", name: "example.com" },
+    { kind: "attached-site", target: "example.com", name: "example.com" }, { kind: "folder", target: "/w", name: "/workspace/아주/긴/폴더/이름/shared-components-for-checkout" }];
+  await page.route("**/api/chats/21/grants", (route) => route.fulfill({ json: { grants } }));
+  await page.route("**/api/chats/21/grants/revoke", (route) => { const { kind, target } = route.request().postDataJSON(); sent.push({ kind, target }); grants = grants.filter((item) => item.kind !== kind || item.target !== target); return route.fulfill({ json: { grants } }); });
+  const detail = await openChat(page, width, 900); await tab(detail, "설정").click(); const list = detail.locator(".chat-detail-grants"); await expect(list.getByRole("listitem")).toHaveCount(6);
+  await list.scrollIntoViewIfNeeded(); expect(await detail.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true); await page.screenshot({ path: `artifacts/chat-grants-${width}.png` });
+  // 고른 하나만 거두고 나머지는 둔다.
+  await list.getByRole("button", { name: /맥미니.* 거두기/ }).click(); await expect(list.getByRole("listitem")).toHaveCount(5); await expect(list).not.toContainText("맥미니"); expect(sent).toEqual([{ kind: "computer", target: "mac" }]);
+  await list.getByRole("button", { name: "사이트 example.com 거두기", exact: true }).click(); await expect(list.getByRole("listitem")).toHaveCount(4); await expect(list).toContainText("쓰던 브라우저의 사이트 example.com");
+});
+
+test("설정 탭을 열 때마다 계속 허용한 것을 새로 읽고, 읽지 못하면 알린다", async ({ page }) => {
+  await mockApi(page); let answer: { status?: number; json: unknown } = { json: { grants: [] } }; let asked = 0;
+  await page.route("**/api/chats/21/grants", (route) => { asked += 1; return route.fulfill(answer); });
+  const detail = await openChat(page, 1440, 900); await tab(detail, "설정").click(); await expect.poll(() => asked).toBeGreaterThan(0); await expect(detail.locator(".chat-detail-grants")).toHaveCount(0);
+  // 다른 탭을 보는 사이 승인 카드에서 계속 허용했다.
+  await tab(detail, "상태").click(); answer = { json: { grants: [{ kind: "computer", target: "mac", name: "맥미니" }] } }; const before = asked; await page.waitForTimeout(500); expect(asked).toBe(before);
+  await tab(detail, "설정").click(); await expect(detail.locator(".chat-detail-grants")).toContainText("맥미니에서 명령 실행");
+  // 읽지 못했을 때 허용한 것이 없는 것처럼 보이지 않게 한다. 이 목록이 없는 옛 버전의 컴퓨터에서는 숨긴다.
+  await tab(detail, "상태").click(); answer = { status: 500, json: { error: "오류" } }; await tab(detail, "설정").click(); await expect(detail.getByText("허용한 것을 읽지 못했습니다.")).toBeVisible({ timeout: 30_000 }); await expect(detail.locator(".chat-detail-grants")).toContainText("맥미니");
+  await tab(detail, "상태").click(); answer = { status: 404, json: { error: "없음" } }; await tab(detail, "설정").click(); await expect(detail.getByText("계속 허용한 것", { exact: true })).toHaveCount(0);
 });
 
 test("보이지 않는 상태 탭은 바뀐 파일을 되풀이해 읽지 않는다", async ({ page }) => {

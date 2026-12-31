@@ -3,6 +3,7 @@ import type { WebSocket } from "ws";
 import type { ShellApproval } from "../../shared/shells";
 import { writeAudit } from "../core/audit";
 import type { AppDatabase } from "../core/database";
+import { ChatGrants } from "./chat-grants";
 import type { FederationService } from "./federation";
 import type { Notifier } from "./notifier";
 import { isReadOnlyChat } from "./project-profile-launch";
@@ -35,9 +36,10 @@ const READY_MS = 15_000;
 
 export const COMPUTER_VIEWS = ["status", "chats", "screen", "messages", "log", "activity"] as const;
 type Result = Record<string, unknown>;
+const hashOf = (text: string): string => crypto.createHash("sha256").update(text).digest("base64url");
 interface Computer { id: string; name: string }
-interface Job { approval: ShellApproval; computer: Computer; command: string; chatId: number; chat: number; folder: string; seconds: number; signature: string; state: "waiting" | "queued" | "running" | "done"; expiresAt: number; delivered: boolean; promised: boolean; callers: number; live: boolean; since: number; ranAt: number | null; output: () => { text: string; omitted?: number }; result: Result | null; finished: Promise<void>; finish: (result: Result) => void }
-// delivered는 결과를 받아 간 요청이 있는지, promised는 나중에 다시 부르라고 답한 적이 있는지, callers는 지금 기다리는 요청 수, live는 요청할 때 채팅이 살아 있었는지, since는 그때까지의 감사 기록 번호, ranAt은 실행을 시작한 때다.
+interface Job { approval: ShellApproval; computer: Computer; command: string; chatId: number; chat: number; folder: string; seconds: number; signature: string; state: "waiting" | "queued" | "running" | "done"; expiresAt: number; grant: number | null; delivered: boolean; promised: boolean; callers: number; live: boolean; since: number; ranAt: number | null; output: () => { text: string; omitted?: number }; result: Result | null; finished: Promise<void>; finish: (result: Result) => void }
+// grant는 계속 허용한 것으로 실행할 때 그 허용의 번호(이번 한 번만 허용했으면 null), delivered는 결과를 받아 간 요청이 있는지, promised는 나중에 다시 부르라고 답한 적이 있는지, callers는 지금 기다리는 요청 수, live는 요청할 때 채팅이 살아 있었는지, since는 그때까지의 감사 기록 번호, ranAt은 실행을 시작한 때다.
 // 컴퓨터마다 실행 중인 수와 차례를 기다리는 명령. 새 터미널이 어느 것인지 알 수 있게 여는 일은 하나씩 한다.
 interface Lane { running: number; advancing: boolean; queue: Job[]; opening: Promise<unknown>; retry?: ReturnType<typeof setTimeout> }
 
@@ -55,9 +57,9 @@ export interface ComputerAccessDependencies {
 export class ComputerAccessService {
   private readonly jobs = new Map<string, Job>();
   private readonly lanes = new Map<string, Lane>();
-  private readonly allowed = new Set<string>();
+  private readonly grants: ChatGrants;
 
-  constructor(private readonly dependencies: ComputerAccessDependencies) {}
+  constructor(private readonly dependencies: ComputerAccessDependencies) { this.grants = new ChatGrants(dependencies.database); }
 
   // 바꾸는 것 없이 읽기만 한다.
   async read(params: Record<string, unknown>): Promise<Result> {
@@ -117,8 +119,11 @@ export class ComputerAccessService {
       if (signal?.aborted) throw new Error("도구의 연결이 끊겨 실행하지 않았습니다.");
       // 확인하는 사이 같은 채팅의 다른 요청이 먼저 들어왔으면 처음부터 다시 본다.
       if (find()) return this.command(chatId, params, signal);
+      // 서버가 다시 켜지기 전에 보냈는데 결과를 전하지 못한 명령이다. 이미 실행되었을 수 있어 바로 되풀이하지 않는다.
+      if (this.forget({ chatId, signature })) return { status: "unknown", computer: computer.name, output: "", message: "서버가 다시 켜지기 전에 같은 명령을 보냈고 결과를 받지 못했습니다. 이미 실행되었을 수 있으니 그 컴퓨터의 상태를 먼저 확인하세요. 그래도 실행하려면 같은 요청을 한 번 더 부르세요." };
       job = this.enqueue({ chatId, computer, command, chat: target.chat, folder: target.folder, seconds, signature }, target.place);
-      if (this.allowed.has(`${chatId} ${computer.id}`)) this.run(job);
+      const grant = this.grants.find(chatId, "computer", computer.id);
+      if (grant !== null) this.run(job, grant);
       else {
         this.dependencies.changed(chatId);
         void this.dependencies.notifications?.notify(`computer-command:${job.approval.id}`, "approval_requested", `${computer.name}에서 명령 실행 승인 필요`, { push: { title: "다른 컴퓨터 명령 승인 필요", body: `${computer.name}: ${command.slice(0, 100)}`, chatId } }).catch(() => undefined);
@@ -152,16 +157,17 @@ export class ComputerAccessService {
     if (job.state !== "waiting" || job.expiresAt < Date.now()) throw new TextError("이미 끝난 승인 요청입니다.");
     writeAudit(this.dependencies.database, userId, "computer.command_approval", "chat", String(chatId), { computer: job.computer.name, decision });
     if (decision === "deny") { this.end(job, { status: "denied", message: "사용자가 거절했습니다. 다른 방법으로 우회하지 말고 사용자에게 물어보세요." }); return true; }
-    this.run(job);
-    // 계속 허용했으면 같은 컴퓨터에서 함께 기다리던 명령도 다시 묻지 않는다.
-    if (decision === "always") { this.allowed.add(`${chatId} ${job.computer.id}`); for (const other of this.waiting(chatId)) if (other.computer.id === job.computer.id) this.run(other); }
+    if (decision === "once") { this.run(job, null); return true; }
+    // 먼저 저장한다. 저장하지 못하면 실행하지 않는다. 같은 컴퓨터에서 함께 기다리던 명령도 다시 묻지 않는다.
+    this.grants.add(chatId, "computer", job.computer.id); const grant = this.grants.find(chatId, "computer", job.computer.id);
+    for (const other of [job, ...this.waiting(chatId).filter((item) => item !== job && item.computer.id === job.computer.id)]) this.run(other, grant);
     return true;
   }
 
   private enqueue(request: Pick<Job, "chatId" | "computer" | "command" | "chat" | "folder" | "seconds" | "signature">, place: string): Job {
     let settle!: () => void; const finished = new Promise<void>((resolve) => { settle = resolve; });
     const job: Job = {
-      ...request, state: "waiting", expiresAt: Date.now() + APPROVAL_LIFE_MS, delivered: false, promised: false, callers: 0, live: this.isLive(request.chatId), since: this.lastAudit(), ranAt: null, output: () => ({ text: "" }), result: null, finished,
+      ...request, state: "waiting", expiresAt: Date.now() + APPROVAL_LIFE_MS, grant: null, delivered: false, promised: false, callers: 0, live: this.isLive(request.chatId), since: this.lastAudit(), ranAt: null, output: () => ({ text: "" }), result: null, finished,
       approval: { id: crypto.randomUUID(), chatId: request.chatId, number: 0, command: null, kind: "run", input: request.command, computer: request.computer.name, place },
       finish: (result) => { if (job.state === "done") return; job.state = "done"; job.expiresAt = Date.now() + (job.ranAt ? RESULT_LIFE_MS : APPROVAL_LIFE_MS); job.result = result; settle(); },
     };
@@ -177,8 +183,8 @@ export class ComputerAccessService {
   }
 
   // 허용된 명령을 그 컴퓨터의 차례에 넣는다.
-  private run(job: Job): void {
-    job.state = "queued"; this.laneOf(job.computer.id).queue.push(job); this.dependencies.changed(job.chatId);
+  private run(job: Job, grant: number | null): void {
+    job.grant = grant; job.state = "queued"; this.laneOf(job.computer.id).queue.push(job); this.dependencies.changed(job.chatId);
     void this.advance(job.computer);
   }
 
@@ -211,8 +217,21 @@ export class ComputerAccessService {
     return this.execute(job);
   }
 
-  // 요청한 뒤 사용자가 채팅을 멈추거나 지웠으면 실행하지 않는다. 그 뒤 다시 켰어도 멈추기 전의 명령이다.
+  // 보낸 명령을 결과를 전할 때까지 적어 둔다. 명령에는 비밀값이 있을 수 있어 알아볼 수 없는 값으로 적는다.
+  private remember({ chatId, signature }: Job): void {
+    const { database } = this.dependencies;
+    database.prepare("DELETE FROM computer_runs WHERE ran_at < ?").run(Date.now() - RESULT_LIFE_MS);
+    database.prepare("INSERT OR REPLACE INTO computer_runs(chat_id, signature, ran_at) VALUES (?, ?, ?)").run(chatId, hashOf(signature), Date.now());
+  }
+
+  // 적어 둔 것을 지우고, 아직 남아 있던 것이면 true를 준다.
+  private forget({ chatId, signature }: Pick<Job, "chatId" | "signature">): boolean {
+    return this.dependencies.database.prepare("DELETE FROM computer_runs WHERE chat_id = ? AND signature = ? AND ran_at >= ?").run(chatId, hashOf(signature), Date.now() - RESULT_LIFE_MS).changes > 0;
+  }
+
+  // 요청한 뒤 사용자가 허용을 거두거나 채팅을 멈추거나 지웠으면 실행하지 않는다. 그 뒤 다시 허용했거나 다시 켰어도 멈추기 전의 명령이다.
   private assertWanted(job: Job): void {
+    if (job.grant !== null && this.grants.find(job.chatId, "computer", job.computer.id) !== job.grant) throw new Error("기다리는 동안 사용자가 이 컴퓨터의 허용을 거둬 실행하지 않았습니다. 필요하면 job 없이 다시 요청하세요.");
     const stopped = this.dependencies.database.prepare("SELECT 1 FROM audit_logs WHERE id > ? AND action = 'terminal.stop' AND target_type = 'chat' AND target_id = ?").get(job.since, String(job.chatId));
     if (stopped || (job.live && !this.isLive(job.chatId))) throw new Error("요청한 뒤 채팅이 멈춰 실행하지 않았습니다. 필요하면 job 없이 다시 요청하세요.");
   }
@@ -238,7 +257,8 @@ export class ComputerAccessService {
     job.callers += 1;
     const result = await this.collect(job, signal).finally(() => { job.callers -= 1; });
     if (!signal?.aborted) {
-      if (result === job.result) { job.delivered = true; return result; }
+      // 받아 간 뒤에 같은 명령을 새로 보냈을 수 있어, 처음 전할 때만 적어 둔 것을 지운다.
+      if (result === job.result) { if (!job.delivered) this.forget(job); job.delivered = true; return result; }
       job.promised = true;
       return { ...result, job: job.approval.id };
     }
@@ -346,7 +366,7 @@ export class ComputerAccessService {
       // 명령이 사용자의 셸 기록에 남지 않게 이 터미널에서만 기록을 끈다. 켜자마자 적는 셸도 있어 명령보다 먼저 따로 보낸다(#350).
       if (!closed) { last = 0; send({ type: "shell_input", data: windows ? "Set-PSReadLineOption -HistorySaveStyle SaveNothing\r" : " export HISTFILE=/dev/null\r" }); await ready(); }
       if (closed) throw new Error(`${computer.name}: ${closed} 명령은 실행하지 않았습니다.`);
-      this.assertWanted(job);
+      this.assertWanted(job); this.remember(job);
       // 셸 인사말이나 다시 그린 프롬프트는 시작 표시가 없으므로 결과에 넣지 않는다.
       const read = (): CommandOutput => {
         const text = screen.logicalText();

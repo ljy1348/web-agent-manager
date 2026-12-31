@@ -315,6 +315,8 @@ describe("인증 라우트 보안", () => {
 
   // 본인 확인 없이 둬도 되는 관리자 작업. 새 관리자 API를 만들면 여기에 넣을지 본인 확인 목록에 넣을지 정해야 한다.
   const ORDINARY_ADMIN_ROUTES = new Set([
+    // 허용을 거두는 것은 권한을 줄이는 일이라 다시 확인하지 않는다(#387).
+    "POST /chats/1/grants/revoke",
     // 에이전트에게 일을 시키고 멈추는 평소 작업. 채팅 입력과 같은 권한이다.
     "POST /projects", "POST /folders", "POST /projects/1/profile-draft", "POST /github/projects", "POST /chats/1/terminal-snapshots", "POST /session-backups/1/restore", "POST /chats", "POST /chats/worktree",
     "POST /chats/1/model", "POST /chats/1/rename", "POST /chats/1/attachments", "POST /chats/1/start", "POST /chats/1/stop", "POST /chats/1/queue/1/interrupt-send", "POST /chats/1/cli-queue/send-now",

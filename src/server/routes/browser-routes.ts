@@ -1,10 +1,11 @@
 import { Router, type NextFunction, type Response } from "express";
 import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import type { ChatBrowserService } from "../services/chat-browser";
+import type { ChatGrants } from "../services/chat-grants";
 import { phrase } from "../../shared/i18n";
 
 // 채팅 옆 브라우저를 열고 닫고 승인하는 API(#288, #289). 화면과 조작은 실시간 연결로 주고받는다.
-export function createBrowserRouter(browser: ChatBrowserService): Router {
+export function createBrowserRouter(browser: ChatBrowserService, grants: ChatGrants): Router {
   const router = Router();
   // 로그인된 화면을 다루므로 모든 요청을 관리자만 쓴다.
   const handle = (run: (chatId: number, request: AuthenticatedRequest) => unknown, name = "browser") => async (request: AuthenticatedRequest, response: Response, next: NextFunction): Promise<void> => {
@@ -13,6 +14,14 @@ export function createBrowserRouter(browser: ChatBrowserService): Router {
     try { response.json({ [name]: await run(chatId, request) ?? null }); } catch (error) { next(error); }
   };
   const guards = [requireAdmin, requireNonTemporarySession];
+  // 이 채팅에 계속 허용한 것을 보고 거둔다(#387). 사이트 허용은 브라우저 프로필에, 나머지는 DB에 있다.
+  const granted = (chatId: number): unknown => [...grants.list(chatId), ...browser.siteGrants(chatId)];
+  router.get("/chats/:id/grants", requireAdmin, handle(granted, "grants"));
+  router.post("/chats/:id/grants/revoke", requireAdmin, requireNonTemporarySession, handle(async (chatId, request) => {
+    const { kind, target } = request.body ?? {}; const userId = request.authUser!.id;
+    if (kind === "site" || kind === "attached-site") await browser.revokeSite(chatId, kind, target, userId); else grants.revoke(chatId, kind, target, userId);
+    return granted(chatId);
+  }, "grants"));
   router.get("/chats/:id/browser", ...guards, handle((chatId) => browser.state(chatId)));
   // 직접 그린 화면이 쓰는 그림과 글꼴(#376). 이름은 이 브라우저가 연 페이지의 것만 있다.
   router.get("/chats/:id/browser/asset/:name", ...guards, async (request, response, next) => {

@@ -1,11 +1,12 @@
-import React, { useState } from "react";
-import { api } from "../../api";
+import React, { useEffect, useRef, useState } from "react";
+import { api, ApiError } from "../../api";
 import type { ContinueTarget } from "../../components/ContinueChatDialog";
 import type { Json } from "../../types";
 import { ChatReviewModels } from "../settings/ReviewModels";
-import { useDetailNotice } from "./detail-tabs";
+import { useDetailNotice, useDetailVisible } from "./detail-tabs";
 import { LimitHandoverToggle } from "./LimitHandover";
 import { PrWatchToggle } from "./PrWatchToggle";
+import { quickApi } from "../../lib/detail-views";
 import { t } from "../../lib/i18n";
 
 interface ChatSwitchProps {
@@ -40,6 +41,49 @@ function ChatSwitch({ title, label, description, enabled, path, risk, onChanged,
   </section>;
 }
 
+const GRANTS_POLL_MS = 10_000;
+interface ChatGrant { kind: "computer" | "shell" | "site" | "attached-site" | "folder"; target: string; name: string }
+
+// 이 채팅에 계속 허용한 것을 보여 주고 하나씩 거둔다(#387). 없으면 보이지 않는다.
+function ChatGrantList({ chatId }: { chatId: number }): React.ReactElement | null {
+  const [grants, setGrants] = useState<ChatGrant[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const path = `/chats/${chatId}/grants`;
+  const visible = useDetailVisible();
+  // 먼저 보낸 조회가 늦게 와서, 방금 거둔 것을 다시 보이지 않게 센다.
+  const turn = useRef(0);
+  // 승인 카드에서 허용한 것도 보이게, 이 탭을 열 때와 보는 동안 다시 읽는다.
+  useEffect(() => {
+    if (!visible) return;
+    const load = (): void => {
+      if (document.hidden) return;
+      const mine = ++turn.current;
+      const show = (next: ChatGrant[]): void => { if (mine === turn.current) { setGrants(next); setError(""); } };
+      // 옛 버전의 컴퓨터에는 이 목록이 없다.
+      void quickApi(path).then((data) => show(data.grants ?? []), (caught) => { if (caught instanceof ApiError && caught.status === 404) show([]); else if (mine === turn.current) setError(t("허용한 것을 읽지 못했습니다.")); });
+    };
+    load(); const timer = window.setInterval(load, GRANTS_POLL_MS);
+    return () => { turn.current += 1; window.clearInterval(timer); };
+  }, [path, visible]);
+  const label = ({ kind, name }: ChatGrant): string => kind === "computer" ? t("{name}에서 명령 실행", { name }) : kind === "shell" ? t("터미널 {number}에 입력", { number: name })
+    : kind === "folder" ? t("폴더 {path}", { path: name }) : kind === "site" ? t("사이트 {site}", { site: name }) : t("쓰던 브라우저의 사이트 {site}", { site: name });
+  async function revoke(grant: ChatGrant): Promise<void> {
+    setBusy(true); setError("");
+    try {
+      const { grants: left } = await api(`${path}/revoke`, { method: "POST", body: JSON.stringify({ kind: grant.kind, target: grant.target }) });
+      turn.current += 1; setGrants(left);
+    } catch (caught) { setError(caught instanceof Error ? caught.message : t("바꾸지 못했습니다.")); } finally { setBusy(false); }
+  }
+  if (!grants.length && !error) return null;
+  return <section><h3>{t("계속 허용한 것")}</h3>
+    <ul className="chat-detail-grants">{grants.map((grant) => <li key={`${grant.kind} ${grant.target}`}><span>{label(grant)}</span>
+      <button type="button" disabled={busy} aria-label={t("{name} 거두기", { name: label(grant) })} onClick={() => void revoke(grant)}>{t("거두기")}</button></li>)}</ul>
+    {grants.length > 0 && <p>{t("거두면 다음부터 다시 묻습니다.")}</p>}
+    {error && <p className="chat-detail-error" role="alert">{error}</p>}
+  </section>;
+}
+
 interface ChatSettingsTabProps {
   project: Json;
   chat: Json;
@@ -62,6 +106,7 @@ export function ChatSettingsTab({ project, chat, handoverTargets, onChanged, onO
     {/* AI가 브라우저에서 결제까지 묻지 않고 하게 한다(#346). */}
     <ChatSwitch title={t("AI 브라우저")} label={t("이 채팅은 결제까지 자동 허용")} enabled={Boolean(chat.browser_auto)} path={`/chats/${chatId}/browser-auto`} risk={t("결제까지 자동 허용")} onChanged={onChanged}
       description={chat.browser_auto ? t("사이트 접속, 카드 정보 입력, 결제를 묻지 않고 합니다. 실제로 돈이 나갈 수 있습니다.") : t("처음 쓰는 사이트와 결제 단계에서만 묻습니다. 앱 설정에서 모든 채팅에 허용했으면 이 채팅도 묻지 않습니다.")} />
+    <ChatGrantList chatId={chatId} />
     {/* 큰 작업을 여러 에이전트에게 나눠 맡긴다(#170). */}
     <ChatSwitch title={t("오케스트레이션")} label={t("큰 작업을 여러 에이전트에게 나눠 맡기기")} enabled={orchestrating} path={`/chats/${chatId}/orchestration`} onChanged={onChanged}
       description={orchestrating ? t("여러 계정의 한도를 함께 씁니다. 꺼도 하던 작업은 끝까지 합니다.") : t("켜면 에이전트가 큰 작업을 나눠 동시에 진행합니다.")}>

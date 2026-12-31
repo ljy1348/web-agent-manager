@@ -14,6 +14,7 @@ import { openDatabase } from "../src/server/core/database";
 import { createShellRouter } from "../src/server/routes/shell-routes";
 import { ChatShellService } from "../src/server/services/chat-shells";
 import { between, ComputerAccessService, wrap } from "../src/server/services/computer-access";
+import { ChatGrants } from "../src/server/services/chat-grants";
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { setTerminalBackend } from "../src/server/services/direct-terminal";
 import { authenticateFederationAgent, createFederationAgentToken, FederationService } from "../src/server/services/federation";
@@ -78,17 +79,23 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
 
   for (const backend of ["direct", "tmux"] as const) it.skipIf(backend === "tmux" && (!hasTmux || windows))(`허용하면 명령을 실행해 결과와 끝난 값을 주고, 연 터미널은 닫는다 (${backend})`, async () => {
     useTestTerminal(backend);
-    const { service, shells, approve, pc, main } = await connect(); const mine = shells.create(1, 1).shells[0];
+    const { service, shells, approve, pc, main, federation } = await connect(); const mine = shells.create(1, 1).shells[0];
     const command = windows ? "'한글 결과'; (Get-Location).Path; 1..300 | ForEach-Object { \"줄 $_\" }; cmd /c exit 3" : "echo '한글 결과'; pwd; seq -f '줄 %g' 300; exit 3";
     const running = service.command(1, { computer: "윈도우", command }); await approve("always");
     const result = await running; expect(result).toMatchObject({ status: "done", computer: "윈도우", exitCode: 3 });
     const lines = String(result.output).split("\n").map((line) => line.trim()); expect(lines[0]).toBe("한글 결과"); expect(lines[1]).toBe(path.join(pc.root, "작업 폴더")); expect(lines.slice(2)).toEqual(Array.from({ length: 300 }, (_, index) => `줄 ${index + 1}`));
     // 계속 허용한 채팅은 다시 묻지 않는다. 다른 채팅은 묻는다.
     expect(await service.command(1, { computer: "윈도우", command: windows ? "'다시'" : "printf 다시" })).toMatchObject({ status: "done", output: "다시" }); expect(service.approval(1)).toBeNull();
+    // 서버를 다시 켜도 허용이 남고, 거두면 다시 묻는다(#387).
+    const restarted = new ComputerAccessService({ database: main.database, federation, changed: vi.fn(), findComputer: () => ({ id: "pc", name: "윈도우" }) });
+    expect(await restarted.command(1, { computer: "윈도우", command: windows ? "'재시작'" : "printf 재시작" })).toMatchObject({ status: "done", output: "재시작" });
+    const grants = new ChatGrants(main.database); expect(grants.list(1)).toEqual([{ kind: "computer", target: "pc", name: "윈도우" }]); grants.revoke(1, "computer", "pc", 1); expect(grants.list(1)).toEqual([]);
+    const asked = restarted.command(1, { computer: "윈도우", command: "echo 거둔 뒤" }); await vi.waitFor(() => expect(restarted.approval(1)).not.toBeNull()); restarted.decide(1, restarted.approval(1)!.id, "deny", 1); expect(await asked).toMatchObject({ status: "denied" });
+    grants.add(1, "computer", "pc");
     // 오래 걸리면 멈추고, 사용자가 쓰던 터미널은 그대로 둔다.
     expect(await service.command(1, { computer: "윈도우", command: windows ? "'시작'; Start-Sleep 30" : "echo 시작; sleep 30", timeoutSeconds: 2 })).toMatchObject({ status: "timeout", output: "시작" });
     expect(shells.state(1).shells.map((item) => item.id)).toEqual([mine.id]); shells.close(1, mine.id, 1);
-    expect(main.database.prepare("SELECT COUNT(*) AS count FROM audit_logs WHERE action = 'computer.command'").get()).toEqual({ count: 3 });
+    expect(main.database.prepare("SELECT COUNT(*) AS count FROM audit_logs WHERE action = 'computer.command'").get()).toEqual({ count: 4 });
   }, 90_000);
 
   for (const backend of ["direct", "tmux"] as const) it.skipIf(backend === "tmux" && (!hasTmux || windows))(`명령용 임시 터미널은 사용자의 목록에 넣지도 알리지도 않는다 (${backend}, #381)`, async () => {
@@ -137,6 +144,31 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     // 그사이 끝난 결과는 앞서 보낸 명령의 것이라고 밝힌다.
     expect(await service.command(1, request)).toMatchObject({ status: "done", output: "했음", note: expect.stringContaining("다시 실행하지 않았습니다") }); expect(fs.readFileSync(file, "utf8").trim()).toBe("x");
     await expect(service.command(1, { ...request, command: "echo \u202eabc" })).rejects.toThrow("보이지 않는"); await expect(service.command(0, request)).rejects.toThrow("확인할 수 없습니다");
+  }, 60_000);
+
+  it("줄을 선 사이 허용을 거두면, 다시 허용했어도 앞서 보낸 명령은 실행하지 않는다 (#387)", async () => {
+    const { service, main, approve, pc } = await connect(); setTerminalBackend("direct"); const file = path.join(pc.root, "작업 폴더", "흔적"); const grants = new ChatGrants(main.database);
+    const wanted = vi.spyOn(service as any, "assertWanted"); const first = service.command(1, { computer: "윈도우", command: windows ? "Start-Sleep 3; '가'" : "sleep 3; echo 가" }); await approve("always");
+    const request = { computer: "윈도우", command: windows ? "Add-Content 흔적 'x'; '나'" : "echo x >> 흔적; echo 나" }; const second = service.command(1, request);
+    await vi.waitFor(() => expect((service as unknown as { lanes: Map<string, { queue: unknown[] }> }).lanes.get("pc")?.queue).toHaveLength(1)); await vi.waitFor(() => expect(wanted).toHaveBeenCalledTimes(2), 20_000);
+    grants.revoke(1, "computer", "pc", 1); grants.add(1, "computer", "pc");
+    // 이미 넣은 명령은 끝까지 둔다.
+    expect(await first).toMatchObject({ status: "done", output: "가" }); expect(await second).toMatchObject({ status: "failed", message: expect.stringContaining("허용을 거둬") }); expect(fs.existsSync(file)).toBe(false);
+    // 이번 한 번만 허용한 명령은 계속 허용과 상관없이 실행한다.
+    grants.revoke(1, "computer", "pc", 1); const once = service.command(1, request); await approve("once"); expect(await once).toMatchObject({ status: "done", output: "나" }); expect(grants.list(1)).toEqual([]);
+  }, 60_000);
+
+  it("결과를 받지 못한 채 서버가 다시 켜지면, 같은 명령을 다시 실행하기 전에 이미 실행되었을 수 있다고 알린다 (#387)", async () => {
+    const { service, main, federation, approve, pc } = await connect(); setTerminalBackend("direct"); const file = path.join(pc.root, "작업 폴더", "횟수"); const count = (): number => fs.readFileSync(file, "utf8").trim().split(/\s+/).length;
+    const restart = (): ComputerAccessService => new ComputerAccessService({ database: main.database, federation, changed: vi.fn(), findComputer: () => ({ id: "pc", name: "윈도우" }) });
+    const request = { computer: "윈도우", command: windows ? "Add-Content 횟수 'x'; '했음'" : "echo x >> 횟수; echo 했음" };
+    const gone = new AbortController(); const lost = service.command(1, request, gone.signal); await approve("always"); gone.abort(); await lost; const { jobs } = service as unknown as { jobs: Map<string, { state: string }> }; await vi.waitFor(() => expect([...jobs.values()][0]?.state).toBe("done"), 20_000);
+    let after = restart(); expect(await after.command(1, request)).toMatchObject({ status: "unknown", message: expect.stringContaining("이미 실행되었을 수") }); expect(count()).toBe(1); expect(after.approval(1)).toBeNull();
+    // 알고도 다시 보내면 실행하고, 결과를 받은 명령은 서버를 다시 켠 뒤에 바로 실행한다. 어느 쪽도 사용자에게 다시 묻지 않는다.
+    expect(await after.command(1, request)).toMatchObject({ status: "done" }); expect(count()).toBe(2); after = restart(); expect(await after.command(1, request)).toMatchObject({ status: "done" }); expect(count()).toBe(3);
+    expect(main.database.prepare("SELECT COUNT(*) AS count FROM computer_runs").get()).toEqual({ count: 0 });
+    // 연결을 지운 컴퓨터의 허용은 남기지 않는다.
+    federation.remove("pc"); expect(new ChatGrants(main.database).find(1, "computer", "pc")).toBeNull();
   }, 60_000);
 
   it("한 채팅의 여러 에이전트가 보낸 명령을 함께 실행하고, 결과는 보낸 명령에만 준다 (#363)", async () => {

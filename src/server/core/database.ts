@@ -2328,6 +2328,22 @@ export function openDatabase(config: AppConfig): AppDatabase {
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (chat_id, path)
     );
+    -- 컴퓨터 명령과 터미널 입력의 계속 허용(#387). 번호는 다시 쓰지 않아, 거뒀다가 다시 허용한 것을 앞의 것과 구별한다.
+    CREATE TABLE IF NOT EXISTS chat_grants (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      target TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (chat_id, kind, target)
+    );
+    -- 다른 컴퓨터에 보냈으나 아직 결과를 전하지 못한 명령(#387). 서버를 다시 켜도 같은 명령을 되풀이하지 않게 한다.
+    CREATE TABLE IF NOT EXISTS computer_runs (
+      chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      signature TEXT NOT NULL,
+      ran_at INTEGER NOT NULL,
+      PRIMARY KEY (chat_id, signature)
+    );
     CREATE TABLE IF NOT EXISTS chat_moves (
       chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
       from_path TEXT NOT NULL,

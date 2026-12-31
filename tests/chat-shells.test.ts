@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
+import { ChatGrants } from "../src/server/services/chat-grants";
 import { ChatShellService, hidesInput, leavesUnsentText, serverOnlyVariables, userShell } from "../src/server/services/chat-shells";
 import { setTerminalBackend } from "../src/server/services/direct-terminal";
 import { maskSecrets } from "../src/server/services/shared-memory";
@@ -138,6 +139,8 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     service.decide(1, states.at(-1)!.approval!.id, "always", 1);
     expect(await allowed).toMatchObject({ content: expect.stringContaining("2-yes") });
     expect(await service.agentWrite(1, { text: "echo $((2+1))-again" })).toMatchObject({ content: expect.stringContaining("3-again") });
+    // 허용은 DB에 있어 서버를 다시 켜도 남는다. 터미널을 닫으면 함께 사라진다(#387).
+    expect(new ChatGrants(database).list(1)).toEqual([{ kind: "shell", target: states.at(-1)!.shells[0].id, name: "1" }]);
     service.create(1, 1);
     const other = service.agentWrite(1, { terminal: 2, key: "Ctrl+C" });
     await until(() => states.at(-1)?.approval?.number === 2);
@@ -148,7 +151,7 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
 
   it("비밀번호를 기다리거나 사용자가 쓰다 만 글이 있으면 입력하지 않는다", async () => {
     const { id } = service.create(1, 1).shells[0];
-    (service as any).allowed.add(id);
+    new ChatGrants(database).add(1, "shell", id);
     await type(id, "stty -echo; echo rea''dy; read x; stty echo\r", "ready");
     await until(() => (service as any).asksPassword((service as any).row(id)));
     await expect(service.agentWrite(1, { text: "ls" })).rejects.toThrow("비밀번호를 기다리고");
@@ -187,7 +190,7 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     pending.place = "[\"\",\"/elsewhere\"]";
     expect(() => service.decide(1, pending.id, "always", 1)).toThrow("폴더가 바뀌어");
     expect(await text).toMatchObject({ status: "stopped" });
-    expect((service as any).allowed.size).toBe(0);
+    expect(new ChatGrants(database).list(1)).toEqual([]);
 
     const old = service.agentWrite(1, { text: "ls" });
     request(1).expiresAt = 0;
@@ -228,7 +231,7 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     const file = path.join(root, "work", "other.txt");
     const run = { text: "echo x >> other.txt" };
     const [first, second] = service.create(1, 1).shells.concat(service.create(1, 1).shells[1]);
-    (service as any).allowed.add(second.id);
+    new ChatGrants(database).add(1, "shell", second.id);
     // 터미널 1에서 허용받아 넣었지만 도구는 결과를 받지 못했다.
     const approve = async (): Promise<void> => {
       (service as any).lastUsed.set(1, first.id);
@@ -284,7 +287,7 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     (service as any).asksPassword = () => true;
     expect(() => service.decide(1, service.state(1).approval!.id, "always", 1)).toThrow("비밀번호");
     expect(await asked).toMatchObject({ status: "stopped", message: expect.stringContaining("비밀번호") });
-    expect((service as any).allowed.size).toBe(0);
+    expect(new ChatGrants(database).list(1)).toEqual([]);
   }, 20_000);
 
   it("제때 답하지 않은 tmux를 끝난 터미널로 보지 않는다", () => {
@@ -298,13 +301,12 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
 
   it("에이전트가 남긴 글은 그 채팅이 마무리하고, 서버를 다시 켠 뒤에는 줄을 비우기 전까지 넣지 않는다", async () => {
     const { id } = service.create(1, 1).shells[0];
-    (service as any).allowed.add(id);
-    await service.agentWrite(1, { text: "echo $((5+5))-end", enter: false });
+    const asked = service.agentWrite(1, { text: "echo $((5+5))-end", enter: false }); service.decide(1, service.state(1).approval!.id, "always", 1); await asked;
     await expect(service.agentWrite(1, { text: "ls" })).rejects.toThrow("Enter나 Ctrl+C를 먼저");
     expect(await service.agentWrite(1, { key: "Enter" })).toMatchObject({ content: expect.stringContaining("10-end") });
     await expect(service.agentWrite(1, { text: "ls" }, AbortSignal.abort())).rejects.toThrow("연결이 끊겨");
-    service.shutdown(); service = create();
-    (service as any).allowed.add(id);
+    // 서버를 다시 켜도 허용은 남는다(#387).
+    service.shutdown(); service = create(); expect(new ChatGrants(database).list(1)).toEqual([{ kind: "shell", target: id, name: "1" }]);
     await expect(service.agentWrite(1, { text: "ls" })).rejects.toThrow("알 수 없습니다");
     await service.agentWrite(1, { key: "Ctrl+C" });
     expect(await service.agentWrite(1, { text: "echo $((6+6))-again" })).toMatchObject({ content: expect.stringContaining("12-again") });
@@ -346,12 +348,13 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
 
   it("끝난 터미널의 번호를 다시 써도 앞 터미널의 허용이 남지 않는다", async () => {
     const { id } = service.create(1, 1).shells[0];
-    (service as any).allowed.add(id);
+    new ChatGrants(database).add(1, "shell", id);
     spawnSync("tmux", ["kill-session", "-t", (service as any).row(id).tmux_name]);
     const { shells } = service.create(1, 1);
     expect(shells).toMatchObject([{ number: 1 }]);
     expect(shells[0].id).not.toBe(id);
-    expect([(service as any).allowed.size, (service as any).live.has(id)]).toEqual([0, false]);
+    expect([new ChatGrants(database).find(1, "shell", id), (service as any).live.has(id)]).toEqual([null, false]);
+    const asked = service.agentWrite(1, { text: "ls" }); service.decide(1, service.state(1).approval!.id, "deny", 1); expect(await asked).toMatchObject({ status: "denied" });
   }, 20_000);
 
   it("tmux가 없는 컴퓨터에서도 열고 읽고 승인받아 입력하며, 서버를 끄면 함께 끝난다", async () => {
@@ -418,4 +421,24 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
       moved.close();
     } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
   });
+});
+
+// tmux가 없는 윈도우에서도 도는 시험이다. 서버를 다시 켠 것은 서비스를 새로 만들어 흉내 낸다. 직접 띄운 터미널은 앞의 서비스를 끄면 함께 끝나므로 끄지 않는다.
+describe("계속 허용한 터미널 (#387)", () => {
+  it("서비스를 새로 만들어도 묻지 않고, 설정에서 거두면 다시 묻고, 닫으면 허용도 없어진다", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-grant-")); const database = openDatabase({ dataDir: root } as AppConfig); setTerminalBackend("direct");
+    database.exec("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')"); database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'a', ?)").run(root); database.exec("INSERT INTO chats(id, project_id, provider, title, tmux_name) VALUES (1, 1, 'claude', 'a', 't1')");
+    const start = (): ChatShellService => new ChatShellService({ database, capacity: () => ({ cpuCores: 1 }), transport: { shellOutput: () => 0, shellBacklog: () => 0, shellState: () => undefined } });
+    const services = [start()]; const [before] = services; const grants = new ChatGrants(database);
+    try {
+      const { id } = before.create(1, 1).shells[0]; const key = { key: "Ctrl+C" };
+      // 셸이 켜지는 도중의 Ctrl+C는 셸을 끝낸다.
+      await vi.waitFor(() => expect(String(before.agentRead(1, {}).content)).toMatch(/[>$#%]\s*$/), { timeout: 20_000, interval: 200 });
+      const asked = before.agentWrite(1, key); before.decide(1, before.state(1).approval!.id, "always", 1); expect(await asked).toHaveProperty("content");
+      const after = start(); services.push(after); expect(await after.agentWrite(1, key)).toHaveProperty("content"); expect(after.state(1).approval).toBeNull();
+      expect(grants.list(1)).toEqual([{ kind: "shell", target: id, name: "1" }]); grants.revoke(1, "shell", id, 1); expect(grants.list(1)).toEqual([]);
+      const again = after.agentWrite(1, key); expect(after.state(1).approval).toMatchObject({ number: 1 }); after.decide(1, after.state(1).approval!.id, "always", 1); await again; expect(grants.find(1, "shell", id)).not.toBeNull();
+      after.close(1, id, 1); expect(grants.find(1, "shell", id)).toBeNull();
+    } finally { for (const service of services) service.shutdown(); setTerminalBackend("tmux"); database.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+  }, 30_000);
 });

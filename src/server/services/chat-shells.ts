@@ -7,6 +7,7 @@ import type { IPty } from "node-pty";
 import { SHELL_MAX_COLS, SHELL_MAX_ROWS, SHELL_MIN_COLS, SHELL_MIN_ROWS, type ShellApproval, type ShellInfo, type ShellState } from "../../shared/shells";
 import { writeAudit } from "../core/audit";
 import type { AppDatabase } from "../core/database";
+import { ChatGrants } from "./chat-grants";
 import { createLogger } from "../core/logger";
 import type { ServerCapacity } from "../core/server-capacity";
 import { findExecutable } from "./agent-integration";
@@ -144,13 +145,13 @@ export class ChatShellService {
   private readonly live = new Map<string, Live>();
   // 요청 번호로 둔다. 화면에는 먼저 온 것부터 보인다.
   private readonly requests = new Map<string, ShellRequest>();
-  // 사용자가 "계속 허용"한 터미널. 서버를 다시 켜면 다시 묻는다.
-  private readonly allowed = new Set<string>();
+  private readonly grants: ChatGrants;
   private readonly lastUsed = new Map<number, string>();
   private readonly timer: NodeJS.Timeout;
   private stopped = false;
 
   constructor(private readonly dependencies: ChatShellDependencies) {
+    this.grants = new ChatGrants(dependencies.database);
     this.timer = setInterval(() => { try { this.sweep(); } catch (error) { log.warn("터미널을 정리하지 못했습니다", { error }); } }, SWEEP_MS);
     this.timer.unref();
   }
@@ -232,13 +233,13 @@ export class ChatShellService {
     const { row } = request;
     try {
       if (!this.row(row.id) || request.expiresAt < Date.now() || this.place(row) !== request.place) throw new TextError("요청한 뒤 시간이 지났거나 터미널의 프로그램이나 폴더가 바뀌어 취소했습니다. AI가 다시 요청하면 확인해 주세요.");
-      this.insert(row, this.liveOf(row), request);
+      // 허용을 저장하지 못하면 넣지 않고, 넣지 못하면 허용도 남기지 않는다.
+      this.dependencies.database.transaction(() => { if (decision === "always") this.grants.add(chatId, "shell", row.id); this.insert(row, this.liveOf(row), request); })();
     } catch (error) {
       this.finish(request, { status: "stopped", message: error instanceof Error ? error.message : String(error) });
       this.publish(chatId);
       throw error;
     }
-    if (decision === "always") this.allowed.add(row.id);
     return this.publish(chatId);
   }
 
@@ -379,7 +380,7 @@ export class ChatShellService {
       id: crypto.randomUUID(), chatId, number: row.number, command: this.command(row), kind, input,
       row, signature, place: this.place(row), expiresAt: Date.now() + APPROVAL_LIFE_MS, state: "waiting", sentAt: 0, outcome: null, told: false, callers: new Set(),
     };
-    if (this.allowed.has(row.id)) this.insert(row, live, request);
+    if (this.grants.find(row.chat_id, "shell", row.id) !== null) this.insert(row, live, request);
     this.requests.set(request.id, request);
     this.publish(chatId);
     if (request.state === "waiting") void this.dependencies.notifications?.notify(`shell-approval:${request.id}`, "approval_requested", `터미널 ${row.number} 입력 승인 필요`, { push: { title: "터미널 입력 승인 필요", body: maskSecrets(input).slice(0, 200), chatId } }).catch(() => undefined);
@@ -642,7 +643,7 @@ export class ChatShellService {
     const live = this.live.get(row.id);
     this.live.delete(row.id);
     if (live) { this.releaseAll(live); live.screen?.dispose(); }
-    this.allowed.delete(row.id);
+    this.grants.drop("shell", row.id);
     // 넣은 요청은 남겨, 다시 부른 도구가 다른 터미널에 또 넣지 않고 끝났다는 결과를 받게 한다.
     for (const request of this.requests.values()) if (request.row.id === row.id) this.finish(request, { status: "closed", message: "터미널이 끝났습니다." });
     if (this.lastUsed.get(row.chat_id) === row.id) this.lastUsed.delete(row.chat_id);

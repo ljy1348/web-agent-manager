@@ -50,6 +50,10 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await vi.waitFor(async () => expect(await page.title()).toBe("눌림"), { timeout: 5_000 });
   };
 
+  // 사용자가 전에 계속 허용해 둔 것처럼 만든다.
+  const permit = (chatId: number, site: string): void => { const inner = service as any; const projectId = inner.projectOf(chatId); const sites = inner.sitesOf(projectId); sites.allowed = [...sites.allowed ?? [], `${chatId} ${site}`]; inner.saveSites(projectId, sites); };
+  const granted = (chatId: number): string[] => service.siteGrants(chatId).map(({ kind, target }) => `${kind} ${target}`);
+
   const create = (capacity = { cpuCores: 2, availableMemory: 8e9, cpuUsage: 0 }): ChatBrowserService => new ChatBrowserService({
     database, dataDir: root, ownUrls: ["http://127.0.0.1:1"], vault: new CredentialVault(database, root), capacity: () => capacity,
     attachEndpoint: () => attachUrl, executable: () => executable,
@@ -130,7 +134,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     }).listen(0, "0.0.0.0");
     await new Promise((resolve) => server.once("listening", resolve));
     port = (server.address() as { port: number }).port;
-    const address = Object.values(os.networkInterfaces()).flatMap((items) => items ?? []).find((item) => item.family === "IPv4" && !item.internal)?.address;
+    // 끊긴 어댑터의 주소(169.254)는 브라우저가 열지 않는다.
+    const address = Object.values(os.networkInterfaces()).flatMap((items) => items ?? []).find((item) => item.family === "IPv4" && !item.internal && !item.address.startsWith("169.254."))?.address;
     local = `http://127.0.0.1:${port}`; external = `http://0.0.0.0:${port}`; internal = address ? `http://${address}:${port}` : "";
     root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-browser-"));
     database = openDatabase({ dataDir: root } as AppConfig);
@@ -139,7 +144,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     database.exec("INSERT INTO chats(id, project_id, provider, title, tmux_name) VALUES (1, 1, 'claude', 'a', 't1'), (2, 2, 'codex', 'b', 't2'), (3, 1, 'grok', 'c', 't3')");
     service = create();
   });
-  afterEach(async () => { await service.close(1); await service.close(2); states.length = 0; frames.length = 0; room = Infinity; });
+  afterEach(async () => { await service.close(1); await service.close(2); for (const id of [1, 2]) { const inner = service as any; const { allowed, ...sites } = inner.readSites(id); if (allowed) inner.saveSites(id, sites); } states.length = 0; frames.length = 0; room = Infinity; });
   afterAll(async () => {
     const folder = path.join(root, "browser-profiles");
     try { await service.shutdown(); } finally { if (fs.existsSync(folder)) await closeLeftBrowsers(fs.readdirSync(folder).map((name) => path.join(folder, name))); }
@@ -262,7 +267,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   };
   // 사이트를 허용받은 채팅으로 화면을 연다.
   const openScene = async (scene: string): Promise<{ page: any; session: any; click: (selector: string, index?: number) => Promise<any> }> => {
-    await service.agentOpen(1, `${external}/scene/${scene}`); const session = (service as any).sessions.get(1); session.allowedSites.add("1 0.0.0.0"); const { page } = session;
+    await service.agentOpen(1, `${external}/scene/${scene}`); const session = (service as any).sessions.get(1); permit(1, "0.0.0.0"); const { page } = session;
     return { page, session, click: async (selector, index) => { const result = await service.agentAct(1, { action: "click", ref: await refAt(page, selector, index) }); return result.status ?? result.title; } };
   };
 
@@ -387,7 +392,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       const again = act(1, { action: "click" }, ".x"); await until(() => last().approval); await allow(last().approval!.kind, false); expect(await again).toMatchObject({ status: "denied" });
       expect(audit()).toHaveLength(2); expect(() => service.setAuto(1, "yes", 1)).toThrow("허용 여부");
       // 답이 늦은 카드가 떠 있을 때 켰다가 끄면 허용이 남지 않는다. 전체 설정을 켜면 카드를 거둔다.
-      const session = (service as any).sessions.get(1); session.allowedSites.add("1 0.0.0.0"); await service.agentRead(1, false);
+      const session = (service as any).sessions.get(1); permit(1, "0.0.0.0"); await service.agentRead(1, false);
       const late = async (): Promise<void> => { const asked = act(1, { action: "click" }, ".x"); await until(() => last().approval?.kind === "action"); for (const settle of session.approval.settle.splice(0)) settle(); expect(await asked).toMatchObject({ status: "waiting_for_user" }); };
       await late(); service.setAuto(1, true, 1); expect(last().approval).toBeNull(); service.setAuto(1, false, 1);
       await page.evaluate(() => { document.title = "그대로"; }); await late(); expect(await page.title()).toBe("그대로");
@@ -400,8 +405,60 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     } finally { database.prepare("UPDATE chats SET browser_auto = 0, preset_config_json = NULL").run(); database.prepare("DELETE FROM cli_prompt_automation_settings").run(); }
   }, 60_000);
 
+  it("한 번 허용한 사이트는 서버를 다시 켜도 묻지 않고, 설정에서 거두면 하던 조작도 멈추고 다시 묻는다 (#387)", async () => {
+    const page = internal || external; const site = new URL(page).hostname;
+    const type = async (): Promise<any> => { const opened = await service.agentOpen(1, `${page}/scene/card`); if (opened.status) return opened; return service.agentAct(1, { action: "type", text: "4111", ref: await refAt((service as any).sessions.get(1).page, "#no") }); };
+    const value = (): Promise<string> => (service as any).sessions.get(1).page.inputValue("#no");
+    await service.clear(1, 1); const first = type(); await allow("site"); await allow("action"); expect(await first).toHaveProperty("content"); expect(await value()).toBe("4111"); expect(granted(1)).toEqual([`site ${site}`]);
+    // 다른 채팅에는 따로 묻는다. 허용한 카드 정보는 브라우저를 끄면 사라진다.
+    expect(granted(3)).toEqual([]); await service.shutdown(); states.length = 0; service = create(); expect(granted(1)).toEqual([`site ${site}`]);
+    const second = type(); await until(() => last()?.approval); expect(last().approval).toMatchObject({ kind: "action", summary: "카드 정보 입력" }); expect(states.some((state) => state.approval?.kind === "site")).toBe(false);
+    // 카드 정보를 묻는 사이 사이트 허용을 거두면 넣지 않는다.
+    await service.revokeSite(1, "site", site, 1); expect(await second).toMatchObject({ status: "waiting_for_user" }); expect(await value()).toBe(""); expect(granted(1)).toEqual([]);
+    const third = type(); await allow("site", false); expect(await third).toMatchObject({ status: "denied" });
+    // 꺼져 있을 때 거둬도, 켜는 중에 거둬도 되살아나지 않는다.
+    await service.close(1); permit(1, site); await service.revokeSite(1, "site", site, 1); expect(granted(1)).toEqual([]);
+    permit(1, site); const opening = service.open(1, local, 1); await service.revokeSite(1, "site", site, 1); await opening; expect(granted(1)).toEqual([]); await service.close(1); expect(granted(1)).toEqual([]);
+  }, 90_000);
+
+  it("프로젝트나 프로필이나 로그인이 바뀐 사이트에는 앞의 허용을 쓰지 않는다 (#387)", async () => {
+    const page = internal || external; const site = new URL(page).hostname; const inner = service as any;
+    await service.clear(1, 1); await service.open(1, page, 1); await service.command(1, "markSignedIn"); permit(1, site); permit(3, site); permit(1, "example.com");
+    // 이미 로그인한 사이트에서 다른 인증 사이트를 거쳐 계정을 바꾸고 돌아온다.
+    await service.open(1, local, 1); await service.view(1, { width: 800, height: 600, scale: 1 }); await inner.sessions.get(1).page.focus("[name=pw]"); service.input(1, { kind: "text", text: "x" });
+    await until(() => inner.sessions.get(1).loginUntil > Date.now()); await service.open(1, page, 1); expect([granted(1), granted(3)]).toEqual([["site example.com"], []]);
+    // 그 로그인에 새로 받은 허용은 이어서 옮겨 다녀도 남는다.
+    permit(1, site); await service.open(1, `${page}/who`, 1); expect(granted(1)).toEqual(["site example.com", `site ${site}`]);
+    await service.close(1);
+    // 채팅이 다른 프로젝트로 옮겨지면 그 프로젝트의 브라우저에는 허용이 없다.
+    database.exec("UPDATE chats SET project_id = 2 WHERE id = 1"); try { expect(granted(1)).toEqual([]); } finally { database.exec("UPDATE chats SET project_id = 1 WHERE id = 1"); }
+    // 꺼져 있는 동안 다른 로그인을 받거나, 기록을 지우거나, 지운 프로젝트의 프로필을 정리해도 없어진다.
+    await service.importLogin(1, { kind: "site", site: "example.com", sender: "one", cookies: [{ name: "a", value: "1", domain: "example.com", path: "/", secure: false, httpOnly: false }] }); expect(granted(1)).toEqual([`site ${site}`]);
+    // 같은 브라우저가 로그아웃 없이 값만 갱신한 것이면 꺼져 있어도 남긴다. 넣기 전이든 켜서 넣은 뒤든 같다.
+    const renew = (extra: object): Promise<void> => service.importLogin(1, { kind: "site", site: "example.com", sender: "one", renewed: true, cookies: [{ name: "a", value: "2", domain: "example.com", path: "/", secure: false, httpOnly: false, expires: -1 }], ...extra });
+    permit(1, "example.com"); await renew({}); expect(granted(1)).toContain("site example.com"); await service.open(1, local, 1); await service.close(1); await renew({}); expect(granted(1)).toContain("site example.com");
+    await renew({ sender: "two" }); expect(granted(1)).toEqual([`site ${site}`]);
+    await service.clear(1, 1); expect(granted(1)).toEqual([]);
+    fs.mkdirSync(path.join(root, "browser-profiles", "project-1"), { recursive: true }); permit(1, site); expect(granted(1)).toEqual([`site ${site}`]);
+    database.exec("UPDATE projects SET active = 0 WHERE id = 1"); try { await inner.removeOrphans(); } finally { database.exec("UPDATE projects SET active = 1 WHERE id = 1"); } expect(granted(1)).toEqual([]);
+  }, 60_000);
+
+  it("쓰던 브라우저에서 허용한 사이트는 연결을 끊으면 없어지고, 이 프로젝트의 허용과 섞이지 않는다 (#387)", async () => {
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), "wam-daily-")); const chrome = spawn(executable!, ["--headless=new", "--no-sandbox", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", "about:blank"], { stdio: "ignore", windowsHide: true });
+    try {
+      const portFile = path.join(profile, "DevToolsActivePort"); await until(() => fs.existsSync(portFile) && fs.readFileSync(portFile, "utf8").includes("\n/")); attachUrl = `ws://127.0.0.1:${fs.readFileSync(portFile, "utf8").split("\n").join("")}`;
+      await service.clear(1, 1); fs.mkdirSync(path.join(root, "browser-profiles", "project-1"), { recursive: true }); permit(1, "127.0.0.1"); const saved = fs.readFileSync(path.join(root, "browser-profiles", "project-1", "wam-sites.json"), "utf8");
+      for (let turn = 0; turn < 2; turn += 1) {
+        // 이 프로젝트의 브라우저에서 받은 허용도, 앞의 연결에서 받은 허용도 쓰지 않는다.
+        await service.attach(1, "chrome", 1); expect(granted(1)).toEqual(["site 127.0.0.1"]); const reading = service.agentOpen(1, `${local}/who`); await allow("site"); expect(await reading).toHaveProperty("content"); expect(granted(1)).toEqual(["site 127.0.0.1", "attached-site 127.0.0.1"]);
+        if (turn) { await service.revokeSite(1, "attached-site", "127.0.0.1", 1); const again = service.agentRead(1, false); await allow("site", false); expect(await again).toMatchObject({ status: "denied" }); }
+        await service.close(1); expect(granted(1)).toEqual(["site 127.0.0.1"]); expect(fs.readFileSync(path.join(root, "browser-profiles", "project-1", "wam-sites.json"), "utf8")).toBe(saved);
+      }
+    } finally { await service.close(1); const ended = new Promise((resolve) => chrome.once("exit", resolve)); chrome.kill(); await ended; fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+  }, 60_000);
+
   outside("Enter와 Space도 실제로 눌리는 결제 단추의 이름으로 묻고, 안쪽 틀까지 따라간다 (#342)", async () => {
-    await service.agentOpen(1, `${external}/menu`); let session = (service as any).sessions.get(1); session.allowedSites.add("1 0.0.0.0"); let { page } = session;
+    await service.agentOpen(1, `${external}/menu`); let session = (service as any).sessions.get(1); permit(1, "0.0.0.0"); let { page } = session;
     const press = async (selector: string, key: string) => { await page.focus(selector); await service.agentRead(1, false); return service.agentAct(1, { action: "press", key }); };
     expect((await press("#find", "Enter")).title).toBe("찾음");
     for (const [selector, key, said] of [["#menu", "Enter", "바로 구매"], ["#menu", "Space", "바로 구매"], ["#palette", "Enter", "송금하기"], ["#chat", "Enter", "결제하기"]]) {
@@ -678,7 +735,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     const session = (service as any).sessions.get(1);
     session.lastUserInputAt = 0;
     await service.view(1, { width: 800, height: 600, scale: 1 });
-    session.allowedSites.add("1 0.0.0.0");
+    permit(1, "0.0.0.0");
     const attempt = async (input: Parameters<typeof service.input>[1]): Promise<unknown> => {
       session.lastUserInputAt = 0;
       const remove = ref((await service.agentRead(1, false)).content, "결제");
@@ -726,7 +783,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await service.open(1, external, 1);
     const session = (service as any).sessions.get(1);
     await service.view(1, { width: 800, height: 600, scale: 1 });
-    session.allowedSites.add("1 0.0.0.0");
+    permit(1, "0.0.0.0");
     session.lastUserInputAt = 0;
     await expect(service.agentAct(1, { action: "press", key: "Tab" })).rejects.toThrow("먼저 화면을 읽어 주세요");
     await service.agentRead(1, false);
@@ -794,12 +851,12 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await service.open(1, local, 1);
     const session = (service as any).sessions.get(1);
     await service.view(1, { width: 800, height: 600, scale: 1 });
-    session.allowedSites.add("1 0.0.0.0");
+    permit(1, "0.0.0.0");
     await session.page.focus("[name=pw]");
     service.input(1, { kind: "text", text: "x" });
     await until(() => session.loginUntil > Date.now());
     expect(await service.open(1, external, 1)).toMatchObject({ signedIn: true });
-    expect([...session.allowedSites]).toEqual([]);
+    expect(granted(1)).toEqual([]);
     await service.command(1, "unmarkSignedIn");
     (service as any).sessions.get(1).lastUserInputAt = 0;
     expect(await service.agentRead(1, false)).toHaveProperty("content");
@@ -1420,14 +1477,13 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await expect(service.importLogin(1, { kind: "site", site: "127.0.0.1", cookies: [] })).rejects.toThrow("받을 수 없습니다");
     await expect(send([cookie], 9)).rejects.toThrow("프로젝트를 찾을 수 없습니다");
     // 같은 브라우저가 로그아웃 없이 값만 갱신했을 때만 허용을 남긴다. 다른 계정일 수 있으면 다시 묻는다.
-    const { allowedSites } = (service as any).sessions.get(1);
     const sync = (extra: object, cookies: object[] = [{ ...cookie, value: "NEXT" }]): Promise<void> => service.importLogin(1, { kind: "site", site: "0.0.0.0", cookies, sender: "one", ...extra });
     await sync({ renewed: true }, [cookie]);
     for (const [kept, change] of [
       [true, () => sync({ renewed: true })], [false, () => sync({ renewed: false })], [false, () => sync({})], [true, () => sync({ renewed: true })],
       [false, () => sync({ renewed: true, sender: "two" })], [false, () => sync({ renewed: true, sender: "two" }, [cookie, { ...cookie, name: "new" }])], [false, () => sync({ renewed: true, sender: "two" }, [])],
     ] as Array<[boolean, () => Promise<void>]>) {
-      allowedSites.add("3 0.0.0.0"); await change(); expect([...allowedSites]).toEqual(kept ? ["3 0.0.0.0"] : []); allowedSites.clear();
+      permit(3, "0.0.0.0"); await change(); expect(granted(3)).toEqual(kept ? ["site 0.0.0.0"] : []); await service.revokeSite(3, "site", "0.0.0.0", 1);
     }
     // 겹쳐 온 요청은 받은 차례대로 넣는다.
     await Promise.all([send([cookie]), send([])]);
@@ -1488,9 +1544,9 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     fs.writeFileSync(path.join(folder, "wam-sites.json"), JSON.stringify({ signedIn: [], imported: { "amazonaws.com": { at: "2026-12-28", credential: vault.put("project", "1", "browser", "imported:amazonaws.com", JSON.stringify([item("bucket.s3.amazonaws.com")])) } } }));
     await service.open(1, local, 1); const session = (service as any).sessions.get(1);
     expect(session.sites.imported).toEqual({});
-    session.allowedSites.add("1 amazonaws.com");
+    permit(1, "amazonaws.com");
     await service.importLogin(1, { kind: "site", site: "amazonaws.com", cookies: [item("console.amazonaws.com")] });
-    expect([...session.allowedSites]).toEqual([]); expect(Object.keys(session.sites.imported)).toEqual(["amazonaws.com"]);
+    expect(granted(1)).toEqual([]); expect(Object.keys(session.sites.imported)).toEqual(["amazonaws.com"]);
   }, 40_000);
 
   it("예전 로그인을 치운 뒤 브라우저를 강제로 끝냈으면 다시 켤 때도 치워 되살아나지 않는다 (#290)", async () => {
@@ -1530,7 +1586,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await until(() => last().dialog?.message === "/alert9"); await (service as any).show(session, front); expect(session.page.url()).toContain("127.0.0.1");
     const reading = service.agentRead(3, false); await until(() => last().approval?.chatId === 3); expect(last().approval!.site).toBe("0.0.0.0");
     service.decide(3, last().approval!.id, false, 1); const refused = await reading; expect(refused.status).toBe("denied"); expect(JSON.stringify(refused)).not.toContain("/alert9");
-    session.allowedSites.add("3 0.0.0.0"); expect(await service.agentRead(3, false)).toMatchObject({ status: "dialog", dialog: { message: "/alert9" } });
+    permit(3, "0.0.0.0"); expect(await service.agentRead(3, false)).toMatchObject({ status: "dialog", dialog: { message: "/alert9" } });
     expect(await service.agentAct(3, { action: "dismiss_dialog" })).toHaveProperty("content"); expect(session.dialog).toBeNull();
   }, 40_000);
 

@@ -12,6 +12,7 @@ import { openDatabase } from "../../src/server/core/database";
 import { createBrowserRouter } from "../../src/server/routes/browser-routes";
 import { findBrowserExecutable } from "../../src/server/services/browser-rules";
 import { ChatBrowserService } from "../../src/server/services/chat-browser";
+import { ChatGrants } from "../../src/server/services/chat-grants";
 import { CredentialVault } from "../../src/server/services/credential-vault";
 import { RealtimeHub } from "../../src/server/services/realtime";
 import { closeLeftBrowsers, quietBrowser } from "../quiet-browser";
@@ -32,7 +33,7 @@ export async function startStage(delay = 0, outside = "", rate = Infinity) {
     mirror: (chatId, on) => service.mirror(chatId, on), mirrorSeen: (chatId) => service.mirrorSeen(chatId), shot: (chatId, key, nodes, answer) => service.shot(chatId, key, nodes, answer), reframe: (chatId, fresh) => service.reframe(chatId, fresh),
   });
   app.use(express.json(), (request, _response, next) => { Object.assign(request as AuthenticatedRequest, { authUser: { id: 1, username: "admin", role: "admin" }, authSession: { temporary: false } }); next(); });
-  app.use("/api", createBrowserRouter(service));
+  app.use("/api", createBrowserRouter(service, new ChatGrants(database)));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo; const { token } = createWebSession(database, { sessionTtlHours: 1 } as unknown as AppConfig, 1)!;
   const sent: Json[] = []; const received: Json[] = []; let bytes = 0; const wait = (): Promise<void> => delay ? new Promise((resolve) => setTimeout(resolve, delay)) : Promise.resolve();

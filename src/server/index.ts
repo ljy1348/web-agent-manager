@@ -113,6 +113,7 @@ import { ChatShellService } from "./services/chat-shells";
 import { ComputerAccessService } from "./services/computer-access";
 import { createShellRouter } from "./routes/shell-routes";
 import { createBrowserRouter } from "./routes/browser-routes";
+import { ChatGrants } from "./services/chat-grants";
 import { createBrowserLinkRouter, createBrowserLinkSyncRouter } from "./routes/browser-link-routes";
 import { BrowserLinkService } from "./services/browser-links";
 import { createDeviceTestRouter } from "./routes/device-test-routes";
@@ -544,7 +545,7 @@ async function main(): Promise<void> {
   app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches, chatDeletion,
     (chatId, user) => agentBridge.stopLoops(chatId, user), (chats) => workingSubagentCounts(database, nativeSubagents, chats), () => void metrics.refreshProcesses()));
   app.use("/api", createGoalRouter(agentBridge.goals));
-  app.use("/api", createBrowserRouter(chatBrowser));
+  app.use("/api", createBrowserRouter(chatBrowser, new ChatGrants(database)));
   app.use("/api", createTestAccessRouter(testAccess));
   app.use("/api", createBrowserLinkRouter(database, browserLinks, path.join(config.rootDir, ...(process.env.NODE_ENV === "production" ? ["dist", "client"] : ["src", "client", "public"]), "browser-extension")));
   app.use("/api", createShellRouter(chatShells));

@@ -13,6 +13,7 @@ import { WebSocket } from "ws";
 import { Readable, type Duplex } from "node:stream";
 import type { IncomingMessage, Server } from "node:http";
 import { isIP } from "node:net";
+import { ChatGrants } from "./chat-grants";
 import { DirectLinks, type DirectLinkSettings } from "./direct-links";
 import type { DirectTransport } from "./direct-transport";
 import { acceptVisit } from "./main-route";
@@ -200,6 +201,7 @@ export class FederationService {
     const node = this.get(id);
     if (!node) return false;
     this.database.prepare("DELETE FROM federation_nodes WHERE id = ?").run(id);
+    new ChatGrants(this.database).drop("computer", id);
     this.vault.remove(node.token_credential_id);
     if (node.tunnel_key_credential_id) this.vault.remove(node.tunnel_key_credential_id);
     this.tunnelKeys.delete(id);

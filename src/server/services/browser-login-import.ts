@@ -69,8 +69,8 @@ export async function removeExact(context: CdpContext, fingerprints: string[], k
 }
 
 // 받은 쿠키가 모두 이미 있던 것이면 참이다. 새 이름이 있으면 새로 로그인했을 수 있다.
-export async function hasAll(context: CdpContext, received: ImportedCookie[]): Promise<boolean> {
-  const present = new Set((await context.cookies()).map(cookieKey));
+export function hasAll(cookies: Array<Parameters<typeof cookieKey>[0]>, received: ImportedCookie[]): boolean {
+  const present = new Set(cookies.map(cookieKey));
   return received.every((cookie) => present.has(cookieKey(cookie)));
 }
 
