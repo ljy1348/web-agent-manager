@@ -2140,6 +2140,8 @@ export function openDatabase(config: AppConfig): AppDatabase {
     database.exec("ALTER TABLE federation_nodes ADD COLUMN settings_mode TEXT NOT NULL DEFAULT 'independent' CHECK(settings_mode IN ('follow', 'independent'))");
   }
   database.exec("CREATE INDEX IF NOT EXISTS idx_credential_vault_leases_expiry ON credential_vault_leases(expires_at)");
+  // 연결된 컴퓨터에 요청할 때마다 하루 지난 줄을 지운다. 색인이 없으면 그때마다 모든 줄을 읽어 서버가 멈춘다(#382).
+  database.exec("CREATE INDEX IF NOT EXISTS idx_credential_vault_leases_created ON credential_vault_leases(created_at)");
   database.exec("CREATE INDEX IF NOT EXISTS idx_credential_vault_mcp_project ON credential_vault_mcp_bindings(project_id, provider)");
   const mobileLoginChallengeColumns = database.prepare("PRAGMA table_info(mobile_trust_login_challenges)").all() as Array<{ name: string }>;
   if (!mobileLoginChallengeColumns.some((column) => column.name === "origin")) {
