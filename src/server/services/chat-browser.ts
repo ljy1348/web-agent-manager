@@ -258,6 +258,12 @@ export class ChatBrowserService {
     return this.publish(session);
   }
 
+  // 브라우저 칸을 펼치면 주소를 넣기 전에 미리 켠다. 켜는 데만 몇 초가 걸린다. 자리가 없으면 다른 브라우저를 끄지 않고, 주소를 넣을 때 켠다.
+  async warm(chatId: number, userId: number, language?: unknown): Promise<BrowserState> {
+    const projectId = this.projectOf(chatId);
+    return this.sessions.has(projectId) || this.starting.has(projectId) || this.hasRoom() ? this.open(chatId, null, userId, language) : this.state(chatId);
+  }
+
   // 켜져 있는 사용자의 Chrome이나 Edge에 연결한다. 이 프로젝트의 WAM 브라우저를 켜 두었으면 먼저 끈다(#291).
   async attach(chatId: number, channel: unknown, userId: number): Promise<BrowserState> {
     if (channel !== "chrome" && channel !== "msedge") throw new TextError("연결할 수 있는 브라우저는 Chrome과 Edge입니다.");
@@ -1114,14 +1120,14 @@ export class ChatBrowserService {
     return session;
   }
 
+  // 이 컴퓨터에서 켠 브라우저와 그 한도. 쓰던 브라우저에 연결한 것은 이 컴퓨터의 자원을 더 쓰지 않는다.
+  private ownSessions(): { own: Session[]; limit: number } { return { own: [...this.sessions.values()].filter((session) => !session.launched.attached), limit: Math.max(1, Math.floor(this.dependencies.capacity().cpuCores)) }; }
+  private hasRoom(): boolean { const { own, limit } = this.ownSessions(); return own.length < limit && this.dependencies.capacity().availableMemory >= BROWSER_MEMORY; }
+
   // 사양에 맞는 수만 띄운다. 자리가 없으면 아무도 쓰지 않는 것부터 닫는다.
   private async makeRoom(mayStop: boolean): Promise<void> {
-    const { cpuCores, availableMemory } = this.dependencies.capacity();
-    const limit = Math.max(1, Math.floor(cpuCores));
-    // 쓰던 브라우저에 연결한 것은 이 컴퓨터의 자원을 더 쓰지 않는다.
-    const own = [...this.sessions.values()].filter((session) => !session.launched.attached);
+    if (this.hasRoom()) return; const { own, limit } = this.ownSessions();
     const idle = own.filter((session) => !session.viewers.size && session.agentChatId === null && !session.approval).sort((a, b) => a.lastActiveAt - b.lastActiveAt);
-    if (own.length < limit && availableMemory >= BROWSER_MEMORY) return;
     // 시험 때문에 사용자가 열어 둔 화면을 닫지 않는다(#371).
     if (idle[0] && mayStop) return this.stop(idle[0]);
     throw own.length >= limit ? new TextError("이 컴퓨터에서 동시에 켤 수 있는 브라우저를 모두 쓰고 있습니다. 다른 프로젝트의 브라우저를 닫아 주세요.") : new TextError("메모리가 부족해 브라우저를 켤 수 없습니다.");

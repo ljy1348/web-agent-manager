@@ -301,5 +301,5 @@ function allowed(call: string, chatId: number): boolean {
   const browser = `/api/chats/${chatId}/browser`;
   // 직접 그린 화면이 쓰는 그림과 글꼴(#376)
   if (call.startsWith(`GET ${browser}/asset/`) && /^[\w-]+$/.test(call.slice(`GET ${browser}/asset/`.length))) return true;
-  return ["GET /api/auth/me", `GET ${browser}`, `GET ${browser}/problems`, `GET ${browser}/app`, ...["open", "command", "pick", "dialog", "close"].map((name) => `POST ${browser}/${name}`)].includes(call);
+  return ["GET /api/auth/me", `GET ${browser}`, `GET ${browser}/problems`, `GET ${browser}/app`, ...["open", "warm", "command", "pick", "dialog", "close"].map((name) => `POST ${browser}/${name}`)].includes(call);
 }

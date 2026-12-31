@@ -418,6 +418,19 @@ test("휴대폰 화면이 서버와 직접 이어지면 장면과 입력이 먼 
   } finally { hub.close(); transport.close(); server.close(); database.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test("칸을 펼치면 주소를 넣기 전에 브라우저를 켜 두고, 빈 화면 대신 안내를 보인다", async ({ page }) => {
+  const { log, push } = await open(page, 1_280, 800); log.app = { supported: true, version: "1", hasInstalled: true, useInstalled: false, available: null, job: null, error: null };
+  // 미리 켠 브라우저는 아직 아무것도 열지 않았다.
+  await page.route("**/browser/warm", (route) => { log.posts.push({ path: "warm", body: route.request().postDataJSON() }); return route.fulfill({ json: { browser: { ...RUNNING, url: "", site: "", tabs: [{ index: 0, label: "새 탭", active: true }] } } }); });
+  await page.getByRole("button", { name: "브라우저", exact: true }).click();
+  await expect.poll(() => log.posts.map((item) => item.path)).toEqual(["warm"]); await expect(page.getByText("주소를 입력해 브라우저를 여세요")).toBeVisible();
+  // 안내를 보이는 동안에도 장면을 청해 두어, 주소를 넣으면 바로 나온다.
+  await expect.poll(() => log.sent.some((item) => item.type === "browser_view")).toBe(true); await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeHidden(); await page.screenshot({ path: "artifacts/369-browser-warm.png" });
+  await page.getByLabel("주소", { exact: true }).fill("shop.example"); await page.keyboard.press("Enter"); await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeVisible(); await expect(page.getByText("주소를 입력해 브라우저를 여세요")).toHaveCount(0);
+  // 주소 없이 내용만 든 팝업은 가리지 않는다.
+  push({ ...RUNNING, url: "", site: "" }); await expect(page.getByLabel("주소", { exact: true })).toHaveValue(""); await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeVisible();
+});
+
 // 원격의 화면만 그대로 보이고, 손가락은 받을 수 있는 컴퓨터에는 그대로, 옛 버전의 컴퓨터에는 휠로 전한다.
 for (const fingers of [true, false]) test(`휴대폰에서 끌고 튕기고 누른 것이 원격에 간다 (${fingers ? "손가락 그대로" : "옛 버전에는 휠로"})`, async ({ browser }) => {
   const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 384, height: 800 } }); const page = await context.newPage();

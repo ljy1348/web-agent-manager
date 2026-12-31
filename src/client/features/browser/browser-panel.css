@@ -60,6 +60,7 @@
 .browser-loading { padding: 24px; color: var(--muted); text-align: center; }
 .browser-keyboard { position: absolute; bottom: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; pointer-events: none; }
 .browser-empty { display: grid; flex: 1; align-content: center; justify-items: center; gap: 8px; padding: 24px; text-align: center; }
+.browser-screen > .browser-empty { box-sizing: border-box; height: 100%; background: var(--side); }
 .browser-empty svg, .browser-empty p { color: var(--muted); }
 .browser-empty p { max-width: 340px; margin: 0; font-size: 14px; }
 /* 전용 브라우저 받기(#355) */

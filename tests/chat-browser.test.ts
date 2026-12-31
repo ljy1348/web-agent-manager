@@ -820,6 +820,16 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     } finally { database.prepare("UPDATE projects SET active = 1 WHERE id = 2").run(); await one.shutdown(); }
   }, 40_000);
 
+  it("미리 켤 때는 자리가 없으면 다른 브라우저를 끄지 않고, 있으면 빈 화면으로 켜 둔다", async () => {
+    const one = create({ cpuCores: 1, availableMemory: 8e9, cpuUsage: 0 });
+    try {
+      expect(await one.warm(1, 1, "ko")).toMatchObject({ running: true, url: "" }); (one as any).sessions.get(1).viewers.clear();
+      expect((await one.warm(2, 1)).running).toBe(false); expect([...(one as any).sessions.keys()]).toEqual([1]); expect((await one.warm(1, 1)).running).toBe(true);
+      // 주소를 넣으면 앞서처럼 쉬는 것을 끄고 켠다.
+      expect((await one.open(2, "", 1)).running).toBe(true); expect([...(one as any).sessions.keys()]).toEqual([2]);
+    } finally { await one.shutdown(); }
+  }, 40_000);
+
   it("동시에 켜도 한도를 넘지 않고, 지운 프로젝트의 브라우저와 로그인을 지운다 (#303)", async () => {
     const one = create({ cpuCores: 1, availableMemory: 8e9, cpuUsage: 0 });
     try {

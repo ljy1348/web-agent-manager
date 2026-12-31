@@ -23,6 +23,7 @@ export function createBrowserRouter(browser: ChatBrowserService): Router {
     } catch (error) { next(error); }
   });
   router.post("/chats/:id/browser/open", ...guards, handle((chatId, request) => browser.open(chatId, request.body?.url, request.authUser!.id, request.body?.language)));
+  router.post("/chats/:id/browser/warm", ...guards, handle((chatId, request) => browser.warm(chatId, request.authUser!.id, request.body?.language)));
   router.post("/chats/:id/browser/attach", ...guards, handle((chatId, request) => browser.attach(chatId, request.body?.channel, request.authUser!.id)));
   router.post("/chats/:id/browser/command", ...guards, handle((chatId, request) => browser.command(chatId, request.body?.command, request.body?.tab, request.body?.device)));
   router.get("/chats/:id/browser/problems", ...guards, handle((chatId) => browser.listProblems(chatId), "problems"));

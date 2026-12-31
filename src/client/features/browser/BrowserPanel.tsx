@@ -94,8 +94,8 @@ const FAST_KEY = "wam-browser-fast";
 const readFast = (): boolean => { try { return window.localStorage.getItem(FAST_KEY) === "1"; } catch { return false; } };
 const saveFast = (on: boolean): void => { try { if (on) window.localStorage.setItem(FAST_KEY, "1"); else window.localStorage.removeItem(FAST_KEY); } catch { /* 저장하지 못해도 이번 화면에서는 바뀐다. */ } };
 
-// direct면 원격 페이지를 이 기기에서 직접 그린다(#376). 고를 때와 고른 자리를 보일 때는 자리가 정확한 장면을 쓴다.
-function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direct, fingers, onPick, marked }: { chatId: number; socket: WebSocket | null; typing: boolean; onTyping: (open: boolean) => void; renewing: boolean; direct: boolean; fingers: boolean; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
+// blank는 아직 아무것도 열지 않았을 때 흰 화면 대신 보일 안내다. direct면 원격 페이지를 이 기기에서 직접 그린다(#376). 고를 때와 고른 자리를 보일 때는 자리가 정확한 장면을 쓴다.
+function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direct, fingers, blank, onPick, marked }: { chatId: number; socket: WebSocket | null; typing: boolean; onTyping: (open: boolean) => void; renewing: boolean; direct: boolean; fingers: boolean; blank?: React.ReactNode; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
   const link = useScreenLink(main);
   const box = useRef<HTMLDivElement>(null);
   const keyboard = useRef<HTMLTextAreaElement>(null);
@@ -326,12 +326,12 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
         if (start && !start.stopped) { press("down", event.clientX, event.clientY); press("up", event.clientX, event.clientY); }
       }}
       onPointerCancel={() => { drop("cancel"); glide.current.stop(); }}>
-      <div className={`browser-frame${renewing ? " renewing" : ""}`} aria-busy={renewing || undefined} hidden={!frame} style={frame ? { width: `min(${frame.width}px, 100cqw${mirrored ? "" : `, ${100 * frame.width / frame.height}cqh`})` } : undefined}>
+      <div className={`browser-frame${renewing ? " renewing" : ""}`} aria-busy={renewing || undefined} hidden={!frame || Boolean(blank)} style={frame ? { width: `min(${frame.width}px, 100cqw${mirrored ? "" : `, ${100 * frame.width / frame.height}cqh`})` } : undefined}>
         <canvas ref={image} role="img" aria-label={t("브라우저 화면")} aria-hidden={mirrored || undefined} style={frame ? { aspectRatio: `${frame.width} / ${frame.height}` } : undefined} />
         <div className="browser-pages" ref={pages} inert={!mirrored} />
         {frame && marked && <span className="browser-mark" style={{ left: `${100 * marked.x / frame.width}%`, top: `${100 * marked.y / frame.height}%`, width: `${100 * marked.width / frame.width}%`, height: `${100 * marked.height / frame.height}%` }} />}
       </div>
-      {!frame && <p className="browser-loading">{t("화면을 불러오는 중…")}</p>}
+      {blank}{!blank && !frame && <p className="browser-loading">{t("화면을 불러오는 중…")}</p>}
       {/* 한글 조합이 끝난 글자만 보내려고 보이지 않는 입력칸으로 받는다. */}
       {!coarse && <textarea ref={keyboard} className="browser-keyboard" aria-label={t("브라우저에 입력")} autoComplete="off" autoCapitalize="off" spellCheck={false}
         onInput={(event) => { if (!(event.nativeEvent as InputEvent).isComposing) flush(event.currentTarget); }}
@@ -393,6 +393,12 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
     setBusy(false);
     if (ask) { setPending(address); setAddress(address); } else await run("open", { url: address });
   };
+  // 칸을 펼치면 주소를 넣는 동안 브라우저를 켜고 직접 연결도 찾아 둔다. 고를 것이 있거나 켤 자리가 없거나 옛 버전의 컴퓨터면 주소를 넣을 때 켠다.
+  useEffect(() => {
+    let live = true;
+    void known().then(async (found) => { if (live && found && !running && !needsBrowserApp(found)) { const result = await api(`/chats/${chatId}/browser/warm`, { method: "POST", body: JSON.stringify({ language }) }); if (live && result?.browser) onState(result.browser); } }).catch(() => undefined);
+    return () => { live = false; };
+  }, [chatId]);
   const changeApp = (body: { download?: true; useInstalled?: boolean }): Promise<void> => change(body).catch((caught: unknown) => setError(message(caught)));
   const useOther = (): void => { setSkipped(true); if (pending !== null) void run("open", { url: pending }); setPending(null); };
   // 다른 방법으로 켜졌으면 앞서 입력한 주소는 버린다. 남겨 두면 주소창이 실제 페이지를 따라가지 않는다.
@@ -417,6 +423,12 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   const attached = state?.attached ? { chrome: "Chrome", msedge: "Edge" }[state.attached] : "";
   // 표시한 결과는 그 사이트를 보는 동안만 알린다.
   const mark = (): void => { const { site, signedIn } = state!; void command(signedIn ? "unmarkSignedIn" : "markSignedIn").then(() => setMarked(site)); };
+  // 팝업은 주소 없이 내용만 있을 수 있으므로, 탭이 하나뿐일 때만 비었다고 본다.
+  const unused = running && !busy && !state!.url && state!.tabs.length < 2;
+  const empty = <div className="browser-empty"><Globe size={28} aria-hidden="true" />
+    <b>{busy ? t("브라우저를 켜는 중…") : t("주소를 입력해 브라우저를 여세요")}</b>
+    <p>{t("여기서 로그인하면 AI가 이어서 작업합니다. 만든 화면은 localhost 주소로 볼 수 있습니다.")}</p>
+  </div>;
   return <aside className={`browser-panel${floating ? " floating" : ""}`} role={floating ? "dialog" : undefined} aria-modal={floating || undefined} aria-label={t("브라우저")}>
     <div className="browser-bar">
       <button type="button" className="icon-button" aria-label={t("뒤로")} title={t("뒤로")} disabled={!running} onClick={() => void command("back")}><ArrowLeft size={18} aria-hidden="true" /></button>
@@ -455,9 +467,6 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
     {picking && <p className="browser-status" role="status">{t("고칠 곳을 누르세요. 페이지는 눌리지 않습니다.")}</p>}
     {running && showProblems && Boolean(state!.problems) && <BrowserProblemList chatId={chatId} url={state!.url} count={state!.problems!} onAsk={ask} />}
     {floating && <BrowserRequests chatId={chatId} state={state} onState={onState} />}
-    {running ? <><BrowserScreen chatId={chatId} socket={socket} typing={typing} onTyping={setTyping} direct={direct} fingers={Boolean(state!.touch)} renewing={Boolean(state!.renewing)} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : choosing ? <BrowserAppCard app={app!} onDownload={() => { setPending(pending ?? address); void changeApp({ download: true }); }} onSkip={useOther} /> : <div className="browser-empty"><Globe size={28} aria-hidden="true" />
-      <b>{busy ? t("브라우저를 켜는 중…") : t("주소를 입력해 브라우저를 여세요")}</b>
-      <p>{t("여기서 로그인하면 AI가 이어서 작업합니다. 만든 화면은 localhost 주소로 볼 수 있습니다.")}</p>
-    </div>}
+    {running ? <><BrowserScreen chatId={chatId} socket={socket} typing={typing} onTyping={setTyping} direct={direct} fingers={Boolean(state!.touch)} blank={unused ? empty : undefined} renewing={Boolean(state!.renewing)} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : choosing ? <BrowserAppCard app={app!} onDownload={() => { setPending(pending ?? address); void changeApp({ download: true }); }} onSkip={useOther} /> : empty}
   </aside>;
 }
