@@ -74,21 +74,21 @@ export function hasAll(cookies: Array<Parameters<typeof cookieKey>[0]>, received
   return received.every((cookie) => present.has(cookieKey(cookie)));
 }
 
-// 브라우저에 실제로 있는 그 사이트의 쿠키 수
-export async function countCookies(context: CdpContext, site: string): Promise<number> {
-  return (await context.cookies()).filter(({ domain }) => siteOfHost(domain) === site).length;
-}
-
 // 쿠키를 넣는다. 하나라도 규칙에 어긋나면 모두 거절되므로, 그때는 하나씩 넣어 되는 것만 남긴다.
 export async function addEach(context: CdpContext, cookies: Parameters<CdpContext["addCookies"]>[0]): Promise<void> {
   await context.addCookies(cookies).catch(async () => { for (const cookie of cookies) await context.addCookies([cookie]).catch(() => undefined); });
 }
 
-// 그 사이트의 쿠키를 받은 것으로 바꾸고, 실제로 들어간 수를 준다. 지운 로그인이 남지 않게 먼저 비운다. 받을 때와 같은 규칙으로 그 사이트의 것만 지우고 넣는다.
-export async function replaceCookies(context: CdpContext, site: string, received: ImportedCookie[]): Promise<number> {
-  await removeCookies(context, (domain) => siteOfHost(domain) === site);
+// 그 사이트의 쿠키를 받은 것으로 바꾼다. 받을 때와 같은 규칙으로 그 사이트의 것만 지우고 넣는다.
+// 지우라는 요청은 실패해도 알려 주지 않으므로, 앞의 쿠키가 정말 없어졌는지 다시 읽어 본다. 남아 있으면 바꾼 것이 아니다.
+export async function replaceCookies(context: CdpContext, site: string, received: ImportedCookie[]): Promise<void> {
+  const present = async (): Promise<string[]> => (await context.cookies()).filter(({ domain }) => siteOfHost(domain) === site).map(fingerprint);
+  const old = new Set(await present());
+  for (let left = 3; old.size; left -= 1) {
+    await removeCookies(context, (domain) => siteOfHost(domain) === site);
+    if (!(await present()).some((item) => old.has(item))) break;
+    if (left <= 1) throw new Error("앞의 로그인을 지우지 못했습니다.");
+  }
   const cookies = received.filter(({ domain }) => siteOfHost(domain!) === site);
-  if (!cookies.length) return 0;
-  await addEach(context, cookies);
-  return countCookies(context, site);
+  if (cookies.length) await addEach(context, cookies);
 }

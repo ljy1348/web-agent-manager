@@ -824,9 +824,9 @@ export class ChatBrowserService {
         if (!this.isAuto(chatId)) session.cardSites.add(allowed);
       }
       let kind = ""; const mayFill = (): boolean => local || !kind || this.isAuto(chatId) || kind === "card" && session.cardSites.has(allowed);
-      return perform((unmoved) => target.fill(text, { timeout: ACTION_TIMEOUT_MS, accept: () => unmoved() && mayFill(), check: async (field) => {
+      return perform((unmoved) => target.fill(text, { timeout: ACTION_TIMEOUT_MS, accept: () => unmoved() && mayFill(), kindOf: fieldKind, check: (now) => {
         // 기다리는 사이 자동 허용이나 카드 허용이 바뀔 수 있어, 넣기 바로 앞에서 다시 본다.
-        kind = await field.evaluate(fieldKind); if (!unmoved()) { refused = true; throw new Error(SCREEN_CHANGED); }
+        kind = now; if (!unmoved()) { refused = true; throw new Error(SCREEN_CHANGED); }
         if (mayFill()) return;
         refused = true; if (kind === "card") throw new Error("카드 정보를 넣어도 되는지 다시 물어야 합니다. 같은 요청을 다시 부르세요."); throw new Error("비밀번호와 인증번호는 사용자가 WAM 브라우저에 직접 입력해야 합니다. 사용자에게 요청하세요.");
       } }));
@@ -1698,7 +1698,7 @@ export class ChatBrowserService {
     const site = siteOf(url);
     if (!site || isLocalPage(url) || session.loginSites.has(site)) return;
     session.loginSites.add(site);
-    setSignedIn(session.sites, site, true); this.askAgain(session, site);
+    setSignedIn(session.sites, site, true); this.dropImport(session, site); this.askAgain(session, site);
   }
 
   // 로그인이 새로 생기거나 사라지면 그 사이트에 받은 허용과 승인을 모두 거두고, 화면도 다시 읽게 한다. 다른 계정으로 로그인했을 수 있다.
@@ -1707,11 +1707,11 @@ export class ChatBrowserService {
     for (const item of session.briefSites) if (chatId === undefined ? item.endsWith(` ${site}`) : item === `${chatId} ${site}`) session.briefSites.delete(item);
     if (session.approval?.site === site && (chatId === undefined || session.approval.chatId === chatId)) this.dropApproval(session);
     session.userInputs += 1;
-    if (chatId === undefined) { delete session.sites.logins?.[site]; this.replaceImport(session, site); this.writeSites(session); if (!session.launched.attached) this.dropKept(session.projectId, site); }
+    if (chatId === undefined) { delete session.sites.logins?.[site]; this.writeSites(session); if (!session.launched.attached) this.dropKept(session.projectId, site); }
   }
 
-  // 로그인이 바뀌었으므로 앞서 받은 로그인은 이제 이 사이트의 것이 아니다. 담지 못한 것은 버리고, 그것을 갱신한 로그인도 같은 로그인으로 보지 않게 한다.
-  private replaceImport({ projectId, sites }: Session, site: string): void {
+  // WAM 브라우저에서 직접 로그인했으므로 앞서 받은 로그인은 이제 이 사이트의 것이 아니다. 담지 못한 것은 버리고, 그것을 갱신한 로그인도 같은 로그인으로 보지 않게 한다.
+  private dropImport({ projectId, sites }: Session, site: string): void {
     const item = sites.imported?.[site]; if (!item) return;
     sites.imported![site] = { at: item.at };
     try { if (item.credential) this.dependencies.vault.remove(item.credential); } catch (error) { log.warn("바뀐 로그인의 받은 쿠키를 치우지 못했습니다", { projectId, error }); }
@@ -1739,7 +1739,7 @@ export class ChatBrowserService {
     const site = siteOf(url);
     if (!site || isLocalPage(url)) throw new TextError("로그인한 사이트로 표시할 화면이 아닙니다.");
     setSignedIn(session.sites, site, signedIn);
-    if (signedIn) this.askAgain(session, site); else this.writeSites(session);
+    if (signedIn) { this.dropImport(session, site); this.askAgain(session, site); } else this.writeSites(session);
   }
 
   private async settleDialog(session: Session, accept: boolean, text?: string): Promise<void> {
@@ -1876,11 +1876,12 @@ export class ChatBrowserService {
     // 로그인했다는 표시를 적지 못하면 새 로그인도 넣지 않는다.
     if (session) this.writeSites(session); else this.saveSites(projectId, sites); if (session?.unsaved) throw new TextError("이 프로젝트의 브라우저 정보를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.");
     if (!session && !same) this.dropKept(projectId, site);
-    // 지우라는 것도 빈 목록으로 남긴다.
+    // 지우라는 것도 빈 목록으로 남긴다. 같은 이름에 덮어쓰므로, 적지 못하면 앞서 받은 것이 그대로 남는다.
+    // 로그아웃하면 이어질 로그인이 없으므로 보낸 곳을 적지 않는다. 그 뒤에 받은 로그인은 늘 새 로그인이다.
     const credential = this.dependencies.vault.put("project", String(projectId), "browser", `imported:${site}`, JSON.stringify(cookies));
-    sites.imported = { ...sites.imported, [site]: { at: new Date().toISOString(), from, credential, login: sites.logins?.[site] } };
+    sites.imported = { ...sites.imported, [site]: { at: new Date().toISOString(), ...(cookies.length ? { from } : {}), credential, login: sites.logins?.[site] } };
     if (!session) { this.saveSites(projectId, sites); return; }
-    this.writeSites(session);
+    this.writeSites(session); if (session.unsaved) throw new TextError("이 프로젝트의 브라우저 정보를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.");
     await this.applyImport(session, site);
     // 보관하지 못하면 다음 정리 때 다시 하고, 그 전에 꺼지면 켤 때 다시 넣는다.
     await this.keepCookies(session).catch((error) => log.warn("로그인을 저장하지 못했습니다", { projectId, error }));

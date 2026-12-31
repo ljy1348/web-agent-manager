@@ -587,7 +587,44 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     const put = vi.spyOn(vault, "put").mockImplementation((...given: any[]) => { if (given[3] === "session-cookies") throw new Error("보관하지 못함"); return Object.getPrototypeOf(vault).put.apply(vault, given); });
     try { await send(site, ""); expect(await values()).toEqual({}); await crash(); } finally { put.mockRestore(); }
     await service.open(1, page, 1); expect(await values()).toEqual({}); expect(inner.readSites(1).imported).toEqual({});
+    // 넣지 못해 남은 로그아웃은, 같은 것을 다시 받다가 적지 못해도 없어지지 않는다.
+    await send(site, "C"); await service.close(1); await send(site, ""); const waiting = inner.readSites(1).imported[site].credential;
+    const skip = vi.spyOn(vault, "withSecret").mockImplementation(async (...given: any[]) => { if (given[0] === waiting) throw new Error("한때 실패함"); return real(...given); });
+    try { await service.open(1, page, 1); } finally { skip.mockRestore(); }
+    const full = vi.spyOn(vault, "put").mockImplementation(() => { throw new Error("적지 못함"); });
+    try { await expect(send(site, "")).rejects.toThrow("적지 못함"); } finally { full.mockRestore(); }
+    expect(await values()).toEqual({ [site]: "C" }); await service.close(1); await service.open(1, page, 1); expect(await values()).toEqual({});
   }, 120_000);
+
+  it("받은 로그아웃으로 쿠키가 정말 지워졌는지 확인하고, 그 뒤에 받은 로그인에는 앞의 허용을 쓰지 않는다 (#387)", async () => {
+    const page = internal || external; const site = new URL(page).hostname; const inner = service as any; const live = (): any => inner.sessions.get(1);
+    const send = (value: string, extra = {}): Promise<void> => service.importLogin(1, { kind: "site", site, sender: "one", cookies: value ? [{ name: "session", value, domain: site, path: "/", secure: false, httpOnly: false, expires: -1 }] : [], ...extra } as any);
+    const session = async (): Promise<string | undefined> => (await live().context.cookies()).find((item: any) => item.name === "session")?.value;
+    const approve = async (yes = true): Promise<void> => { const reading = service.agentRead(1, false); await allow("site", yes); await reading; };
+    await service.clear(1, 1); await service.open(1, page, 1); await send("A"); await approve(); expect(granted(1)).toEqual([`site ${site}`]);
+    // 지우라는 요청이 실패해도 크롬 연결 쪽은 오류를 알리지 않는다.
+    const { mainSession } = live().context.pages()[0]; const post = mainSession.send.bind(mainSession);
+    const stuck = vi.spyOn(mainSession, "send").mockImplementation(async (...given: any[]) => { if (given[0] === "Network.deleteCookies") throw new Error("연결이 끊김"); return post(...given); });
+    try { await expect(send("")).rejects.toThrow("지우지 못했습니다"); expect(await session()).toBe("A"); expect(granted(1)).toEqual([]); await approve(); } finally { stuck.mockRestore(); }
+    // 다른 계정의 로그인이 같은 이름의 쿠키로 와도 다시 묻는다.
+    await send("B", { renewed: true }); expect(await session()).toBe("B"); expect(granted(1)).toEqual([]); await approve(false);
+    // 지우지 못한 로그아웃은 다시 켤 때 한다.
+    const target = live().context.pages()[0].mainSession; const raw = target.send.bind(target);
+    const held = vi.spyOn(target, "send").mockImplementation(async (...given: any[]) => { if (given[0] === "Network.deleteCookies") throw new Error("연결이 끊김"); return raw(...given); });
+    try { await expect(send("")).rejects.toThrow("지우지 못했습니다"); } finally { held.mockRestore(); }
+    await service.close(1); await service.open(1, page, 1); expect(await session()).toBeUndefined();
+  }, 120_000);
+
+  it("종류를 본 뒤 카드 칸으로 바뀐 칸에는 허용 없이 넣지 않는다 (#394)", async () => {
+    const page = internal || external; await service.clear(1, 1); await service.open(1, page, 1); const tab = (service as any).sessions.get(1).page;
+    try {
+      service.setAutoSites(1, true, 1); await service.agentRead(1, false);
+      await tab.evaluate(() => { const input = document.createElement("input"); input.className = "month"; document.body.prepend(input); const { get, set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!;
+        Object.defineProperty(input, "value", { get() { this.type = "month"; this.setAttribute("autocomplete", "cc-exp"); return get!.call(this); }, set(value) { set!.call(this, value); } }); });
+      await expect(service.agentAct(1, { action: "type", text: "2027-05", ref: await refAt(tab, ".month") })).rejects.toThrow();
+      expect(await tab.evaluate(() => Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.get!.call(document.querySelector(".month")))).toBe("");
+    } finally { service.setAutoSites(1, false, 1); }
+  }, 60_000);
 
   it("프로필의 로그인 번호가 보관한 쿠키의 것과 다르면 다시 묻고, 갑자기 꺼져도 방금 한 허용은 이어진다 (#387)", async () => {
     const page = internal || external; const site = new URL(page).hostname; await service.clear(1, 1); await service.open(1, page, 1); const inner = service as any;

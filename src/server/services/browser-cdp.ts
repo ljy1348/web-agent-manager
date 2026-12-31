@@ -577,18 +577,26 @@ export class CdpLocator {
 
   // 칸의 글을 바꾼다. 사용자가 치는 것처럼 넣어야 자체 상태를 가진 편집기도 받아들인다. 날짜나 색처럼 글로 칠 수 없는 칸만 값을 직접 넣는다.
   // 이름표를 골랐으면 그 칸으로 먼저 바꾼다. 써도 되는지(check), 초점, 입력, 확인을 모두 그 칸에 한다. accept는 글을 보내기 바로 앞에서 묻는다.
-  async fill(text: string, options?: { timeout?: number; accept?: () => boolean; check?: (field: CdpElementHandle) => Promise<void> }): Promise<void> {
+  // kindOf는 페이지 안에서 칸의 종류를 본다. 값을 읽거나 바꾸는 일은 같은 실행 안에서 종류가 그대로인지 보고 해서, 그사이 다른 종류로 바뀐 칸을 다루지 않는다.
+  async fill(text: string, options?: { timeout?: number; accept?: () => boolean; kindOf?: (element: Element) => string; check?: (kind: string) => void }): Promise<void> {
     const { handle: picked, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
     const field = await picked.find((el) => (el as HTMLLabelElement).control ?? el) ?? picked;
-    const read = (): Promise<string> => field.evaluate((el) => "value" in el ? String((el as HTMLInputElement).value) : el.textContent ?? "");
+    const kindOf = options?.kindOf ?? (() => ""); let kind = "";
+    const check = async (): Promise<void> => { kind = await field.evaluate(kindOf); options?.check?.(kind); };
+    // 종류가 그대로일 때만 하고, 바뀌었으면 하지 않는다.
+    const whileSame = async <R, Arg>(fn: (element: Element, arg: Arg) => R, arg: Arg): Promise<R> => {
+      const done = await field.evaluate(joined(kindOf, fn), { kind, arg });
+      if (!done) throw new PressRefused(); return done.value as R;
+    };
+    const valueOf = (el: Element): string => "value" in el ? String((el as HTMLInputElement).value) : el.textContent ?? "";
     try {
       await this.page.waitForPaint(frame);
       await this.page.wake();
       // 써도 되는 칸인지 본 뒤에 읽는다. 쓰지 않을 비밀번호 칸의 값을 가져오지 않는다.
-      await options?.check?.(field);
-      const before = await read(); if (options?.accept && !options.accept()) throw new PressRefused();
+      await check();
+      const before = await whileSame(valueOf, null); if (options?.accept && !options.accept()) throw new PressRefused();
       this.page.touch();
-      const typed = await field.evaluate((el, value) => {
+      const typed = await whileSame((el, value) => {
         const input = el as HTMLInputElement | HTMLTextAreaElement; const box = el as HTMLElement;
         const isInput = el instanceof HTMLInputElement; const isText = isInput || el instanceof HTMLTextAreaElement;
         if (!isText && !box.isContentEditable || isInput && ["button", "checkbox", "file", "hidden", "image", "radio", "reset", "submit"].includes(input.type)) throw new Error("글을 쓸 수 있는 칸이 아닙니다.");
@@ -610,12 +618,12 @@ export class CdpLocator {
         // 글은 초점이 있는 곳에 들어간다. 알림 창 등이 초점을 가져갔으면 다른 칸을 바꾸게 되므로 넣지 않는다.
         if (!await this.page.hasFocus(field, frame)) throw new Error("다른 창이나 칸이 초점을 가져가 글을 넣지 않았습니다. 떠 있는 창을 먼저 닫고 화면을 다시 읽어 주세요.");
         // 초점을 받으면 비밀번호 칸으로 바뀌는 칸도 있다.
-        await options?.check?.(field);
+        await check();
         if (text) await this.page.keyboard.insertText(text, options?.accept);
         else if (before) await this.page.keyboard.press("Delete", options?.accept);
       }
       // 칸이 모양을 고쳐 적는 것은 괜찮지만, 들어가지 않은 것을 넣었다고 답하지 않는다.
-      const after = await read(); // 자릿수 구분과 하이픈은 모양이지만, 숫자 앞의 부호나 소수점은 값이다.
+      const after = await field.evaluate(valueOf); // 자릿수 구분과 하이픈은 모양이지만, 숫자 앞의 부호나 소수점은 값이다.
       const plain = (value: string): string => value.replace(/[\s,()]|(?<=\d)-(?=\d)/g, "");
       if (text ? after === before && plain(before) !== plain(text) || !after.trim() && Boolean(text.trim()) : Boolean(after.trim())) throw new Error("글이 칸에 들어가지 않았습니다. 화면을 다시 읽어 확인해 주세요.");
     } finally { await field.dispose(); await picked.dispose(); }
@@ -1734,6 +1742,12 @@ async function evaluateInSession<R, Arg = unknown>(session: CdpSession, fn: ((ar
 }
 
 // 페이지에서 실행할 함수의 글. 개발 서버(tsx)는 안쪽 함수에 __name을 덧붙이므로 페이지에도 만들어 준다.
+// 페이지 안에서 kindOf가 준 종류가 그대로일 때만 fn을 실행하는 함수의 글을 만든다. 둘을 한 번에 실행하므로 그 사이에 페이지가 끼어들 수 없다.
+function joined<R, Arg>(kindOf: (element: Element) => string, fn: (element: Element, arg: Arg) => R): (element: Element, given: { kind: string; arg: Arg }) => { value: R } | null {
+  const source = `(element, given) => ${inPage(kindOf)}(element) === given.kind ? { value: ${inPage(fn)}(element, given.arg) } : null`;
+  return Object.assign(() => null, { toString: () => source });
+}
+
 export function inPage(fn: { toString(): string }): string { return `((__name) => (${fn.toString()}))((value) => value)`; }
 
 async function callFunctionOnObject<R, Arg = unknown>(session: CdpSession, objectId: string, fn: (element: Element, arg: Arg) => R, arg?: Arg): Promise<R> {
