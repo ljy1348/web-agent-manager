@@ -630,8 +630,8 @@ interface MonitorState {
   // 초기화권 만료 임박 자동 사용 타이머와 그 타이머가 기준으로 삼은 만료 시각(같은 기한이면 다시 잡지 않음).
   resetCreditAutoTimer?: NodeJS.Timeout;
   resetCreditAutoExpiresAt?: string;
-  // 자동으로 쓴 뒤 다시 읽지 못한 초기화권 목록
-  resetCreditAutoUsed?: CodexResetCredits;
+  // 자동으로 쓴 뒤 다시 읽지 못했을 때, 쓰기 직전의 개수와 쓴 것이 만료되는 때
+  resetCreditAutoUsed?: { count: number; until: number };
 }
 
 type UsageCollectionSource = "direct" | "pty";
@@ -987,10 +987,19 @@ export class UsageMonitor {
     const readDetails = (): string | null => (this.database.prepare("SELECT details_json FROM usage_status WHERE provider = ? AND account_id = ?")
       .get(provider, monitor.account.id) as { details_json: string | null } | undefined)?.details_json ?? null;
     // 공급자의 답을 기다리는 동안 조회가 새로 적은 사용량을 되돌리지 않게, 적을 때마다 지금 값을 읽어 초기화권만 바꾼다.
-    const latest = (): Record<string, unknown> => { try { return JSON.parse(readDetails() ?? "{}") as Record<string, unknown>; } catch { return {}; } };
-    const stored = readResetCredits(latest().rateLimitResetCredits);
+    const saveCredits = (pick: (now: CodexResetCredits | null) => CodexResetCredits | null, patch: Partial<UsageRecord> = {}): void => {
+      // 읽지 못했으면 적지 않는다. 초기화권은 이미 썼으므로 멈추지도 않는다. 다음 조회가 다시 읽는다.
+      try {
+        const details = JSON.parse(readDetails() ?? "{}") as Record<string, unknown>; const credits = pick(readResetCredits(details.rateLimitResetCredits));
+        this.update(monitor, { ...patch, ...(credits ? { details_json: JSON.stringify({ ...details, rateLimitResetCredits: credits }) } : {}) });
+      } catch (error) { usageLog.warn("reset-credit-save-failed", { provider, accountId: monitor.account.id, error }); }
+    };
+    const details = readDetails(); let stored: CodexResetCredits | null = null;
+    try { stored = details ? readResetCredits(JSON.parse(details).rateLimitResetCredits) : null; } catch { /* 읽을 수 없는 기록은 없는 것으로 본다. */ }
     if (!stored || stored.availableCount < 1) throw new TextError("대시보드에 사용 가능한 {label} 초기화권이 없습니다.", { label });
     this.resetCreditRedemptions.add(key);
+    // 쓰는 동안 자동 사용이 끼어들지 않게 예약을 거둔다. 끝난 뒤의 조회가 다시 예약한다.
+    this.clearResetCreditTimer(monitor);
     try {
       const environment = this.accounts.environment(monitor.account);
       const result = provider === "claude"
@@ -1004,12 +1013,11 @@ export class UsageMonitor {
       if (after) {
         const now = new Date().toISOString();
         monitor.usageDetailsCheckedAt = Date.now();
-        this.update(monitor, { details_json: JSON.stringify({ ...latest(), rateLimitResetCredits: after }), last_checked_at: now, last_success_at: now });
+        saveCredits(() => after, { last_checked_at: now, last_success_at: now });
       } else {
         // 짐작해서 뺀 값을 적지 않고 쓰기 직전에 확인한 목록을 적은 뒤, 다음 조회에서 바로 다시 읽는다.
-        const details = latest(); const read = readResetCredits(details.rateLimitResetCredits);
         // 기다리는 동안 정기 조회가 새 목록을 읽었으면 그것이 더 새것이다.
-        if (!read || sameResetCredits(read, stored)) this.update(monitor, { details_json: JSON.stringify({ ...details, rateLimitResetCredits: before }) });
+        saveCredits((now) => !now || sameResetCredits(now, stored) ? before : null);
         monitor.usageDetailsCheckedAt = undefined;
         monitor.resetCreditsCheckedAt = undefined;
       }
@@ -1034,7 +1042,8 @@ export class UsageMonitor {
 
   // 저장된 가장 이른 초기화권 만료 30분 전에 자동 사용 타이머를 잡는다. 초기화권이 없거나 기한을
   // 모르면 타이머를 지우고, 이미 같은 기한으로 잡혀 있으면 그대로 둔다.
-  private scheduleResetCreditAutoRedeem(monitor: MonitorState, detailsJson: string | null | undefined): void {
+  // observed는 이번 조회에서 공급자가 준 목록이다. 저장된 목록은 옛것일 수 있어 다시 써도 되는지는 이것으로만 정한다.
+  private scheduleResetCreditAutoRedeem(monitor: MonitorState, detailsJson: string | null | undefined, observed: CodexResetCredits | null): void {
     // 쓰는 동안에는 예약하지 않는다. 끝난 뒤의 조회가 남은 것으로 다시 예약한다.
     if (this.resetCreditRedemptions.has(monitorKey(monitor.adapter.id, monitor.account.id))) return;
     let credits: CodexResetCredits | null = null;
@@ -1043,30 +1052,33 @@ export class UsageMonitor {
     } catch {
       credits = null;
     }
-    // 쓰고 나서 처음으로 달라진 목록을 읽었으면 다시 예약할 수 있다.
-    if (credits && monitor.resetCreditAutoUsed && !sameResetCredits(credits, monitor.resetCreditAutoUsed)) monitor.resetCreditAutoUsed = undefined;
+    // 썼으면 개수가 줄어야 한다. 줄어든 것을 보거나 쓴 것이 만료될 때까지 다시 예약하지 않는다. 만료 시각은 화면마다 자릿수가 달라 비교하지 않는다.
+    const used = monitor.resetCreditAutoUsed;
+    if (used && (observed && observed.availableCount < used.count || Date.now() >= used.until)) monitor.resetCreditAutoUsed = undefined;
     const expiresAt = credits && credits.availableCount > 0 ? credits.expiresAt : null;
     const expiresAtMs = expiresAt ? Date.parse(expiresAt) : Number.NaN;
     if (!expiresAt || !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
-      if (monitor.resetCreditAutoTimer) clearTimeout(monitor.resetCreditAutoTimer);
-      monitor.resetCreditAutoTimer = undefined;
-      monitor.resetCreditAutoExpiresAt = undefined;
+      this.clearResetCreditTimer(monitor);
       return;
     }
     if (monitor.resetCreditAutoTimer && monitor.resetCreditAutoExpiresAt === expiresAt || monitor.resetCreditAutoUsed) return;
-    if (monitor.resetCreditAutoTimer) clearTimeout(monitor.resetCreditAutoTimer);
-    monitor.resetCreditAutoTimer = undefined;
-    monitor.resetCreditAutoExpiresAt = undefined;
+    this.clearResetCreditTimer(monitor);
     const delay = Math.max(0, expiresAtMs - RESET_CREDIT_AUTO_REDEEM_LEAD_MS - Date.now());
     if (delay > MAX_TIMER_DELAY_MS) return;
     monitor.resetCreditAutoExpiresAt = expiresAt;
     monitor.resetCreditAutoTimer = setTimeout(() => {
       monitor.resetCreditAutoTimer = undefined;
       monitor.resetCreditAutoExpiresAt = undefined;
-      // 썼는데 남은 목록을 다시 읽지 못했으면, 목록이 바뀔 때까지 같은 것을 되풀이해 쓰지 않는다.
-      void this.autoRedeemResetCredit(monitor, expiresAt, credits?.kinds?.find((kind) => kind.expiresAt === expiresAt)).then((unread) => { if (unread) monitor.resetCreditAutoUsed = unread; });
+      // 썼는데 남은 목록을 다시 읽지 못했으면, 개수가 준 것을 볼 때까지 되풀이해 쓰지 않는다.
+      void this.autoRedeemResetCredit(monitor, expiresAt, credits?.kinds?.find((kind) => kind.expiresAt === expiresAt)).then((unread) => { if (unread) monitor.resetCreditAutoUsed = { count: unread.availableCount, until: expiresAtMs }; });
     }, delay);
     monitor.resetCreditAutoTimer.unref();
+  }
+
+  // 초기화권 자동 사용 예약을 거둔다.
+  private clearResetCreditTimer(monitor: MonitorState): void {
+    if (monitor.resetCreditAutoTimer) clearTimeout(monitor.resetCreditAutoTimer);
+    monitor.resetCreditAutoTimer = undefined; monitor.resetCreditAutoExpiresAt = undefined;
   }
 
   // 초기화권 알림에 쓸 이름. 같은 공급자의 계정이 여러 개면 어느 계정인지 붙인다(#222).
@@ -1769,10 +1781,13 @@ export class UsageMonitor {
     if (authoritativeFresh && previous?.reset_at && rawParsed.reset_at && previous.reset_at !== rawParsed.reset_at) {
       usageLog.info("reset_at_changed", { provider: monitor.adapter.id, accountId: monitor.account.id, from: previous.reset_at, to: rawParsed.reset_at });
     }
+    let observedCredits: CodexResetCredits | null = null;
+    try { observedCredits = rawParsed.details_json ? readResetCredits(JSON.parse(rawParsed.details_json).rateLimitResetCredits) : null; } catch { /* 이번에는 읽지 못했다. */ }
     if (monitor.adapter.id === "codex" && rawParsed.details_json) {
       const resetCredits = source === "pty" && monitor.collectUsageDetails
         ? await readCodexResetCredits(this.accounts.environment(monitor.account))
         : null;
+      observedCredits = resetCredits ?? observedCredits;
       rawParsed.details_json = mergeCodexResetCredits(rawParsed.details_json, resetCredits, previous?.details_json);
     } else if (monitor.adapter.id === "claude" && rawParsed.details_json) {
       rawParsed.details_json = mergeCodexResetCredits(rawParsed.details_json, null, previous?.details_json);
@@ -1833,7 +1848,7 @@ export class UsageMonitor {
         if (supportsFeature("resetCredits", monitor.adapter.id) && source === "direct") {
           this.notifyResetCreditsChanged(monitor, previous?.details_json, parsed.details_json);
         }
-        if (supportsFeature("resetCredits", monitor.adapter.id)) this.scheduleResetCreditAutoRedeem(monitor, parsed.details_json);
+        if (supportsFeature("resetCredits", monitor.adapter.id)) this.scheduleResetCreditAutoRedeem(monitor, parsed.details_json, observedCredits);
         this.resetNotifier?.observe(monitor.adapter.id, parsed.details_json, new Date(), monitor.account.id);
         keepaliveTrigger = detectUsageKeepaliveTrigger(monitor.adapter.id, previous?.details_json, parsed.details_json);
         keepaliveObservationAccepted = true;

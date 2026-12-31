@@ -35,6 +35,9 @@ function buildMonitor(credits: { availableCount: number; expiresAt: string | nul
   return { monitor, state, details, consume, notifications, saved };
 }
 
+// 정기 조회가 이 목록을 새로 읽은 것처럼 한다.
+function poll(monitor: unknown, state: unknown, details: string): void { (monitor as any).scheduleResetCreditAutoRedeem(state, details, JSON.parse(details).rateLimitResetCredits); }
+
 // 한 종류의 낱개 초기화권. soon은 곧 만료되는 것이다.
 interface Credit { id: string; name: string; soon?: boolean }
 const SOON = Date.parse("2026-10-05T00:20:00.000Z"); const LATE = Date.parse("2026-11-05T00:00:00.000Z");
@@ -72,9 +75,9 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
     const expiresAt = "2026-10-05T01:00:00.000Z";
     const { monitor, state, details, consume, notifications } = buildMonitor({ availableCount: 2, expiresAt });
 
-    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
+    poll(monitor, state, details);
     // 같은 기한으로 다시 갱신돼도 타이머를 중복으로 잡지 않는다.
-    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
+    poll(monitor, state, details);
 
     await vi.advanceTimersByTimeAsync(60 * 60_000 - RESET_CREDIT_AUTO_REDEEM_LEAD_MS - 1_000);
     expect(consume).not.toHaveBeenCalled();
@@ -97,8 +100,8 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
     vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z"));
     const { monitor, state, details, consume } = buildMonitor({ availableCount: 1, expiresAt: "2026-10-05T00:10:00.000Z" });
 
-    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
-    (monitor as any).scheduleResetCreditAutoRedeem(state, JSON.stringify({ windows: [], rateLimitResetCredits: { availableCount: 0, expiresAt: null } }));
+    poll(monitor, state, details);
+    poll(monitor, state, JSON.stringify({ windows: [], rateLimitResetCredits: { availableCount: 0, expiresAt: null } }));
     await vi.advanceTimersByTimeAsync(20 * 60_000);
 
     expect(consume).not.toHaveBeenCalled();
@@ -112,7 +115,7 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
     consume.mockRejectedValueOnce(new Error("곧 만료되는 Codex 초기화권이 없습니다."));
 
     // 이미 30분 안쪽이면 바로 시도한다.
-    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
+    poll(monitor, state, details);
     await vi.advanceTimersByTimeAsync(0);
 
     expect(consume).toHaveBeenCalledTimes(1);
@@ -130,7 +133,7 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
     const { monitor, state, details, consume } = buildMonitor({ availableCount: 1, expiresAt: "2026-10-05T00:10:00.000Z" });
     Object.assign(state, { screen: { dispose: vi.fn() } });
 
-    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
+    poll(monitor, state, details);
     (monitor as any).disposeMonitor(state);
     await vi.advanceTimersByTimeAsync(20 * 60_000);
 
@@ -144,13 +147,13 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
     let covered = true;
     monitor.setKeepaliveCoverage(() => covered);
 
-    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
+    poll(monitor, state, details);
     await vi.advanceTimersByTimeAsync(0);
     expect(consume).not.toHaveBeenCalled();
     expect(notifications.notify).not.toHaveBeenCalled();
 
     covered = false;
-    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
+    poll(monitor, state, details);
     await vi.advanceTimersByTimeAsync(0);
     expect(consume).toHaveBeenCalledTimes(1);
   });
@@ -179,7 +182,7 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
     }));
     (monitor as any).consumeClaudeResetCredit = consumeClaude;
 
-    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
+    poll(monitor, state, details);
     await vi.advanceTimersByTimeAsync(60 * 60_000 - RESET_CREDIT_AUTO_REDEEM_LEAD_MS);
 
     expect(consumeClaude).toHaveBeenCalledTimes(1);
@@ -234,7 +237,7 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
       vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z"));
       const { monitor, state, details, notifications, saved } = buildMonitor(start, provider);
       const run = async (lists: Array<Credit[] | null>): Promise<unknown[]> => {
-        answer(monitor, provider, lists, "ok"); notifications.notify.mockClear(); (monitor as any).scheduleResetCreditAutoRedeem(state, details); await vi.advanceTimersByTimeAsync(0);
+        answer(monitor, provider, lists, "ok"); notifications.notify.mockClear(); poll(monitor, state, details); await vi.advanceTimersByTimeAsync(0);
         await vi.waitFor(() => expect(notifications.notify).toHaveBeenCalledTimes(1)); return notifications.notify.mock.calls[0] as unknown[];
       };
       const [, failed, reason] = await run([[FULL, BONUS], [FULL, BONUS]]);
@@ -243,33 +246,52 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
       const [, used, body] = await run([[FULL, BONUS], null]);
       expect(used).toBe(`${provider}_reset_credit_auto_redeemed`); expect(body).toContain("남은 초기화권은 아직 확인하지 못했습니다"); expect(saved().availableCount).toBe(2);
       // 목록을 다시 읽을 때까지 같은 것을 되풀이해 쓰지 않는다. 다시 읽어 남은 것이 있으면 이어서 쓴다.
-      notifications.notify.mockClear(); (monitor as any).scheduleResetCreditAutoRedeem(state, details); await vi.advanceTimersByTimeAsync(0); expect((state as any).resetCreditAutoTimer).toBeUndefined(); expect(notifications.notify).not.toHaveBeenCalled();
-      (monitor as any).scheduleResetCreditAutoRedeem(state, JSON.stringify({ rateLimitResetCredits: { ...saved(), availableCount: 1 } })); expect((state as any).resetCreditAutoTimer).toBeDefined();
+      notifications.notify.mockClear(); poll(monitor, state, details); await vi.advanceTimersByTimeAsync(0); expect((state as any).resetCreditAutoTimer).toBeUndefined(); expect(notifications.notify).not.toHaveBeenCalled();
+      poll(monitor, state, JSON.stringify({ rateLimitResetCredits: { ...saved(), availableCount: 1 } })); expect((state as any).resetCreditAutoTimer).toBeDefined();
     });
   }
 
   it("예약한 뒤 초기화권이 늘었어도, 쓰기 직전의 목록을 기준으로 되풀이해 쓰지 않는다 (#352)", async () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z")); const expiresAt = "2026-10-05T01:00:00.000Z";
     const { monitor, state, consume, notifications, saved } = buildMonitor({ availableCount: 1, expiresAt }); const list = (availableCount: number) => JSON.stringify({ windows: [], rateLimitResetCredits: { availableCount, expiresAt } });
-    const poll = async (details: string): Promise<void> => { (monitor as any).scheduleResetCreditAutoRedeem(state, details); await vi.advanceTimersByTimeAsync(31 * 60_000); };
-    (monitor as any).scheduleResetCreditAutoRedeem(state, list(1)); (monitor as any).scheduleResetCreditAutoRedeem(state, list(2));
+    const later = async (details: string): Promise<void> => { poll(monitor, state, details); await vi.advanceTimersByTimeAsync(31 * 60_000); };
+    poll(monitor, state, list(1)); poll(monitor, state, list(2));
     consume.mockImplementation(async () => ({ outcome: "reset", before: { availableCount: 2, expiresAt }, after: null }) as never);
     await vi.advanceTimersByTimeAsync(31 * 60_000); expect(consume).toHaveBeenCalledTimes(1); expect(notifications.notify).toHaveBeenCalledTimes(1); expect(saved()).toEqual({ availableCount: 2, expiresAt });
-    vi.setSystemTime(new Date("2026-10-05T00:31:00.000Z")); await poll(list(2)); await poll(list(2)); expect(consume).toHaveBeenCalledTimes(1);
-    vi.setSystemTime(new Date("2026-10-05T00:32:00.000Z")); await poll(list(1)); expect(consume).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(new Date("2026-10-05T00:31:00.000Z")); await later(list(2)); await later(list(2)); expect(consume).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(new Date("2026-10-05T00:32:00.000Z")); await later(list(1)); expect(consume).toHaveBeenCalledTimes(2);
   });
 
   it("쓰는 동안 정기 조회가 끝나도 새 사용량을 되돌리지 않고, 그때 예약한 것으로 또 쓰지 않는다 (#352)", async () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z")); const expiresAt = "2026-10-05T00:20:00.000Z"; const later = "2026-10-05T00:20:20.000Z";
     for (const polled of [{ availableCount: 2, expiresAt }, { availableCount: 1, expiresAt: later }]) {
       const { monitor, state, details, consume } = buildMonitor({ availableCount: 2, expiresAt }); const row = () => JSON.parse((monitor as any).database.prepare("SELECT details_json FROM usage_status WHERE provider = 'codex'").pluck().get());
-      const poll = (): void => { const next = JSON.stringify({ windows: [{ id: "new" }], rateLimitResetCredits: polled }); (monitor as any).database.prepare("UPDATE usage_status SET details_json = ? WHERE provider = 'codex'").run(next); (monitor as any).scheduleResetCreditAutoRedeem(state, next); };
-      consume.mockImplementationOnce(async () => { poll(); return { outcome: "reset", before: { availableCount: 2, expiresAt }, after: null } as never; });
-      (monitor as any).scheduleResetCreditAutoRedeem(state, details); await vi.advanceTimersByTimeAsync(5 * 60_000);
+      const reread = (): void => { const next = JSON.stringify({ windows: [{ id: "new" }], rateLimitResetCredits: polled }); (monitor as any).database.prepare("UPDATE usage_status SET details_json = ? WHERE provider = 'codex'").run(next); poll(monitor, state, next); };
+      consume.mockImplementationOnce(async () => { reread(); return { outcome: "reset", before: { availableCount: 2, expiresAt }, after: null } as never; });
+      poll(monitor, state, details); await vi.advanceTimersByTimeAsync(5 * 60_000);
       expect(consume).toHaveBeenCalledTimes(1); expect(row()).toEqual({ windows: [{ id: "new" }], rateLimitResetCredits: polled });
       // 목록이 바뀐 것을 본 다음 조회부터 다시 쓴다.
-      poll(); await vi.advanceTimersByTimeAsync(0); expect(consume).toHaveBeenCalledTimes(polled.expiresAt === later ? 2 : 1); vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z"));
+      reread(); await vi.advanceTimersByTimeAsync(0); expect(consume).toHaveBeenCalledTimes(polled.expiresAt === later ? 2 : 1); vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z"));
     }
+  });
+
+  it("초기화권이 빠진 조회나 자릿수만 다른 만료를 새 목록으로 보지 않고, 쓴 것이 만료된 뒤에는 남은 것을 이어서 쓴다 (#352)", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z")); const expiresAt = "2026-10-05T00:20:20.000Z";
+    const { monitor, state, details, consume, saved } = buildMonitor({ availableCount: 2, expiresAt }); Object.assign(state, { rejectedStreak: 0 }); const windows = [{ id: "weekly", label: "Weekly", usedPercent: 10, remainingPercent: 90, resetAt: "2026-10-09T00:00:00.000Z" }];
+    const collect = async (credits?: object): Promise<void> => { await (monitor as any).finishUsageRecord(state, { provider: "codex", summary: "", used_percent: 10, remaining_percent: 90, reset_at: windows[0].resetAt, data_status: "fresh", error_code: null, details_json: JSON.stringify({ windows, ...(credits ? { rateLimitResetCredits: credits } : {}) }) }, "", "direct"); await vi.advanceTimersByTimeAsync(0); };
+    consume.mockImplementation(async () => { await collect({ availableCount: 2, expiresAt: "2026-10-05T00:20:00.000Z" }); return { outcome: "reset", before: { availableCount: 2, expiresAt }, after: null } as never; });
+    poll(monitor, state, details); await vi.advanceTimersByTimeAsync(0); expect(consume).toHaveBeenCalledTimes(1);
+    await collect(); await collect({ availableCount: 2, expiresAt: "2026-10-05T00:20:00.000Z" }); expect(consume).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(new Date("2026-10-05T00:21:00.000Z")); await collect({ availableCount: 1, expiresAt: "2026-10-05T00:40:00.000Z" }); expect(consume).toHaveBeenCalledTimes(2); expect(saved()).toMatchObject({ expiresAt: "2026-10-05T00:20:00.000Z" });
+  });
+
+  it("쓴 뒤 저장된 사용량을 읽지 못해도 지우지 않고, 쓰는 동안에는 자동 사용 예약을 거둔다 (#352)", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z")); const { monitor, state, consume } = buildMonitor({ availableCount: 1, expiresAt: "2026-10-05T01:00:00.000Z" }); const { database } = monitor as any;
+    const full = JSON.stringify({ windows: [{ id: "weekly" }], activity: ["Plan"], rateLimitResetCredits: { availableCount: 1, expiresAt: "2026-10-05T01:00:00.000Z" } }); database.prepare("UPDATE usage_status SET details_json = ? WHERE provider = 'codex'").run(full);
+    poll(monitor, state, full); expect((state as any).resetCreditAutoTimer).toBeDefined(); const prepare = database.prepare.bind(database); let broken: { mockRestore(): void } | undefined;
+    consume.mockImplementationOnce(async () => { expect((state as any).resetCreditAutoTimer).toBeUndefined(); broken = vi.spyOn(database, "prepare").mockImplementation((...given: unknown[]) => { if (String(given[0]).startsWith("SELECT details_json FROM usage_status")) throw new Error("잠시 읽지 못함"); return prepare(...given); }); return { outcome: "reset", before: { availableCount: 1, expiresAt: null }, after: { availableCount: 0, expiresAt: null } } as never; });
+    try { expect(await monitor.redeemResetCredit("codex")).toMatchObject({ outcome: "reset" }); } finally { broken?.mockRestore(); }
+    expect(prepare("SELECT details_json FROM usage_status WHERE provider = 'codex'").pluck().get()).toBe(full);
   });
 
   it("초기화권이 바뀔 때마다 다른 번호로, 같은 계정이면 어느 컴퓨터나 같은 번호로 알린다 (#393)", () => {
