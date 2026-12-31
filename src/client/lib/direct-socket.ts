@@ -48,27 +48,35 @@ function seek(main: WebSocket, shortcut: Shortcut): void {
   let peer: PeerSocket | null = null;
   let over = false;
   let movedAt = 0;
-  const lanes = new Map<string, PeerSocket | null>();
+  // 보조 길을 여는 시도. 청할 때 만들고, 접속 정보가 오면 연결을 담는다. 앞 시도의 늦은 답이나 끊김은 지금의 시도와 달라 세지 않는다.
+  interface Lane { socket: PeerSocket | null; timer: number }
+  const lanes = new Map<string, Lane>();
+  const endLane = (name: string, lane: Lane, wait: number): void => {
+    if (lanes.get(name) !== lane) return;
+    window.clearTimeout(lane.timer); lanes.delete(name); lane.socket?.close(); window.setTimeout(() => askLane(name), wait);
+  };
+  const closeLanes = (): void => { const open = [...lanes.values()]; lanes.clear(); for (const { socket, timer: waiting } of open) { window.clearTimeout(waiting); socket?.close(); } };
   let wide = false; let narrowing = 0;
   const askLane = (name: string): void => {
     if (over || !wide || !peer || shortcut.socket !== direct || lanes.has(name) || main.readyState !== WebSocket.OPEN) return;
-    lanes.set(name, null); main.send(JSON.stringify({ type: "direct_lane", lane: name }));
-    // 서버가 접속 정보를 만들지 못하면 답이 없다.
-    window.setTimeout(() => { if (lanes.get(name) === null) { lanes.delete(name); askLane(name); } }, PEER_TIMEOUT_MS);
+    // 끝까지 열리지 않으면 다시 한다. 아예 답이 없으면 보조 길을 모르는 옛 서버일 수 있어 드물게 청한다.
+    const lane: Lane = { socket: null, timer: window.setTimeout(() => endLane(name, lane, lane.socket ? LANE_RETRY_MS : PEER_RETRY_MAX_MS), PEER_TIMEOUT_MS) };
+    lanes.set(name, lane); main.send(JSON.stringify({ type: "direct_lane", lane: name }));
   };
   // 브라우저를 보는 동안에만 보조 길을 둔다. 크기나 채팅을 바꾸며 잠깐 놓는 것에는 닫지 않는다.
   shortcut.widen = (on) => {
     window.clearTimeout(narrowing);
-    if (!on) { narrowing = window.setTimeout(() => { wide = false; const open = [...lanes.values()]; lanes.clear(); for (const lane of open) lane?.close(); }, LANE_RETRY_MS); return; }
+    if (!on) { narrowing = window.setTimeout(() => { wide = false; closeLanes(); }, LANE_RETRY_MS); return; }
     wide = true; if (peer && direct === (peer as unknown as WebSocket)) for (let index = 0; index < LANES; index += 1) askLane(String(index));
   };
   // 서버가 준 접속 정보로 보조 길을 하나 연다. 여기로 온 장면은 본 연결로 온 것처럼 넘긴다.
   const openLane = async (name: string, sdp: string, stun: string[]): Promise<void> => {
-    if (over || lanes.get(name) !== null || !lanes.has(name)) return;
-    const lane = new PeerSocket(stun); lanes.set(name, lane);
-    lane.addEventListener("frame", (event) => { if (!over) peer?.dispatchEvent(new MessageEvent("frame", { data: (event as MessageEvent).data })); });
-    lane.addEventListener("close", () => { if (over || lanes.get(name) !== lane) return; lanes.delete(name); window.setTimeout(() => askLane(name), LANE_RETRY_MS); });
-    try { const answer = await lane.answer(sdp); if (!over && main.readyState === WebSocket.OPEN) main.send(JSON.stringify({ type: "direct_lane_answer", lane: name, sdp: answer })); } catch { lane.close(); }
+    const lane = lanes.get(name); if (over || !lane || lane.socket) return;
+    const socket = lane.socket = new PeerSocket(stun);
+    socket.addEventListener("open", () => window.clearTimeout(lane.timer));
+    socket.addEventListener("frame", (event) => { if (!over) peer?.dispatchEvent(new MessageEvent("frame", { data: (event as MessageEvent).data })); });
+    socket.addEventListener("close", () => { if (!over) endLane(name, lane, LANE_RETRY_MS); });
+    try { const answer = await socket.answer(sdp); if (!over && main.readyState === WebSocket.OPEN) main.send(JSON.stringify({ type: "direct_lane_answer", lane: name, sdp: answer })); } catch { socket.close(); }
   };
   let asked = false;
   // 옮긴 뒤 모아 둔 요청을 보내고, 화면이 새 길에서 다시 그리게 한다.
@@ -91,7 +99,7 @@ function seek(main: WebSocket, shortcut: Shortcut): void {
     if (peer && main.readyState === WebSocket.OPEN) main.send(JSON.stringify({ type: "direct_stop", why }));
     direct?.close();
     peer?.close();
-    for (const lane of lanes.values()) lane?.close();
+    closeLanes();
     shortcut.widen = undefined;
     move(null);
     if (!asked || why === "idle" || why === "main") return;

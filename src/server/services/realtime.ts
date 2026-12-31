@@ -299,15 +299,20 @@ export class RealtimeHub {
     const lanes = this.frameLanes(client);
     // 뒤에 보낸 장면이 먼저 도착했으면 앞의 것은 그 길만 막힌 것이다. 회선에 줄 선 것으로 세지 않는다.
     const waiting = (): ViewerFrames["sent"] => frames.sent.filter(({ id }) => id > (frames.acked ?? 0));
-    // 가장 덜 막힌 길
+    // 답이 늦는 장면. 그 길은 신호가 빠져 막힌 것일 수 있어 고르지 않는다.
+    const late = (): ViewerFrames["sent"] => frames.base === Infinity ? [] : frames.sent.filter(({ at }) => Date.now() - at > lateAnswer(frames.base) + FRAME_STUCK_MS);
+    // 막히지 않은 길 가운데 가장 한가한 길
     const load = (lane: ScreenSocket): number => frames.sent.filter((frame) => frame.lane === lane).length;
-    const free = (): ScreenSocket | undefined => lanes.filter((lane) => lane.bufferedAmount <= FRAME_BUFFER_BYTES).sort((a, b) => load(a) - load(b))[0];
+    const free = (): ScreenSocket | undefined => { const stuck = new Set(late().map(({ lane }) => lane)); return lanes.filter((lane) => lane.bufferedAmount <= FRAME_BUFFER_BYTES && !stuck.has(lane)).sort((a, b) => load(a) - load(b))[0]; };
     const hasRoom = (): boolean => {
       // 답을 기다리는 시간은 장면마다 따로 잰다. 하나가 늦었다고 방금 보낸 것까지 받은 것으로 보지 않는다.
       const lost = frames.sent.filter(({ at }) => Date.now() - at > FRAME_ACK_MS);
-      if (lost.length) { frames.sent = frames.sent.filter((frame) => !lost.includes(frame)); frames.window = 1; }
-      const ahead = waiting(); if (ahead.length && frames.base !== Infinity && Date.now() - ahead[0].at > lateAnswer(frames.base) + FRAME_STUCK_MS) return false;
-      return ahead.length < (frames.latest?.still ? 1 : Math.floor(frames.window)) && Boolean(free());
+      if (lost.some(({ id }) => id > (frames.acked ?? 0))) frames.window = 1;
+      if (lost.length) frames.sent = frames.sent.filter((frame) => !lost.includes(frame));
+      // 한 길만 늦으면 그 길이 막힌 것일 수 있어, 다른 길로 가장 새 장면을 한 장 보내 본다. 그것도 늦으면 회선에 줄이 선 것이므로 멈춘다.
+      const ahead = waiting(); const slow = new Set(late().filter((frame) => ahead.includes(frame)).map(({ lane }) => lane));
+      if (slow.size > 1) return false;
+      return ahead.filter(({ lane }) => !slow.has(lane)).length < (frames.latest?.still || slow.size ? 1 : Math.floor(frames.window)) && Boolean(free());
     };
     if (frames.latest && hasRoom()) {
       const id = frames.next++; frames.lastAt = Date.now(); const lane = free()!; const { latest } = frames; const { data, ...about } = latest; const head = { chatId: client.browserChatId, id, ...about };

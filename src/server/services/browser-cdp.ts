@@ -115,6 +115,9 @@ interface AxNode {
   backendDOMNodeId?: number;
 }
 
+// 요소의 역할, 이름, 링크의 주소. 같은 요소를 다른 단추로 바꿔 쓰는 페이지를 알아본다. 채워 넣은 값은 사용자가 고칠 수 있어 넣지 않는다.
+const describeNode = ({ role, name, properties }: AxNode): string => JSON.stringify([role?.value, name?.value, properties?.find((item) => item.name === "url")?.value?.value]);
+
 export interface BrowserCookie {
   name: string;
   value: string;
@@ -686,7 +689,9 @@ export class CdpPage extends EventEmitter {
   private readonly extraSessions = new Map<string, CdpSession>();
   private readonly oopifTargets = new Map<string, string>();
   // 화면 글에 적은 요소 번호. 번호는 다시 쓰지 않고 같은 요소에는 같은 번호를 줘, 앞에서 읽은 번호가 다른 요소를 가리키지 않게 한다.
-  private readonly ariaRefs = new Map<string, { backendNodeId: number; frameId: string; session: CdpSession }>();
+  private readonly ariaRefs = new Map<string, { backendNodeId: number; frameId: string; session: CdpSession; seen: string }>();
+  // 문서도 주소도 그대로 두고 보던 주소를 다시 적은 수
+  rewritten = 0;
   private readonly refsByNode = new Map<string, string>();
   private refCounter = 0;
   private readonly requests = new Map<string, { url: string; method: string; frameId: string; isNav: boolean }>();
@@ -947,10 +952,11 @@ export class CdpPage extends EventEmitter {
       if (!frame) return;
       const moved = frame.urlValue !== params.url; frame.urlValue = params.url;
       // 문서를 새로 읽지 않는 이동은 읽기를 마쳤다는 신호가 따로 오지 않는다.
-      // 다른 문서를 받는 중에 옛 문서가 주소를 고쳐 쓴 것은 이동이 끝난 것이 아니다.
-      if (isMain && params.frameId === this.mainFrameId && !this.moving?.id && !this.moving?.renew) { this.moving = null; this.markLoaded(); }
+      // 다른 문서를 받는 중에 옛 문서가 주소를 고쳐 쓴 것과, 받은 문서가 읽히는 중에 스스로 고쳐 쓴 것은 이동이 끝난 것이 아니다.
+      if (isMain && params.frameId === this.mainFrameId && this.moving && !this.moving.id && !this.moving.renew) { this.moving = null; this.markLoaded(); }
       // 보던 주소를 그대로 다시 적은 것은 옮겨 간 것이 아니다. 다 열린 뒤에 이렇게 하는 사이트가 있어 AI의 누르기가 거절됐다(#369).
-      this.emit(moved ? "framenavigated" : "rewritten", frame);
+      // 그래도 화면은 바뀌었을 수 있어, 조작할 때 rewritten을 보고 대상을 다시 확인한다.
+      if (moved) this.emit("framenavigated", frame); else this.rewritten += 1;
     });
     session.on("Page.frameDetached", (params: { frameId: string; reason?: string }) => {
       // 다른 프로세스로 옮겨 간 것이면 틀은 그대로 있다.
@@ -1219,12 +1225,22 @@ export class CdpPage extends EventEmitter {
   }
 
   // 요소의 번호를 준다. 앞에서 읽은 요소면 그때의 번호 그대로다.
-  private refOf(frame: CdpFrame, backendNodeId: number): string {
+  private refOf(frame: CdpFrame, backendNodeId: number, seen: string): string {
     const key = `${frame.id} ${backendNodeId}`; const known = this.refsByNode.get(key);
-    if (known) return known;
+    if (known) { this.ariaRefs.get(known)!.seen = seen; return known; }
     const ref = `e${++this.refCounter}`;
-    this.refsByNode.set(key, ref); this.ariaRefs.set(ref, { backendNodeId, frameId: frame.id, session: frame.session });
+    this.refsByNode.set(key, ref); this.ariaRefs.set(ref, { backendNodeId, frameId: frame.id, session: frame.session, seen });
     return ref;
+  }
+
+  // 마지막으로 화면 글을 만들 때 요소마다 무엇이었는지
+  seenTargets(): Map<string, string> { return new Map([...this.ariaRefs].map(([ref, { seen }]) => [ref, seen])); }
+
+  // 요소가 지금 무엇인지. seenTargets의 값과 견준다. 없어졌으면 null이다.
+  async describeTarget(ref: string): Promise<string | null> {
+    const target = this.ariaRefs.get(ref); if (!target) return null;
+    const { nodes } = await target.session.send<{ nodes: AxNode[] }>("Accessibility.getPartialAXTree", { backendNodeId: target.backendNodeId, fetchRelatives: false }).catch(() => ({ nodes: [] as AxNode[] }));
+    const node = nodes.find((item) => item.backendDOMNodeId === target.backendNodeId); return node ? describeNode(node) : null;
   }
 
   async title(): Promise<string> {
@@ -1402,7 +1418,7 @@ export class CdpPage extends EventEmitter {
 
       let refPart = "";
       if (node.backendDOMNodeId) {
-        refPart = ` [ref=${this.refOf(frame, node.backendDOMNodeId)}]`;
+        refPart = ` [ref=${this.refOf(frame, node.backendDOMNodeId, describeNode(node))}]`;
       }
 
       const levelProp = node.properties?.find((p) => p.name === "level")?.value?.value;

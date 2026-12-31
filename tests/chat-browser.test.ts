@@ -535,10 +535,15 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   outside("결제를 묻는 사이 같은 주소에서 다른 주문을 보이면 앞의 허용으로 누르지 않는다 (#369)", async () => {
     const opened = await service.agentOpen(1, external); const { page } = (service as any).sessions.get(1); const at = ref(opened.content, "결제"); const press = (): Promise<any> => service.agentAct(1, { action: "click", ref: at });
     const site = press(); await until(() => last().approval?.kind === "site"); service.decide(1, last().approval!.id, true, 1); await until(() => last().approval?.kind === "action"); const { id } = last().approval!;
-    await page.evaluate(() => { history.pushState({ order: "B" }, "", location.href); }); await until(() => last().approval?.id !== id); expect(await site).toMatchObject({ status: "waiting_for_user" }); expect(await page.title()).not.toBe("결제됨");
-    // 묻기 전에 다시 적은 것은 상관없다. 카드를 보고 허용하면 누른다.
-    const again = press(); await until(() => last().approval?.kind === "action"); service.decide(1, last().approval!.id, true, 1); expect((await again).title).toBe("결제됨");
-  }, 30_000);
+    const swap = (order: string, target = page): Promise<void> => target.evaluate((next: string) => { history.pushState({ next }, "", location.href); }, order); const allow = async (): Promise<void> => { await new Promise((resolve) => setTimeout(resolve, 1_600)); service.decide(1, last().approval!.id, true, 1); };
+    await swap("B"); await until(() => page.rewritten === 1); service.decide(1, id, true, 1); await until(() => last().approval && last().approval!.id !== id); expect(await page.title()).not.toBe("결제됨");
+    // 답을 기다리다 도구가 끝난 뒤에 허용하고, 다른 탭을 보는 사이에 주문이 바뀌어도 마찬가지다.
+    (service as any).sessions.get(1).askUntil = 0; const waiting = (service as any).sessions.get(1).approval; for (const wake of waiting.settle) wake(); expect(await site).toMatchObject({ status: "waiting_for_user" });
+    const { id: old } = last().approval!; await allow(); const session = (service as any).sessions.get(1); const other = await session.context.newPage(); await other.goto(external); await service.agentAct(1, { action: "select_tab", tab: 1 }); await swap("C"); await until(() => page.rewritten === 2); await service.agentAct(1, { action: "select_tab", tab: 0 });
+    const again = press(); await until(() => last().approval && last().approval!.id !== old); expect(await page.title()).not.toBe("결제됨");
+    // 상관없는 탭이 주소를 다시 적은 것으로는 다시 묻지 않는다. 카드를 보고 허용하면 누른다.
+    await swap("D", other); await allow(); expect((await again).title).toBe("결제됨");
+  }, 40_000);
 
   it("사용자가 직접 조작하는 동안과 읽기 전용 채팅은 에이전트가 조작하지 못한다", async () => {
     await service.agentOpen(1, local);
@@ -1146,9 +1151,14 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     }
     // 바깥을 굴리다 안쪽 칸으로 옮겨 굴리면 저마다 굴린 만큼 간다.
     await page.evaluate(() => { scrollTo(0, 0); (document.activeElement as HTMLElement)?.blur(); }); await rest(500); roll(100, 600); await rest(20); roll(100, 100); await rest(900); expect(await top() + await page.evaluate(() => document.querySelector("#inner")!.scrollTop)).toBe(200);
-    // 고른 숫자 칸은 같은 사이트의 틀 안에 있어도 휠 한 칸에 한 번만 바뀐다.
+    // 고른 숫자 칸은 휠 한 칸에 한 번만 바뀐다. 바로 앞에 같은 자리를 굴리다가 막 고른 것이어도 그렇다.
     await page.evaluate(() => { scrollTo(0, 0); document.body.innerHTML = "<input id=n type=number value=5 style='display:block;width:600px;height:300px'>"; (window as any).wheels = 0; addEventListener("wheel", () => { (window as any).wheels += 1; }); (document.querySelector("#n") as HTMLInputElement).focus(); }); await rest(500);
     roll(-100, 150); await rest(600); expect(await page.evaluate(() => (window as any).wheels)).toBe(1);
+    await page.evaluate(() => { (document.activeElement as HTMLElement).blur(); }); await rest(500); roll(-10, 150); await rest(80); service.input(1, { kind: "mouse", type: "down", x: 300, y: 150, button: "left", clicks: 1 }); service.input(1, { kind: "mouse", type: "up", x: 300, y: 150, button: "left", clicks: 1 }); await session.inputQueue;
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe("n"); await page.evaluate(() => { (window as any).wheels = 0; }); roll(-100, 150); await rest(600); expect(await page.evaluate(() => (window as any).wheels)).toBe(1);
+    // 확인창이 떠 있는 동안의 휠은 닫힌 뒤에도 굴러가지 않는다. 앞의 조작이 밀려 있어도 그렇다.
+    await page.evaluate(() => { document.body.innerHTML = "<div style='height:9000px'></div>"; scrollTo(0, 0); }); await rest(500); let free = (): void => undefined; session.inputQueue = new Promise<void>((resolve) => { free = resolve; }); void page.evaluate(() => { alert("잠깐"); }).catch(() => undefined); await until(() => last().dialog); roll(3_000);
+    void (service as any).settleDialog(session, false).then(() => (service as any).publish(session)); await until(() => !last().dialog); free(); await session.inputQueue; await rest(500); expect(await top()).toBe(0);
   }, 60_000);
 
   it("장면의 크기를 바꾸다 한 번 거절당해도 다시 오고, 브라우저를 닫으면 장면 보내기를 정리한다", async () => {
@@ -1196,6 +1206,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     const ref = async (): Promise<string> => /\[ref=(\w+)\]/.exec(String((await service.agentRead(1, false)).content))![1]; const press = (at: string): Promise<unknown> => service.agentAct(1, { action: "click", ref: at });
     await page.evaluate(() => { document.body.innerHTML = "<button onclick='document.title=`눌림`'>누르기</button>"; }); const first = await ref();
     await page.evaluate(() => { history.replaceState({}, "", location.href); }); await until(() => heard === 1); await press(first); expect(await page.title()).toBe("눌림");
+    // 같은 단추를 다른 일을 하는 단추로 바꿔 쓰며 주소를 다시 적었으면, 앞에서 읽은 것으로 누르지 않는다. 무엇에 할지 모르는 키도 다시 읽게 한다.
+    const kept = await ref(); await page.evaluate(() => { document.querySelector("button")!.textContent = "영구 삭제"; document.title = "그대로"; history.pushState({}, "", location.href); }); await until(() => page.rewritten === 2); await expect(press(kept)).rejects.toThrow("다시 읽고"); await expect(service.agentAct(1, { action: "press", key: "Enter" })).rejects.toThrow("다시 읽고"); expect(await page.title()).toBe("그대로"); await press(await ref()); expect(await page.title()).toBe("눌림"); heard = 1;
     const second = await ref(); await page.evaluate(() => { history.replaceState({}, "", "?b"); }); await until(() => heard === 2); await expect(press(second)).rejects.toThrow("다시 읽고"); await scroll();
   }, 30_000);
 

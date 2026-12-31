@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -320,14 +320,14 @@ export function keepWithinCores(program: string, args: string[], cores: number |
 }
 
 // 맥에서는 기존 tmux 서버를 거쳐 실행하고, 그 외에는 직접 실행한다.
-function startProgram(options: LaunchOptions, name: string, env: Record<string, string>, program: string, args: string[]): Running {
+async function startProgram(options: LaunchOptions, name: string, env: Record<string, string>, program: string, args: string[]): Promise<Running> {
   const throughTmux = options.throughTmux ?? (process.platform === "darwin" && !usesDirectTerminals());
   const child = throughTmux ? startThroughTmux(name, options.profile, program, args, env) : null;
   if (throughTmux && !child) log.warn("tmux가 꺼져 있어 브라우저를 직접 켭니다. 맥에서는 같은 네트워크의 기기에 접속하지 못할 수 있습니다.");
   if (child) return child;
   const cpus = allowedCpus(); const kept = keepWithinCores(program, args, options.cpuCores, cpus, cpus.length ? (options.findProgram ?? findProgram)("taskset") : null);
   // 있어도 쓸 수 없는 컴퓨터에서는 묶지 않고 켠다.
-  const usable = kept.program === program || spawnSync(kept.program, ["-c", kept.args[1], "true"], { stdio: "ignore", timeout: 5_000 }).status === 0;
+  const usable = kept.program === program || await new Promise<boolean>((resolve) => { execFile(kept.program, ["-c", kept.args[1], "true"], { timeout: 5_000 }, (error) => resolve(!error)); });
   if (!usable) log.warn("브라우저를 정한 코어에 묶지 못해 그대로 켭니다", { cpus: kept.args[1] });
   return startDirectly(usable ? kept.program : program, usable ? kept.args : args, env);
 }
@@ -367,7 +367,7 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
     ];
     // Brave는 크롬과 달리 지난번 탭을 되살리는 것이 기본이라, 새로 연 탭 대신 옛 탭을 다루게 된다. 로그인은 여기에 없다(#355).
     fs.rmSync(path.join(profile, "Default", "Sessions"), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-    chrome = startProgram(options, `wam-browser-${port}`, env, executablePath, args);
+    chrome = await startProgram(options, `wam-browser-${port}`, env, executablePath, args);
     let restarted = false;
     const remember = (url?: string): void => fs.writeFileSync(path.join(profile, PORT_FILE), JSON.stringify({ port, pid: chrome?.pid, url }), { mode: 0o600 });
     remember();
@@ -378,7 +378,7 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
         const again = !restarted && (!exit || Boolean(exit.signal));
         log.warn("브라우저가 켜지자마자 꺼졌습니다", { exit, again });
         // 맥에서 크롬이 켜지다 스스로 죽을 때가 있다(SIGABRT). 한 번만 다시 켠다. tmux가 앞의 것을 아직 거두지 않았을 수 있어 이름을 달리한다. 종료 코드로 끝났으면 다시 켜도 같다.
-        if (again) { restarted = true; chrome = startProgram(options, `wam-browser-${port}-again`, env, executablePath, args); remember(); continue; }
+        if (again) { restarted = true; chrome = await startProgram(options, `wam-browser-${port}-again`, env, executablePath, args); remember(); continue; }
       }
       if (chrome.ended()) throw new TextError("브라우저가 켜지자마자 꺼졌습니다. 이 프로젝트의 브라우저 창이 이미 열려 있는지 확인해 주세요.");
       url = await endpoint(port);

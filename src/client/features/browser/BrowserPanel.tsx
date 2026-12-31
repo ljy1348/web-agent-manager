@@ -151,6 +151,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, openi
     return () => { page.close(); view.current = null; setReady(false); setWant("all"); };
   }, [chatId, direct]);
 
+  const newest = useRef<{ link: unknown; chatId: number; id: number }>({ link: null, chatId, id: 0 });
   useEffect(() => {
     const element = box.current;
     if (!element || !link) return;
@@ -178,11 +179,11 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, openi
       }
       if (event.data.startsWith('{"type":"browser_frame"')) draw((JSON.parse(event.data) as { payload: Shot }).payload);
     };
-    // 장면은 여러 길로 와서 차례가 바뀔 수 있다. 이미 보인 것보다 옛것은 그리지 않는다.
-    let newest = 0;
+    // 장면은 여러 길로 와서 차례가 바뀔 수 있다. 이미 보인 것보다 옛것은 그리지 않는다. 번호는 연결이 바뀔 때만 처음부터 다시 센다.
+    if (newest.current.link !== link || newest.current.chatId !== chatId) newest.current = { link, chatId, id: 0 };
     const draw = (payload: Shot): void => {
       if (payload.chatId !== chatId) return;
-      send({ type: "browser_ack", id: payload.id }); if (payload.id !== undefined && payload.id < newest) return; newest = payload.id ?? 0;
+      send({ type: "browser_ack", id: payload.id }); if (payload.id !== undefined && payload.id < newest.current.id) return; newest.current.id = payload.id ?? 0;
       setFrame((current) => current?.width === payload.width && current.height === payload.height ? current : { width: payload.width, height: payload.height });
       frameRef.current ??= payload;
       void show(payload);
