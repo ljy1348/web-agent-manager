@@ -2,7 +2,7 @@
 # 데스크톱 앱을 직접 만든다(#323). 맥(Apple Silicon)에서는 맥·윈도우·리눅스 앱을 모두 만들 수 있고, 윈도우(Git Bash)에서는 윈도우 앱만 만든다.
 # 사용법: bash scripts/build-desktop-local.sh [--all|--publish]
 # 그냥 실행하면 이 컴퓨터용 앱만 만든다. 설치된 앱의 업데이트로 나온다(설정 → 운영 → 앱 업데이트에서 켰을 때, #357).
-# --all은 세 운영체제의 앱을 모두 만들기만 하고, --publish는 모두 만들어 미리보기 하나로 공개한다(#328). 하나라도 실패하면 공개하지 않는다. 둘 다 맥에서만 된다.
+# --all은 세 운영체제의 앱과 서버용 압축 파일을 모두 만들기만 하고, --publish는 모두 만들어 미리보기 하나로 공개한다(#328). 하나라도 실패하면 공개하지 않는다. 둘 다 맥에서만 된다.
 # 실행 중인 앱은 건드리지 않고 시험도 하지 않는다.
 set -euo pipefail
 NODE_VERSION=v22.23.1
@@ -104,6 +104,9 @@ for target in "${targets[@]}"; do
 done
 node scripts/check-desktop-packages.mjs "${tag#v}" "${targets[@]}"
 
+# 화면 없는 서버에 설치하는 압축 파일. 코드가 같고 설치할 때 그 컴퓨터에서 패키지를 받는다. 서버는 SHA256SUMS가 있는 릴리스에 자기 것이 있다고 보므로 모두 만든다.
+if $all; then npx tsx scripts/package-release.ts; fi
+
 echo "[6/6] 결과 정리"
 files="release/local/$tag"
 mkdir -p "$files"
@@ -111,12 +114,13 @@ find "$files" -type f -delete
 while IFS= read -r -d '' file; do
   output="$(basename "$file")"; cp "$file" "$files/${output// /.}"
 done < <(find release/desktop -maxdepth 1 -type f -name "*${tag#v}*" \( -name '*.dmg' -o -name '*.zip' -o -name '*.exe' -o -name '*.AppImage' -o -name '*.deb' \) -print0)
+if $all; then cp release/archives/* "$files/"; fi
 node scripts/release-assets.mjs rename "$files"
 node scripts/create-release-checksums.mjs "$files" RELEASE-SHA256SUMS
 cat "$files/RELEASE-SHA256SUMS"
 # 앱이 업데이트할 때 찾는 파일이 빠진 채 공개하지 않는다.
 mac=("web-agent-manager-${tag#v}-arm64-mac.zip"); windows=("web-agent-manager.Setup.${tag#v}.exe" "web-agent-manager-${tag#v}-windows-portable.zip"); linux=("web-agent-manager-${tag#v}-linux-portable.AppImage" "web-agent-manager_${tag#v}_amd64.deb")
-if $all; then needed=("${mac[@]}" "${windows[@]}" "${linux[@]}"); elif [ "$platform" = mac ]; then needed=("${mac[@]}"); else needed=("${windows[@]}"); fi
+if $all; then needed=("${mac[@]}" "${windows[@]}" "${linux[@]}" SHA256SUMS); for id in linux-x64 macos-x64 macos-arm64 windows-wsl-x64 windows-x64; do needed+=("web-agent-manager-server-$tag-$id.zip"); done; elif [ "$platform" = mac ]; then needed=("${mac[@]}"); else needed=("${windows[@]}"); fi
 for file in "${needed[@]}"; do [ -f "$files/$file" ] || { echo "업데이트에 필요한 파일이 없습니다: $file"; exit 1; }; done
 if $publish; then
   assets=(); while IFS= read -r -d '' asset; do assets+=("$asset"); done < <(node scripts/release-assets.mjs arguments "$files")
