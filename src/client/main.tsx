@@ -94,6 +94,12 @@ function computerLabel(nodeId: string | null, computers: ConnectedComputer[]): s
   return nodeId === null ? MAIN_COMPUTER : computers.find((item) => item.id === nodeId)?.name || nodeId;
 }
 
+// 연결된 컴퓨터의 프로젝트를 읽는다. 답이 없으면 꺼진 것으로 본다.
+function readComputerProjects(nodeId: string): Promise<{ projects: Json[]; defaultPath: string; online: boolean }> {
+  return api(`/federation/nodes/${encodeURIComponent(nodeId)}/api/projects`)
+    .then((data) => ({ projects: data.projects || [], defaultPath: data.defaultPath || "", online: true }), () => ({ projects: [], defaultPath: "", online: false }));
+}
+
 interface ComputerProjectGroup {
   nodeId: string | null;
   name: string;
@@ -471,9 +477,7 @@ function App(): React.ReactElement {
       }
       // 꺼진 컴퓨터는 답이 10초 넘게 걸리므로 기다리지 않고 답이 온 컴퓨터부터 채운다(#188).
       for (const node of connectedComputers) {
-        void api(`/federation/nodes/${encodeURIComponent(node.id)}/api/projects`)
-          .then((data) => ({ projects: data.projects || [], defaultPath: data.defaultPath || "", online: true }), () => ({ projects: [], defaultPath: "", online: false }))
-          .then((entry) => { if (!cancelled) setRemoteProjectsByNode((current) => ({ ...current, [node.id]: entry })); });
+        void readComputerProjects(node.id).then((entry) => { if (!cancelled) setRemoteProjectsByNode((current) => ({ ...current, [node.id]: entry })); });
       }
     }
     loadAllComputerProjects();
@@ -1756,7 +1760,12 @@ function App(): React.ReactElement {
     if (project?.id === target.id) selectProject(null);
     await loadCore();
   }
-  const { chats: otherComputerChats, approvals: otherComputerApprovals, forgetApproval, lastSeen: lastSeenChats, remember: rememberChats } = useOtherComputerChats(connectedComputers, activeNodeId, user?.role === "admin" && !temporary);
+  // 재시작하는 순간에 물어 꺼진 것으로 적은 컴퓨터가 다시 답하면, 프로젝트를 다시 읽어 되돌린다.
+  const reviveComputer = (nodeId: string | null): void => {
+    if (nodeId === null || remoteProjectsByNode[nodeId]?.online !== false) return;
+    void readComputerProjects(nodeId).then((entry) => setRemoteProjectsByNode((current) => entry.online && current[nodeId]?.online === false ? { ...current, [nodeId]: entry } : current));
+  };
+  const { chats: otherComputerChats, approvals: otherComputerApprovals, forgetApproval, lastSeen: lastSeenChats, remember: rememberChats } = useOtherComputerChats(connectedComputers, activeNodeId, user?.role === "admin" && !temporary, reviveComputer);
   const activeComputer = connectedComputers.find((node) => node.id === activeNodeId) ?? null;
   const computerProjectGroups = useMemo<ComputerProjectGroup[]>(() => {
     const localProjects = activeNodeId === null ? projects : localProjectsSnapshot.projects;

@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiOn } from "./api";
 import { chatActivity } from "./lib/approvals";
 import type { ChatActivity, Json } from "./types";
 import { t } from "./lib/i18n";
 
 const REFRESH_MS = 15_000;
-const RETRY_AFTER_FAILURE_MS = 60_000;
+const RETRY_AFTER_FAILURE_MS = 30_000;
 const PROJECT_CHATS_REFRESH_MS = 30_000;
 const PROJECT_CHATS_LIMIT = 30;
 export const MAIN_COMPUTER = t("메인");
@@ -27,8 +27,9 @@ export interface ComputerChats { chats: Json[]; pending: Json[] }
 const approvalKey = (nodeId: string | null, id: unknown): string => `${nodeId ?? ""}:${String(id)}`;
 
 // 지금 보고 있지 않은 컴퓨터에서 열려 있는 채팅과 답을 기다리는 요청을 모은다(#193, #297). 대기 중인 채팅도 넣는다(#196).
-// 화면을 보는 동안만 다시 묻고, 꺼진 컴퓨터는 답이 늦으므로 드물게 묻는다.
-export function useOtherComputerChats(computers: Array<{ id: string; name: string }>, activeNodeId: string | null, enabled: boolean): OtherComputers {
+// 화면을 보는 동안만 다시 묻고, 꺼진 컴퓨터는 답이 늦으므로 드물게 묻는다. 답할 때마다 onAnswer로 켜져 있음을 알린다.
+export function useOtherComputerChats(computers: Array<{ id: string; name: string }>, activeNodeId: string | null, enabled: boolean, onAnswer: (nodeId: string | null) => void): OtherComputers {
+  const answer = useRef(onAnswer); answer.current = onAnswer;
   const [byComputer, setByComputer] = useState<Record<string, ComputerChats>>({});
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const others: Array<{ id: string | null; name: string }> = !enabled ? [] : [
@@ -49,6 +50,7 @@ export function useOtherComputerChats(computers: Array<{ id: string; name: strin
         void apiOn(id, "/chats?scope=active").then(async (chatData) => {
           const approvalData = await apiOn(id, "/approvals");
           nextAt.set(id, 0);
+          if (active) answer.current(id);
           return { chats: chatData.chats || [], pending: (approvalData.approvals || []).filter((item: Json) => item.status === "pending") };
         // 채팅은 받고 승인 요청에서 실패해도 여기서 받아야 다음에 다시 묻는다.
         }).catch(() => { nextAt.set(id, Date.now() + RETRY_AFTER_FAILURE_MS); return { chats: [], pending: [] }; })

@@ -92,3 +92,41 @@ test("꺼진 컴퓨터를 기다리지 않고 답이 온 컴퓨터의 프로젝�
   await expect(computers.nth(1)).toHaveAttribute("label", "꺼진 PC (오프라인)");
   await expect(projects.filter({ hasText: "맥 프로젝트" })).toHaveCount(1);
 });
+
+test("재시작하는 순간에 물어 오프라인으로 적은 컴퓨터는 다시 켜지면 저절로 돌아온다", async ({ page }) => {
+  let up = false; const asked = { projects: 0, chats: 0 };
+  await page.clock.install();
+  await page.routeWebSocket("**/ws*", () => undefined);
+  await page.route("**/api/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname.startsWith("/api/federation/nodes/mac/api/")) {
+      if (pathname.endsWith("/projects")) asked.projects += 1;
+      if (pathname.endsWith("/chats")) asked.chats += 1;
+      if (!up) return route.fulfill({ status: 400, json: { error: "fetch failed" } });
+      return route.fulfill({ json: pathname.endsWith("/projects") ? { projects: [{ id: 3, name: "맥 프로젝트", path: "/work" }] } : {} });
+    }
+    const responses: Record<string, unknown> = {
+      "/api/auth/me": { user: { id: 1, username: "admin", role: "admin", access_scope: "standard" }, csrfToken: "csrf", temporary: false },
+      "/api/federation/nodes": { nodes: [{ id: "mac", name: "맥", base_url: "http://10.0.0.8:4317" }] },
+      "/api/projects": { projects: [], defaultPath: "/work" }, "/api/providers": { providers: [] }, "/api/usage": { usage: [] }, "/api/approvals": { approvals: [] },
+      "/api/security/deployment": { issues: [] },
+    };
+    return route.fulfill({ json: responses[pathname] ?? {} });
+  });
+  await page.goto("/");
+  const computer = page.getByLabel("작업 프로젝트").locator("optgroup").nth(1);
+  await expect(computer).toHaveAttribute("label", "맥 (오프라인)");
+  await expect.poll(() => asked.chats).toBe(1);
+  await page.clock.runFor(60_000);
+  await expect.poll(() => asked.chats).toBeGreaterThan(1);
+  await expect(computer).toHaveAttribute("label", "맥 (오프라인)");
+  up = true;
+  await page.clock.runFor(60_000);
+  await expect(computer).toHaveAttribute("label", "맥");
+  await expect(page.getByLabel("작업 프로젝트").locator("option").filter({ hasText: "맥 프로젝트" })).toHaveCount(1);
+  // 돌아온 뒤에는 프로젝트를 더 묻지 않는다.
+  const { projects, chats } = asked;
+  await page.clock.runFor(60_000);
+  await expect.poll(() => asked.chats).toBeGreaterThan(chats);
+  expect(asked.projects).toBe(projects);
+});
