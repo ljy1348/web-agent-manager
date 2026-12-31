@@ -20,7 +20,7 @@ import { createLogger } from "../core/logger";
 import type { Notifier } from "./notifier";
 import type { UsageResetNotifier } from "./usage-reset-notifier";
 import { parseUsageResetMoment } from "./usage-reset-notifier";
-import { readResetCredits, resetCreditCounts, resetCreditKindsChanged, resetCreditSummary, spendResetCredit, wasResetCreditSpent, type ResetCreditKind } from "../../shared/reset-credits";
+import { readResetCredits, resetCreditCounts, resetCreditKindsChanged, resetCreditSummary, wasResetCreditSpent, type ResetCreditKind } from "../../shared/reset-credits";
 import { plainText } from "../../shared/i18n";
 import { consumeCodexResetCredit, readCodexResetCredits, resetCreditGoneError, type CodexResetCredits, type CodexResetCreditConsumeOptions, type CodexResetCreditConsumeResult } from "../providers/codex-rate-limits";
 import { consumeClaudeResetCredit } from "../providers/claude-usage-collector";
@@ -265,7 +265,8 @@ function parseWindows(detailsJson: string | null | undefined): UsageWindow[] {
   }
 }
 
-// TUI·app-server의 새 값과 직전 캐시를 합치되 같은 개수의 정상 기한과 종류는 보존한다.
+// TUI·app-server의 새 값과 직전 캐시를 합치되 같은 개수의 정상 기한은 보존한다.
+// 공급자가 이번에 개수만 주었으면 전의 종류를 되살리지 않는다. 고를 수 있는 것으로 보이지만 누르면 늘 거절된다(#352).
 export function mergeCodexResetCredits(detailsJson: string | null | undefined, credits: CodexResetCredits | null, previousDetailsJson?: string | null): string | null {
   if (!detailsJson) return detailsJson ?? null;
   try {
@@ -285,12 +286,6 @@ export function mergeCodexResetCredits(detailsJson: string | null | undefined, c
         !!candidate && candidate.availableCount === resetCredits?.availableCount && !!candidate.expiresAt
       ));
       if (dated) resetCredits = { ...resetCredits, expiresAt: dated.expiresAt };
-    }
-    if (resetCredits && !resetCredits.kinds) {
-      // 화면에서 읽은 기한은 분까지만 있어 분 단위로 같은 초기화권인지 본다.
-      const minute = (credits: CodexResetCredits | null): number | null => credits?.expiresAt ? Math.floor(Date.parse(credits.expiresAt) / 60_000) : null;
-      const kinds = [screenCredits, previousCredits].find((candidate) => candidate?.kinds && candidate.availableCount === resetCredits?.availableCount && minute(candidate) === minute(resetCredits))?.kinds;
-      if (kinds) resetCredits = { ...resetCredits, kinds };
     }
     return JSON.stringify(resetCredits ? { ...details, rateLimitResetCredits: resetCredits } : details);
   } catch {
@@ -979,6 +974,7 @@ export class UsageMonitor {
   }
 
   // 저장값과 공급자 공식 API를 모두 확인한 뒤 Codex·Claude 초기화권 하나(기본 맨 위, 옵션에 따라 고른 종류나 만료 임박 항목)를 사용한다.
+  // 수동과 자동 모두 여기서만 정말 썼는지 정하고 남은 목록을 적는다. 돌려주는 after가 null이면 남은 수를 확인하지 못한 것이다.
   async redeemResetCredit(provider: Provider, accountId?: number, options?: CodexResetCreditConsumeOptions): Promise<CodexResetCreditConsumeResult> {
     if (provider !== "codex" && provider !== "claude") throw new TextError("Codex와 Claude만 초기화권 사용을 지원합니다.");
     const label = provider === "claude" ? "Claude" : "Codex";
@@ -1005,15 +1001,23 @@ export class UsageMonitor {
       if (result.outcome === "notNext") throw new TextError("{label}에서 지금은 이 초기화권을 쓸 수 없다고 답했습니다. 쓴 초기화권은 없습니다.", { label });
       if (result.outcome === "noCredit" && options?.kind !== undefined) throw resetCreditGoneError(label);
       if (result.outcome === "noCredit") throw new TextError("사용 가능한 {label} 초기화권이 없습니다.", { label });
-      if (result.outcome !== "reset" && result.outcome !== "alreadyRedeemed") throw new TextError("{label} 초기화권을 사용하지 못했습니다.", { label });
-      const usedId = result.used?.id ?? null;
-      const current = result.after && wasResetCreditSpent(result.before, result.after, usedId) ? result.after : spendResetCredit(result.before, usedId);
-      const detailsJson = mergeCodexResetCredits(row?.details_json ?? JSON.stringify({ windows: [] }), current);
-      const now = new Date().toISOString();
-      monitor.usageDetailsCheckedAt = Date.now();
-      this.update(monitor, { details_json: detailsJson, last_checked_at: now, last_success_at: now });
+      const { before, after, used, outcome } = result;
+      if (after) {
+        const now = new Date().toISOString();
+        monitor.usageDetailsCheckedAt = Date.now();
+        this.update(monitor, { details_json: JSON.stringify({ ...JSON.parse(row!.details_json!), rateLimitResetCredits: after }), last_checked_at: now, last_success_at: now });
+      } else {
+        // 짐작해서 뺀 값을 적지 않고 마지막으로 확인한 목록을 둔 채, 다음 조회에서 바로 다시 읽는다.
+        monitor.usageDetailsCheckedAt = undefined;
+        monitor.resetCreditsCheckedAt = undefined;
+      }
+      // 다시 조회한 목록이 있으면 공급자의 답보다 그것을 믿는다. 조회하지 못했을 때만 썼다는 답을 그대로 따른다.
+      if (after ? !wasResetCreditSpent(before, after, used?.id ?? null) : !outcome) {
+        usageLog.warn("reset-credit-unconfirmed", { provider, accountId: monitor.account.id, outcome, kind: used?.id ?? null, reread: Boolean(after) });
+        throw new TextError("{label} 초기화권을 썼는지 확인하지 못했습니다. 이미 쓰였을 수 있으니, 사용량과 남은 초기화권을 확인한 뒤 다시 눌러 주세요.", { label });
+      }
       this.requestUsage(monitor, true);
-      return { ...result, after: current };
+      return { ...result, outcome: outcome ?? "reset" };
     } catch (error) {
       // 고른 것이 사라졌거나 바뀌었다면 목록이 옛것이다. Claude 초기화권은 1시간마다만 읽으므로 바로 다시 읽는다.
       if (options?.kind !== undefined || options?.confirmed) {
@@ -1081,12 +1085,12 @@ export class UsageMonitor {
     try {
       const result = await this.redeemResetCredit(provider, monitor.account.id, { expiringBefore });
       usageLog.info("reset-credit-auto-redeemed", { provider, accountId: monitor.account.id, expiresAt, outcome: result.outcome });
-      const body = `만료(${creditExpiryText(expiresAt)}) 30분 전이라 ${owner} 초기화권을 자동으로 사용했습니다.${result.used ? ` 쓴 종류: ${plainText(resetCreditSummary(result.used))}.` : ""} 남은 초기화권 ${result.after?.availableCount ?? "?"}개.`;
+      const body = `만료(${creditExpiryText(expiresAt)}) 30분 전이라 ${owner} 초기화권을 자동으로 사용했습니다.${result.used ? ` 쓴 종류: ${plainText(resetCreditSummary(result.used))}.` : ""} ${result.after ? `남은 초기화권 ${result.after.availableCount}개.` : "남은 초기화권은 아직 확인하지 못했습니다."}`;
       void this.notifications?.notify(eventId, `${provider}_reset_credit_auto_redeemed`, body, { title });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       usageLog.warn("reset-credit-auto-redeem-failed", { provider, accountId: monitor.account.id, expiresAt, reason });
-      const body = `만료(${creditExpiryText(expiresAt)}) 임박 ${owner} 초기화권을 자동으로 사용하지 못했습니다${expiring ? `. 종류: ${plainText(resetCreditSummary(expiring))}. 이유` : ""}: ${reason}`;
+      const body = `만료(${creditExpiryText(expiresAt)}) 임박 ${owner} 초기화권의 자동 사용을 마치지 못했습니다${expiring ? `. 종류: ${plainText(resetCreditSummary(expiring))}. 이유` : ""}: ${reason}`;
       void this.notifications?.notify(`${eventId}:failed`, `${provider}_reset_credit_auto_redeem_failed`, body, { title });
     }
   }

@@ -4,25 +4,26 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import type { ProviderAdapter } from "../src/server/providers/provider";
-import { parseClaudeResetCredits } from "../src/server/providers/claude-usage-collector";
+import { consumeClaudeResetCredit, parseClaudeResetCredits } from "../src/server/providers/claude-usage-collector";
+import { consumeCodexResetCredit, type CodexResetCreditConsumeOptions } from "../src/server/providers/codex-rate-limits";
 import { openDatabase } from "../src/server/core/database";
 import { RESET_CREDIT_AUTO_REDEEM_LEAD_MS, UsageMonitor } from "../src/server/services/usage-monitor";
 
 const temporaryDirectories: string[] = [];
 
-// 실제 DB와 가짜 초기화권 사용 함수를 가진 Codex 사용량 모니터를 만든다.
-function buildMonitor(credits: { availableCount: number; expiresAt: string | null }) {
+// 실제 DB와 가짜 초기화권 사용 함수를 가진 사용량 모니터를 만든다.
+function buildMonitor(credits: { availableCount: number; expiresAt: string | null }, provider: "codex" | "claude" = "codex") {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-reset-credit-auto-"));
   temporaryDirectories.push(dataDir);
   const database = openDatabase({ dataDir } as unknown as AppConfig);
-  const accountId = (database.prepare("SELECT id FROM agent_accounts WHERE provider = 'codex' AND is_default = 1").get() as { id: number }).id;
-  const adapter = { id: "codex" } as unknown as ProviderAdapter;
+  const accountId = (database.prepare("SELECT id FROM agent_accounts WHERE provider = ? AND is_default = 1").get(provider) as { id: number }).id;
+  const adapter = { id: provider } as unknown as ProviderAdapter;
   const notifications = { notify: vi.fn(async () => undefined) };
   const monitor = new UsageMonitor(database, [adapter], { broadcast: vi.fn() } as never, { environment: vi.fn(() => ({})) } as never, undefined, undefined, notifications as never);
   const details = JSON.stringify({ windows: [], rateLimitResetCredits: credits });
-  database.prepare("INSERT INTO usage_status(provider, account_id, monitor_status, data_status, details_json) VALUES ('codex', ?, 'ready', 'fresh', ?)").run(accountId, details);
+  database.prepare("INSERT INTO usage_status(provider, account_id, monitor_status, data_status, details_json) VALUES (?, ?, 'ready', 'fresh', ?)").run(provider, accountId, details);
   const state = { adapter, account: { id: accountId } };
-  (monitor as any).monitors.set(`codex:${accountId}`, state);
+  (monitor as any).monitors.set(`${provider}:${accountId}`, state);
   (monitor as any).requestUsage = vi.fn();
   const consume = vi.fn(async () => ({
     outcome: "reset" as const,
@@ -30,7 +31,33 @@ function buildMonitor(credits: { availableCount: number; expiresAt: string | nul
     after: { availableCount: credits.availableCount - 1, expiresAt: null },
   }));
   (monitor as any).consumeResetCredit = consume;
-  return { monitor, state, details, consume, notifications };
+  const saved = () => JSON.parse((database.prepare("SELECT details_json FROM usage_status WHERE provider = ? AND account_id = ?").get(provider, accountId) as { details_json: string }).details_json).rateLimitResetCredits;
+  return { monitor, state, details, consume, notifications, saved };
+}
+
+// 한 종류의 낱개 초기화권. soon은 곧 만료되는 것이다.
+interface Credit { id: string; name: string; soon?: boolean }
+const SOON = Date.parse("2026-10-05T00:20:00.000Z"); const LATE = Date.parse("2026-11-05T00:00:00.000Z");
+const FULL: Credit = { id: "f", name: "Full reset" }; const BONUS: Credit = { id: "b", name: "Weekly bonus", soon: true };
+
+// 진짜 공급자 코드에 정한 응답을 준다. lists는 사용하기 앞뒤로 조회한 목록(null이면 조회 실패, 숫자면 개수만), reply는 사용 요청이 받은 답(null이면 끊김)이다.
+function answer(monitor: UsageMonitor, provider: "codex" | "claude", lists: Array<Credit[] | number | null>, reply: "ok" | null): void {
+  const next = (): Credit[] | number | null => lists.shift() ?? null;
+  if (provider === "codex") {
+    (monitor as any).consumeResetCredit = (_environment: object, _requester: undefined, options: CodexResetCreditConsumeOptions) => consumeCodexResetCredit({}, async (method) => {
+      if (method.endsWith("/consume")) return reply && { result: { outcome: "reset" } };
+      const list = next(); if (list === null) return null;
+      return { result: { rateLimitResetCredits: typeof list === "number" ? { availableCount: list, credits: null } : { availableCount: list.length, credits: list.map(({ id, name, soon }) => ({ id, title: name, status: "available", expiresAt: (soon ? SOON : LATE) / 1_000 })) } } };
+    }, options);
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wam-reset-login-")); temporaryDirectories.push(dir);
+  fs.writeFileSync(path.join(dir, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "test", organizationUuid: "org" } }));
+  (monitor as any).consumeClaudeResetCredit = (_environment: object, _fetcher: undefined, options: CodexResetCreditConsumeOptions) => consumeClaudeResetCredit({ CLAUDE_CONFIG_DIR: dir }, async (_url, init) => {
+    if (init.method !== "GET") { if (!reply) throw new Error("시간 초과"); return { ok: true, status: 200, json: async () => ({ status: "ok" }) }; }
+    const list = next(); if (list === null) throw new Error("조회 실패");
+    return { ok: true, status: 200, json: async () => ({ cedar_ember: typeof list === "number" ? { resets_left_total: list } : { grants: list.map(({ id, name, soon }) => ({ id, label: name, resets_left: 1, ends_at: new Date(soon ? SOON : LATE).toISOString() })) } }) };
+  }, options);
 }
 
 afterEach(() => {
@@ -165,13 +192,13 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
   });
 
   it("고른 종류를 넘겨 쓰고, 쓰지 못하면 목록을 바로 다시 읽는다(#352)", async () => {
-    const { monitor, state, consume } = buildMonitor({ availableCount: 3, expiresAt: null });
+    const { monitor, state, consume, saved } = buildMonitor({ availableCount: 3, expiresAt: null });
     const kind = (id: string, count: number) => ({ id, label: null, count, expiresAt: null });
-    // 사용 뒤 잔여량을 다시 읽지 못한 경우: 고른 종류에서만 하나를 뺀다.
+    // 사용 뒤 잔여량을 다시 읽지 못한 경우: 남은 수를 짐작하지 않고 모른다고 전한다.
     consume.mockResolvedValueOnce({ outcome: "reset", before: { availableCount: 3, expiresAt: null, kinds: [kind("full", 2), kind("fable", 1)] }, after: null, used: kind("fable", 1) } as never);
     const result = await monitor.redeemResetCredit("codex", state.account.id, { kind: "fable" });
     expect((consume.mock.calls[0] as unknown[])[2]).toEqual({ kind: "fable" });
-    expect(result.after).toEqual({ availableCount: 2, expiresAt: null, kinds: [kind("full", 2)] });
+    expect(result).toMatchObject({ outcome: "reset", after: null }); expect(saved()).toEqual({ availableCount: 3, expiresAt: null });
 
     const requestUsage = (monitor as any).requestUsage as ReturnType<typeof vi.fn>;
     requestUsage.mockClear();
@@ -181,6 +208,42 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
     expect(requestUsage).toHaveBeenCalledTimes(1);
     expect((state as any).resetCreditsCheckedAt).toBeUndefined();
   });
+
+  for (const provider of ["codex", "claude"] as const) {
+    const bonus = "other:Weekly bonus"; const start = { availableCount: 2, expiresAt: new Date(SOON).toISOString() }; const label = provider === "codex" ? "Codex" : "Claude";
+
+    it.each([
+      ["둘 다 그대로면", [FULL, BONUS], 2], ["다른 종류만 줄었으면", [BONUS], 1], ["개수만 와서 어느 것이 줄었는지 모르면", 1, 1],
+    ] as Array<[string, Credit[] | number, number]>)(`${label}: 썼다고 답해도 다시 조회한 목록에서 고른 종류가 줄지 않으면 성공으로 알리지 않는다 - %s (#352)`, async (_name, after, left) => {
+      const { monitor, state, saved } = buildMonitor(start, provider); answer(monitor, provider, [[FULL, BONUS], after], "ok"); Object.assign(state, { resetCreditsCheckedAt: Date.now() });
+      await expect(monitor.redeemResetCredit(provider, state.account.id, { kind: bonus, confirmed: { label: "Weekly bonus", expiresAt: start.expiresAt } })).rejects.toThrow(`${label} 초기화권을 썼는지 확인하지 못했습니다`);
+      // 짐작해서 뺀 값이 아니라 다시 조회한 그대로를 남긴다.
+      const kinds = typeof after === "number" ? undefined : after.map(({ name }) => name);
+      expect(saved().availableCount).toBe(left); expect(saved().kinds?.map((kind: { label: string }) => kind.label)).toEqual(kinds);
+      expect((monitor as any).requestUsage).toHaveBeenCalledTimes(1); expect((state as any).resetCreditsCheckedAt).toBeUndefined();
+    });
+
+    it(`${label}: 답을 받지 못해도 고른 종류가 줄었으면 쓴 것이고, 답도 목록도 없으면 확인하지 못한 것이다 (#352)`, async () => {
+      const { monitor, state, saved } = buildMonitor(start, provider); const use = () => monitor.redeemResetCredit(provider, state.account.id, { kind: bonus });
+      answer(monitor, provider, [[FULL, BONUS], null], null); await expect(use()).rejects.toThrow("썼는지 확인하지 못했습니다"); expect(saved()).toEqual(start);
+      answer(monitor, provider, [[FULL, BONUS], [FULL]], null); expect(await use()).toMatchObject({ outcome: "reset", used: { id: bonus }, after: { availableCount: 1 } });
+      expect(saved()).toMatchObject({ availableCount: 1, kinds: [{ label: "Full reset", count: 1 }] });
+    });
+
+    it(`${label}: 자동 사용도 같은 기준으로 가려, 확인하지 못했으면 썼다고 알리지 않는다 (#352)`, async () => {
+      vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z"));
+      const { monitor, state, details, notifications, saved } = buildMonitor(start, provider);
+      const run = async (lists: Array<Credit[] | null>): Promise<unknown[]> => {
+        answer(monitor, provider, lists, "ok"); notifications.notify.mockClear(); (monitor as any).scheduleResetCreditAutoRedeem(state, details); await vi.advanceTimersByTimeAsync(0);
+        await vi.waitFor(() => expect(notifications.notify).toHaveBeenCalledTimes(1)); return notifications.notify.mock.calls[0] as unknown[];
+      };
+      const [, failed, reason] = await run([[FULL, BONUS], [FULL, BONUS]]);
+      expect(failed).toBe(`${provider}_reset_credit_auto_redeem_failed`); expect(reason).toContain("썼는지 확인하지 못했습니다"); expect(saved().availableCount).toBe(2);
+      // 썼다는 답은 받았지만 다시 조회하지 못했으면 남은 수를 지어내지 않는다.
+      const [, used, body] = await run([[FULL, BONUS], null]);
+      expect(used).toBe(`${provider}_reset_credit_auto_redeemed`); expect(body).toContain("남은 초기화권은 아직 확인하지 못했습니다"); expect(saved().availableCount).toBe(2);
+    });
+  }
 
   it("개수가 같아도 종류가 바뀌면 종류와 채워지는 한도를 알리고, 옛 값과 비교할 때는 알리지 않는다(#352)", () => {
     const { monitor, state, notifications } = buildMonitor({ availableCount: 1, expiresAt: null });

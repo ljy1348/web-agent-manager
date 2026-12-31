@@ -8,6 +8,7 @@ import {
   parseClaudeResetCredits,
   selectClaudeResetCredit,
 } from "../src/server/providers/claude-usage-collector";
+import { readResetCredits } from "../src/shared/reset-credits";
 
 const temporaryDirectories: string[] = [];
 
@@ -196,7 +197,7 @@ describe("Claude 초기화권 파싱 및 사용", () => {
     expect(await run("full-december", confirmed)).toEqual([expect.stringContaining("Claude 초기화권이 바뀌어 쓰지 않았습니다"), []]);
   });
 
-  it("사용 응답을 받지 못해도 고른 종류가 줄었는지로 성공을 가린다(#352)", async () => {
+  it("사용 응답을 받지 못하면 결과를 짐작하지 않고 앞뒤 목록을 전한다(#352)", async () => {
     const dir = createClaudeCredentialsDir();
     const { grants } = KINDS_PAYLOAD.cedar_ember;
     const run = (left: typeof grants) => {
@@ -206,8 +207,26 @@ describe("Claude 초기화권 파싱 및 사용", () => {
         return { ok: true, status: 200, json: async () => ({ cedar_ember: { grants: usage.shift() } }) };
       }, { kind: "fable" });
     };
-    expect(await run(grants.filter((grant) => grant.id !== "fable-1"))).toMatchObject({ outcome: "reset", used: { id: "fable", label: "Fable reset" } });
-    await expect(run(grants.filter((grant) => grant.id !== "full-december"))).rejects.toThrow("사용 결과를 확인할 수 없습니다");
+    expect(await run(grants.filter((grant) => grant.id !== "fable-1"))).toMatchObject({ outcome: null, used: { id: "fable", label: "Fable reset" }, before: { availableCount: 5 }, after: { availableCount: 4 } });
+  });
+
+  it("옛 버전이 저장한 주 1회 초기화를 확인하고 누르면, 그사이 일반 초기화권이 생겨도 주 1회 것만 쓴다(#352)", async () => {
+    const dir = createClaudeCredentialsDir(); const juniper = { eligible: true, available: true };
+    const [seen] = readResetCredits({ availableCount: 1, expiresAt: null, limitOnly: true })!.kinds!;
+    expect(seen).toEqual({ id: "weekly_five_hour", label: null, count: 1, expiresAt: null, limitOnly: true });
+    const run = async (usage: object) => {
+      const posts: unknown[] = [];
+      const result = await consumeClaudeResetCredit({ CLAUDE_CONFIG_DIR: dir }, async (_url, init) => {
+        if (init.method !== "GET") posts.push(JSON.parse(String(init.body)).program ?? "weekly");
+        return { ok: true, status: 200, json: async () => init.method === "GET" ? usage : { status: "ok" } };
+      }, { kind: seen.id, confirmed: { label: seen.label, expiresAt: seen.expiresAt } }).then(({ used }) => used?.id, (error: Error) => error.message);
+      return [result, posts];
+    };
+    const grant = { grants: [{ id: "full-new", type: "full", resets_left: 1 }] };
+    expect(await run({ cedar_ember: grant, juniper_tide: juniper })).toEqual(["weekly_five_hour", ["weekly"]]);
+    expect(await run({ cedar_ember: grant })).toEqual([expect.stringContaining("다른 초기화권은 쓰지 않았습니다"), []]);
+    // 종류를 아는 새 버전의 값은 그대로 읽는다.
+    expect(readResetCredits({ availableCount: 0, expiresAt: null, limitOnly: true })).not.toHaveProperty("kinds"); expect(readResetCredits({ availableCount: 1, expiresAt: null })).not.toHaveProperty("kinds");
   });
 
   it("cedar_ember가 비어 있고 juniper_tide가 사용 가능하면 1개로 인식한다", () => {

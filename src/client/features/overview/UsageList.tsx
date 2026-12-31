@@ -39,7 +39,7 @@ function ResetCreditsSummary({ record, canRedeem, redeeming, onRedeem }: { recor
   if (!credits.kinds) return <div className="usage-reset-credits">
     <strong>{t("초기화권")}</strong>
     <b>{t("{count}개", { count: credits.availableCount })}</b>
-    <span>{credits.limitOnly ? t("5시간 한도에 걸린 동안만 사용 가능") : resetCreditExpiry(credits.availableCount, credits.expiresAt)}</span>
+    <span>{resetCreditExpiry(credits.availableCount, credits.expiresAt)}</span>
     {canRedeem && credits.availableCount > 0 && button()}
   </div>;
   // 공급자가 개수만 주고 상세에서 빠뜨린 것이 있으면 숨기지 않고 따로 적는다.
@@ -128,7 +128,7 @@ export function UsageList({ usage, providers, admin, refresh }: { usage: Json[];
     const using = kind?.next ?? kind; const expiresAt = using ? using.expiresAt : credits.expiresAt;
     const lines = [
       kindName ? t("{provider} {kind} 1개를 사용할까요?", { provider: label, kind: kindName }) : t("초기화권 1개를 사용해 현재 {name} 사용량을 초기화할까요?", { name: label }),
-      t("채워지는 한도: {limits}", { limits: tLabel(resetCreditRefills(kind?.id ?? (credits.limitOnly ? "weekly_five_hour" : ""))) }),
+      t("채워지는 한도: {limits}", { limits: tLabel(resetCreditRefills(kind?.id ?? "")) }),
       ...(using?.label && using.label !== kindName ? [t("공급자가 준 이름: {name}", { name: using.label })] : []),
       ...(expiresAt ? [t("기한: {time}", { time: formatUsageResetAt(expiresAt) })] : []),
     ];
@@ -137,9 +137,9 @@ export function UsageList({ usage, providers, admin, refresh }: { usage: Json[];
     if (!window.confirm(`${lines.join("\n")}\n\n${t("사용한 초기화권은 되돌릴 수 없습니다.")}`)) return;
     setRedeemingResetCredit({ key: usageKey(record), kind: kind?.id ?? "" });
     try {
-      await api(`/usage/${record.provider}/reset-credit/redeem`, { method: "POST", body: JSON.stringify({ accountId: record.account_id, kind: kind?.id, confirmed }) });
+      const { credits: left } = await api(`/usage/${record.provider}/reset-credit/redeem`, { method: "POST", body: JSON.stringify({ accountId: record.account_id, kind: kind?.id, confirmed }) });
       await refresh();
-      window.alert(`${t("{name} 초기화권을 사용했습니다.", { name: label })}${kindName ? `\n${t("종류: {kind}", { kind: kindName })}` : ""}`);
+      window.alert([t("{name} 초기화권을 사용했습니다.", { name: label }), ...(kindName ? [t("종류: {kind}", { kind: kindName })] : []), ...(left ? [] : [t("남은 초기화권은 아직 확인하지 못했습니다. 잠시 뒤 목록을 다시 확인해 주세요.")])].join("\n"));
     } catch (error: any) {
       window.alert(error?.message || t("{name} 초기화권 사용에 실패했습니다.", { name: label }));
     } finally {

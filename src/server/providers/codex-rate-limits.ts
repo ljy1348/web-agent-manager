@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { CodexAppServerClient, codexAppServerClientVersion } from "./codex-app-server";
 import { TextError } from "../core/text-error";
-import { groupResetCredits, isConfirmedResetCredit, otherResetCreditId, wasResetCreditSpent, type ConfirmedResetCredit, type ResetCreditKind, type ResetCredits } from "../../shared/reset-credits";
+import { groupResetCredits, isConfirmedResetCredit, otherResetCreditId, type ConfirmedResetCredit, type ResetCreditKind, type ResetCredits } from "../../shared/reset-credits";
 
 export { codexAppServerClientVersion } from "./codex-app-server";
 
@@ -22,11 +22,14 @@ interface CodexRateLimitMessage {
 // notNext는 Claude가 다음 차례가 아닌 초기화권이라며 거절한 것이다.
 export type CodexResetCreditConsumeOutcome = "reset" | "nothingToReset" | "noCredit" | "alreadyRedeemed" | "notNext";
 
+// 공급자의 답과 앞뒤 목록을 그대로 전한다. 정말 썼는지는 UsageMonitor.redeemResetCredit 한 곳에서만 정한다.
 export interface CodexResetCreditConsumeResult {
-  outcome: CodexResetCreditConsumeOutcome;
+  // 답을 받지 못했거나 알 수 없는 답이면 null이다.
+  outcome: CodexResetCreditConsumeOutcome | null;
   before: CodexResetCredits;
+  // 사용을 요청한 뒤 다시 조회한 목록. 조회하지 못했으면 null이다.
   after: CodexResetCredits | null;
-  // 실제로 쓴 종류. 공급자가 종류를 주지 않았으면 null이다.
+  // 쓰겠다고 고른 종류. 공급자가 종류를 주지 않았으면 null이다.
   used: ResetCreditKind | null;
 }
 
@@ -184,11 +187,7 @@ export async function consumeCodexResetCredit(environment: Record<string, string
   }
   const params: Record<string, unknown> = { idempotencyKey: randomUUID() };
   if (selection.creditId) params.creditId = selection.creditId;
-  const consumeResponse = await request("account/rateLimitResetCredit/consume", params);
-  let outcome = parseCodexResetCreditConsumeOutcome(consumeResponse);
+  const outcome = parseCodexResetCreditConsumeOutcome(await request("account/rateLimitResetCredit/consume", params));
   const after = parseCodexResetCredits(await request("account/rateLimits/read", {}));
-  // 사용 응답만 시간 초과됐더라도 잔여량이 실제 감소했다면 같은 요청의 성공으로 복구한다.
-  if (!outcome && after && wasResetCreditSpent(selection.credits, after, selection.kind?.id ?? null)) outcome = "reset";
-  if (!outcome) throw new TextError("Codex 초기화권 사용 결과를 확인할 수 없습니다.");
   return { outcome, before: selection.credits, after, used: selection.kind };
 }

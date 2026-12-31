@@ -83,6 +83,7 @@ export function groupResetCredits(items: readonly ResetCreditKind[], turn?: Rese
 const isCount = (value: unknown): value is number => Number.isInteger(value) && Number(value) >= 0;
 
 // 저장했거나 다른 컴퓨터가 보낸 초기화권 값을 확인하고 읽는다. 옛 버전의 값에는 종류가 없다.
+// 그래도 주 1회 초기화만 있다는 표시(limitOnly)가 있으면 어느 종류인지 안다. 종류를 붙여, 확인한 것과 다른 초기화권이 쓰이지 않게 한다.
 export function readResetCredits(value: unknown): ResetCredits | null {
   if (!value || typeof value !== "object") return null;
   const credits = value as Partial<ResetCredits>;
@@ -97,9 +98,11 @@ export function readResetCredits(value: unknown): ResetCredits | null {
       ...(kind.limitOnly === true ? { limitOnly: true as const } : {}),
     }] : []
   ));
+  const expiresAt = typeof credits.expiresAt === "string" ? credits.expiresAt : null;
+  if (credits.limitOnly === true && credits.availableCount > 0 && !kinds.length) kinds.push({ id: "weekly_five_hour", label: null, count: credits.availableCount, expiresAt, limitOnly: true });
   return {
     availableCount: credits.availableCount,
-    expiresAt: typeof credits.expiresAt === "string" ? credits.expiresAt : null,
+    expiresAt,
     ...(credits.limitOnly === true ? { limitOnly: true as const } : {}),
     ...(kinds.length ? { kinds } : {}),
   };
@@ -127,21 +130,6 @@ export function wasResetCreditSpent(before: ResetCredits, after: ResetCredits, k
   if (count(after) >= count(before)) return false;
   // 그 종류뿐이었으면 상세 없이 개수만 와도 줄어든 것이 그 종류다.
   return hasEveryKind(after) || fewer && count(before) >= before.availableCount;
-}
-
-// 잔여량을 다시 읽지 못했을 때 고른 종류에서 하나를 뺀 값을 만든다. 남은 것의 기한은 다음 조회에서 채운다.
-export function spendResetCredit(credits: ResetCredits, kindId: string | null): ResetCredits {
-  const used = credits.kinds?.find((kind) => kind.id === kindId);
-  const kinds = credits.kinds?.map((kind) => kind === used ? { ...kind, count: kind.count - 1, expiresAt: null, next: undefined } : kind).filter((kind) => kind.count > 0);
-  const weekly = kinds?.find((kind) => kind.limitOnly); const left = credits.availableCount - (used?.limitOnly && !credits.limitOnly ? 0 : 1);
-  // 부여받은 것을 다 쓰고 주 1회 초기화만 남았으면, 처음부터 그것만 있을 때와 같은 값으로 만든다.
-  if (used && weekly && left <= 0) return { availableCount: 1, expiresAt: weekly.expiresAt, limitOnly: true, kinds: [weekly] };
-  return {
-    availableCount: Math.max(0, left),
-    expiresAt: null,
-    // 어느 종류를 썼는지 모르면 종류별 개수도 믿을 수 없다.
-    ...(used && kinds?.length ? { kinds } : {}),
-  };
 }
 
 // 부여받은 초기화권의 종류별 개수가 달라졌는지 본다. 한쪽이라도 종류를 모르면 달라졌다고 하지 않는다.

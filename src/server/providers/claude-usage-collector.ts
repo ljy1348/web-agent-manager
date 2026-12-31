@@ -8,7 +8,7 @@ import type { ModelChoice, ModelOptions } from "./provider";
 import { directSnapshot, normalizedPercent, normalizedResetAt, parseRetryAfterMs, UsageThrottledError, type CredentialsReader, type UsageCollection, type UsageCollectorContext } from "./usage-collector";
 import type { ModelOptionsCollectorContext } from "./model-options-collector";
 import { assertConfirmedResetCredit, resetCreditGoneError, type CodexResetCreditConsumeOptions, type CodexResetCreditConsumeOutcome, type CodexResetCreditConsumeResult, type CodexResetCredits } from "./codex-rate-limits";
-import { groupResetCredits, otherResetCreditId, wasResetCreditSpent, type ResetCreditKind } from "../../shared/reset-credits";
+import { groupResetCredits, otherResetCreditId, type ResetCreditKind } from "../../shared/reset-credits";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
 import { TextError } from "../core/text-error";
@@ -419,8 +419,6 @@ export async function consumeClaudeResetCredit(
     outcome = null;
   }
   const after = parseClaudeResetCredits(await readUsage());
-  if (!outcome && after && wasResetCreditSpent(selection.credits, after, selection.kind?.id ?? null)) outcome = "reset";
-  if (!outcome) throw new TextError("Claude 초기화권 사용 결과를 확인할 수 없습니다.");
   return { outcome, before: selection.credits, after, used: selection.kind };
 }
 
