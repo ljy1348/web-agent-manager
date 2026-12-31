@@ -88,11 +88,18 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     // Brave는 처음부터 이렇게 정해져 있다.
     const file = path.join(root, "again", "Default", "Preferences"); const prefs = JSON.parse(fs.readFileSync(file, "utf8"));
     fs.writeFileSync(file, JSON.stringify({ ...prefs, session: { ...prefs.session, restore_on_startup: 1 } }));
-    const again = await launch("again");
+    // 이름을 새로 읽어야 하면 한 번에 두 번 켠다. 어느 때든 지난 탭의 기록 없이 켜야 Brave가 되살리지 않는다.
+    const started = vi.mocked(spawn); const real = started.getMockImplementation()!; const tabs = path.join(root, "again", "Default", "Sessions"); let left: boolean[] = [];
+    started.mockImplementation(((...given: Parameters<typeof spawn>) => { if (given[0] === executable) left.push(fs.existsSync(tabs)); return real(...given); }) as typeof spawn);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
-      expect(again.context.pages().map((page) => page.url())).not.toContain(`${url}/`); expect(again.context.pages()).toHaveLength(1);
-    } finally { await again.close(); }
+      for (const starts of [1, 2]) {
+        if (starts === 2) fs.rmSync(path.join(root, "again", "wam-browser-name"));
+        expect(fs.existsSync(tabs)).toBe(true); left = []; const again = await launch("again", { throughTmux: false });
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 1_000)); expect(again.context.pages().map((page) => page.url())).toEqual(["about:blank"]); expect(left).toEqual(Array(starts).fill(false));
+        } finally { await again.close(); }
+      }
+    } finally { started.mockImplementation(real); }
   }, 60_000);
 
   // 켤 때의 인자로 본다. 시험이 창을 띄워 보면 사용자의 화면을 가린다.
@@ -100,7 +107,8 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     const started = vi.mocked(spawn); started.mockClear(); const browser = await launch("windowless", { throughTmux: false });
     try {
       expect(started.mock.calls.find(([file]) => file === executable)?.[1]).toContain("--headless=new");
-      expect(await browser.pages()[0].evaluate(() => [document.visibilityState, outerWidth])).toEqual(["visible", 1_296]);
+      // 상표 정보를 읽은 탭이 닫히는 동안에는 잠깐 가려져 있다.
+      await vi.waitFor(async () => expect(await browser.pages()[0].evaluate(() => [document.visibilityState, outerWidth])).toEqual(["visible", 1_296]), { timeout: 5_000 });
     } finally { await browser.close(); }
   }, 60_000);
 

@@ -371,14 +371,13 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
     // 이름을 페이지마다 CDP로 바꾸면 워커와 다른 사이트의 틀, 요청 헤더에는 Headless가 남아 이름이 둘이 된다. 켤 때 정하면 모든 곳이 같다(#389).
     const nameFile = path.join(profile, NAME_FILE); let name: BrowserName | null = null;
     try { const saved = JSON.parse(fs.readFileSync(nameFile, "utf8")) as BrowserName; if (saved.program === executablePath) name = saved; } catch { /* 이 프로필을 처음 켠다. */ }
-    // Brave는 크롬과 달리 지난번 탭을 되살리는 것이 기본이라, 새로 연 탭 대신 옛 탭을 다루게 된다. 로그인은 여기에 없다(#355).
-    fs.rmSync(path.join(profile, "Default", "Sessions"), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     const remember = (url?: string): void => fs.writeFileSync(path.join(profile, PORT_FILE), JSON.stringify({ port, pid: chrome?.pid, url }), { mode: 0o600 });
     let turn = 0;
     // 그 이름으로 켜서 답할 때까지 기다린다. proven은 이 브라우저가 이번에 이미 한 번 켜졌는지다.
     const bring = async (as: BrowserName | null, proven: boolean): Promise<{ url: string; major: string }> => {
       // tmux가 앞의 것을 아직 거두지 않았거나, 꺼진 사이에 다른 프로그램이 포트를 가져갔을 수 있어 켤 때마다 이름과 포트를 달리한다.
-      const start = async (): Promise<void> => { port = await freePort(); chrome = await startProgram(options, `wam-browser-${port}-${turn += 1}`, env, executablePath, [...args, `--remote-debugging-port=${port}`, ...(as ? [`--user-agent=${as.userAgent}`] : []), "about:blank"]); remember(); };
+      // Brave는 크롬과 달리 지난번 탭을 되살리는 것이 기본이라, 이름을 읽고 다시 켤 때도 앞의 탭이 남는다. 로그인은 여기에 없다(#355).
+      const start = async (): Promise<void> => { fs.rmSync(path.join(profile, "Default", "Sessions"), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); port = await freePort(); chrome = await startProgram(options, `wam-browser-${port}-${turn += 1}`, env, executablePath, [...args, `--remote-debugging-port=${port}`, ...(as ? [`--user-agent=${as.userAgent}`] : []), "about:blank"]); remember(); };
       await start(); let again = true;
       for (let until = Date.now() + START_TIMEOUT_MS; Date.now() < until; await sleep(100)) {
         if (chrome!.ended()) {
