@@ -49,12 +49,12 @@ export function useOtherComputerChats(computers: Array<{ id: string; name: strin
         // 꺼진 컴퓨터에 요청을 두 번 보내지 않게, 채팅을 받은 뒤에 승인 요청을 묻는다.
         void apiOn(id, "/chats?scope=active").then(async (chatData) => {
           if (active) answer.current(id);
-          // 승인 요청을 받지 못해도 받은 채팅은 보인다.
           const approvals = await apiOn(id, "/approvals").then((data) => data.approvals as Json[] || [], () => null);
           nextAt.set(id, approvals ? 0 : Date.now() + RETRY_AFTER_FAILURE_MS);
-          return { chats: chatData.chats || [], pending: (approvals ?? []).filter((item: Json) => item.status === "pending") };
-        }).catch(() => { nextAt.set(id, Date.now() + RETRY_AFTER_FAILURE_MS); return { chats: [], pending: [] }; })
-          .then((result) => { if (active) setByComputer((current) => ({ ...current, [id ?? ""]: result })); });
+          const pending = approvals?.filter((item) => item.status === "pending");
+          // 받지 못한 것은 없는 것으로 보지 않고 마지막으로 본 것을 둔다(#388).
+          if (active) setByComputer((current) => ({ ...current, [id ?? ""]: { chats: chatData.chats || [], pending: pending ?? current[id ?? ""]?.pending ?? [] } }));
+        }).catch(() => { nextAt.set(id, Date.now() + RETRY_AFTER_FAILURE_MS); });
       }
     };
     load();

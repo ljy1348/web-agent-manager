@@ -269,6 +269,20 @@ test("승인 요청 조회가 실패해도 다른 컴퓨터의 채팅은 보이�
   await expect(remote).toContainText("작업용 맥");
 });
 
+test("한 번 본 권한 요청과 채팅은 다음 조회가 실패해도 그대로 보인다 (#388)", async ({ page }) => {
+  let broken = ""; let failed = 0;
+  await page.clock.install(); await open(page, 1440, 900, { failApprovals: () => broken === "approvals" && ++failed > 0 });
+  await page.route("**/api/federation/nodes/mac/api/chats?scope=active*", (route) => { if (broken !== "chats") return route.fallback(); failed += 1; return route.fulfill({ status: 400, json: { error: "fetch failed" } }); });
+  const waiting = page.locator(".active-chats-group:visible").getByRole("button", { name: /권한을 기다리는 채팅/ }); await expect(waiting).toContainText("권한 요청");
+  for (broken of ["approvals", "chats"]) {
+    failed = 0; await page.clock.runFor(50_000); await expect.poll(() => failed).toBeGreaterThan(0); await page.clock.runFor(1_000);
+    await expect(waiting).toContainText("권한 요청"); await page.waitForTimeout(300); await expect(waiting).toContainText("권한 요청");
+  }
+  // 다시 받으면 새 목록을 따른다.
+  broken = ""; await page.route("**/api/federation/nodes/mac/api/approvals*", (route) => route.fulfill({ json: { approvals: [] } }));
+  await page.clock.runFor(80_000); await expect(waiting).toContainText("작업중");
+});
+
 test("휴대폰의 채팅 목록에서도 다른 컴퓨터의 채팅을 연다 (#193)", async ({ page }) => {
   await open(page, 390, 844);
   await page.getByRole("button", { name: "메뉴 열기" }).click();
