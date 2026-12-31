@@ -78,6 +78,7 @@ const SPECIAL_KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "
 
 // 휠과 손가락의 움직임을 전하는 가장 짧은 간격. 반 프레임이다.
 const MOVE_GAP_MS = 8;
+const AGENT_LINGER_MS = 2_500;
 // 손가락으로 쓰는 화면인지. 이때는 페이지의 입력칸을 눌러도 자판이 뜨지 않아 따로 쓰는 칸이 필요하다.
 const touchScreen = (): boolean => window.matchMedia("(pointer: coarse)").matches;
 // 보고 있는 기기의 종류. 채팅 옆 칸은 태블릿에서도 좁으므로 칸이 아니라 화면으로 정한다(#370).
@@ -97,7 +98,10 @@ const readFast = (): boolean => { try { return window.localStorage.getItem(FAST_
 const saveFast = (on: boolean): void => { try { if (on) window.localStorage.setItem(FAST_KEY, "1"); else window.localStorage.removeItem(FAST_KEY); } catch { /* 저장하지 못해도 이번 화면에서는 바뀐다. */ } };
 
 // blank는 아직 아무것도 열지 않았을 때 흰 화면 대신 보일 안내다. direct면 원격 페이지를 이 기기에서 직접 그린다(#376). 고를 때와 고른 자리를 보일 때는 자리가 정확한 장면을 쓴다.
-function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, opening, direct, fingers, blank, onPick, marked }: { chatId: number; socket: WebSocket | null; typing: boolean; onTyping: (open: boolean) => void; renewing: boolean; opening: boolean; direct: boolean; fingers: boolean; blank?: React.ReactNode; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
+function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, opening, agent, direct, fingers, blank, onPick, marked }: { chatId: number; socket: WebSocket | null; typing: boolean; onTyping: (open: boolean) => void; renewing: boolean; opening: boolean; agent: boolean; direct: boolean; fingers: boolean; blank?: React.ReactNode; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
+  // AI의 조작은 짧게 여러 번 이어진다. 그때마다 깜박이지 않게 끝난 뒤에도 잠깐 남겨 둔다.
+  const [byAgent, setByAgent] = useState(agent);
+  useEffect(() => { if (agent) { setByAgent(true); return; } const timer = window.setTimeout(() => setByAgent(false), AGENT_LINGER_MS); return () => window.clearTimeout(timer); }, [agent]);
   const link = useScreenLink(main);
   const box = useRef<HTMLDivElement>(null);
   const keyboard = useRef<HTMLTextAreaElement>(null);
@@ -349,6 +353,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, openi
         <div className="browser-pages" ref={pages} inert={!mirrored} />
         {frame && marked && <span className="browser-mark" style={{ left: `${100 * marked.x / frame.width}%`, top: `${100 * marked.y / frame.height}%`, width: `${100 * marked.width / frame.width}%`, height: `${100 * marked.height / frame.height}%` }} />}
       </div>
+      {byAgent && <p className="browser-agent" role="status">{t("AI가 브라우저를 쓰고 있습니다.")}</p>}
       {opening && <div className="browser-progress" role="progressbar" aria-label={t("여는 중…")} />}
       {blank}{!blank && !frame && <p className="browser-loading">{t("화면을 불러오는 중…")}</p>}
       {/* 한글 조합이 끝난 글자만 보내려고 보이지 않는 입력칸으로 받는다. */}
@@ -480,13 +485,13 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
     </div>}
     {(error || state?.notice) && <p className="browser-error" role="status">{error || serverLabel(state?.notice)}</p>}
     {app && <BrowserAppStatus app={app} running={running} choosing={choosing} switched={switched} onDownload={() => void changeApp({ download: true })} />}
-    {running && (state!.paused || state!.agentChatId !== null) && <p className="browser-status" role="status">{state!.paused ? t("직접 조작 중입니다. AI는 이 브라우저를 쓰지 않습니다.") : t("AI가 브라우저를 쓰고 있습니다.")}</p>}
+    {running && state!.paused && <p className="browser-status" role="status">{t("직접 조작 중입니다. AI는 이 브라우저를 쓰지 않습니다.")}</p>}
     {running && !error && marked !== "" && marked === state!.site && <p className="browser-status" role="status">{state!.signedIn ? t("이제 AI가 {site}을(를) 읽기 전에 묻습니다.", { site: marked }) : t("{site}의 로그인 표시를 지웠습니다.", { site: marked })}</p>}
     {waiting && <p className="browser-status" role="status">{t("이 채팅이 도는 컴퓨터의 {name}에 허용을 묻는 창이 떴으면 허용해 주세요.", { name: waiting })}</p>}
     {attached && <p className="browser-status" role="status">{t("쓰던 {name}에 연결했습니다. AI는 여기서 연 탭만 보고, 사이트마다 먼저 묻습니다.", { name: attached })}</p>}
     {picking && <p className="browser-status" role="status">{t("고칠 곳을 누르세요. 페이지는 눌리지 않습니다.")}</p>}
     {running && showProblems && Boolean(state!.problems) && <BrowserProblemList chatId={chatId} url={state!.url} count={state!.problems!} onAsk={ask} />}
     {floating && <BrowserRequests chatId={chatId} state={state} onState={onState} />}
-    {running ? <><BrowserScreen chatId={chatId} socket={socket} typing={typing} onTyping={setTyping} direct={direct} fingers={Boolean(state!.touch)} blank={unused ? empty : undefined} renewing={Boolean(state!.renewing)} opening={Boolean(state!.opening)} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : choosing ? <BrowserAppCard app={app!} onDownload={() => { setPending(pending ?? address); void changeApp({ download: true }); }} onSkip={useOther} /> : empty}
+    {running ? <><BrowserScreen chatId={chatId} socket={socket} typing={typing} onTyping={setTyping} direct={direct} fingers={Boolean(state!.touch)} blank={unused ? empty : undefined} renewing={Boolean(state!.renewing)} opening={Boolean(state!.opening)} agent={!state!.paused && state!.agentChatId !== null} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : choosing ? <BrowserAppCard app={app!} onDownload={() => { setPending(pending ?? address); void changeApp({ download: true }); }} onSkip={useOther} /> : empty}
   </aside>;
 }

@@ -116,6 +116,15 @@ test("새 페이지를 여는 동안 화면 위에 진행 줄이 보이고, 누�
   push(RUNNING); await expect(bar).toHaveCount(0);
 });
 
+test("AI가 조작을 시작하고 끝낼 때 화면이 밀리지 않고 원격 창의 크기도 바뀌지 않는다 #369", async ({ page }) => {
+  const { log, push } = await open(page, 1440, 900, RUNNING); await toggle(page).click();
+  const panel = page.getByRole("complementary", { name: "브라우저" }); await expect(panel.getByRole("img", { name: "브라우저 화면" })).toBeVisible(); await page.waitForTimeout(500);
+  const views = () => log.sent.filter((item) => item.type === "browser_view").length; const box = await panel.locator(".browser-screen").boundingBox(); const before = views(); const note = panel.getByText("AI가 브라우저를 쓰고 있습니다.");
+  for (let count = 0; count < 3; count += 1) { push({ ...RUNNING, agentChatId: 1 }); await expect(note).toBeVisible(); expect(await panel.locator(".browser-screen").boundingBox()).toEqual(box); push(RUNNING); await page.waitForTimeout(300); await expect(note).toBeVisible(); }
+  push({ ...RUNNING, agentChatId: 1 }); await page.screenshot({ path: "artifacts/369-agent.png" }); push(RUNNING);
+  await expect(note).toHaveCount(0, { timeout: 5_000 }); expect(await panel.locator(".browser-screen").boundingBox()).toEqual(box); expect(views()).toBe(before);
+});
+
 test("누른 채 그림 밖으로 나가 떼어도 뗀 것을 보내고, 움직일 때마다 누르고 있는지 알린다 #342", async ({ page }) => {
   const { log } = await open(page, 1440, 900, RUNNING);
   await toggle(page).click();
