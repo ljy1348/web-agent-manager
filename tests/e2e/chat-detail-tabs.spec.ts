@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 
 // 채팅 상세 정보 창을 상태·작업·설정 탭으로 나눠 보여주는지 확인한다(#360).
 const ago = (minutes: number): string => new Date(Date.now() - minutes * 60_000).toISOString();
@@ -151,6 +151,17 @@ test("설정 탭을 열 때마다 계속 허용한 것을 새로 읽고, 읽지 
   await tab(detail, "상태").click(); answer = { json: { grants: [{ kind: "computer", target: "mac", name: "맥미니" }], unread: true } }; await tab(detail, "설정").click(); await expect(detail.getByText("사이트에 허용한 것은 지금 읽지 못했습니다.")).toBeVisible(); await expect(detail.locator(".chat-detail-grants")).toContainText("맥미니에서 명령 실행");
   await tab(detail, "상태").click(); answer = { status: 500, json: { error: "오류" } }; await tab(detail, "설정").click(); await expect(detail.getByText("허용한 것을 읽지 못했습니다.")).toBeVisible({ timeout: 30_000 }); await expect(detail.locator(".chat-detail-grants")).toContainText("맥미니");
   await tab(detail, "상태").click(); answer = { status: 404, json: { error: "없음" } }; await tab(detail, "설정").click(); await expect(detail.getByText("계속 허용한 것", { exact: true })).toHaveCount(0);
+});
+
+test("느린 연결에서도 앞 조회를 버리지 않고 계속 허용한 것을 보인다 (#387)", async ({ page }) => {
+  await mockApi(page); await page.clock.install(); const waiting: Route[] = [];
+  await page.route("**/api/chats/21/grants", (route) => { waiting.push(route); });
+  const detail = await openChat(page, 1440, 900); await tab(detail, "설정").click(); await expect.poll(() => waiting.length).toBe(1);
+  // 3초와 5초에 끊고 세 번째로 물은 답이, 다음 조회를 할 10초를 넘겨서 온다.
+  await page.clock.runFor(3_100); await expect.poll(() => waiting.length).toBe(2); await page.clock.runFor(5_100); await expect.poll(() => waiting.length).toBe(3);
+  await page.clock.runFor(4_000); expect(waiting).toHaveLength(3);
+  await waiting[2].fulfill({ json: { grants: [{ kind: "computer", target: "mac", name: "맥미니" }] } }); await expect(detail.locator(".chat-detail-grants")).toContainText("맥미니에서 명령 실행");
+  await page.clock.runFor(10_100); await expect.poll(() => waiting.length).toBe(4);
 });
 
 test("보이지 않는 상태 탭은 바뀐 파일을 되풀이해 읽지 않는다", async ({ page }) => {

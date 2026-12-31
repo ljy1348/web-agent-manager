@@ -152,12 +152,29 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     const { service, main, approve, pc } = await connect(); setTerminalBackend("direct"); const file = path.join(pc.root, "작업 폴더", "흔적"); const grants = new ChatGrants(main.database);
     const wanted = vi.spyOn(service as any, "assertWanted"); const first = service.command(1, { computer: "윈도우", command: windows ? "Start-Sleep 3; '가'" : "sleep 3; echo 가" }); await approve("always");
     const request = { computer: "윈도우", command: windows ? "Add-Content 흔적 'x'; '나'" : "echo x >> 흔적; echo 나" }; const second = service.command(1, request);
-    await vi.waitFor(() => expect((service as unknown as { lanes: Map<string, { queue: unknown[] }> }).lanes.get("pc")?.queue).toHaveLength(1)); await vi.waitFor(() => expect(wanted).toHaveBeenCalledTimes(2), 20_000);
+    await vi.waitFor(() => expect((service as unknown as { lanes: Map<string, { queue: unknown[] }> }).lanes.get("pc")?.queue).toHaveLength(1)); await vi.waitFor(() => expect(wanted).toHaveBeenCalledTimes(4), 20_000);
     grants.revoke(1, "computer", "pc", 1); grants.add(1, "computer", "pc");
     // 이미 넣은 명령은 끝까지 둔다.
     expect(await first).toMatchObject({ status: "done", output: "가" }); expect(await second).toMatchObject({ status: "failed", message: expect.stringContaining("허용을 거둬") }); expect(fs.existsSync(file)).toBe(false);
     // 이번 한 번만 허용한 명령은 계속 허용과 상관없이 실행한다.
     grants.revoke(1, "computer", "pc", 1); const once = service.command(1, request); await approve("once"); expect(await once).toMatchObject({ status: "done", output: "나" }); expect(grants.list(1)).toEqual([]);
+  }, 60_000);
+
+  it("그 컴퓨터에 폴더를 묻는 사이 허용을 거두거나 채팅을 멈추면, 다시 허용했어도 실행하지 않는다 (#387)", async () => {
+    const { service, main, federation, pc } = await connect(); setTerminalBackend("direct"); const file = path.join(pc.root, "작업 폴더", "흔적"); const grants = new ChatGrants(main.database); grants.add(1, "computer", "pc");
+    const ask = federation.request.bind(federation); const asking = vi.spyOn(federation, "request");
+    // 명령을 받고 처음 묻는 것의 답을 붙잡아 둔 사이 change를 한다.
+    const during = async (change: () => void): Promise<unknown> => {
+      asking.mockClear(); let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
+      asking.mockImplementationOnce(async (...values) => { await held; return ask(...values); });
+      const sent = service.command(1, { computer: "윈도우", command: windows ? "Add-Content 흔적 'x'; '함'" : "echo x >> 흔적; echo 함" }).catch((error: Error) => error.message);
+      await vi.waitFor(() => expect(asking).toHaveBeenCalledTimes(1)); change(); release(); return sent;
+    };
+    expect(await during(() => { grants.revoke(1, "computer", "pc", 1); grants.add(1, "computer", "pc"); })).toContain("허용을 거둬");
+    expect(await during(() => { main.database.exec("INSERT INTO audit_logs(action, target_type, target_id) VALUES ('terminal.stop', 'chat', '1')"); })).toContain("채팅이 멈춰");
+    expect(fs.existsSync(file)).toBe(false); expect(service.approval(1)).toBeNull();
+    // 허용이 없을 때 받은 명령은, 그 뒤에 계속 허용했으면 카드를 띄우고 기다리던 것과 같이 실행한다.
+    grants.revoke(1, "computer", "pc", 1); expect(await during(() => grants.add(1, "computer", "pc"))).toMatchObject({ status: "done", output: "함" });
   }, 60_000);
 
   it("결과를 받지 못한 채 서버가 다시 켜지면, 같은 명령을 다시 실행하기 전에 이미 실행되었을 수 있다고 알린다 (#387)", async () => {
@@ -273,7 +290,7 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     const second = service.command(1, { computer: "윈도우", command: say("나") }); const third = service.command(1, { computer: "윈도우", command: say("다") }, gone.signal);
     await vi.waitFor(() => expect((service as unknown as { lanes: Map<string, { queue: unknown[] }> }).lanes.get("pc")?.queue).toHaveLength(2)); gone.abort(); await third;
     // 터미널에 넣기 바로 앞에서도 본다. 이미 넣은 명령은 끝까지 둔다.
-    await vi.waitFor(() => expect(wanted).toHaveBeenCalledTimes(2), 20_000); database.exec("UPDATE chats SET status = 'stopped' WHERE id = 1");
+    await vi.waitFor(() => expect(wanted).toHaveBeenCalledTimes(5), 20_000); database.exec("UPDATE chats SET status = 'stopped' WHERE id = 1");
     expect(await first).toMatchObject({ status: "done", output: "가" }); expect(await second).toMatchObject({ status: "failed", message: expect.stringContaining("채팅이 멈춰") }); expect(count()).toBe(1); database.exec("UPDATE chats SET status = 'running' WHERE id = 1");
     // 줄을 선 사이 멈췄다 다시 켰어도 멈추기 전의 명령은 실행하지 않는다.
     const long = service.command(1, { computer: "윈도우", command: say("바", 3) }); await vi.waitFor(() => expect(count()).toBe(2)); const later = service.command(1, { computer: "윈도우", command: say("사") });

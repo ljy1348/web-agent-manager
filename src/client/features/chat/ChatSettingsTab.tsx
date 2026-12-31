@@ -56,15 +56,19 @@ function ChatGrantList({ chatId }: { chatId: number }): React.ReactElement | nul
   // 승인 카드에서 허용한 것도 보이게, 이 탭을 열 때와 보는 동안 다시 읽는다.
   useEffect(() => {
     if (!visible) return;
-    const load = (): void => {
-      if (document.hidden) return;
-      const mine = ++turn.current;
-      const show = (next: ChatGrant[], unread = false): void => { if (mine === turn.current) { setGrants(next); setError(unread ? t("사이트에 허용한 것은 지금 읽지 못했습니다.") : ""); } };
-      // 옛 버전의 컴퓨터에는 이 목록이 없다.
-      void quickApi(path).then((data) => show(data.grants ?? [], Boolean(data.unread)), (caught) => { if (caught instanceof ApiError && caught.status === 404) show([]); else if (mine === turn.current) setError(t("허용한 것을 읽지 못했습니다.")); });
+    let open = true; let timer = 0;
+    // 앞 조회가 끝난 뒤에 다음을 예약한다. 느린 연결에서 겹치면 늦게 온 답과 오류를 모두 버리게 된다(#387).
+    const load = async (): Promise<void> => {
+      if (!document.hidden) {
+        const mine = ++turn.current;
+        const show = (next: ChatGrant[], unread = false): void => { if (mine === turn.current) { setGrants(next); setError(unread ? t("사이트에 허용한 것은 지금 읽지 못했습니다.") : ""); } };
+        // 옛 버전의 컴퓨터에는 이 목록이 없다.
+        await quickApi(path).then((data) => show(data.grants ?? [], Boolean(data.unread)), (caught) => { if (caught instanceof ApiError && caught.status === 404) show([]); else if (mine === turn.current) setError(t("허용한 것을 읽지 못했습니다.")); });
+      }
+      if (open) timer = window.setTimeout(() => void load(), GRANTS_POLL_MS);
     };
-    load(); const timer = window.setInterval(load, GRANTS_POLL_MS);
-    return () => { turn.current += 1; window.clearInterval(timer); };
+    void load();
+    return () => { open = false; turn.current += 1; window.clearTimeout(timer); };
   }, [path, visible]);
   const label = ({ kind, name, brief }: ChatGrant): string => kind === "computer" ? t("{name}에서 명령 실행", { name }) : kind === "shell" ? t("터미널 {number}에 입력", { number: name })
     : kind === "folder" ? t("폴더 {path}", { path: name }) : kind === "site" ? brief ? t("사이트 {site} (브라우저를 끌 때까지)", { site: name }) : t("사이트 {site}", { site: name }) : t("쓰던 브라우저의 사이트 {site} (연결을 끊을 때까지)", { site: name });
