@@ -293,6 +293,10 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
       await monitor.redeemResetCredit("codex").catch(() => undefined); expect(consume).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(31 * 60_000); expect(consume).toHaveBeenCalledTimes(2); vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z"));
     }
+    // 멀리 있는 것을 쓰다 답도 목록도 받지 못했고 개수가 그대로면, 30분 뒤부터 새로 읽은 목록으로 이어서 예약한다.
+    const lost = buildMonitor({ availableCount: 2, expiresAt }); lost.consume.mockImplementationOnce(async () => ({ outcome: null, before: { availableCount: 2, expiresAt }, after: null, used: { id: "full", label: null, count: 1, expiresAt: "2026-10-30T00:00:00.000Z" } }) as never);
+    await lost.monitor.redeemResetCredit("codex").catch(() => undefined); poll(lost.monitor, lost.state, lost.details); expect((lost.state as any).resetCreditAutoTimer).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(31 * 60_000); poll(lost.monitor, lost.state, lost.details); await vi.advanceTimersByTimeAsync(0); expect(lost.consume).toHaveBeenCalledTimes(2); vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z"));
     // 자동으로 쓰다 실패하면 다음 조회까지 되풀이하지 않는다.
     const { monitor, state, details, consume } = buildMonitor({ availableCount: 1, expiresAt: "2026-10-05T00:10:00.000Z" }); consume.mockRejectedValue(new Error("쓰지 못함"));
     poll(monitor, state, details); await vi.advanceTimersByTimeAsync(60_000); expect(consume).toHaveBeenCalledTimes(1);

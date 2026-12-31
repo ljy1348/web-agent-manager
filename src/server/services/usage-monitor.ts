@@ -630,7 +630,7 @@ interface MonitorState {
   // 초기화권 만료 임박 자동 사용 타이머와 그 타이머가 기준으로 삼은 만료 시각(같은 기한이면 다시 잡지 않음).
   resetCreditAutoTimer?: NodeJS.Timeout;
   resetCreditAutoExpiresAt?: string;
-  // 쓴 뒤 남은 목록을 다시 읽거나 저장하지 못했을 때, 쓰기 직전의 개수와 쓴 것이 만료되는 때
+  // 쓴 뒤 남은 목록을 다시 읽거나 저장하지 못했을 때, 쓰기 직전의 개수와 그것을 믿는 마지막 때
   resetCreditAutoUsed?: { count: number; until: number };
 }
 
@@ -1019,8 +1019,10 @@ export class UsageMonitor {
         // 짐작해서 뺀 값을 적지 않고 쓰기 직전에 확인한 목록을 적는다. 기다리는 동안 정기 조회가 새 목록을 읽었으면 그것이 더 새것이다.
         if (!after) saveCredits((read) => !read || sameResetCredits(read, stored) ? before : null);
         // 저장된 목록이 옛것이므로 다음 조회에서 바로 다시 읽고, 준 것을 볼 때까지 자동으로 또 쓰지 않는다.
+        // 정말 쓰이지 않았으면 개수가 줄지 않으므로, 길어도 30분 뒤에는 새로 읽은 목록을 믿는다.
+        const expires = Date.parse(used?.expiresAt ?? before.expiresAt ?? ""); const limit = Date.now() + RESET_CREDIT_AUTO_REDEEM_LEAD_MS;
         monitor.usageDetailsCheckedAt = undefined; monitor.resetCreditsCheckedAt = undefined;
-        monitor.resetCreditAutoUsed = { count: before.availableCount, until: Date.parse(used?.expiresAt ?? before.expiresAt ?? "") };
+        monitor.resetCreditAutoUsed = { count: before.availableCount, until: Number.isFinite(expires) ? Math.min(expires, limit) : limit };
       }
       // 다시 조회한 목록이 있으면 공급자의 답보다 그것을 믿는다. 조회하지 못했을 때만 썼다는 답을 그대로 따른다.
       if (after ? !wasResetCreditSpent(before, after, used?.id ?? null) : !outcome) {
@@ -1056,7 +1058,7 @@ export class UsageMonitor {
     } catch {
       credits = null;
     }
-    // 썼으면 개수가 줄어야 한다. 줄어든 것을 보거나 쓴 것이 만료될 때까지 다시 예약하지 않는다. 만료 시각은 화면마다 자릿수가 달라 비교하지 않는다.
+    // 썼으면 개수가 줄어야 한다. 줄어든 것을 보거나 정한 때가 지나기 전에는 다시 예약하지 않는다. 만료 시각은 화면마다 자릿수가 달라 비교하지 않는다.
     const used = monitor.resetCreditAutoUsed;
     if (used && (observed && observed.availableCount < used.count || Date.now() >= used.until)) monitor.resetCreditAutoUsed = undefined;
     const expiresAt = credits && credits.availableCount > 0 ? credits.expiresAt : null;
