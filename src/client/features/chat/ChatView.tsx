@@ -10,6 +10,7 @@ import { ContinueChatDialog } from "../../components/ContinueChatDialog";
 import { GitBranchControl } from "../../components/GitBranchControl";
 import { isNotRepository } from "../../lib/git-repository";
 import { missingInstructions } from "./workspace-instructions";
+import { PaneResizers } from "../../components/PaneResizers";
 import { ChatDetailPanel, DETAIL_PANEL_DOCKED_QUERY, useMediaQuery } from "./ChatDetailPanel";
 import { useDetailTab } from "./detail-tabs";
 import { ToolSteps } from "./ToolSteps";
@@ -335,6 +336,8 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
   };
   const openShell = (): void => { setBrowserOpen(false); setFilesTarget(null); setShellOpen(true); };
   const sidePanelDocked = browserDocked && (browserVisible || shellVisible || Boolean(filesTarget));
+  // 지금 채팅 옆에 나란히 놓인 칸. 폭은 칸마다 따로 기억한다(#392).
+  const sidePane = sidePanelDocked ? browserVisible ? "browser" : shellVisible ? "shell" : "files" : detailDocked && detailVisible && selectedChat ? "detail" : null;
   const [openStepRows, setOpenStepRows] = useState<Record<string, boolean>>({});
   // 태블릿(701px~1180px)에서 긴 코드·diff 열람 시 좌측 채팅 목록을 접어 본문 폭을 넓힐 수 있게 한다.
   const [tabletSidebarCollapsed, setTabletSidebarCollapsed] = useState(false);
@@ -1563,7 +1566,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
         <label className="tool-details-toggle"><input type="checkbox" checked={showToolDetails} onChange={(event) => setShowToolDetails(event.target.checked)} />{t("도구·diff 상세 보기")}</label>
   </div>;
   return <>
-    <section className={`chat-layout${(browserVisible || shellVisible) && browserDocked ? " has-browser" : filesTarget && browserDocked ? " has-files" : detailDocked && detailVisible && selectedChat ? " has-detail" : ""}${tabletSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
+    <section className={`chat-layout${sidePane ? ` has-${sidePane === "shell" ? "browser" : sidePane}` : ""}${tabletSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
     <aside className="chat-list" ref={chatListRef} onScroll={(event) => { listState.scrollTop = event.currentTarget.scrollTop; }}><div className="list-title"><h3 className="sr-only">{t("채팅")}</h3>
         {!selectingChats && newChatMenu()}
         {!selectingChats && <button type="button" className="chat-search-toggle" aria-label={t("대화 검색")} title={t("대화 검색")} onClick={() => setSearchOpen(true)}><Search size={18} aria-hidden="true" /></button>}
@@ -1788,6 +1791,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
         </form>}
       </div>}
     </div>
+    {!phone && <PaneResizers side={sidePane} />}
     {browserVisible && <BrowserPanel key={selectedChat.id} chatId={Number(selectedChat.id)} projectId={Number(selectedChat.project_id)} projectName={project?.name ?? ""} state={browser.state} onState={browser.setState} socket={socket} onClose={closeBrowser} floating={!browserDocked}
       onAsk={(text, image) => { setDraft((current) => prependDraft(current, text)); if (image) void uploadAttachments([image]); if (browserDocked) textarea.current?.focus(); else closeBrowser(); }} />}
     {shellVisible && <ShellPanel key={`shell:${selectedChat.id}`} chat={selectedChat} state={shells.state} onState={shells.setState} socket={socket} onClose={closeShell} floating={!browserDocked}

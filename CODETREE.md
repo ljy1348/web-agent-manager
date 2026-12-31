@@ -266,6 +266,7 @@
 | `src/client/components/ProjectDialog.tsx` | `ProjectDialog` | `document.body` portal 팝업에서 워크스페이스 기반 새 Git 프로젝트 생성, 기존 로컬 절대 경로 등록, GitHub 저장소 clone을 세 탭으로 제공. 새 프로젝트·기존 폴더의 선택적 GitHub 저장소 생성·origin 연결과 Private/Public/Internal 선택 포함 |
 | `src/client/components/FolderField.tsx` | `FolderField` | 경로를 직접 입력하거나 폴더를 눌러 들어가며 고르는 칸. 입력 중 제안, 새 폴더 만들기(#326) |
 | `src/client/components/ActionMenu.tsx` | `ActionMenu` | 버튼을 눌러 여는 메뉴. 항목을 고르거나 바깥을 누르거나 Esc를 누르면 닫힌다(#130) |
+| `src/client/components/PaneResizers.tsx`, `src/client/components/pane-resizers.css`, `tests/e2e/pane-resize.spec.ts` | `PaneResizers`, `panesMoving`, `PANES_SETTLED` | 채팅 목록, 채팅, 옆 칸 사이의 경계선. 끌거나 화살표 키로 폭을 바꾸고 칸마다 이 기기에 기억한다. 폭은 `--pane-list`, `--pane-side`로 격자에 전하고, 채팅이 좁으면 `data-chat-narrow`를 붙여 머리줄을 두 줄로 둔다. 끄는 동안 크기를 보내면 안 되는 화면은 `panesMoving`을 보고 `PANES_SETTLED`에서 한 번 맞춘다(#392) |
 | `src/client/features/chat/ChatDetailPanel.tsx` | `ChatDetailPanel`, `useMediaQuery` | 채팅 상세 정보 창의 틀. 상태·작업·설정 탭을 고르고, 보일 것이 없는 탭은 숨기고, 알림을 누르면 그 항목으로 간다. 작업 탭(`ChatWorkTab`)도 여기 있다(#130, #360) |
 | `src/client/features/chat/detail-tabs.tsx`, `tests/e2e/chat-detail-tabs.spec.ts` | `DETAIL_TABS`, `useDetailNotice`, `useDetailVisible`, `useDetailTab`, `DetailTabList`, `DetailTabPanel` | 상세 정보 탭의 공통 부품. 항목이 진행 중·답 필요·위험한 설정을 다른 탭에도 알리고, 가려진 동안 조회를 쉬고, 고른 탭을 기억한다(#360) |
 | `src/client/features/chat/ChatStatusTab.tsx` | `ChatStatusTab` | 상태 탭. 다른 탭의 알림, 상태와 모델, 브랜치, 뒤에서 실행 중, 바뀐 파일, 한도(#360) |

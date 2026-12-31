@@ -1,6 +1,6 @@
 /* 채팅 옆 브라우저(#288) */
-.chat-layout.has-browser { grid-template-columns: 290px minmax(320px, 1fr) minmax(420px, 1.25fr); }
-.chat-layout.has-browser.sidebar-collapsed { grid-template-columns: minmax(320px, 1fr) minmax(420px, 1.25fr); }
+.chat-layout.has-browser { grid-template-columns: var(--pane-list, 290px) minmax(360px, 1fr) var(--pane-side, minmax(420px, 1.25fr)); }
+@media (max-width: 1180px) { .chat-layout.has-browser.sidebar-collapsed { grid-template-columns: minmax(360px, 1fr) var(--pane-side, minmax(420px, 1.25fr)); } }
 .browser-panel { display: flex; min-width: 0; min-height: 0; flex-direction: column; border-left: 1px solid var(--side-line); background: var(--side); }
 .browser-panel.floating { position: fixed; inset: 0; z-index: 28; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); border: 0; }
 .browser-bar { display: flex; align-items: center; gap: 4px; padding: 8px; }

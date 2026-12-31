@@ -46,10 +46,10 @@
   .app-shell > header .brand > span { width: 28px; height: 28px; }
 }
 
-/* 채팅 화면 틀: 목록 | 대화 | 상세 정보 */
+/* 채팅 화면 틀: 목록 | 대화 | 상세 정보. 끌어서 정한 폭은 PaneResizers가 --pane-list와 --pane-side에 넣고, 정하지 않았으면 여기 적힌 폭을 쓴다(#392). */
 .main-chat, .main.main-chat-terminal { padding: 0; }
-.chat-layout, .chat-layout.has-approvals { grid-template-columns: 290px minmax(0, 1fr); gap: 0; height: 100%; min-height: 0; }
-.chat-layout.has-detail { grid-template-columns: 290px minmax(0, 1fr) 290px; }
+.chat-layout, .chat-layout.has-approvals { position: relative; grid-template-columns: var(--pane-list, 290px) minmax(0, 1fr); gap: 0; height: 100%; min-height: 0; }
+.chat-layout.has-detail { grid-template-columns: var(--pane-list, 290px) minmax(0, 1fr) var(--pane-side, 290px); }
 .chat-list, .workspace { border: 0; border-radius: 0; box-shadow: none; }
 .chat-list { padding: 12px 10px; border-right: 1px solid var(--side-line); background: var(--side); }
 .approval-list { padding: 0 0 10px; border: 0; border-radius: 0; background: transparent; box-shadow: none; overflow: visible; }
@@ -142,6 +142,19 @@
 /* 이 폭에서는 앞의 버튼이 없어 제목이 칸 간격만큼 들어가 있다. 아래 줄도 맞춘다. */
 @media (min-width: 1280px) and (max-width: 1365px) { .workspace-meta { padding-left: 12px; } }
 .workspace-head-actions { gap: 4px; }
+/* 창이 넓어도 옆 칸을 넓혀 채팅이 좁아지면(#392) 같은 두 줄로 두고, 채팅·터미널 전환도 아래 줄로 내린다. */
+.chat-layout[data-chat-narrow] .workspace-head { position: relative; row-gap: 0; }
+.chat-layout[data-chat-narrow] .workspace-head > :nth-child(2) { display: contents; }
+.chat-layout[data-chat-narrow] .workspace-head > :nth-child(2) > * { grid-row: 1; grid-column: 2; }
+.chat-layout[data-chat-narrow] .workspace-head > :nth-child(3) { grid-row: 1; gap: 0; }
+.chat-layout[data-chat-narrow] .workspace-head > :nth-child(2) > .workspace-meta { min-height: 36px; grid-row: 2; grid-column: 1 / -1; align-items: center; }
+.chat-layout[data-chat-narrow] .workspace-head:has(.workspace-head-actions .chat-view-tabs) .workspace-meta { padding-right: 172px; }
+.chat-layout[data-chat-narrow] .workspace-head > :nth-child(2) > h2 { min-width: 0; }
+.chat-layout[data-chat-narrow] .workspace-status { min-height: 26px; padding-left: 0; }
+.chat-layout[data-chat-narrow] .model-chip { min-height: 26px; line-height: 26px; }
+.chat-layout[data-chat-narrow] .workspace-head-actions > .chat-view-tabs { position: absolute; right: 12px; bottom: 6px; margin: 0; }
+.chat-layout[data-chat-narrow] .workspace-head-actions > .chat-view-tabs button { min-height: 26px; padding: 2px 10px; }
+@media (min-width: 1181px) { .chat-layout[data-chat-narrow] .workspace-meta { padding-left: 12px; } }
 .workspace-head-actions .icon-button { position: relative; width: 36px; height: 36px; min-height: 36px; border: 0; border-radius: 8px; background: transparent; }
 .workspace-head-actions .icon-button:hover { background: var(--surface-muted); }
 .workspace-head-actions .detail-toggle[aria-pressed="true"] { color: var(--accent); }
@@ -336,7 +349,7 @@
 }
 /* 노트북·태블릿 */
 @media (min-width: 701px) and (max-width: 1279px) {
-  .chat-layout, .chat-layout.has-approvals { grid-template-columns: 248px minmax(0, 1fr); gap: 0; height: 100%; }
+  .chat-layout, .chat-layout.has-approvals { grid-template-columns: var(--pane-list, 248px) minmax(0, 1fr); gap: 0; height: 100%; }
   .app-shell > header .header-user { display: none; }
   .workspace-head { padding-left: 14px; }
 }
@@ -348,8 +361,8 @@
   .composer { padding-bottom: 12px; }
 }
 @media (min-width: 1280px) and (max-height: 900px) {
-  .chat-layout { grid-template-columns: 270px minmax(0, 1fr); }
-  .chat-layout.has-detail { grid-template-columns: 270px minmax(0, 1fr) 280px; }
+  .chat-layout { grid-template-columns: var(--pane-list, 270px) minmax(0, 1fr); }
+  .chat-layout.has-detail { grid-template-columns: var(--pane-list, 270px) minmax(0, 1fr) var(--pane-side, 280px); }
 }
 
 /* 휴대폰 */

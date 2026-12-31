@@ -3,6 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import type { Json } from "../../types";
 import { copyText } from "../../lib/clipboard";
 import { sendScreen, useScreenLink } from "../../lib/direct-socket";
+import { PANES_SETTLED, panesMoving } from "../../components/PaneResizers";
 import { FollowNote } from "./FollowNote";
 import { SHELL_MAX_COLS, SHELL_MAX_ROWS, SHELL_MIN_COLS, SHELL_MIN_ROWS } from "../../../shared/shells";
 import { t } from "../../lib/i18n";
@@ -237,7 +238,9 @@ export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null
         bottom = hostElement.scrollTop;
       });
     };
+    // 칸의 폭을 끄는 동안에는 크기를 알리지 않고, 놓으면 한 번만 맞춘다(#392).
     const scheduleResize = (): void => {
+      if (panesMoving()) return;
       cancelAnimationFrame(resizeFrame);
       resizeFrame = requestAnimationFrame(syncRows);
     };
@@ -245,6 +248,7 @@ export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null
     scheduleResize();
     const sizeObserver = new ResizeObserver(scheduleResize);
     sizeObserver.observe(hostElement);
+    window.addEventListener(PANES_SETTLED, scheduleResize);
     // 이 화면으로 돌아오거나 누르고 치고 굴리는 것만 쓴 것으로 센다. 휴대폰의 키 단추도 함께 본다.
     const consoleElement = hostElement.closest<HTMLElement>(".terminal-console")!;
     const uses = ["pointerdown", "keydown", "wheel"] as const;
@@ -397,6 +401,7 @@ export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null
       cancelAnimationFrame(resizeFrame);
       cancelAnimationFrame(followFrame);
       sizeObserver.disconnect();
+      window.removeEventListener(PANES_SETTLED, scheduleResize);
       for (const name of uses) consoleElement.removeEventListener(name, use, true);
       window.removeEventListener("focus", use);
       document.removeEventListener("visibilitychange", use);
