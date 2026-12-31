@@ -532,6 +532,14 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await expect(service.agentAct(1, { action: "type", ref: ref(opened.content, "비밀번호"), text: "x" })).rejects.toThrow("직접 입력");
   }, 30_000);
 
+  outside("결제를 묻는 사이 같은 주소에서 다른 주문을 보이면 앞의 허용으로 누르지 않는다 (#369)", async () => {
+    const opened = await service.agentOpen(1, external); const { page } = (service as any).sessions.get(1); const at = ref(opened.content, "결제"); const press = (): Promise<any> => service.agentAct(1, { action: "click", ref: at });
+    const site = press(); await until(() => last().approval?.kind === "site"); service.decide(1, last().approval!.id, true, 1); await until(() => last().approval?.kind === "action"); const { id } = last().approval!;
+    await page.evaluate(() => { history.pushState({ order: "B" }, "", location.href); }); await until(() => last().approval?.id !== id); expect(await site).toMatchObject({ status: "waiting_for_user" }); expect(await page.title()).not.toBe("결제됨");
+    // 묻기 전에 다시 적은 것은 상관없다. 카드를 보고 허용하면 누른다.
+    const again = press(); await until(() => last().approval?.kind === "action"); service.decide(1, last().approval!.id, true, 1); expect((await again).title).toBe("결제됨");
+  }, 30_000);
+
   it("사용자가 직접 조작하는 동안과 읽기 전용 채팅은 에이전트가 조작하지 못한다", async () => {
     await service.agentOpen(1, local);
     await service.command(1, "pause");
@@ -585,7 +593,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       await until(() => frames.at(-1)?.still && frames.at(-1)!.width === width); expect(imageSize(frames.at(-1)!.data)).toBe(`${width * ratio}x${500 * ratio}`); expect(frames.at(-1)).toMatchObject({ width, height: 500 });
       // 찍느라 생긴 장면을 화면이 바뀐 것으로 보면 끝없이 다시 찍는다.
       await new Promise((resolve) => setTimeout(resolve, 2_500)); const count = frames.length; await new Promise((resolve) => setTimeout(resolve, 1_500)); expect(frames).toHaveLength(count);
-      expect(frames.filter((frame) => !frame.still && frame.width === width).every((frame) => imageSize(frame.data) === `${width}x500`)).toBe(true);
+      expect(new Set(frames.filter((frame) => !frame.still && frame.width === width).map((frame) => imageSize(frame.data)))).toEqual(new Set([`${width}x500`]));
       expect(await page.evaluate(() => [window.innerWidth, window.innerHeight, window.devicePixelRatio])).toEqual([width, 500, 1]);
       // 누르면 작은 장면이 먼저 오고 선명한 장면이 뒤따른다.
       service.input(1, { kind: "mouse", type: "down", x: 5, y: 5, button: "left", clicks: 1 }); await page.evaluate(() => { document.body.style.background = "#fed"; });
@@ -1126,6 +1134,30 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     roll(3_000); await new Promise((resolve) => setTimeout(resolve, 40)); touch("w", "start", 600, 0); expect(session.coast).toBeNull(); await new Promise((resolve) => setTimeout(resolve, 300)); expect(await top()).toBeLessThan(3_300); touch("w", "cancel", 0, 0);
   }, 40_000);
 
+  it("구르던 휠은 손가락을 대거나 누르거나 쓰면 멈추고, 다른 자리의 휠과 합치지 않으며, 숫자 칸은 한 칸에 한 번만 바뀐다", async () => {
+    const { session, page, touch } = await openTouch(); const rest = (ms = 400): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms)); const top = (): Promise<number> => page.evaluate(() => scrollY); const roll = (dy: number, y = 500): void => service.input(1, { kind: "wheel", x: 300, y, dx: 0, dy });
+    // 페이지에 비율을 묻는 답을 기다리는 사이에 손가락을 대면, 답이 온 뒤에도 구르지 않는다.
+    const { evaluate } = page; let answer = (): void => undefined; page.evaluate = async (...args: any[]) => { const value = await evaluate.apply(page, args); if (value?.changes !== undefined) await new Promise<void>((resolve) => { answer = resolve; }); return value; };
+    roll(3_000); await rest(200); touch("w", "start", 600, 0); answer(); page.evaluate = evaluate; await rest(); expect(await top()).toBe(0); touch("w", "cancel", 0, 0); await session.inputQueue;
+    // 줄에 서 있던 휠도 마찬가지다.
+    let go = (): void => undefined; session.inputQueue = new Promise<void>((resolve) => { go = resolve; }); roll(3_000); touch("v", "start", 600, 0); go(); await session.inputQueue; await rest(); expect(await top()).toBe(0); touch("v", "cancel", 0, 0); await session.inputQueue;
+    for (const stop of [() => service.input(1, { kind: "mouse", type: "down", x: 300, y: 600, button: "left", clicks: 1 }), () => service.input(1, { kind: "key", key: "Shift", modifiers: [] })]) {
+      await page.evaluate(() => scrollTo(0, 0)); await rest(500); roll(3_000); await rest(60); stop(); await rest(); const at = await top(); expect(at).toBeLessThan(2_900); await rest(300); expect(await top()).toBe(at); service.input(1, { kind: "mouse", type: "up", x: 300, y: 600, button: "left", clicks: 1 }); await session.inputQueue;
+    }
+    // 바깥을 굴리다 안쪽 칸으로 옮겨 굴리면 저마다 굴린 만큼 간다.
+    await page.evaluate(() => { scrollTo(0, 0); (document.activeElement as HTMLElement)?.blur(); }); await rest(500); roll(100, 600); await rest(20); roll(100, 100); await rest(900); expect(await top() + await page.evaluate(() => document.querySelector("#inner")!.scrollTop)).toBe(200);
+    // 고른 숫자 칸은 같은 사이트의 틀 안에 있어도 휠 한 칸에 한 번만 바뀐다.
+    await page.evaluate(() => { scrollTo(0, 0); document.body.innerHTML = "<input id=n type=number value=5 style='display:block;width:600px;height:300px'>"; (window as any).wheels = 0; addEventListener("wheel", () => { (window as any).wheels += 1; }); (document.querySelector("#n") as HTMLInputElement).focus(); }); await rest(500);
+    roll(-100, 150); await rest(600); expect(await page.evaluate(() => (window as any).wheels)).toBe(1);
+  }, 60_000);
+
+  it("장면의 크기를 바꾸다 한 번 거절당해도 다시 오고, 브라우저를 닫으면 장면 보내기를 정리한다", async () => {
+    const { session, page } = await openTouch(); const wide = (frame: { data: string }): string => imageSize(frame.data).split("x")[0]; await until(() => wide(frames.at(-1)!) === "900"); const { cdp } = session; const { send } = cdp; let refused = 0;
+    cdp.send = (method: string, params: any) => method === "Page.startScreencast" && params.maxWidth === 900 && refused < 2 ? (refused += 1, Promise.reject(new Error("새 문서로 바뀌는 중"))) : send.call(cdp, method, params);
+    service.input(1, { kind: "wheel", x: 300, y: 500, dx: 0, dy: 100 }); await until(() => refused === 2); await until(() => wide(frames.at(-1)!) === "900"); cdp.send = send;
+    const cleared = vi.spyOn(globalThis, "clearInterval"); await service.close(1); expect(page.cast).toBeNull(); expect(cleared.mock.calls.some(([timer]) => (timer as any)?._repeat === 1_500)).toBe(true); cleared.mockRestore();
+  }, 40_000);
+
   it("굴리거나 영상을 보는 동안에는 장면을 작게 받고, 멈추면 본래 크기로 돌아오며, 작은 광고에는 줄이지 않는다", async () => {
     const { page } = await openTouch(); const wide = (frame: { data: string }): number => { const bytes = Buffer.from(frame.data, "base64"); for (let at = 2; ;) { const kind = bytes[at + 1]; if (kind >= 0xc0 && kind <= 0xc2) return bytes.readUInt16BE(at + 7); at += 2 + bytes.readUInt16BE(at + 2); } };
     const last = (): number => wide(frames.at(-1)!); const full = 900; const small = Math.round(full * Math.sqrt(500_000 / (900 * 700))); await until(() => last() === full);
@@ -1138,11 +1170,15 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     // 큰 영상은 틀고 있는 동안 작게 받고, 멈추면 되돌린다.
     await page.evaluate(async () => { const canvas = document.createElement("canvas"); canvas.width = 600; canvas.height = 400; const pen = canvas.getContext("2d")!; let count = 0; setInterval(() => { pen.fillStyle = `rgb(0,${count = (count + 9) % 255},0)`; pen.fillRect(0, 0, 600, 400); }, 30); const video = document.createElement("video"); video.muted = true; video.style.cssText = "position:fixed;left:100px;top:100px;width:600px;height:400px"; video.srcObject = canvas.captureStream(30); document.body.append(video); await video.play(); });
     await vi.waitFor(() => expect(Math.abs(last() - small)).toBeLessThan(2), { timeout: 8_000 }); await page.evaluate(() => document.querySelector("video")!.pause()); await vi.waitFor(() => expect(last()).toBe(full), { timeout: 8_000 });
+    // 틀 안에서 트는 영상은 그 틀이 화면에 보일 때만 센다.
+    await page.evaluate(async () => { document.querySelector("video")!.remove(); const box = document.createElement("iframe"); box.id = "box"; box.style.cssText = "position:absolute;left:0;top:5000px;width:800px;height:500px"; box.srcdoc = "<body style='margin:0'>"; document.body.append(box); await new Promise((resolve) => { box.onload = resolve; });
+      const inside = box.contentDocument!; const canvas = inside.createElement("canvas"); canvas.width = 700; canvas.height = 450; const pen = canvas.getContext("2d")!; let count = 0; setInterval(() => { pen.fillStyle = `rgb(0,${count = (count + 9) % 255},0)`; pen.fillRect(0, 0, 700, 450); }, 30); const video = inside.createElement("video"); video.muted = true; video.srcObject = canvas.captureStream(30); inside.body.append(video); await video.play(); });
+    const seen = (): Promise<boolean> => (service as any).watchingVideo(page, 900 * 700); expect(await seen()).toBe(false); await page.evaluate(() => document.querySelector("#box")!.scrollIntoView()); await vi.waitFor(async () => expect(await seen()).toBe(true));
   }, 60_000);
 
   it("페이지를 여는 동안에는 여는 중이라고 알리고 장면을 작게 쉬며 받으며, 다 열리거나 새 문서가 없으면 되돌린다", async () => {
     const { page } = await openTouch(); const wide = (frame: { data: string }): number => { const bytes = Buffer.from(frame.data, "base64"); for (let at = 2; ;) { const kind = bytes[at + 1]; if (kind >= 0xc0 && kind <= 0xc2) return bytes.readUInt16BE(at + 7); at += 2 + bytes.readUInt16BE(at + 2); } };
-    const small = Math.round(900 * Math.sqrt(500_000 / (900 * 700))); await until(() => wide(frames.at(-1)!) === 900); expect(last().opening).toBe(false);
+    const small = Math.round(900 * Math.sqrt(500_000 / (900 * 700))); await until(() => wide(frames.at(-1)!) === 900 && !last().opening);
     // 옛 화면이 쉬지 않고 바뀌어도 새 페이지를 기다리는 동안에는 작게, 1초에 16번쯤까지만 받는다.
     await page.evaluate(() => { const box = document.createElement("div"); box.style.cssText = "position:fixed;left:0;top:0;width:120px;height:60px"; document.body.append(box); let count = 0; setInterval(() => { box.style.background = `rgb(${count = (count + 9) % 255},0,0)`; }, 10); });
     let release!: () => void; hold = new Promise((resolve) => { release = resolve; }); await page.evaluate(() => { location.href = "/sniff?slow"; }); await until(() => last().opening); await until(() => Math.abs(wide(frames.at(-1)!) - small) < 2);

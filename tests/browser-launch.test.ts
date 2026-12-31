@@ -54,6 +54,8 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     const allowed = lines.map((line) => fs.readFileSync(`/proc/${line.trim().split(" ")[0]}/status`, "utf8").match(/^Cpus_allowed_list:\s*(\S+)/m)![1]);
     expect(allowed.length).toBeGreaterThan(0); expect(new Set(allowed).size).toBe(1); expect(cpuList(allowed[0])).toHaveLength(1);
     expect(await browser.close()).toBe(true);
+    // 코어를 정할 수 없는 컴퓨터에서는 묶지 않고 켠다.
+    const plain = await launch("no-cores", { cpuCores: 1, findProgram: (name: string) => name === "taskset" ? "/bin/false" : null }); expect(await plain.close()).toBe(true);
   }, 60_000);
   afterAll(() => { server.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
 

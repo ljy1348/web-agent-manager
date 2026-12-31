@@ -326,7 +326,10 @@ function startProgram(options: LaunchOptions, name: string, env: Record<string, 
   if (throughTmux && !child) log.warn("tmux가 꺼져 있어 브라우저를 직접 켭니다. 맥에서는 같은 네트워크의 기기에 접속하지 못할 수 있습니다.");
   if (child) return child;
   const cpus = allowedCpus(); const kept = keepWithinCores(program, args, options.cpuCores, cpus, cpus.length ? (options.findProgram ?? findProgram)("taskset") : null);
-  return startDirectly(kept.program, kept.args, env);
+  // 있어도 쓸 수 없는 컴퓨터에서는 묶지 않고 켠다.
+  const usable = kept.program === program || spawnSync(kept.program, ["-c", kept.args[1], "true"], { stdio: "ignore", timeout: 5_000 }).status === 0;
+  if (!usable) log.warn("브라우저를 정한 코어에 묶지 못해 그대로 켭니다", { cpus: kept.args[1] });
+  return startDirectly(usable ? kept.program : program, usable ? kept.args : args, env);
 }
 
 // 프로필 하나로 브라우저를 켠다.

@@ -55,6 +55,16 @@ describe("휴대폰·일반 브라우저와 서버의 직접 연결 (#367)", () 
     view.hub.browserFrame(new Set([1]), { data: picture.toString("base64"), width: 8, height: 6 }); expect(stuck).not.toContain(client.frames.sent.at(-1).lane); for (const id of [1, 2, 3, 5]) sendScreen(view.main, { type: "browser_ack", chatId: 1, id }); await vi.waitFor(() => expect(client.frames.sent).toEqual([]));
     // 한 길이 끊기면 남은 길로 보내고 잠시 뒤 다시 연다.
     [...client.lanes.values()][0].screen.terminate(); await vi.waitFor(() => expect(open_()).toBe(2)); view.hub.browserFrame(new Set([1]), { data: picture.toString("base64"), width: 8, height: 6 }); await vi.waitFor(() => expect(got).toHaveLength(6)); await vi.waitFor(() => expect(open_()).toBe(3), { timeout: 15_000 });
+    // 선명한 사진은 앞의 장면을 베껴 만들어도 새 그림으로 간다.
+    const count = got.length; const plain = { data: picture.toString("base64"), width: 8, height: 6 }; view.hub.browserFrame(new Set([1]), plain); const sharp = Buffer.alloc(120_000, 9); view.hub.browserFrame(new Set([1]), { ...plain, data: sharp.toString("base64"), still: true });
+    client.frames.sent = []; client.frames.acked = client.frames.next - 1; (view.hub as any).resumeFrames(client); await vi.waitFor(() => expect(got.slice(count).some((frame) => frame.still && Buffer.from(frame.data).equals(sharp))).toBe(true));
+    // 글이 많이 쌓인 길은 피한다.
+    client.frames = { next: 50, sent: [], latest: null, window: 4, base: Infinity, basedAt: 0 }; const { direct } = client; const [lane] = [...client.lanes.values()]; Object.defineProperty(direct, "bufferedAmount", { configurable: true, value: 2 * 1024 * 1024 }); expect(view.hub.browserFrame(new Set([1]), plain)).toBe(true); expect(client.frames.sent.at(-1).lane).not.toBe(direct);
+    // 마지막 장면을 보낸 길이 받기 전에 끊기면, 페이지가 멎어 있어도 남은 길로 다시 보낸다. 받은 뒤에 끊긴 것은 다시 보내지 않는다.
+    delete direct.bufferedAmount; client.frames = { next: 60, sent: [{ id: 60, at: Date.now(), still: false, lane: direct }], latest: null, window: 4, base: Infinity, basedAt: 0 }; client.frames.next = 61; view.hub.browserFrame(new Set([1]), plain); expect(client.frames.last.lane).toBe(lane.screen); const id = client.frames.last.id; lane.screen.terminate(); await vi.waitFor(() => expect(client.frames.last.id).toBeGreaterThan(id));
+    await vi.waitFor(() => expect(got.some((frame) => frame.id === client.frames.last.id)).toBe(true)); const [other] = [...client.lanes.values()]; client.frames.last.lane = other.screen; client.frames.acked = client.frames.last.id; const { next } = client.frames; other.screen.terminate(); await vi.waitFor(() => expect(open_()).toBeLessThan(2)); await new Promise((resolve) => setTimeout(resolve, 200)); expect(client.frames.next).toBe(next);
+    // 브라우저를 그만 보면 보조 길만 닫고, 다시 보면 연다.
+    await vi.waitFor(() => expect(open_()).toBe(3), { timeout: 15_000 }); widenLink(view.main, false); await vi.waitFor(() => expect(client.lanes.size).toBe(0), { timeout: 10_000 }); expect(linkSocket(view.main)).not.toBe(view.main); widenLink(view.main); await vi.waitFor(() => expect(open_()).toBe(3), { timeout: 15_000 });
     client.direct.terminate(); await vi.waitFor(() => expect(client.lanes).toBeUndefined(), { timeout: 5_000 });
   }, 60_000);
 

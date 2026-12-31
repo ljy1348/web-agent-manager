@@ -695,7 +695,7 @@ export class CdpPage extends EventEmitter {
   private openerTargetId?: string;
   private domLoaded = true;
   // 새 문서를 열기 시작한 때와, 여는 중이라고 알렸는지
-  private openingAt = 0; private toldOpening = false;
+  private openingAt = 0; private toldOpening = false; private openingTimer?: NodeJS.Timeout;
   // 메인 틀이 새 문서로 넘어간 횟수와 확인창이 떠 있는지
   private documents = 0; private dialogOpen = false;
   private readonly domLoadWaiters = new Set<() => void>();
@@ -890,10 +890,11 @@ export class CdpPage extends EventEmitter {
 
   // 여는 중인지가 바뀌면 opening으로 알린다.
   private tellOpening(): void {
-    if (!this.toldOpening) this.openingAt = Date.now();
-    const next = this.opening(); if (next === this.toldOpening) return;
-    this.toldOpening = next; this.emit("opening", next);
-    if (next) setTimeout(() => this.tellOpening(), OPENING_LIMIT_MS + 50).unref();
+    clearTimeout(this.openingTimer);
+    // 이동마다 시작한 때부터 센다.
+    if (this.moving) this.openingAt = this.moving.at;
+    const next = this.opening(); if (next) this.openingTimer = setTimeout(() => this.tellOpening(), this.openingAt + OPENING_LIMIT_MS + 50 - Date.now()).unref();
+    if (next !== this.toldOpening) { this.toldOpening = next; this.emit("opening", next); }
   }
 
   private markLoaded(): void {
@@ -934,7 +935,8 @@ export class CdpPage extends EventEmitter {
         // 요청을 보지 못한 문서는 원래 기기로 열린 것으로 본다. 우리가 다시 연 것이면 바꾼 기기로 열린 것이다.
         this.document = this.opened.get(loaderId ?? "") ?? { device: this.moving?.renew ? this.device : null, posted: null, touched: false, renewed: false };
         // 앞서 가던 곳이 늦게 넘어온 것이면 새로 가는 이동은 아직 남아 있다.
-        if (!this.moving?.id || this.moving.id === loaderId) this.moving = null;
+        // 시작을 보지 못한 이동은 지금부터 센다.
+        if (!this.moving) this.openingAt = Date.now(); else if (!this.moving.id || this.moving.id === loaderId) this.moving = null;
         this.domLoaded = false; this.tellOpening();
         void this.syncRuntimeMode(url);
       }
@@ -948,7 +950,7 @@ export class CdpPage extends EventEmitter {
       // 다른 문서를 받는 중에 옛 문서가 주소를 고쳐 쓴 것은 이동이 끝난 것이 아니다.
       if (isMain && params.frameId === this.mainFrameId && !this.moving?.id && !this.moving?.renew) { this.moving = null; this.markLoaded(); }
       // 보던 주소를 그대로 다시 적은 것은 옮겨 간 것이 아니다. 다 열린 뒤에 이렇게 하는 사이트가 있어 AI의 누르기가 거절됐다(#369).
-      if (moved) this.emit("framenavigated", frame);
+      this.emit(moved ? "framenavigated" : "rewritten", frame);
     });
     session.on("Page.frameDetached", (params: { frameId: string; reason?: string }) => {
       // 다른 프로세스로 옮겨 간 것이면 틀은 그대로 있다.

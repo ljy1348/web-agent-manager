@@ -22,7 +22,7 @@ const LANE_RETRY_MS = 5_000;
 // 직접 연결을 끝낸 까닭. 서버의 기록에서 가릴 수 있게 함께 보낸다(#378).
 export type DirectEnd = "idle" | "lost" | "timeout" | "failed" | "main" | "gone";
 
-interface Shortcut { socket: WebSocket | null; held: string[] | null; listeners: Set<() => void>; stop(why?: DirectEnd): void; widen?(): void; idle?: number; retryMs: number }
+interface Shortcut { socket: WebSocket | null; held: string[] | null; listeners: Set<() => void>; stop(why?: DirectEnd): void; widen?(on: boolean): void; idle?: number; retryMs: number }
 const shortcuts = new WeakMap<WebSocket, Shortcut>();
 
 // 앱이 다른 컴퓨터의 채팅을 메인을 거쳐 보고 있거나 WebRTC를 쓸 수 있을 때만 시도한다.
@@ -49,8 +49,19 @@ function seek(main: WebSocket, shortcut: Shortcut): void {
   let over = false;
   let movedAt = 0;
   const lanes = new Map<string, PeerSocket | null>();
-  const askLane = (name: string): void => { if (over || !peer || shortcut.socket !== direct || lanes.has(name) || main.readyState !== WebSocket.OPEN) return; lanes.set(name, null); main.send(JSON.stringify({ type: "direct_lane", lane: name })); };
-  shortcut.widen = () => { if (peer && direct === (peer as unknown as WebSocket)) for (let index = 0; index < LANES; index += 1) askLane(String(index)); };
+  let wide = false; let narrowing = 0;
+  const askLane = (name: string): void => {
+    if (over || !wide || !peer || shortcut.socket !== direct || lanes.has(name) || main.readyState !== WebSocket.OPEN) return;
+    lanes.set(name, null); main.send(JSON.stringify({ type: "direct_lane", lane: name }));
+    // 서버가 접속 정보를 만들지 못하면 답이 없다.
+    window.setTimeout(() => { if (lanes.get(name) === null) { lanes.delete(name); askLane(name); } }, PEER_TIMEOUT_MS);
+  };
+  // 브라우저를 보는 동안에만 보조 길을 둔다. 크기나 채팅을 바꾸며 잠깐 놓는 것에는 닫지 않는다.
+  shortcut.widen = (on) => {
+    window.clearTimeout(narrowing);
+    if (!on) { narrowing = window.setTimeout(() => { wide = false; const open = [...lanes.values()]; lanes.clear(); for (const lane of open) lane?.close(); }, LANE_RETRY_MS); return; }
+    wide = true; if (peer && direct === (peer as unknown as WebSocket)) for (let index = 0; index < LANES; index += 1) askLane(String(index));
+  };
   // 서버가 준 접속 정보로 보조 길을 하나 연다. 여기로 온 장면은 본 연결로 온 것처럼 넘긴다.
   const openLane = async (name: string, sdp: string, stun: string[]): Promise<void> => {
     if (over || lanes.get(name) !== null || !lanes.has(name)) return;
@@ -176,8 +187,8 @@ function sendText(main: WebSocket, text: string): void {
   if (target.readyState === WebSocket.OPEN) target.send(text);
 }
 
-// 브라우저를 보는 화면이 장면을 받을 보조 길을 연다. 서버와 직접 이었을 때만 열리고, 옛 서버는 이 요청을 모른다.
-export function widenLink(main: WebSocket | null): void { if (main) shortcuts.get(main)?.widen?.(); }
+// 브라우저를 보는 화면이 장면을 받을 보조 길을 열고, 그만 보면 닫는다. 서버와 직접 이었을 때만 열리고, 옛 서버는 이 요청을 모른다.
+export function widenLink(main: WebSocket | null, on = true): void { if (main) shortcuts.get(main)?.widen?.(on); }
 
 // 화면의 요청을 보낸다. 길을 옮기는 중이면 모아 두었다가 순서대로 보낸다.
 export function sendScreen(main: WebSocket | null, message: object): void {

@@ -191,7 +191,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, openi
     socket.addEventListener("message", receive); socket.addEventListener("frame", picture);
     observer.observe(element);
     tell();
-    return () => { window.clearTimeout(timer); observer.disconnect(); socket.removeEventListener("message", receive); socket.removeEventListener("frame", picture); };
+    return () => { widenLink(main, false); window.clearTimeout(timer); observer.disconnect(); socket.removeEventListener("message", receive); socket.removeEventListener("frame", picture); };
   }, [chatId, link, direct]);
   // 직접 그리는 동안에는 옮겨 그릴 수 없는 곳이 보일 때만 장면을 받는다. 옛 서버는 이 요청을 모르고 계속 보낸다.
   const wanted = mirrored ? want : "all";

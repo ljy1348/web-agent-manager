@@ -22,8 +22,8 @@ import type { MirrorShot } from "../../shared/browser-mirror";
 import { parseBrowserInput, type BrowserInput, type BrowserState, type BrowserViewport } from "../../shared/browser";
 
 // 시청자마다 따로 세는 장면. sent는 보냈지만 봤다는 답이 없는 장면이고, latest는 자리가 나면 보낼 가장 새 장면이다.
-// window는 답을 기다리지 않고 이어 보낼 장수, base는 요즘 가장 빨랐던 답의 시간이다. acked는 답이 온 가장 새 장면의 번호, lane은 그 장면을 보낸 길이다.
-interface ViewerFrames { next: number; acked?: number; lastAt?: number; sent: Array<{ id: number; at: number; still: boolean; lane?: ScreenSocket }>; latest: BrowserFrame | null; window: number; base: number; basedAt: number; low?: number; seen?: number; before?: { window: number; late: number }; note?: { from: number; to: number; made: number; waits: number[]; bytes: number }; retry?: NodeJS.Timeout }
+// window는 답을 기다리지 않고 이어 보낼 장수, base는 요즘 가장 빨랐던 답의 시간이다. acked는 답이 온 가장 새 장면의 번호, lane은 그 장면을 보낸 길이다. last는 가장 나중에 보낸 장면으로, 받기 전에 그 길이 끊기면 다시 보낸다.
+interface ViewerFrames { next: number; acked?: number; lastAt?: number; sent: Array<{ id: number; at: number; still: boolean; lane?: ScreenSocket }>; last?: { id: number; lane: ScreenSocket; frame: BrowserFrame }; latest: BrowserFrame | null; window: number; base: number; basedAt: number; low?: number; seen?: number; before?: { window: number; late: number }; note?: { from: number; to: number; made: number; waits: number[]; bytes: number }; retry?: NodeJS.Timeout }
 
 interface ClientState {
   socket: WebSocket;
@@ -159,7 +159,11 @@ const FRAME_ROUND = 5;
 const FRAME_NOTE_MS = 10_000;
 // still은 화면이 멎은 뒤에 보내는 선명한 장면이다. 앞의 장면이 모두 간 뒤에만 보내 움직임을 막지 않는다.
 // scrollY는 이 장면에서 page 문서가 굴러간 위치다. 화면이 새 장면을 기다리지 않고 먼저 밀 때 쓴다(#369).
-export interface BrowserFrame { data: string; width: number; height: number; still?: boolean; scrollY?: number; page?: string; bytes?: Buffer }
+export interface BrowserFrame { data: string; width: number; height: number; still?: boolean; scrollY?: number; page?: string }
+
+// 글자로 온 사진을 바이트로 바꾼 것. 여러 화면에 보낼 때 한 번만 바꾼다.
+const pictures = new WeakMap<BrowserFrame, Buffer>();
+const pictureOf = (frame: BrowserFrame): Buffer => { const made = pictures.get(frame) ?? Buffer.from(frame.data, "base64"); pictures.set(frame, made); return made; };
 
 export interface BrowserHandlers {
   view(chatId: number, viewport: BrowserViewport): void;
@@ -297,27 +301,35 @@ export class RealtimeHub {
     const waiting = (): ViewerFrames["sent"] => frames.sent.filter(({ id }) => id > (frames.acked ?? 0));
     // 가장 덜 막힌 길
     const load = (lane: ScreenSocket): number => frames.sent.filter((frame) => frame.lane === lane).length;
-    const free = (): ScreenSocket => lanes.reduce((best, lane) => load(lane) < load(best) ? lane : best);
+    const free = (): ScreenSocket | undefined => lanes.filter((lane) => lane.bufferedAmount <= FRAME_BUFFER_BYTES).sort((a, b) => load(a) - load(b))[0];
     const hasRoom = (): boolean => {
       // 답을 기다리는 시간은 장면마다 따로 잰다. 하나가 늦었다고 방금 보낸 것까지 받은 것으로 보지 않는다.
       const lost = frames.sent.filter(({ at }) => Date.now() - at > FRAME_ACK_MS);
       if (lost.length) { frames.sent = frames.sent.filter((frame) => !lost.includes(frame)); frames.window = 1; }
       const ahead = waiting(); if (ahead.length && frames.base !== Infinity && Date.now() - ahead[0].at > lateAnswer(frames.base) + FRAME_STUCK_MS) return false;
-      return ahead.length < (frames.latest?.still ? 1 : Math.floor(frames.window)) && free().bufferedAmount <= FRAME_BUFFER_BYTES;
+      return ahead.length < (frames.latest?.still ? 1 : Math.floor(frames.window)) && Boolean(free());
     };
     if (frames.latest && hasRoom()) {
-      const id = frames.next++; frames.lastAt = Date.now(); const lane = free(); const { latest } = frames; const { data, bytes: _, ...about } = latest; const head = { chatId: client.browserChatId, id, ...about };
+      const id = frames.next++; frames.lastAt = Date.now(); const lane = free()!; const { latest } = frames; const { data, ...about } = latest; const head = { chatId: client.browserChatId, id, ...about };
       frames.sent.push({ id, at: Date.now(), still: Boolean(latest.still), lane });
       // 직접 이은 길로는 사진을 그대로 보낸다. 글자로 바꾸면 3분의 1이 커진다.
-      const bytes = client.binary && lane instanceof PeerScreen ? latest.bytes ??= Buffer.from(data, "base64") : undefined;
+      const bytes = client.binary && lane instanceof PeerScreen ? pictureOf(latest) : undefined;
       if (frames.note && !latest.still) frames.note.bytes += bytes?.length ?? data.length;
       if (bytes) (lane as PeerScreen).sendFrame(head, bytes); else lane.send(JSON.stringify({ type: "browser_frame", payload: { ...head, data } }));
-      frames.latest = null;
+      frames.last = { id, lane, frame: latest }; frames.latest = null;
     }
     if (hasRoom()) { clearTimeout(frames.retry); frames.retry = undefined; return true; }
     frames.retry ??= setTimeout(() => { frames.retry = undefined; if (client.frames === frames && this.isUsable(client)) this.resumeFrames(client); }, FRAME_RETRY_MS);
     frames.retry.unref();
     return false;
+  }
+
+  // 끊긴 길로 보낸 것은 답을 기다리지 않는다. 가장 새 장면이 그 길에 있었으면 다시 보낸다. 멎은 페이지는 새 장면을 주지 않아 옛 화면이 남는다.
+  private leaveLane(client: ClientState, lane: ScreenSocket): void {
+    const { frames } = client; if (!frames) return;
+    frames.sent = frames.sent.filter((frame) => frame.lane !== lane);
+    if (frames.last?.lane === lane && frames.last.id > (frames.acked ?? 0)) frames.latest ??= frames.last.frame;
+    this.resumeFrames(client);
   }
 
   // 장면을 보낼 수 있는 길. 보조 길은 직접 이은 동안에만 쓴다.
@@ -366,7 +378,7 @@ export class RealtimeHub {
   private resetFrames(client: ClientState): void {
     if (!client.frames) return;
     clearTimeout(client.frames.retry);
-    client.frames = { ...client.frames, sent: [], latest: null, retry: undefined };
+    client.frames = { ...client.frames, sent: [], last: undefined, latest: null, retry: undefined };
   }
 
   // 채팅 옆 터미널의 구독과 입력을 처리할 콜백을 등록한다(#313).
@@ -781,7 +793,7 @@ export class RealtimeHub {
     const timer = setTimeout(() => transport.drop(link), PEER_OPEN_MS); timer.unref();
     const gone = (): void => {
       clearTimeout(timer); if (client.lanes?.get(name) !== lane) return;
-      client.lanes.delete(name); if (client.frames && lane.screen) client.frames.sent = client.frames.sent.filter((frame) => frame.lane !== lane.screen);
+      client.lanes.delete(name); if (lane.screen) this.leaveLane(client, lane.screen);
     };
     try {
       const sdp = await transport.start(link, {
