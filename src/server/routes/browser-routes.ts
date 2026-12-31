@@ -38,6 +38,7 @@ export function createBrowserRouter(browser: ChatBrowserService, grants: ChatGra
   router.get("/chats/:id/browser/problems", ...guards, handle((chatId) => browser.listProblems(chatId), "problems"));
   router.post("/chats/:id/browser/pick", ...guards, handle((chatId, request) => browser.pick(chatId, request.body?.x, request.body?.y), "pick"));
   router.post("/chats/:id/browser/approval", ...guards, handle((chatId, request) => browser.decide(chatId, request.body?.id, request.body?.allow, request.authUser!.id, request.body?.keep)));
+  router.put("/chats/:id/browser-sites", ...guards, handle((chatId, request) => browser.setAutoSites(chatId, request.body?.enabled, request.authUser!.id), "auto"));
   router.put("/chats/:id/browser-auto", ...guards, handle((chatId, request) => browser.setAuto(chatId, request.body?.enabled, request.authUser!.id), "auto"));
   router.post("/chats/:id/browser/dialog", ...guards, handle((chatId, request) => browser.answerDialog(chatId, request.body?.accept, request.body?.text, request.body?.id)));
   router.post("/chats/:id/browser/close", ...guards, handle((chatId) => browser.close(chatId)));

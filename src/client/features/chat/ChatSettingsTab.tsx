@@ -18,12 +18,14 @@ interface ChatSwitchProps {
   path: string;
   // 켜 두면 위험한 설정일 때, 상태 탭에 보일 짧은 말
   risk?: string;
+  // 바로 위 카드와 같은 제목이면 제목을 되풀이하지 않는다.
+  follows?: boolean;
   onChanged: () => Promise<void> | void;
   children?: React.ReactNode;
 }
 
 // 채팅마다 켜고 끄는 설정 한 칸. 누르면 바로 저장하고 채팅 목록을 다시 읽는다.
-function ChatSwitch({ title, label, description, enabled, path, risk, onChanged, children }: ChatSwitchProps): React.ReactElement {
+function ChatSwitch({ follows, title, label, description, enabled, path, risk, onChanged, children }: ChatSwitchProps): React.ReactElement {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const section = useDetailNotice(title, enabled && risk ? "risk" : null, risk);
@@ -33,7 +35,7 @@ function ChatSwitch({ title, label, description, enabled, path, risk, onChanged,
       setError(caught instanceof Error ? caught.message : t("바꾸지 못했습니다."));
     } finally { setSaving(false); }
   }
-  return <section ref={section}><h3>{title}</h3>
+  return <section ref={section}>{!follows && <h3>{title}</h3>}
     <label className="chat-detail-switch"><input type="checkbox" role="switch" checked={enabled} disabled={saving} onChange={() => void toggle()} />{label}</label>
     <p>{description}</p>
     {error && <p className="chat-detail-error" role="alert">{error}</p>}
@@ -61,9 +63,9 @@ function ChatGrantList({ chatId }: { chatId: number }): React.ReactElement | nul
     const load = async (): Promise<void> => {
       if (!document.hidden) {
         const mine = ++turn.current;
-        const show = (next: ChatGrant[], unread = false): void => { if (mine === turn.current) { setGrants(next); setError(unread ? t("사이트에 허용한 것은 지금 읽지 못했습니다.") : ""); } };
+        const show = (next: ChatGrant[]): void => { if (mine === turn.current) { setGrants(next); setError(""); } };
         // 옛 버전의 컴퓨터에는 이 목록이 없다.
-        await quickApi(path).then((data) => show(data.grants ?? [], Boolean(data.unread)), (caught) => { if (caught instanceof ApiError && caught.status === 404) show([]); else if (mine === turn.current) setError(t("허용한 것을 읽지 못했습니다.")); });
+        await quickApi(path).then((data) => show(data.grants ?? []), (caught) => { if (caught instanceof ApiError && caught.status === 404) show([]); else if (mine === turn.current) setError(t("허용한 것을 읽지 못했습니다.")); });
       }
       if (open) timer = window.setTimeout(() => void load(), GRANTS_POLL_MS);
     };
@@ -107,8 +109,11 @@ export function ChatSettingsTab({ project, chat, handoverTargets, onChanged, onO
     {/* 작업 폴더 밖의 파일을 묻지 않고 쓰게 한다(#293). */}
     <ChatSwitch title={t("작업 폴더 밖 접근")} label={t("이 채팅은 모든 폴더 항상 허용")} enabled={Boolean(chat.allow_outside)} path={`/chats/${chatId}/outside-access`} risk={t("모든 폴더 허용")} onChanged={onChanged}
       description={chat.allow_outside ? t("다른 폴더의 파일도 묻지 않고 읽고 고칩니다.") : t("새 폴더에 접근할 때마다 묻습니다. 모든 채팅에 허용하려면 앱 설정에서 켜세요.")} />
+    {/* AI가 브라우저에서 사이트를 묻지 않고 쓰게 한다. 결제는 묻는다(#394). */}
+    <ChatSwitch title={t("AI 브라우저")} label={t("이 채팅은 사이트 조작 자동 허용")} enabled={Boolean(chat.browser_sites)} path={`/chats/${chatId}/browser-sites`} risk={t("사이트 자동 허용")} onChanged={onChanged}
+      description={chat.browser_sites ? t("로그인한 사이트까지 묻지 않고 읽고 조작합니다. 글을 올리거나 지우는 것도 묻지 않습니다. 카드 정보 입력과 결제는 묻습니다.") : t("처음 쓰는 사이트마다 묻습니다. 모든 채팅에 허용하려면 앱 설정에서 켜세요.")} />
     {/* AI가 브라우저에서 결제까지 묻지 않고 하게 한다(#346). */}
-    <ChatSwitch title={t("AI 브라우저")} label={t("이 채팅은 결제까지 자동 허용")} enabled={Boolean(chat.browser_auto)} path={`/chats/${chatId}/browser-auto`} risk={t("결제까지 자동 허용")} onChanged={onChanged}
+    <ChatSwitch follows title={t("AI 브라우저")} label={t("이 채팅은 결제까지 자동 허용")} enabled={Boolean(chat.browser_auto)} path={`/chats/${chatId}/browser-auto`} risk={t("결제까지 자동 허용")} onChanged={onChanged}
       description={chat.browser_auto ? t("사이트 접속, 카드 정보 입력, 결제를 묻지 않고 합니다. 실제로 돈이 나갈 수 있습니다.") : t("처음 쓰는 사이트와 결제 단계에서만 묻습니다. 앱 설정에서 모든 채팅에 허용했으면 이 채팅도 묻지 않습니다.")} />
     <ChatGrantList chatId={chatId} />
     {/* 큰 작업을 여러 에이전트에게 나눠 맡긴다(#170). */}

@@ -100,7 +100,7 @@ for (const width of [390, 1440]) test(`항목을 상태·작업·설정 탭으�
   for (const name of ["한도에 걸리면", "작업 폴더 밖 접근", "AI 브라우저", "오케스트레이션", "코드 리뷰", "PR 리뷰 받기"]) await expect(detail.getByRole("heading", { name, exact: true })).toBeVisible();
   // 스위치는 모두 이름과 같은 줄의 오른쪽 끝에 맞춰 놓인다.
   const right = await detail.getByRole("switch").evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().right)));
-  expect(right).toHaveLength(6); expect(new Set(right).size).toBe(1);
+  expect(right).toHaveLength(7); expect(new Set(right).size).toBe(1);
   for (const name of ["상태", "작업", "설정"]) { await tab(detail, name).click(); expect(await detail.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true); }
 });
 

@@ -486,11 +486,12 @@ function CliPromptSettingsCard(): React.ReactElement {
   const [autoApprove, setAutoApprove] = useState(false);
   const [askOutside, setAskOutside] = useState(true);
   const [browserAuto, setBrowserAuto] = useState(false);
+  const [browserSites, setBrowserSites] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [status, setStatus] = useState("");
   useEffect(() => {
     void api("/admin/cli-prompt-settings")
-      .then((data) => { setAutoUpdate(!!data.autoUpdate); setAutoTrust(!!data.autoTrust); setAutoApprove(!!data.autoApprove); setAskOutside(data.askOutside !== false); setBrowserAuto(!!data.browserAuto); setLoaded(true); })
+      .then((data) => { setAutoUpdate(!!data.autoUpdate); setAutoTrust(!!data.autoTrust); setAutoApprove(!!data.autoApprove); setAskOutside(data.askOutside !== false); setBrowserAuto(!!data.browserAuto); setBrowserSites(!!data.browserSites); setLoaded(true); })
       .catch((error: any) => setStatus(error?.message || t("설정을 불러오지 못했습니다.")));
   }, []);
   // 변경한 자동 처리 항목을 함께 저장하고 서버가 반영한 값으로 표시한다.
@@ -498,8 +499,8 @@ function CliPromptSettingsCard(): React.ReactElement {
     event.preventDefault();
     setStatus(t("저장 중…"));
     try {
-      const data = await api("/admin/cli-prompt-settings", { method: "PUT", body: JSON.stringify({ autoUpdate, autoTrust, autoApprove, askOutside, browserAuto }) });
-      setAutoUpdate(!!data.autoUpdate); setAutoTrust(!!data.autoTrust); setAutoApprove(!!data.autoApprove); setAskOutside(data.askOutside !== false); setBrowserAuto(!!data.browserAuto); setStatus(t("저장했습니다."));
+      const data = await api("/admin/cli-prompt-settings", { method: "PUT", body: JSON.stringify({ autoUpdate, autoTrust, autoApprove, askOutside, browserAuto, browserSites }) });
+      setAutoUpdate(!!data.autoUpdate); setAutoTrust(!!data.autoTrust); setAutoApprove(!!data.autoApprove); setAskOutside(data.askOutside !== false); setBrowserAuto(!!data.browserAuto); setBrowserSites(!!data.browserSites); setStatus(t("저장했습니다."));
     } catch (error: any) {
       setStatus(error?.message || t("저장에 실패했습니다."));
     }
@@ -510,6 +511,8 @@ function CliPromptSettingsCard(): React.ReactElement {
       <p className="muted idle-note">{t("모든 채팅에서 명령 실행, 파일 변경, MCP 호출을 확인 없이 허용합니다. 질문과 선택지는 직접 답합니다.")}</p>
       <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={!askOutside} onChange={(event) => setAskOutside(!event.target.checked)} />{t("작업 폴더 밖의 파일도 항상 허용")}</label>
       <p className="muted idle-note">{t("모든 채팅이 다른 폴더의 파일을 묻지 않고 읽고 고칩니다. 자동 승인도 켜져 있으면 삭제 같은 명령도 묻지 않습니다. 끄면 자동 승인과 상관없이 묻고, 채팅마다 따로 허용할 수 있습니다. 명령은 적힌 경로로만 확인하므로 실행 중에 만들어지는 경로는 찾지 못할 수 있습니다.")}</p>
+      <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={browserSites} onChange={(event) => setBrowserSites(event.target.checked)} />{t("AI 브라우저에서 사이트 조작 자동 허용")}</label>
+      <p className="muted idle-note">{t("모든 채팅의 AI가 로그인한 사이트까지 묻지 않고 읽고 조작합니다. 글을 올리거나 지우는 것도 묻지 않습니다. 카드 정보 입력과 결제는 그대로 묻습니다.")}</p>
       <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={browserAuto} onChange={(event) => setBrowserAuto(event.target.checked)} />{t("AI 브라우저에서 결제까지 자동 허용")}</label>
       <p className="muted idle-note">{t("모든 채팅의 AI가 사이트 접속, 카드 정보 입력, 결제를 묻지 않고 합니다. 실제로 돈이 나갈 수 있습니다. 끄면 처음 쓰는 사이트와 결제 단계에서만 묻고, 채팅마다 따로 허용할 수 있습니다.")}</p>
       <label className="idle-toggle"><input type="checkbox" checked={autoUpdate} onChange={(event) => setAutoUpdate(event.target.checked)} />{t("CLI의 새 버전 안내가 뜨면 WAM이 백그라운드에서 업데이트")}</label>

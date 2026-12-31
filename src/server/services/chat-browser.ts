@@ -501,9 +501,19 @@ export class ChatBrowserService {
     writeAudit(this.dependencies.database, userId, "chat.grant_revoke", "chat", String(chatId), { kind });
   }
 
+  // 이 채팅의 AI가 사이트를 묻지 않고 쓰게 하거나 다시 묻게 한다(#394). 카드 정보와 결제는 그대로 묻는다.
+  setAutoSites(chatId: number, enabled: unknown, userId: number): { enabled: boolean } {
+    if (typeof enabled !== "boolean") throw new TextError("허용 여부를 확인해 주세요.");
+    this.projectOf(chatId);
+    this.dependencies.database.prepare("UPDATE chats SET browser_sites = ? WHERE id = ?").run(enabled ? 1 : 0, chatId);
+    writeAudit(this.dependencies.database, userId, "chat.browser_sites", "chat", String(chatId), { enabled });
+    this.releaseAuto();
+    return { enabled };
+  }
+
   // 자동 허용이 켜진 채팅의 승인 카드를 거둔다. 허용을 남기지 않으므로 다시 끄면 처음부터 묻는다.
   releaseAuto(): void {
-    for (const session of this.sessions.values()) if (session.approval && this.isAuto(session.approval.chatId)) { this.dropApproval(session); this.publish(session); }
+    for (const session of this.sessions.values()) if (session.approval && this.isAuto(session.approval.chatId, session.approval.kind)) { this.dropApproval(session); this.publish(session); }
   }
 
   async answerDialog(chatId: number, accept: unknown, text: unknown, id?: unknown): Promise<BrowserState> {
@@ -991,16 +1001,17 @@ export class ChatBrowserService {
     const site = siteOf(url);
     // 쓰던 브라우저는 어느 사이트에 로그인했는지 알 수 없어 이 컴퓨터의 주소까지 모두 묻는다(#291).
     const attached = session.launched.attached !== null;
-    if (!site || !attached && isLocalPage(url) || this.isAuto(chatId)) return false;
+    if (!site || !attached && isLocalPage(url) || this.isAuto(chatId, "site")) return false;
     // 주소를 찾는 동안 로그인이나 허용이 바뀔 수 있어, 기다리는 일을 마친 뒤에 지금 상태로 정한다.
     const internal = await isInternalPage(url, this.lookup);
     return !this.allowsSite(session, chatId, site) && (purpose === "act" || attached || isSignedIn(session.sites, site) || internal);
   }
 
-  // 사용자가 이 채팅이나 전체에 묻지 말라고 켜 두었는지(#346)
-  private isAuto(chatId: number): boolean {
-    const chat = this.dependencies.database.prepare("SELECT browser_auto AS auto FROM chats WHERE id = ?").get(this.dependencies.ownerOf?.(chatId) ?? chatId) as { auto: number } | undefined;
-    return Boolean(chat?.auto) || readCliPromptSettings(this.dependencies.database).browserAuto;
+  // 사용자가 이 채팅이나 전체에 묻지 말라고 켜 두었는지(#346). 사이트는 결제를 뺀 자동 허용만 켜도 묻지 않는다(#394).
+  private isAuto(chatId: number, kind: BrowserApproval["kind"] = "action"): boolean {
+    const chat = this.dependencies.database.prepare("SELECT browser_auto AS auto, browser_sites AS sites FROM chats WHERE id = ?").get(this.dependencies.ownerOf?.(chatId) ?? chatId) as { auto: number; sites: number } | undefined;
+    const all = readCliPromptSettings(this.dependencies.database);
+    return Boolean(chat?.auto) || all.browserAuto || kind === "site" && (Boolean(chat?.sites) || all.browserSites);
   }
 
   // 돈이 나가는 것이면 사용자에게 묻고 누른다(#346). accept는 누르기 바로 앞에서 읽은 것이 허용한 그대로인지 본다.
@@ -1031,7 +1042,7 @@ export class ChatBrowserService {
   // 설명은 짧게 줄인 글이라, 무엇을 허용했는지는 key와 결제 내용(payment)으로 구별한다. 허용되면 payment에 사용자가 본 카드의 내용을 담는다. 나중에 같은 요청을 다시 불러도 대상이 다르면 새로 묻는다. again은 방금 허용한 것이 바뀌어 다시 묻는다는 뜻이다.
   private async askUser(session: Session, request: Omit<BrowserApproval, "id">, key = "", payment: { info: PressInfo } | null = null, again = false): Promise<AgentBrowserResult | null> {
     // 기다리는 동안 자동 허용을 켜거나 끌 수 있어, 물을 때마다 지금 상태를 본다(#346).
-    if (this.isAuto(request.chatId)) return null;
+    if (this.isAuto(request.chatId, request.kind)) return null;
     if (this.isTest(session.projectId)) throw new Error("시험용 브라우저에서는 사용자에게 허용을 물을 수 없습니다. 시험할 기기에서 직접 조작하거나, 사용자가 이 채팅의 브라우저 자동 허용을 켠 뒤 시험을 새로 시작하세요.");
     const signature = JSON.stringify([request.chatId, request.kind, request.site, key]);
     // 물어본 뒤 사용자가 금액이나 수량을 고쳤으면 앞서 받은 승인을 쓰지 않는다. 읽기 허용은 화면과 상관없다(#308).
@@ -1061,7 +1072,7 @@ export class ChatBrowserService {
         current.settle.push(() => { clearTimeout(timer); resolve(); });
       });
     }
-    if (this.isAuto(request.chatId) || request.kind === "site" && this.allowsSite(session, request.chatId, request.site)) return null;
+    if (this.isAuto(request.chatId, request.kind) || request.kind === "site" && this.allowsSite(session, request.chatId, request.site)) return null;
     if (session.approval !== approval) return session.paused ? { status: "stopped", message: "사용자가 요청을 멈췄습니다." } : { status: "waiting_for_user", message: "로그인이나 화면이 바뀌어 앞선 승인 요청을 거뒀습니다. 같은 요청을 다시 부르면 사용자에게 다시 묻습니다." };
     if (!approval.decision) return { status: "waiting_for_user", message: `사용자의 승인을 기다립니다(${request.summary}). 사용자에게 WAM의 브라우저에서 확인해 달라고 알리고, 승인되면 같은 요청을 다시 부르세요.` };
     session.approval = null; if (payment && approval.payment) payment.info = approval.payment;

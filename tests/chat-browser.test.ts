@@ -377,6 +377,21 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect(await page.title()).toBe("아니요");
   }, 60_000);
 
+  it("사이트 조작만 자동 허용하면 로그인한 사이트도 묻지 않고, 카드와 결제는 그대로 묻는다 (#394)", async () => {
+    const page = internal || external; await service.clear(1, 1); await service.open(1, page, 1); await service.command(1, "markSignedIn");
+    try {
+      // 기다리던 허용도 켜는 순간 이어서 한다. 다른 채팅은 그대로 묻는다.
+      const waiting = service.agentRead(1, false); await until(() => last().approval?.kind === "site"); expect(service.setAutoSites(1, true, 1)).toEqual({ enabled: true }); const { content } = await waiting as any; expect(last().approval).toBeNull();
+      expect(await service.agentAct(1, { action: "click", ref: ref(content, "검색") })).toMatchObject({ title: "검색됨" }); const other = service.agentRead(3, false); await until(() => last().approval?.chatId === 3); service.decide(3, last().approval!.id, false, 1); expect(await other).toMatchObject({ status: "denied" });
+      const pay = ref((await service.agentRead(1, false) as any).content, "결제"); const paying = service.agentAct(1, { action: "click", ref: pay }); await allow("action", false); expect(await paying).toMatchObject({ status: "denied" });
+      // 결제를 묻는 카드는 사이트 자동 허용을 켜도 거두지 않는다.
+      const again = service.agentAct(1, { action: "click", ref: ref((await service.agentRead(1, false) as any).content, "결제") }); await until(() => last().approval?.kind === "action"); service.setAutoSites(1, true, 1); expect(last().approval?.kind).toBe("action"); await allow("action", false); await again;
+      // 허용을 남기지 않아, 끄면 다시 묻는다. 전체로 켜면 다른 채팅도 묻지 않는다.
+      service.setAutoSites(1, false, 1); expect(granted(1)).toEqual([]); const asked = service.agentRead(1, false); await allow("site", false); expect(await asked).toMatchObject({ status: "denied" });
+      database.prepare("INSERT INTO cli_prompt_automation_settings(id, browser_sites) VALUES (1, 1)").run(); expect(await service.agentRead(3, false)).toHaveProperty("content"); expect(() => service.setAutoSites(1, 1, 1)).toThrow("허용 여부");
+    } finally { database.prepare("UPDATE chats SET browser_sites = 0").run(); database.prepare("DELETE FROM cli_prompt_automation_settings").run(); }
+  }, 60_000);
+
   outside("자동 허용을 켠 채팅은 사이트·카드·비밀번호·결제를 묻지 않고, 끄면 다시 묻는다 (#346)", async () => {
     const audit = (): unknown[] => database.prepare("SELECT details FROM audit_logs WHERE action = 'chat.browser_auto' ORDER BY id").all();
     try {

@@ -35,12 +35,12 @@ describe("CLI 시작 화면 자동 처리 정책", () => {
   it("업데이트 안내는 늘 넘기되 설치는 켜 두었을 때만 하고, 나머지는 저장한 정책을 요청 유형별로 적용한다", () => {
     const database = createDatabase();
     const automation = new CliPromptAutomation(database, [codex], { notify: async () => undefined });
-    expect(automation.settings()).toEqual({ autoUpdate: false, autoTrust: false, autoApprove: false, askOutside: true, browserAuto: false });
+    expect(automation.settings()).toEqual({ autoUpdate: false, autoTrust: false, autoApprove: false, askOutside: true, browserAuto: false, browserSites: false });
     expect(automation.shouldAutoResolve("cli_update")).toBe(true);
     expect(automation.autoDecision("cli_update")).toBe("decline");
     expect(automation.autoDecision("trust_directory")).toBe("accept");
 
-    expect(automation.updateSettings({ autoUpdate: true, autoTrust: false, autoApprove: false, askOutside: true, browserAuto: false })).toEqual({ autoUpdate: true, autoTrust: false, autoApprove: false, askOutside: true, browserAuto: false });
+    expect(automation.updateSettings({ autoUpdate: true, autoTrust: false, autoApprove: false, askOutside: true, browserAuto: false, browserSites: false })).toEqual({ autoUpdate: true, autoTrust: false, autoApprove: false, askOutside: true, browserAuto: false, browserSites: false });
     expect(automation.autoDecision("cli_update")).toBe("accept");
     expect(automation.shouldAutoResolve("trust_directory")).toBe(false);
     expect(automation.shouldAutoResolve("terminal_approval")).toBe(false);
@@ -55,8 +55,8 @@ describe("CLI 시작 화면 자동 처리 정책", () => {
     first.close();
     const migrated = createDatabase(dir);
     const policy = new CliPromptAutomation(migrated, [], { notify: async () => undefined });
-    expect(policy.settings()).toEqual({ autoUpdate: true, autoTrust: false, autoApprove: false, askOutside: true, browserAuto: false });
-    policy.updateSettings({ autoUpdate: false, autoTrust: false, autoApprove: true, askOutside: true, browserAuto: false });
+    expect(policy.settings()).toEqual({ autoUpdate: true, autoTrust: false, autoApprove: false, askOutside: true, browserAuto: false, browserSites: false });
+    policy.updateSettings({ autoUpdate: false, autoTrust: false, autoApprove: true, askOutside: true, browserAuto: false, browserSites: false });
     migrated.close();
     const reopened = createDatabase(dir);
     const restored = new CliPromptAutomation(reopened, [], { notify: async () => undefined });
