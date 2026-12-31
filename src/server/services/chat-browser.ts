@@ -62,6 +62,8 @@ const FOLLOW_MS = 2_500;
 const MOVING_PIXELS_PER_CORE = 250_000;
 const MOVING_QUALITY = 60;
 const SETTLED_MS = 300;
+// 페이지를 여는 동안에는 장면도 이만큼 쉬며 작게 받아, 코어가 적은 서버가 페이지를 먼저 그리게 한다.
+const OPENING_GAP_MS = 60;
 // 화면이 쉬지 않고 바뀌는 동안 이만큼마다 영상을 보고 있는지 확인한다. 광고처럼 작은 움직임에는 글자가 흐려지지 않게 줄이지 않는다.
 const VIDEO_CHECK_MS = 1_500;
 const VIDEO_FRAMES = 8;
@@ -1204,6 +1206,7 @@ export class ChatBrowserService {
     });
     // 다 열렸거나 새 문서 없이 이동이 끝나면, 미뤄 둔 기기 바꾸기를 이어서 한다.
     for (const settled of ["load", "stayed"]) page.on(settled, () => { if (session.page === page && page.fitting(deviceKind(shownDevice(session))) === "renew") this.refit(session); else this.publish(session); });
+    page.on("opening", () => { if (session.page === page) this.publish(session); });
     page.on("sizelost", () => { if (session.page === page) void this.cast(session).catch(() => undefined); });
     page.on("close", () => {
       if (session.stopping || session.page !== page || this.sessions.get(session.projectId) !== session) return;
@@ -1367,11 +1370,12 @@ export class ChatBrowserService {
     const { width, height, scale } = shownSize(session);
     // 움직이는 동안의 크기. 휴대폰은 화면이 작아 그대로 받는다.
     const shrink = session.viewport.touch ? 1 : Math.min(1, Math.sqrt(MOVING_PIXELS_PER_CORE * this.dependencies.capacity().cpuCores / (width * height)));
-    let small = false; let casting = false; let video = false; let drawn = 0; let settling: NodeJS.Timeout | undefined;
+    let opening = page.opening(); let restAt = 0; let small = shrink < 1 && opening; let casting = false; let video = false; let drawn = 0; let settling: NodeJS.Timeout | undefined;
     // 크롬은 앞 장면의 답을 받기 전에도 한두 장을 더 보내므로 멈춰 둔 것이 여럿일 수 있다.
     let held: number[] = [];
+    // 크롬은 답을 기다리며 여러 장을 더 보내므로, 여는 동안에는 답을 하나씩 띄워 보낸다.
     // 만진 뒤에는 바로 답한다. 타이머를 거치면 0ms로 적어도 윈도우에서는 15ms까지 늦는다.
-    const next = (sessionId: number): void => { const reply = (): void => void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined); if (small || Date.now() - session.lastTouchedAt < FOLLOW_MS) reply(); else setTimeout(reply, FRAME_GAP_MS); };
+    const next = (sessionId: number): void => { const reply = (): void => void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined); if (opening && !settling) { const now = Date.now(); restAt = Math.max(now, restAt) + OPENING_GAP_MS; setTimeout(reply, restAt - now); } else if (small || Date.now() - session.lastTouchedAt < FOLLOW_MS) reply(); else setTimeout(reply, FRAME_GAP_MS); };
     const release = (): void => { const waiting = held; held = []; waiting.forEach(next); };
     session.frameAck = release;
     // 앞서 바꾼 창 크기가 늦게 끝나면 크롬이 옛 크기로 그린다. 화면이 멈춰 있으면 옛 그림이 남으므로, 페이지의 크기와 다르면 크기부터 다시 맞춘다(#292).
@@ -1395,7 +1399,7 @@ export class ChatBrowserService {
         if (!fresh) throw new Error("찍은 뒤의 장면이 오지 않았습니다.");
         return data.toString("base64");
       },
-      send: (frame) => { this.dependencies.transport.browserFrame(session.viewers, frame); }, touchedAt: () => session.lastTouchedAt, blocked: () => held.length > 0 || small || Boolean(session.dialog),
+      send: (frame) => { this.dependencies.transport.browserFrame(session.viewers, frame); }, touchedAt: () => session.lastTouchedAt, blocked: () => held.length > 0 || small || opening || Boolean(session.dialog),
     }) : null; const sent = still ? 1 : scale;
     const onFrame = ({ data, sessionId, metadata }: { data: string; sessionId: number; metadata?: { deviceWidth?: number; deviceHeight?: number; scrollOffsetY?: number; pageScaleFactor?: number } }): void => {
       if (!running) return; drawn += 1;
@@ -1419,7 +1423,7 @@ export class ChatBrowserService {
     // 장면의 크기를 바꾼다. 다시 켜면 크롬이 지금 장면을 새 크기로 바로 준다. 찍느라 멈춘 동안에는 다시 켤 때 바뀐다.
     let resizing = Promise.resolve();
     const resize = (next: boolean): void => {
-      if (small === next || ended) return;
+      if (small === next || ended || shrink === 1) return;
       small = next; resizing = resizing.then(async () => { if (ended || !running || casting === small) return; await halt(); if (!paused) await start(); }).catch(() => undefined);
     };
     let paused = false;
@@ -1433,10 +1437,13 @@ export class ChatBrowserService {
     // 쉬지 않고 바뀌는 화면이 영상이면 작게 받고, 영상이 멎으면 되돌린다.
     const looking = shrink < 1 ? setInterval(() => {
       const busy = drawn >= VIDEO_FRAMES; drawn = 0;
-      void (busy ? this.watchingVideo(page, width * height) : Promise.resolve(false)).then((next) => { video = next; if (!settling) resize(video); });
+      void (busy ? this.watchingVideo(page, width * height) : Promise.resolve(false)).then((next) => { video = next; if (!settling) resize(video || opening); });
     }, VIDEO_CHECK_MS) : undefined;
-    if (shrink < 1) session.hurry = () => { clearTimeout(settling); settling = setTimeout(() => { settling = undefined; resize(video); }, SETTLED_MS); resize(true); };
-    const stop = async (): Promise<void> => { ended = true; clearInterval(looking); clearTimeout(settling); if (page.cast === cast) page.cast = null; still?.stop(); cdp.off("Page.screencastFrame", onFrame); await halt(); drew?.(); };
+    const settle = (): void => { clearTimeout(settling); settling = setTimeout(() => { settling = undefined; resize(video || opening); }, SETTLED_MS); };
+    session.hurry = () => { settle(); resize(true); };
+    const onOpening = (next: boolean): void => { opening = next; if (next) { clearTimeout(settling); settling = undefined; resize(true); } else settle(); };
+    page.on("opening", onOpening);
+    const stop = async (): Promise<void> => { ended = true; page.off("opening", onOpening); clearInterval(looking); clearTimeout(settling); if (page.cast === cast) page.cast = null; still?.stop(); cdp.off("Page.screencastFrame", onFrame); await halt(); drew?.(); };
     cdp.on("Page.screencastFrame", onFrame);
     session.stopFrames = stop;
     // 마침 새 문서로 바뀌는 순간이면 크롬이 거절한다. 잠깐 뒤 다시 켠다.
@@ -1633,7 +1640,7 @@ export class ChatBrowserService {
     const url = session.page.url();
     const site = isLocalPage(url) ? "" : siteOf(url);
     return {
-      projectId, running: true, url: url === "about:blank" ? "" : url, site, signedIn: isSignedIn(session.sites, site),
+      projectId, running: true, url: url === "about:blank" ? "" : url, site, signedIn: isSignedIn(session.sites, site), opening: session.page.opening(),
       tabs: pages.map((page, index) => ({ index, label: siteOf(page.url()) || phrase("새 탭"), active: page === session.page })),
       paused: session.paused, agentChatId: session.agentChatId,
       approval: approval && !approval.decision && approval.expiresAt > Date.now() ? { id: approval.id, chatId: approval.chatId, chatTitle: approval.chatTitle, kind: approval.kind, ...(approval.lasting ? { lasting: true } : {}), site: approval.site, summary: approval.summary, summaryText: approval.summaryText } : null,

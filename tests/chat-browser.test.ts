@@ -1140,6 +1140,19 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await vi.waitFor(() => expect(Math.abs(last() - small)).toBeLessThan(2), { timeout: 8_000 }); await page.evaluate(() => document.querySelector("video")!.pause()); await vi.waitFor(() => expect(last()).toBe(full), { timeout: 8_000 });
   }, 60_000);
 
+  it("페이지를 여는 동안에는 여는 중이라고 알리고 장면을 작게 쉬며 받으며, 다 열리거나 새 문서가 없으면 되돌린다", async () => {
+    const { page } = await openTouch(); const wide = (frame: { data: string }): number => { const bytes = Buffer.from(frame.data, "base64"); for (let at = 2; ;) { const kind = bytes[at + 1]; if (kind >= 0xc0 && kind <= 0xc2) return bytes.readUInt16BE(at + 7); at += 2 + bytes.readUInt16BE(at + 2); } };
+    const small = Math.round(900 * Math.sqrt(500_000 / (900 * 700))); await until(() => wide(frames.at(-1)!) === 900); expect(last().opening).toBe(false);
+    // 옛 화면이 쉬지 않고 바뀌어도 새 페이지를 기다리는 동안에는 작게, 1초에 16번쯤까지만 받는다.
+    await page.evaluate(() => { const box = document.createElement("div"); box.style.cssText = "position:fixed;left:0;top:0;width:120px;height:60px"; document.body.append(box); let count = 0; setInterval(() => { box.style.background = `rgb(${count = (count + 9) % 255},0,0)`; }, 10); });
+    let release!: () => void; hold = new Promise((resolve) => { release = resolve; }); await page.evaluate(() => { location.href = "/sniff?slow"; }); await until(() => last().opening); await until(() => Math.abs(wide(frames.at(-1)!) - small) < 2);
+    const before = frames.length; await new Promise((resolve) => setTimeout(resolve, 1_000)); expect(frames.length - before).toBeGreaterThan(3); expect(frames.length - before).toBeLessThan(25); release();
+    await until(() => !last().opening); await until(() => wide(frames.at(-1)!) === 900 && frames.at(-1)!.page === page.documentKey()); expect(await page.title()).toBe("늦게 온 것");
+    gone = 1; await page.evaluate(() => { location.href = "/sniff?gone"; }); await until(() => gone === 2); await until(() => !last().opening);
+    // 주소의 # 뒤만 바뀌는 이동에는 뜨지 않는다.
+    const count = states.length; await page.evaluate(() => { location.hash = "b"; }); await until(() => last().url.endsWith("#b")); expect(states.slice(count).some((state) => state.opening)).toBe(false);
+  }, 60_000);
+
   it("미리 켠 빈 화면은 보내지 않고, 연 페이지부터 보낸다", async () => {
     await service.warm(1, 1); await service.view(1, { width: 900, height: 700, scale: 1 }); await new Promise((resolve) => setTimeout(resolve, 1_000)); expect(frames).toHaveLength(0);
     await service.open(1, `${local}/names`, 1); await until(() => frames.length); expect(frames[0].page).toBe((service as any).sessions.get(1).page.documentKey());

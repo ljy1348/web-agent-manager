@@ -85,6 +85,7 @@ const MAX_OPENED = 50;
 const MAX_REDIRECTS = 2_000;
 const MAX_RECEIVED = 1_000;
 // 다시 여는 것이 이보다 오래 걸리면 옛 화면이라도 다시 쓸 수 있게 한다.
+const OPENING_LIMIT_MS = 15_000;
 const RENEW_LIMIT_MS = 20_000;
 // 페이지를 만졌는지 물을 때 기다리는 시간
 const USED_WAIT_MS = 1_000;
@@ -692,6 +693,8 @@ export class CdpPage extends EventEmitter {
   private closed = false;
   private openerTargetId?: string;
   private domLoaded = true;
+  // 새 문서를 열기 시작한 때와, 여는 중이라고 알렸는지
+  private openingAt = 0; private toldOpening = false;
   // 메인 틀이 새 문서로 넘어간 횟수와 확인창이 떠 있는지
   private documents = 0; private dialogOpen = false;
   private readonly domLoadWaiters = new Set<() => void>();
@@ -846,7 +849,7 @@ export class CdpPage extends EventEmitter {
   }
 
   // 이동을 시작한다고 적는다. 앞서 하던 이동은 크롬이 그만둔다.
-  private startMove(renew = false): NonNullable<CdpPage["moving"]> { this.domLoaded = false; return this.moving = { id: null, renew, at: Date.now() }; }
+  private startMove(renew = false): NonNullable<CdpPage["moving"]> { this.domLoaded = false; this.moving = { id: null, renew, at: Date.now() }; this.tellOpening(); return this.moving; }
 
   // 이동하라는 명령을 기다린다. 요청을 보내기도 전에 오류로 끝났으면 이동도 없던 것이다.
   private async command<T>(move: CdpPage["moving"], sent: Promise<T>): Promise<T> {
@@ -881,8 +884,19 @@ export class CdpPage extends EventEmitter {
     this.addChildFrames(tree, this.mainSession);
   }
 
+  // 새 문서를 받아 읽는 중인지. 끝나지 않는 페이지도 있어 OPENING_LIMIT_MS까지만 그렇게 본다.
+  opening(): boolean { return (Boolean(this.moving) || !this.domLoaded) && Date.now() - this.openingAt < OPENING_LIMIT_MS; }
+
+  // 여는 중인지가 바뀌면 opening으로 알린다.
+  private tellOpening(): void {
+    if (!this.toldOpening) this.openingAt = Date.now();
+    const next = this.opening(); if (next === this.toldOpening) return;
+    this.toldOpening = next; this.emit("opening", next);
+    if (next) setTimeout(() => this.tellOpening(), OPENING_LIMIT_MS + 50).unref();
+  }
+
   private markLoaded(): void {
-    this.domLoaded = true;
+    this.domLoaded = true; this.tellOpening();
     for (const wake of [...this.domLoadWaiters]) { this.domLoadWaiters.delete(wake); wake(); }
   }
 
@@ -920,7 +934,7 @@ export class CdpPage extends EventEmitter {
         this.document = this.opened.get(loaderId ?? "") ?? { device: this.moving?.renew ? this.device : null, posted: null, touched: false, renewed: false };
         // 앞서 가던 곳이 늦게 넘어온 것이면 새로 가는 이동은 아직 남아 있다.
         if (!this.moving?.id || this.moving.id === loaderId) this.moving = null;
-        this.domLoaded = false;
+        this.domLoaded = false; this.tellOpening();
         void this.syncRuntimeMode(url);
       }
       this.emit("framenavigated", frame);
@@ -973,6 +987,7 @@ export class CdpPage extends EventEmitter {
         this.opened.set(params.loaderId, { device: this.device, posted: record.method !== "GET", touched: false, renewed: false });
         // 우리가 시작한 이동의 첫 요청이면 번호를 적고, 아니면 페이지가 스스로 시작한 이동이다. 넘겨주기는 번호가 같다.
         if (this.moving && !this.moving.id) this.moving.id = params.loaderId; else if (this.moving?.id !== params.loaderId) this.moving = { id: params.loaderId, renew: false, at: Date.now() };
+        this.tellOpening();
         if (this.opened.size > MAX_OPENED) this.opened.delete(this.opened.keys().next().value!);
       }
       this.emit("request", this.wrapRequest(record));

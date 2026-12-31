@@ -97,7 +97,7 @@ const readFast = (): boolean => { try { return window.localStorage.getItem(FAST_
 const saveFast = (on: boolean): void => { try { if (on) window.localStorage.setItem(FAST_KEY, "1"); else window.localStorage.removeItem(FAST_KEY); } catch { /* 저장하지 못해도 이번 화면에서는 바뀐다. */ } };
 
 // blank는 아직 아무것도 열지 않았을 때 흰 화면 대신 보일 안내다. direct면 원격 페이지를 이 기기에서 직접 그린다(#376). 고를 때와 고른 자리를 보일 때는 자리가 정확한 장면을 쓴다.
-function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direct, fingers, blank, onPick, marked }: { chatId: number; socket: WebSocket | null; typing: boolean; onTyping: (open: boolean) => void; renewing: boolean; direct: boolean; fingers: boolean; blank?: React.ReactNode; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
+function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, opening, direct, fingers, blank, onPick, marked }: { chatId: number; socket: WebSocket | null; typing: boolean; onTyping: (open: boolean) => void; renewing: boolean; opening: boolean; direct: boolean; fingers: boolean; blank?: React.ReactNode; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
   const link = useScreenLink(main);
   const box = useRef<HTMLDivElement>(null);
   const keyboard = useRef<HTMLTextAreaElement>(null);
@@ -349,6 +349,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
         <div className="browser-pages" ref={pages} inert={!mirrored} />
         {frame && marked && <span className="browser-mark" style={{ left: `${100 * marked.x / frame.width}%`, top: `${100 * marked.y / frame.height}%`, width: `${100 * marked.width / frame.width}%`, height: `${100 * marked.height / frame.height}%` }} />}
       </div>
+      {opening && <div className="browser-progress" role="progressbar" aria-label={t("여는 중…")} />}
       {blank}{!blank && !frame && <p className="browser-loading">{t("화면을 불러오는 중…")}</p>}
       {/* 한글 조합이 끝난 글자만 보내려고 보이지 않는 입력칸으로 받는다. */}
       {!coarse && <textarea ref={keyboard} className="browser-keyboard" aria-label={t("브라우저에 입력")} autoComplete="off" autoCapitalize="off" spellCheck={false}
@@ -486,6 +487,6 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
     {picking && <p className="browser-status" role="status">{t("고칠 곳을 누르세요. 페이지는 눌리지 않습니다.")}</p>}
     {running && showProblems && Boolean(state!.problems) && <BrowserProblemList chatId={chatId} url={state!.url} count={state!.problems!} onAsk={ask} />}
     {floating && <BrowserRequests chatId={chatId} state={state} onState={onState} />}
-    {running ? <><BrowserScreen chatId={chatId} socket={socket} typing={typing} onTyping={setTyping} direct={direct} fingers={Boolean(state!.touch)} blank={unused ? empty : undefined} renewing={Boolean(state!.renewing)} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : choosing ? <BrowserAppCard app={app!} onDownload={() => { setPending(pending ?? address); void changeApp({ download: true }); }} onSkip={useOther} /> : empty}
+    {running ? <><BrowserScreen chatId={chatId} socket={socket} typing={typing} onTyping={setTyping} direct={direct} fingers={Boolean(state!.touch)} blank={unused ? empty : undefined} renewing={Boolean(state!.renewing)} opening={Boolean(state!.opening)} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : choosing ? <BrowserAppCard app={app!} onDownload={() => { setPending(pending ?? address); void changeApp({ download: true }); }} onSkip={useOther} /> : empty}
   </aside>;
 }

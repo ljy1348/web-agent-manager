@@ -108,6 +108,14 @@ test("넓은 화면에서는 채팅 옆에 열리고 누르기와 글자를 그�
   expect(log.sent.at(-1)!.type).toBe("browser_leave");
 });
 
+test("새 페이지를 여는 동안 화면 위에 진행 줄이 보이고, 누르기를 막지 않는다 #369", async ({ page }) => {
+  const { log, push } = await open(page, 1440, 900, RUNNING); await toggle(page).click();
+  const panel = page.getByRole("complementary", { name: "브라우저" }); await expect(panel.getByRole("img", { name: "브라우저 화면" })).toBeVisible(); const bar = panel.getByRole("progressbar", { name: "여는 중…" }); await expect(bar).toHaveCount(0);
+  push({ ...RUNNING, opening: true }); await expect(bar).toBeVisible(); await page.waitForTimeout(700); const box = (await panel.locator(".browser-screen").boundingBox())!; const line = (await bar.boundingBox())!; expect(Math.abs(line.y - box.y)).toBeLessThan(2); expect(line.width).toBeGreaterThan(box.width * 0.2); expect(line.width).toBeLessThanOrEqual(box.width);
+  await page.screenshot({ path: "artifacts/369-opening.png" }); await page.mouse.click(box.x + 40, box.y + 1); await expect.poll(() => inputs(log, "mouse").some((item) => item.type === "down")).toBe(true);
+  push(RUNNING); await expect(bar).toHaveCount(0);
+});
+
 test("누른 채 그림 밖으로 나가 떼어도 뗀 것을 보내고, 움직일 때마다 누르고 있는지 알린다 #342", async ({ page }) => {
   const { log } = await open(page, 1440, 900, RUNNING);
   await toggle(page).click();

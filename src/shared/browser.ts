@@ -76,6 +76,8 @@ export interface BrowserState {
   // AI가 확인하느라 잠깐 바꾼 크기인지, 고른 크기에 맞게 다시 여는 중이라 글자와 누르기를 받지 않는지(#370)
   deviceByAgent?: boolean;
   renewing?: boolean;
+  // 새 페이지를 여는 중인지
+  opening?: boolean;
   // 손가락의 움직임을 그대로 받을 수 있는지. 옛 버전의 컴퓨터에는 휠로 보낸다.
   touch?: boolean;
   problems?: number;
