@@ -8,16 +8,20 @@ const SHELLS = { chatId: 1, approval: null, shells: [{ id: "s1", number: 1, cwd:
 const LINES = ["$ npm test", "\x1b[32m✓\x1b[0m 주문 목록을 보여준다", "\x1b[31m✗ 결제 취소 뒤 재고를 되돌린다\x1b[0m", "  expected 5, received 4", "$ "].join("\r\n");
 const PROVIDERS = [["claude", "Claude"], ["codex", "Codex"], ["grok", "Grok"], ["antigravity", "Antigravity (agy)"]];
 
+// 화면의 실시간 연결을 끊는다.
+const cuts = new WeakMap<Page, Array<() => void>>();
+
 // 이름이 긴 채팅이 많은 화면을 연다. 화면이 실시간 연결로 보낸 것을 모은다.
 async function open(page: Page, width: number, height = 900, image = SHOT): Promise<Json[]> {
   const sent: Json[] = [];
   await page.setViewportSize({ width, height });
-  await page.routeWebSocket("**/ws**", (socket) => socket.onMessage((text) => {
+  const lines: Array<() => void> = []; cuts.set(page, lines);
+  await page.routeWebSocket("**/ws**", (socket) => { lines.push(() => void socket.close({ code: 1001, reason: "끊김" })); socket.onMessage((text) => {
     const message = JSON.parse(String(text)) as Json;
     sent.push(message);
     if (message.type === "browser_view") socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: message.chatId, data: image, width: message.width, height: message.height } }));
     if (message.type === "shell_view") socket.send(JSON.stringify({ type: "shell_output", payload: { shellId: message.shellId, data: LINES, cols: message.cols, rows: message.rows } }));
-  }));
+  }); });
   await page.route("**/api/**", (route) => {
     const { pathname } = new URL(route.request().url());
     const responses: Json = {
@@ -200,6 +204,25 @@ test("끄는 동안 터미널은 크기를 알리지 않고 놓으면 한 번만
   await expect.poll(() => resizes().length).toBe(before + 1); await page.waitForTimeout(500); expect(resizes().length).toBe(before + 1);
   const host = await page.evaluate(() => { const element = document.querySelector(".shell-screen .terminal-host")!; return element.scrollWidth - element.clientWidth; });
   expect(host).toBeLessThanOrEqual(0);
+});
+
+test("목록을 넓혀 둔 채 옆 칸을 넓히거나 좁혀도 목록은 그대로다", async ({ page }) => {
+  await page.addInitScript(() => { if (!sessionStorage.getItem("started")) { sessionStorage.setItem("started", "1"); localStorage.setItem("web_agent_manager_pane_list", "790"); } });
+  await open(page, 1440); await show(page, "browser"); const { panel } = SIDES.browser; const list = await widthOf(page, ".chat-list"), first = await widthOf(page, panel);
+  await sideSeam(page).press("ArrowLeft"); expect(await widthOf(page, panel)).toBeGreaterThanOrEqual(first); expect(await widthOf(page, ".chat-list")).toBe(list);
+  await sideSeam(page).press("ArrowRight"); await sideSeam(page).press("ArrowRight"); const narrow = await widthOf(page, panel); expect(narrow).toBeLessThan(first); expect(await widthOf(page, ".chat-list")).toBe(list);
+  await page.reload(); await show(page, "browser"); expect(await widthOf(page, ".chat-list")).toBe(list); expect(await widthOf(page, panel)).toBe(narrow);
+});
+
+test("폭을 저장하지 못해도 터미널의 크기를 맞추고, 끄는 중에 다시 연결돼도 중간 크기를 보내지 않는다", async ({ page }) => {
+  const sent = await open(page, 1440); await show(page, "shell"); await expect(page.locator(".shell-panel .xterm-rows")).toContainText("결제 취소 뒤 재고를 되돌린다");
+  await page.evaluate(() => { Storage.prototype.setItem = () => { throw new DOMException("자리가 없음", "QuotaExceededError"); }; });
+  await page.waitForTimeout(400); const sizes = (): Json[] => sent.filter((item) => item.type === "shell_view" || item.type === "shell_resize"); const settled = sizes().at(-1)!, before = sizes().length, lines = cuts.get(page)!, connected = lines.length;
+  await drag(page, sideSeam(page), -150, false); for (const cut of lines.slice()) cut();
+  await expect.poll(() => lines.length, { timeout: 15_000 }).toBeGreaterThan(connected); await page.waitForTimeout(1_500); expect(sizes().length).toBe(before);
+  await page.mouse.up(); await expect.poll(() => sizes().length).toBeGreaterThan(before); await page.waitForTimeout(500);
+  const after = sizes().slice(before); expect(new Set(after.map((item) => `${item.cols}x${item.rows}`)).size).toBe(1); expect(after[0]).toMatchObject({ rows: settled.rows }); expect(after[0].cols).toBeGreaterThan(settled.cols);
+  await expect(page.locator(".shell-panel .xterm-rows")).toContainText("결제 취소 뒤 재고를 되돌린다"); expect(await page.evaluate(() => document.documentElement.hasAttribute("data-panes-moving"))).toBe(false);
 });
 
 test("브라우저 칸 위로 끌어도 놓치지 않고, 원격 창의 크기는 놓은 뒤에 한 번만 바뀐다", async ({ page }) => {

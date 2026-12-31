@@ -78,12 +78,15 @@ export function PaneResizers({ side }: { side: SidePane | null }): React.ReactEl
     if (!pane) return;
     changed.current = null;
     setMoving(null);
-    localStorage.setItem(storageKey(pane), String(widths.current![pane]));
     document.documentElement.removeAttribute(MOVING);
     window.dispatchEvent(new Event(PANES_SETTLED));
+    // 저장할 자리가 없어도 이 화면에서는 바꾼 폭을 쓴다.
+    try { for (const each of new Set<Pane>([pane, "list"])) if (widths.current![each]) localStorage.setItem(storageKey(each), String(widths.current![each])); } catch { /* 다음에 열면 앞의 폭이다. */ }
   };
   // 칸 하나의 폭을 바꾼다. 저장은 놓을 때 한다.
   const resize = (pane: Pane, range: Range, width: number): void => {
+    // 목록이 정한 폭보다 좁게 보이던 중이면 보이는 폭으로 고정한다. 그러지 않으면 옆 칸을 움직일 때 목록이 따라 넓어진다.
+    if (pane !== "list" && widths.current!.list && ranges.list) widths.current!.list = ranges.list.now;
     widths.current![pane] = clamp(width, range.min, range.max);
     changed.current = pane;
     setMoving(pane);

@@ -110,19 +110,24 @@ export function subscribeTerminalWhenReady(options: {
   // 화면을 달라는 요청. 보내기 직전의 크기를 담는다.
   request: () => Record<string, unknown>;
   onReady?: () => void;
+  // 아직 크기를 정할 수 없으면 정해졌을 때 retry를 부르게 하고, 그만 기다리는 함수를 돌려준다.
+  wait?: (retry: () => void) => (() => void) | null;
 }): () => void {
+  let stop: (() => void) | null = null;
   const send = (): void => {
     if (options.socket.readyState !== WebSocket.OPEN) return;
+    stop = options.wait?.(send) ?? null;
+    if (stop) return;
     options.onReady?.();
     options.send(options.request());
   };
   if (options.socket.readyState === WebSocket.OPEN) {
     send();
-    return () => undefined;
+    return () => stop?.();
   }
   if (options.socket.readyState === WebSocket.CONNECTING) {
     options.socket.addEventListener("open", send);
-    return () => options.socket.removeEventListener("open", send);
+    return () => { stop?.(); options.socket.removeEventListener("open", send); };
   }
   return () => undefined;
 }
@@ -451,7 +456,13 @@ export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null
       return { type: "subscribe_terminal", chatId, rows: terminalRows.current, idleMs: Date.now() - usedAt.current };
     };
     const chatId = chat.id;
-    return subscribeTerminalWhenReady({ socket: link.socket, send: (message) => sendScreen(main, message), request, onReady: () => { if (shell) terminal.current?.reset(); else terminal.current?.clear(); } });
+    // 칸의 폭을 끄는 중에 다시 연결되면 놓은 뒤에 구독한다. 지나가는 크기를 서버에 알리지 않는다(#392).
+    const wait = (retry: () => void): (() => void) | null => {
+      if (!panesMoving()) return null;
+      window.addEventListener(PANES_SETTLED, retry, { once: true });
+      return () => window.removeEventListener(PANES_SETTLED, retry);
+    };
+    return subscribeTerminalWhenReady({ socket: link.socket, send: (message) => sendScreen(main, message), request, wait, onReady: () => { if (shell) terminal.current?.reset(); else terminal.current?.clear(); } });
   }, [target, link]);
 
   // 화면을 떠났음을 알려 위로 스크롤해 둔 상태가 서버에 남지 않게 한다(#172). 길만 바뀐 것은 떠난 것이 아니다.
