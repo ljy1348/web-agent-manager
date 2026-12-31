@@ -105,7 +105,11 @@ done
 node scripts/check-desktop-packages.mjs "${tag#v}" "${targets[@]}"
 
 # 화면 없는 서버에 설치하는 압축 파일. 코드가 같고 설치할 때 그 컴퓨터에서 패키지를 받는다. 서버는 SHA256SUMS가 있는 릴리스에 자기 것이 있다고 보므로 모두 만든다.
-if $all; then npx tsx scripts/package-release.ts; fi
+# 이 폴더의 artifacts 같은 곳에 있는 커밋하지 않은 파일이 섞이지 않게, 커밋한 것만 꺼낸 폴더에서 만든다.
+if $all; then
+  mkdir -p "$work/server"; git archive HEAD | tar -x -C "$work/server"; cp package.json "$work/server/"; cp -R dist "$work/server/"; ln -s "$PWD/node_modules" "$work/server/node_modules"
+  (cd "$work/server" && npx tsx scripts/package-release.ts)
+fi
 
 echo "[6/6] 결과 정리"
 files="release/local/$tag"
@@ -114,7 +118,7 @@ find "$files" -type f -delete
 while IFS= read -r -d '' file; do
   output="$(basename "$file")"; cp "$file" "$files/${output// /.}"
 done < <(find release/desktop -maxdepth 1 -type f -name "*${tag#v}*" \( -name '*.dmg' -o -name '*.zip' -o -name '*.exe' -o -name '*.AppImage' -o -name '*.deb' \) -print0)
-if $all; then cp release/archives/* "$files/"; fi
+if $all; then cp "$work"/server/release/archives/* "$files/"; fi
 node scripts/release-assets.mjs rename "$files"
 node scripts/create-release-checksums.mjs "$files" RELEASE-SHA256SUMS
 cat "$files/RELEASE-SHA256SUMS"
