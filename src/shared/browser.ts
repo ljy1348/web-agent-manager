@@ -71,7 +71,7 @@ export interface BrowserState {
   paused: boolean;
   agentChatId: number | null;
   approval: BrowserApproval | null;
-  dialog: { type: string; message: string } | null;
+  dialog: { id?: string; type: string; message: string } | null;
   notice: string | null;
   // 옛 버전의 컴퓨터는 아래 둘을 보내지 않는다(#292).
   device?: BrowserDevice;
@@ -102,8 +102,9 @@ export type MirrorInput =
 
 export type BrowserInput =
   // held는 움직이는 동안 누르고 있는 단추다. 뗀 것을 놓쳐도 다음 움직임에서 바로잡히게 매번 보낸다.
-  | { kind: "mouse"; type: "move" | "down" | "up"; x: number; y: number; button: "left" | "right" | "middle"; clicks: number; held?: "left" | "right" | "middle" }
-  | { kind: "wheel"; x: number; y: number; dx: number; dy: number }
+  // page는 보고 있던 장면의 문서다. 다른 문서의 그림을 보고 한 조작을 가려낸다. 옛 화면은 보내지 않는다.
+  | { kind: "mouse"; type: "move" | "down" | "up"; page?: string; x: number; y: number; button: "left" | "right" | "middle"; clicks: number; held?: "left" | "right" | "middle" }
+  | { kind: "wheel"; page?: string; x: number; y: number; dx: number; dy: number }
   // 손가락 하나. 슬라이드와 지도도 휴대폰에서처럼 움직이게 그대로 전한다. id는 댈 때마다 새로 붙이는 이름, page는 보고 누른 장면의 문서, t는 댄 뒤로 지난 시간(ms)이다.
   | { kind: "touch"; type: "start" | "move" | "end" | "cancel"; id: string; page: string; x: number; y: number; t: number }
   | MirrorInput
@@ -128,9 +129,10 @@ export function parseBrowserInput(value: unknown): BrowserInput | null {
   if (["node", "roll", "edit", "choose", "scroll"].includes(String(input.kind))) return parseMirrorInput(input, number);
   const x = number("x", 10_000); const y = number("y", 10_000);
   if (x === null || y === null || x < 0 || y < 0) return null;
+  const seen = typeof input.page === "string" && input.page && input.page.length <= 200 ? { page: input.page } : {};
   if (input.kind === "wheel") {
     const dx = number("dx", 10_000); const dy = number("dy", 10_000);
-    return dx === null || dy === null ? null : { kind: "wheel", x, y, dx, dy };
+    return dx === null || dy === null ? null : { kind: "wheel", ...seen, x, y, dx, dy };
   }
   if (input.kind === "touch") {
     const t = number("t", 3_600_000);
@@ -138,7 +140,7 @@ export function parseBrowserInput(value: unknown): BrowserInput | null {
     return ["start", "move", "end", "cancel"].includes(String(input.type)) ? { kind: "touch", type: input.type as "move", id: input.id, page: input.page, x, y, t } : null;
   }
   if (input.kind !== "mouse" || !["move", "down", "up"].includes(String(input.type)) || !["left", "right", "middle"].includes(String(input.button))) return null;
-  return { kind: "mouse", type: input.type as "move", x, y, button: input.button as "left", clicks: Math.min(3, Math.max(1, Math.round(number("clicks", 1_000) ?? 1))), ...(["left", "right", "middle"].includes(String(input.held)) ? { held: input.held as "left" } : {}) };
+  return { kind: "mouse", type: input.type as "move", ...seen, x, y, button: input.button as "left", clicks: Math.min(3, Math.max(1, Math.round(number("clicks", 1_000) ?? 1))), ...(["left", "right", "middle"].includes(String(input.held)) ? { held: input.held as "left" } : {}) };
 }
 
 const MAX_FIELD = 200_000;

@@ -799,7 +799,11 @@ export class RealtimeHub {
   // 이미 직접 이은 화면에 장면만 나르는 길을 하나 더 연다. 열리지 않거나 끊기면 남은 길로 보낸다.
   private async startLane(client: ClientState, name: unknown, attempt: unknown): Promise<void> {
     const lanes = client.lanes ??= new Map();
-    if (!this.peers?.settings.enabled || !client.peer || !client.direct || typeof name !== "string" || !/^\d$/.test(name) || lanes.has(name) || lanes.size >= MAX_LANES) return;
+    if (!this.peers?.settings.enabled || !client.peer || !client.direct || typeof name !== "string" || !/^\d$/.test(name)) return;
+    // 화면이 새로 청한 것은 앞의 길이 끊긴 것을 먼저 안 것이다. 여기에 남은 앞의 길을 놓고 새로 연다. 옛 화면은 시도 번호가 없다.
+    const before = lanes.get(name); if (before && (attempt === undefined || before.attempt === attempt)) return;
+    if (before) { lanes.delete(name); if (before.screen) this.leaveLane(client, before.screen); this.peers.transport.drop(before.link); }
+    if (lanes.size >= MAX_LANES) return;
     const { transport, stun } = this.peers; const lane: Lane = { link: crypto.randomUUID(), ...(typeof attempt === "number" ? { attempt } : {}) }; const { link } = lane; lanes.set(name, lane);
     const current = (): boolean => client.lanes?.get(name) === lane && this.clients.has(client);
     const timer = setTimeout(() => transport.drop(link), PEER_OPEN_MS); timer.unref();

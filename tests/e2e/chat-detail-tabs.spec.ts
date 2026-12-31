@@ -147,6 +147,8 @@ test("설정 탭을 열 때마다 계속 허용한 것을 새로 읽고, 읽지 
   await tab(detail, "상태").click(); answer = { json: { grants: [{ kind: "computer", target: "mac", name: "맥미니" }] } }; const before = asked; await page.waitForTimeout(500); expect(asked).toBe(before);
   await tab(detail, "설정").click(); await expect(detail.locator(".chat-detail-grants")).toContainText("맥미니에서 명령 실행");
   // 읽지 못했을 때 허용한 것이 없는 것처럼 보이지 않게 한다. 이 목록이 없는 옛 버전의 컴퓨터에서는 숨긴다.
+  // 사이트의 것만 읽지 못했으면 나머지는 그대로 보이고 그렇다고 알린다.
+  await tab(detail, "상태").click(); answer = { json: { grants: [{ kind: "computer", target: "mac", name: "맥미니" }], unread: true } }; await tab(detail, "설정").click(); await expect(detail.getByText("사이트에 허용한 것은 지금 읽지 못했습니다.")).toBeVisible(); await expect(detail.locator(".chat-detail-grants")).toContainText("맥미니에서 명령 실행");
   await tab(detail, "상태").click(); answer = { status: 500, json: { error: "오류" } }; await tab(detail, "설정").click(); await expect(detail.getByText("허용한 것을 읽지 못했습니다.")).toBeVisible({ timeout: 30_000 }); await expect(detail.locator(".chat-detail-grants")).toContainText("맥미니");
   await tab(detail, "상태").click(); answer = { status: 404, json: { error: "없음" } }; await tab(detail, "설정").click(); await expect(detail.getByText("계속 허용한 것", { exact: true })).toHaveCount(0);
 });

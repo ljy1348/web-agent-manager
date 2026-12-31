@@ -32,6 +32,7 @@ import { TextError } from "../core/text-error";
 import { writeFileAtomic } from "../routes/helpers";
 
 const log = createLogger("browser");
+const STALE_GRANTS = "stale-grants";
 const SCREEN_CHANGED = "기다리는 동안 화면이 바뀌었습니다. 다시 읽고 시도해 주세요.";
 const READ_AGAIN = "화면을 읽은 뒤 화면이 바뀌었거나 사용자가 직접 조작했습니다. 다시 읽고 시도해 주세요.";
 const FALLBACK_NOTICE = phrase("전용 브라우저가 켜지지 않아 설치된 브라우저로 열었습니다. 일부 사이트의 로그인은 예전 상태일 수 있습니다.");
@@ -111,7 +112,8 @@ const isBlank = (session: Session): boolean => session.page.url() === "about:bla
 interface SavedSites { rules?: number; language?: Language; allowed?: string[]; signedIn: string[]; signedOut?: string[]; cookieCredential?: string; imported?: Record<string, { at: string; from?: string; credential?: string }>; legacy?: Record<string, string | null>; removed?: string[] }
 // 어떤 화면을 보고 판단했는지. 읽기와 승인이 같은 기준으로 그 화면이 그대로인지 본다(#308, #291).
 // documents는 그때 있던 틀마다 문서를 몇 번 열었는지다. 안쪽 틀이 다른 문서로 바뀌거나 사라진 것도 화면이 바뀐 것이다.
-interface Look { page: Page; url: string; documents: Map<Frame, number>; inputs: number }
+// paying은 이 화면에서 결제로 판단한 것이다. 기다리는 동안 결제라는 말만 사라져도, 다시 읽기 전에는 묻지 않고 누르지 않는다.
+interface Look { page: Page; url: string; documents: Map<Frame, number>; inputs: number; paying: Set<string> }
 // renewedAt은 다른 카드가 있던 자리에 새로 띄운 때다. 앞의 카드를 보고 누른 허용이 새 카드에 쓰이지 않게 한다.
 interface PendingApproval extends BrowserApproval { signature: string; renewedAt?: number; decision?: "allow" | "deny"; expiresAt: number; look: Look | null; payment: PressInfo | null; settle: Array<() => void> }
 // 전용 브라우저로 켰는지, 설치된 브라우저로 켰는지(#355)
@@ -182,7 +184,7 @@ interface Session {
   listeners: WeakMap<Page, Map<Frame, Promise<CDPSession | null>>>;
   // 채팅마다 마지막으로 읽은 화면. 읽은 뒤 사용자가 고친 화면은 다시 읽어야 조작한다(#308).
   readAt: Map<number, Look>;
-  // 마지막으로 맞춘 배치의 크기
+  // 마지막으로 맞춘 배치의 크기. 바꾸는 중에는 비운다.
   laidOut: string;
   // 틀마다 문서를 연 횟수. 같은 주소를 다시 열어도 다른 화면으로 본다(#308).
   loads: WeakMap<Frame, number>;
@@ -198,7 +200,8 @@ interface Session {
   cardSites: Set<string>;
   approval: PendingApproval | null;
   // page는 확인창을 띄운 탭이다. 보고 있는 탭과 다를 수 있다.
-  dialog: { dialog: Dialog; page: Page; timer: NodeJS.Timeout } | null;
+  // told는 이 확인창의 글을 받은 채팅이다. 보지 못한 확인창에는 답하지 못한다.
+  dialog: { id: string; dialog: Dialog; page: Page; timer: NodeJS.Timeout; told: Set<number> } | null;
   dialogWaiters: Set<() => void>;
   notice: string | null;
   agentQueue: Promise<unknown>;
@@ -447,9 +450,9 @@ export class ChatBrowserService {
     if (approval.chatId !== chatId) throw new TextError("다른 채팅의 승인 요청입니다. 요청한 채팅을 확인해 주세요.");
     if (typeof allow !== "boolean") throw new TextError("승인 여부를 확인해 주세요.");
     if (approval.id !== approvalId || allow && approval.renewedAt && Date.now() - approval.renewedAt < RENEWED_HOLD_MS) throw new TextError("기다리는 동안 화면이 바뀌어 요청의 내용도 바뀌었습니다. 지금 보이는 내용을 확인하고 다시 눌러 주세요.");
-    // 저장하지 못하면 허용하지 않은 채로 둔다. 다시 누를 수 있다.
-    if (allow && approval.kind === "site") this.grantSite(session, approval.chatId, approval.site, keep === true);
+    // 허용은 기록을 먼저 남긴다. 기록이나 허용을 저장하지 못하면 허용하지 않은 채로 두어 다시 누를 수 있다.
     writeAudit(this.dependencies.database, userId, "browser.approval", "chat", String(approval.chatId), { kind: approval.kind, site: approval.site, allow });
+    if (allow && approval.kind === "site") this.grantSite(session, approval.chatId, approval.site, keep === true);
     approval.decision = allow ? "allow" : "deny";
     // 요청에도 허용을 남기면 거둔 뒤에 되살아난다.
     if (allow && approval.kind === "site") session.approval = null;
@@ -494,8 +497,9 @@ export class ChatBrowserService {
     if (!kept && !session?.briefSites.has(item)) return;
     // 먼저 저장한다. 저장하지 못하면 아무것도 바꾸지 않아, 목록에 남고 다시 거둘 수 있다.
     if (kept) this.saveSites(projectId, { ...sites!, allowed: sites!.allowed!.filter((one) => one !== item) });
-    writeAudit(this.dependencies.database, userId, "chat.grant_revoke", "chat", String(chatId), { kind });
     if (session) { this.askAgain(session, site, chatId); this.publish(session); }
+    // 거두기는 거두는 것이 먼저다. 기록하지 못해도 하던 조작은 이미 멈췄다.
+    writeAudit(this.dependencies.database, userId, "chat.grant_revoke", "chat", String(chatId), { kind });
   }
 
   // 자동 허용이 켜진 채팅의 승인 카드를 거둔다. 허용을 남기지 않으므로 다시 끄면 처음부터 묻는다.
@@ -503,8 +507,10 @@ export class ChatBrowserService {
     for (const session of this.sessions.values()) if (session.approval && this.isAuto(session.approval.chatId)) { this.dropApproval(session); this.publish(session); }
   }
 
-  async answerDialog(chatId: number, accept: unknown, text: unknown): Promise<BrowserState> {
+  async answerDialog(chatId: number, accept: unknown, text: unknown, id?: unknown): Promise<BrowserState> {
     const session = this.require(chatId);
+    // 카드를 누르는 사이 다른 확인창으로 바뀌었으면 답하지 않고 지금 것을 보인다. 옛 화면은 번호를 보내지 않는다.
+    if (typeof id === "string" && session.dialog?.id !== id) return this.publish(session);
     await this.settleDialog(session, accept === true, typeof text === "string" ? text.slice(0, 2_000) : undefined);
     return this.publish(session);
   }
@@ -610,7 +616,7 @@ export class ChatBrowserService {
     }
     // 밀린 이동은 버려도 되지만 누름과 글자는 버리면 안 된다.
     const moving = (input.kind === "mouse" || input.kind === "node") && input.type === "move"; const rolling = input.kind === "wheel" || input.kind === "scroll" || input.kind === "roll"; const releasing = (input.kind === "mouse" || input.kind === "node") && input.type === "up";
-    if (!session || input.kind === "touch" || (session.inputPending > 20 && moving)) return;
+    if (!session || input.kind === "touch" || (session.inputPending > 20 && moving) || (input.kind === "wheel" && !session.laidOut)) return;
     this.touch(session);
     session.lastTouchedAt = Date.now(); if (rolling) session.hurry?.();
     if (!moving) session.lastUserInputAt = session.lastTouchedAt;
@@ -638,7 +644,8 @@ export class ChatBrowserService {
     // 확인창이 떠 있는 동안의 휠은 닫힌 뒤에 굴러가지 않게 받지 않는다.
     if (session.dialog) return;
     // 앞의 조작을 기다리는 동안 온 휠은 하나로 합친다. 서버가 바빠도 밀리지 않는다(#369).
-    const { x, y, dx, dy } = input; const queued = session.queuedWheel; const page = session.page.documentKey();
+    // 화면이 알려 준, 보고 있던 문서. 옛 화면은 알리지 않으므로 지금 문서로 본다.
+    const { x, y, dx, dy, page = session.page.documentKey() } = input; const queued = session.queuedWheel;
     if (queued?.page === page && Math.hypot(queued.x - x, queued.y - y) <= STILL_PX) { Object.assign(queued, { x, y, dx: queued.dx + dx, dy: queued.dy + dy }); return; }
     const wheel: QueuedWheel = session.queuedWheel = { x, y, dx, dy, page, turn: session.wheelTurn };
     // 줄에서 꺼낸 휠에는 더 합치지 않는다.
@@ -677,7 +684,7 @@ export class ChatBrowserService {
     this.assertCanAct(chatId);
     const session = this.require(chatId);
     // 이 조작을 고를 때 본 화면. 차례를 기다리는 사이 앞의 조작이 새로 읽은 화면은 아직 보지 못한 것이다.
-    const seen = session.readAt.get(chatId);
+    const seen = session.readAt.get(chatId); const asked = session.dialog?.told.has(chatId) ? session.dialog : null;
     return this.asAgent(session, chatId, async () => {
       // 허용을 받는 사이 사용자가 탭을 바꾸면 다른 화면을 조작하게 되므로, 확인한 탭과 주소를 끝까지 쓴다(#308).
       const { page } = session;
@@ -718,6 +725,8 @@ export class ChatBrowserService {
       if (answering) {
         const pending = session.dialog;
         if (!pending) throw new Error("떠 있는 확인창이 없습니다.");
+        // 답을 고를 때 본 확인창이 아니다. 답하지 않고 지금 것을 보여 준다.
+        if (pending !== asked) return { ...await this.readDialog(session, chatId), acted: false };
         const asking = pending.page.url();
         const refused = await this.requireSite(session, chatId, asking, "act");
         if (refused) return refused;
@@ -858,7 +867,7 @@ export class ChatBrowserService {
     const { page } = session;
     // 아직 아무것도 열지 않은 틀은 뺀다. 늦게 뜨는 광고나 지도가 처음 열린 것은 읽은 내용이 바뀐 것이 아니다.
     const frames = page.frames().filter((frame) => frame === page.mainFrame() || !["", "about:blank"].includes(frame.url()));
-    return { page, url: page.url(), documents: new Map(frames.map((frame) => [frame, loadsOf(session, frame)])), inputs: session.userInputs };
+    return { page, url: page.url(), documents: new Map(frames.map((frame) => [frame, loadsOf(session, frame)])), inputs: session.userInputs, paying: new Set() };
   }
 
   // 그때 본 화면과 견준다. rewritten은 사용자가 손대지 않았고 탭과 주소도 같은데 문서만 바뀐 것이다. 기다리는 일을 모두 마친 뒤에 한 번에 본다.
@@ -960,7 +969,7 @@ export class ChatBrowserService {
     const waiting = await this.requireSite(session, chatId, url, "read");
     if (waiting) return waiting;
     if (session.dialog !== pending) return this.read(session, chatId, false);
-    const { dialog } = pending;
+    const { dialog } = pending; pending.told.add(chatId);
     return { status: "dialog", dialog: { type: dialog.type(), message: dialog.message().slice(0, 1_000) }, message: this.canAccept(chatId, url, dialog) ? "확인창이 떠 있습니다. accept_dialog나 dismiss_dialog로 답하세요." : "결제를 묻는 확인창이 떠 있어 사용자의 답을 기다립니다. 사용자에게 알리세요." };
   }
 
@@ -997,14 +1006,14 @@ export class ChatBrowserService {
 
   // 돈이 나가는 것이면 사용자에게 묻고 누른다(#346). accept는 누르기 바로 앞에서 읽은 것이 허용한 그대로인지 본다.
   private async approve(session: Session, chatId: number, url: string, verb: string, read: () => Promise<PressInfo>, press: (accept: (now: PressInfo) => boolean) => Promise<AgentBrowserResult>): Promise<AgentBrowserResult> {
-    let info = await read(); let again = false; let paying = false; const { id } = info;
+    let info = await read(); let again = false; const { id } = info; const judged = session.readAt.get(chatId)?.paying ?? new Set<string>(); const target = `${verb} ${id}`; let paying = judged.has(target);
     for (let turn = 0; turn < 3; turn += 1) {
       const asked = info; let granted: PressInfo | null = null;
       // 결제를 묻던 것에서 결제라는 말이 사라졌으면 다른 것이다. 묻지 않고 누르는 것으로 넘어가지 않는다.
       if (paying && !paymentIn(asked).length) break;
       if (paymentIn(asked).length) {
-        paying = true; const card = { info: asked };
-        const waiting = await this.askUser(session, { chatId, kind: "action", site: siteOf(url), summary: `${verb}: ${cardText(asked)}` }, `${verb} ${id}`, card, again);
+        paying = true; judged.add(target); const card = { info: asked };
+        const waiting = await this.askUser(session, { chatId, kind: "action", site: siteOf(url), summary: `${verb}: ${cardText(asked)}` }, target, card, again);
         if (waiting) return waiting;
         // 자동 허용으로 지나간 것은 사용자가 허용한 것이 아니다. 누르기 전에 끄면 다시 묻는다.
         granted = this.isAuto(chatId) ? null : card.info; again = granted !== null;
@@ -1250,7 +1259,7 @@ export class ChatBrowserService {
       void this.settleDialog(session, false);
       const timer = setTimeout(() => void this.settleDialog(session, false).then(() => this.publish(session)), DIALOG_LIFE_MS);
       timer.unref();
-      session.dialog = { dialog, page, timer }; this.turn(session);
+      session.dialog = { id: crypto.randomUUID(), dialog, page, timer, told: new Set() }; this.turn(session);
       for (const wake of session.dialogWaiters) wake();
       this.publish(session);
     });
@@ -1349,11 +1358,13 @@ export class ChatBrowserService {
     const { page } = session;
     const { width, height, scale, mobile } = shownSize(session);
     const cdp = session.cdp ?? await session.context.newCDPSession(page);
-    if (session.page !== page) return cdp;
+    // 연결을 만드는 사이 다른 탭으로 옮겼으면 아무도 쓰지 않는다.
+    if (session.page !== page) { if (session.cdp !== cdp) void cdp.detach().catch(() => undefined); return cdp; }
     session.cdp = page.sizer = cdp; session.rolling = null;
-    // 배치가 달라지면 구르던 자리에 다른 칸이 올 수 있어, 크기가 정말 바뀌는 여기에서 휠을 멈춘다.
-    const laidOut = `${width} ${height} ${mobile}`; if (session.laidOut !== laidOut) { session.laidOut = laidOut; this.stopWheel(session); }
+    // 배치가 달라지면 구르던 자리에 다른 칸이 올 수 있어, 크기가 정말 바뀌는 여기에서 휠을 멈춘다. 다 바꿀 때까지 온 휠도 옛 배치를 보고 굴린 것이라 받지 않는다.
+    const laidOut = `${width} ${height} ${mobile}`; const relaid = session.laidOut !== laidOut; if (relaid) this.stopWheel(session);
     if (session.dialog?.page !== page) {
+      if (relaid) session.laidOut = "";
       if (session.launched.attached) await this.drawBehind(session, cdp);
       if (shownDevice(session) === "fit" && !session.launched.attached) {
         // 기본 모드에서는 개발자도구 기기 에뮬레이션을 끄고 실제 창 크기를 뷰포트에 맞춘다(#342).
@@ -1362,6 +1373,7 @@ export class ChatBrowserService {
       } else {
         await this.untilDialog(session, cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile }).catch(() => undefined));
       }
+      session.laidOut = laidOut;
     }
     return cdp;
   }
@@ -1553,6 +1565,8 @@ export class ChatBrowserService {
     if (session.dialog) return;
     if (input.kind === "node" || input.kind === "roll" || input.kind === "edit" || input.kind === "choose" || input.kind === "scroll") return this.applyMirrorInput(session, input);
     if (input.kind === "mouse") {
+      // 앞 탭이나 앞 문서의 그림을 보고 누른 것은 버린다. 떼는 것은 누른 채로 남지 않게 늘 한다.
+      if (input.page && input.page !== page.documentKey() && input.type !== "up") return;
       // 떼는 자리까지는 누른 채 움직인다.
       await page.mouse.move(input.x, input.y, input.type === "up" ? input.button : input.held);
       if (input.type === "down") await page.mouse.down(input.x, input.y, { button: input.button, clickCount: input.clicks });
@@ -1663,12 +1677,14 @@ export class ChatBrowserService {
   }
 
   // 로그인이 새로 생기거나 사라지면 그 사이트에 받은 허용과 승인을 모두 거두고, 화면도 다시 읽게 한다. 다른 계정으로 로그인했을 수 있다.
-  // chatId를 주면 그 채팅의 것만 거둔다. 저장하지 못해도 지금 브라우저에서는 바로 거둔다.
+  // chatId를 주면 그 채팅의 것만 거둔다. 저장하지 못해도 지금 브라우저에서는 바로 거두고, 파일에 남은 옛 허용은 다음에 켤 때 믿지 않게 적어 둔다.
+  // 그것도 적지 못하면 오류를 내어, 새 로그인이 들어가지 않게 한다.
   private askAgain(session: Session, site: string, chatId?: number): void {
     dropAllowed(session.sites, site, chatId); this.writeSites(session);
     for (const item of session.briefSites) if (chatId === undefined ? item.endsWith(` ${site}`) : item === `${chatId} ${site}`) session.briefSites.delete(item);
     if (session.approval?.site === site && (chatId === undefined || session.approval.chatId === chatId)) this.dropApproval(session);
     session.userInputs += 1;
+    if (session.unsaved && !session.launched.attached) this.dependencies.vault.put("project", String(session.projectId), "browser", STALE_GRANTS, "1");
   }
 
   // QR이나 패스키처럼 입력칸 없이 한 로그인은 알아볼 수 없어 사용자가 표시한다(#304).
@@ -1702,7 +1718,7 @@ export class ChatBrowserService {
       tabs: pages.map((page, index) => ({ index, label: siteOf(page.url()) || phrase("새 탭"), active: page === session.page })),
       paused: session.paused, agentChatId: session.agentChatId,
       approval: approval && !approval.decision && approval.expiresAt > Date.now() ? { id: approval.id, chatId: approval.chatId, chatTitle: approval.chatTitle, kind: approval.kind, ...(approval.lasting ? { lasting: true } : {}), ...(approval.kind === "site" && !session.launched.attached ? { keep: true } : {}), site: approval.site, summary: approval.summary, summaryText: approval.summaryText } : null,
-      dialog: session.dialog ? { type: session.dialog.dialog.type(), message: session.dialog.dialog.message().slice(0, 1_000) } : null,
+      dialog: session.dialog ? { id: session.dialog.id, type: session.dialog.dialog.type(), message: session.dialog.dialog.message().slice(0, 1_000) } : null,
       // 켤 때부터 늘 떠 있는 안내보다 지금 화면의 안내를 먼저 보인다.
       notice: (session.notice === session.standing ? null : session.notice) ?? (session.page.fitting(deviceKind(shownDevice(session))) === "keep" ? phrase("새로고침하면 고른 화면 크기에 맞는 페이지가 열립니다. 쓰던 내용이 사라질 수 있어 저절로 열지 않았습니다.") : null) ?? session.standing, device: shownDevice(session), ...(session.agentDevice ? { deviceByAgent: true } : {}), ...(session.page.renewing() ? { renewing: true } : {}), touch: true, problems: this.problems.list(session.page).length, attached: session.launched.attached,
     };
@@ -1851,6 +1867,7 @@ export class ChatBrowserService {
     }
     try {
       const saved = JSON.parse(text) as SavedSites;
+      if (saved.allowed && this.staleGrants(projectId)) delete saved.allowed;
       return withCurrentRules({ ...saved, signedIn: Array.isArray(saved.signedIn) ? saved.signedIn : [] });
     } catch { return { rules: SITE_RULES, signedIn: [] }; }
   }
@@ -1878,9 +1895,13 @@ export class ChatBrowserService {
     try { this.saveSites(session.projectId, session.sites); session.unsaved = false; } catch { session.unsaved = true; }
   }
 
+  // 파일의 허용이 거둔 것을 담은 옛것이라는 표시. 파일을 다시 적으면 지운다.
+  private staleGrants(projectId: number): string | null { return this.dependencies.vault.find("project", String(projectId), "browser", STALE_GRANTS); }
+
   // 저장하지 못하면 오류를 낸다.
   private saveSites(projectId: number, sites: SavedSites): void {
     try { writeFileAtomic(this.sitesFile(projectId), JSON.stringify(sites)); } catch (error) { log.warn("브라우저 정보를 저장하지 못했습니다", { projectId, error }); throw new TextError("이 프로젝트의 브라우저 정보를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요."); }
+    const stale = this.staleGrants(projectId); if (stale) this.dependencies.vault.remove(stale);
   }
 
   // 프로필과 저장한 로그인을 지운다. 남은 크롬이 있으면 먼저 닫고, 닫지 못하면 지우지 않는다.

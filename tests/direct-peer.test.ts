@@ -73,6 +73,9 @@ describe("휴대폰·일반 브라우저와 서버의 직접 연결 (#367)", () 
     const usable = vi.spyOn(view.hub as any, "isUsable").mockReturnValue(false); const before = client.frames.next; client.frames.last = { id: before, lane: [...client.lanes.values()][0].screen, frame: plain }; [...client.lanes.values()][0].screen.terminate(); await vi.waitFor(() => expect(open_()).toBeLessThan(3)); expect(client.frames.next).toBe(before); usable.mockRestore();
     // 브라우저를 그만 보면 보조 길만 닫고, 다시 보면 연다.
     await vi.waitFor(() => expect(open_()).toBe(3), { timeout: 15_000 }); widenLink(view.main, false); await vi.waitFor(() => expect(client.lanes.size).toBe(0), { timeout: 10_000 }); expect(linkSocket(view.main)).not.toBe(view.main); widenLink(view.main); await vi.waitFor(() => expect(open_()).toBe(3), { timeout: 15_000 });
+    // 화면이 길이 끊긴 것을 먼저 알고 다시 청하면, 남아 있는 앞의 길을 놓고 바로 새로 연다. 같은 청이 두 번 온 것은 그대로 둔다.
+    const kept = client.lanes.get("0"); const ask = (attempt: number): void => view.main.send(JSON.stringify({ type: "direct_lane", lane: "0", attempt })); ask(kept.attempt); await new Promise((resolve) => setTimeout(resolve, 200)); expect(client.lanes.get("0")).toBe(kept);
+    ask(999); await vi.waitFor(() => expect(client.lanes.get("0")?.attempt).toBe(999)); expect(client.lanes.size).toBe(3);
     client.direct.terminate(); await vi.waitFor(() => expect(client.lanes).toBeUndefined(), { timeout: 5_000 });
   }, 60_000);
 

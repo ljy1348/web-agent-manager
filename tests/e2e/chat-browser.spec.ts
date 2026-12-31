@@ -165,7 +165,7 @@ test("같은 프로젝트의 다른 채팅이 요청했으면 어느 채팅인�
 
 // 허용이 남는 기간은 그 컴퓨터가 저장할 수 있는지에 따라 다르다. 보여 준 대로만 허용한다(#387).
 for (const [name, extra, state, said, body] of [
-  ["저장하는 컴퓨터", { keep: true }, {}, "묻지 않고 읽고 조작합니다. 채팅 설정에서", { keep: true }], ["옛 버전의 컴퓨터", {}, {}, "브라우저를 끌 때까지", {}], ["쓰던 브라우저", {}, { attached: "chrome" }, "연결을 끊을 때까지", {}],
+  ["저장하는 컴퓨터", { keep: true }, {}, "묻지 않고 읽고 조작합니다. 브라우저를 다시 켜도 계속되며, 채팅 설정에서", { keep: true }], ["옛 버전의 컴퓨터", {}, {}, "브라우저를 끌 때까지", {}], ["쓰던 브라우저", {}, { attached: "chrome" }, "연결을 끊을 때까지", {}],
 ] as const) test(`사이트 승인 카드에 허용이 남는 기간을 보여 주고 그대로 보낸다 (${name}) #387`, async ({ page }) => {
   const { log, push } = await open(page, 390, 844, RUNNING); await expect.poll(() => log.socket !== null).toBe(true);
   push({ ...RUNNING, ...state, approval: { id: "a4", chatId: 1, kind: "site", site: "admin.shop.example", summary: "admin.shop.example 읽기", ...extra } });

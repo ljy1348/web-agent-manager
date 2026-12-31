@@ -57,7 +57,7 @@ export function BrowserRequests({ chatId, state, onState }: { chatId: number; st
   const [answer, setAnswer] = useState("");
   const approval = state?.approval ?? null;
   const dialog = state?.dialog ?? null;
-  useEffect(() => { setError(""); setAnswer(""); }, [approval?.id, dialog?.message]);
+  useEffect(() => { setError(""); setAnswer(""); }, [approval?.id, dialog?.id, dialog?.message]);
   if (!approval && !dialog) return null;
   const post = async (path: string, body: Record<string, unknown>, target = chatId): Promise<void> => {
     setBusy(true); setError("");
@@ -66,9 +66,9 @@ export function BrowserRequests({ chatId, state, onState }: { chatId: number; st
   return <div className="browser-requests" role="alert">
     {dialog && <div className="browser-request"><p><b>{t("페이지의 확인창")}</b><span>{dialog.message}</span></p>
       {dialog.type === "prompt" && <input aria-label={t("답")} value={answer} onChange={(event) => setAnswer(event.target.value)} />}
-      <div>{dialog.type !== "alert" && <button type="button" disabled={busy} onClick={() => void post("dialog", { accept: false })}>{t("취소")}</button>}<button type="button" className="primary" disabled={busy} onClick={() => void post("dialog", { accept: true, text: answer })}>{t("확인")}</button></div>
+      <div>{dialog.type !== "alert" && <button type="button" disabled={busy} onClick={() => void post("dialog", { id: dialog.id, accept: false })}>{t("취소")}</button>}<button type="button" className="primary" disabled={busy} onClick={() => void post("dialog", { id: dialog.id, accept: true, text: answer })}>{t("확인")}</button></div>
     </div>}
-    {approval && <div className="browser-request"><p><b>{approval.kind === "site" ? t("AI가 이 사이트를 쓰려고 합니다") : t("AI가 결제하려고 합니다")}</b>{approval.chatId !== chatId && <em>{t("다른 채팅의 요청: {chat}", { chat: `#${approval.chatId} ${approval.chatTitle ?? ""}`.trim() })}</em>}<span>{serverLabel(approval.summary, approval.summaryText)}</span><small>{approval.kind === "site" ? approval.keep ? t("허용하면 이 채팅은 {site}을(를) 묻지 않고 읽고 조작합니다. 채팅 설정에서 거둘 수 있습니다.", { site: approval.site }) : state?.attached ? t("허용하면 연결을 끊을 때까지 {site}을(를) 읽고 조작합니다.", { site: approval.site }) : t("허용하면 브라우저를 끌 때까지 {site}을(를) 읽고 조작합니다.", { site: approval.site }) : approval.lasting ? t("허용하면 브라우저를 끌 때까지 {site}에 카드 정보를 넣습니다.", { site: approval.site }) : t("{site}에서 이번 한 번만 허용합니다.", { site: approval.site })}</small></p>
+    {approval && <div className="browser-request"><p><b>{approval.kind === "site" ? t("AI가 이 사이트를 쓰려고 합니다") : t("AI가 결제하려고 합니다")}</b>{approval.chatId !== chatId && <em>{t("다른 채팅의 요청: {chat}", { chat: `#${approval.chatId} ${approval.chatTitle ?? ""}`.trim() })}</em>}<span>{serverLabel(approval.summary, approval.summaryText)}</span><small>{approval.kind === "site" ? approval.keep ? t("허용하면 이 채팅은 {site}을(를) 묻지 않고 읽고 조작합니다. 브라우저를 다시 켜도 계속되며, 채팅 설정에서 거둘 수 있습니다.", { site: approval.site }) : state?.attached ? t("허용하면 연결을 끊을 때까지 {site}을(를) 읽고 조작합니다.", { site: approval.site }) : t("허용하면 브라우저를 끌 때까지 {site}을(를) 읽고 조작합니다.", { site: approval.site }) : approval.lasting ? t("허용하면 브라우저를 끌 때까지 {site}에 카드 정보를 넣습니다.", { site: approval.site }) : t("{site}에서 이번 한 번만 허용합니다.", { site: approval.site })}</small></p>
       <div><button type="button" disabled={busy} onClick={() => void post("approval", { id: approval.id, allow: false }, approval.chatId)}>{t("거절")}</button><button type="button" className="primary" disabled={busy} onClick={() => void post("approval", { id: approval.id, allow: true, ...(approval.keep ? { keep: true } : {}) }, approval.chatId)}>{t("허용")}</button></div>
     </div>}
     {error && <p className="browser-error">{error}</p>}
@@ -116,7 +116,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, openi
   // from은 댄 때, finger는 원격에 댄 손가락의 지금 자리다.
   const touch = useRef<{ x: number; y: number; moved: boolean; stopped: boolean; from: number; finger?: Finger } | null>(null);
   const lastDown = useRef({ at: 0, x: 0, y: 0, count: 0 });
-  const wheel = useRef({ x: 0, y: 0, dx: 0, dy: 0, timer: 0 });
+  const wheel = useRef<{ x: number; y: number; dx: number; dy: number; timer: number; page?: string }>({ x: 0, y: 0, dx: 0, dy: 0, timer: 0 });
   const movedAt = useRef(0);
   // 장면마다 다시 그리지 않게 크기만 상태로 둔다. 그림은 캔버스에 바로 그린다.
   const [frame, setFrame] = useState<{ width: number; height: number } | null>(null);
@@ -264,6 +264,8 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, openi
   // 원격 페이지의 좌표로 굴린다.
   function push(x: number, y: number, dx: number, dy: number): void {
     const pending = wheel.current;
+    // 그사이 다른 문서가 보이면 앞에 모은 것은 버린다.
+    const page = frameRef.current?.page; if (pending.page !== page) Object.assign(pending, { page, dx: 0, dy: 0 });
     Object.assign(pending, { x, y }); pending.dx += dx; pending.dy += dy;
     // 처음 것은 바로 보내고, 이어지는 것만 묶어 보낸다(#366).
     if (!pending.timer) flushScroll();
@@ -272,7 +274,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, openi
   function flushScroll(): void {
     const pending = wheel.current; pending.timer = 0;
     if (!pending.dx && !pending.dy) return;
-    input({ kind: "wheel", x: pending.x, y: pending.y, dx: pending.dx, dy: pending.dy }); pending.dx = 0; pending.dy = 0;
+    input({ kind: "wheel", page: pending.page, x: pending.x, y: pending.y, dx: pending.dx, dy: pending.dy }); pending.dx = 0; pending.dy = 0;
     pending.timer = window.setTimeout(flushScroll, MOVE_GAP_MS);
   }
   // 손가락의 지금 자리를 전한다. 그림 밖으로 나갔으면 가장자리로 본다. 대고 있는 동안 화면의 크기나 자리가 바뀌어도 움직인 것이 되지 않게, 댈 때의 자리로 잰다.
@@ -305,7 +307,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, openi
       const again = Date.now() - last.at < 400 && Math.hypot(at.x - last.x, at.y - last.y) < 6;
       lastDown.current = { at: Date.now(), ...at, count: again ? last.count + 1 : 1 };
     }
-    input({ kind: "mouse", type, ...at, button, clicks: lastDown.current.count || 1 });
+    input({ kind: "mouse", type, page: frameRef.current?.page, ...at, button, clicks: lastDown.current.count || 1 });
   }
   const buttonOf = (event: React.PointerEvent): "left" | "right" | "middle" => event.button === 2 ? "right" : event.button === 1 ? "middle" : "left";
   function flush(element: HTMLTextAreaElement): void { if (element.value) input({ kind: "text", text: element.value }); element.value = ""; }
@@ -336,7 +338,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, openi
         movedAt.current = Date.now();
         const held = event.buttons & 1 ? "left" : event.buttons & 2 ? "right" : event.buttons & 4 ? "middle" : undefined;
         const at = point(event.clientX, event.clientY, Boolean(held));
-        if (at) input({ kind: "mouse", type: "move", ...at, button: "left", clicks: 1, ...(held ? { held } : {}) });
+        if (at) input({ kind: "mouse", type: "move", page: frameRef.current?.page, ...at, button: "left", clicks: 1, ...(held ? { held } : {}) });
       }}
       onPointerUp={(event) => {
         // 누를 때 고르면 떼는 동작이 페이지로 간다.

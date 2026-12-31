@@ -59,9 +59,9 @@ function ChatGrantList({ chatId }: { chatId: number }): React.ReactElement | nul
     const load = (): void => {
       if (document.hidden) return;
       const mine = ++turn.current;
-      const show = (next: ChatGrant[]): void => { if (mine === turn.current) { setGrants(next); setError(""); } };
+      const show = (next: ChatGrant[], unread = false): void => { if (mine === turn.current) { setGrants(next); setError(unread ? t("사이트에 허용한 것은 지금 읽지 못했습니다.") : ""); } };
       // 옛 버전의 컴퓨터에는 이 목록이 없다.
-      void quickApi(path).then((data) => show(data.grants ?? []), (caught) => { if (caught instanceof ApiError && caught.status === 404) show([]); else if (mine === turn.current) setError(t("허용한 것을 읽지 못했습니다.")); });
+      void quickApi(path).then((data) => show(data.grants ?? [], Boolean(data.unread)), (caught) => { if (caught instanceof ApiError && caught.status === 404) show([]); else if (mine === turn.current) setError(t("허용한 것을 읽지 못했습니다.")); });
     };
     load(); const timer = window.setInterval(load, GRANTS_POLL_MS);
     return () => { turn.current += 1; window.clearInterval(timer); };

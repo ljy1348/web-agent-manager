@@ -462,6 +462,11 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     let reading = service.agentOpen(1, page); await until(() => last().approval?.kind === "site"); let broken = breakSaving();
     try { expect(() => service.decide(1, last().approval!.id, true, 1, true)).toThrow("저장하지 못했습니다"); expect(granted(1)).toEqual([]); } finally { broken.mockRestore(); }
     await allow("site"); expect(await reading).toHaveProperty("content"); expect(granted(1)).toEqual([`site ${site}`]);
+    // 허용했다는 기록을 남기지 못하면 허용하지 않고, 거둔 것은 기록하지 못해도 거둔 것이다.
+    const lost = (): void => { database.exec("CREATE TRIGGER lost BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(ABORT, '기록 실패'); END"); }; const found = (): void => { database.exec("DROP TRIGGER lost"); };
+    lost(); try { await expect(service.revokeSite(1, "site", site, 1)).rejects.toThrow("기록 실패"); expect(granted(1)).toEqual([]); } finally { found(); }
+    reading = service.agentRead(1, false); await until(() => last().approval?.kind === "site"); lost(); try { expect(() => service.decide(1, last().approval!.id, true, 1, true)).toThrow("기록 실패"); expect(granted(1)).toEqual([]); expect(last().approval?.kind).toBe("site"); } finally { found(); }
+    await allow("site"); expect(await reading).toHaveProperty("content"); expect(granted(1)).toEqual([`site ${site}`]);
     // 켜져 있든 꺼져 있든, 거두지 못했으면 몇 번을 해도 알리고 목록에 남긴다.
     for (const running of [true, false]) {
       if (!running) await service.close(1); broken = breakSaving();
@@ -483,12 +488,23 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       await login("two", "B"); expect(granted(1)).toEqual([]); expect(fs.readFileSync(sitesFile(), "utf8")).toContain(`1 ${site}`);
       const reading = service.agentRead(1, false); await allow("site", false); expect(await reading).toMatchObject({ status: "denied" });
       const pressing = service.agentAct(1, { action: "click", ref: pay }); await allow("site", false); expect(await pressing).toMatchObject({ status: "denied" }); expect(await tab.title()).toBe(title);
+      // 끝내 저장하지 못하고 갑자기 꺼져도, 파일에 남은 옛 허용을 믿지 않는다.
+      const after = create(); expect(after.siteGrants(1)).toEqual([]);
       // 저장하지 못하는 동안 주기 점검이 새 쿠키를 보관해, 끌 때는 바뀐 쿠키가 없다.
       await (service as any).sweep();
     } finally { broken.mockRestore(); }
     // 바뀐 쿠키가 없어도 거둔 것을 다시 적는다.
     await service.shutdown(); service = create(); expect(granted(1)).toEqual([]); const reopened = service.agentOpen(1, page); await allow("site", false); expect(await reopened).toMatchObject({ status: "denied" });
   }, 60_000);
+
+  it("거둔 것을 어디에도 적지 못하면 새 로그인을 넣지 않고, 다시 적은 뒤의 허용은 그대로 남는다 (#387)", async () => {
+    const page = internal || external; const site = new URL(page).hostname; await service.clear(1, 1);
+    const login = (sender: string, value: string): Promise<void> => service.importLogin(1, { kind: "site", site, sender, cookies: [{ name: "session", value, domain: site, path: "/", secure: false, httpOnly: false, expires: -1 }] });
+    await service.open(1, page, 1); await login("one", "A"); permit(1, site); const { context } = (service as any).sessions.get(1); const value = async (): Promise<string> => (await context.cookies()).find((cookie: any) => cookie.name === "session")?.value;
+    const broken = breakSaving(); const { vault } = (service as any).dependencies; const put = vi.spyOn(vault, "put").mockImplementation(() => { throw new Error("표시 실패"); });
+    try { await expect(login("two", "B")).rejects.toThrow("표시 실패"); expect(granted(1)).toEqual([]); expect(await value()).toBe("A"); } finally { broken.mockRestore(); put.mockRestore(); }
+    await login("two", "B"); expect(await value()).toBe("B"); permit(1, site); expect(create().siteGrants(1)).toHaveLength(1);
+  }, 40_000);
 
   it("쓰던 브라우저에서 허용한 사이트는 연결을 끊으면 없어지고, 이 프로젝트의 허용과 섞이지 않는다 (#387)", async () => {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), "wam-daily-")); const chrome = spawn(executable!, ["--headless=new", "--no-sandbox", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", "about:blank"], { stdio: "ignore", windowsHide: true });
@@ -655,6 +671,28 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     const other = await session.context.newPage(); await other.goto(external); await service.agentAct(1, { action: "select_tab", tab: 1 }); await order("D"); await service.agentAct(1, { action: "select_tab", tab: 0 }); const now = await look(); const again = press(now); await until(() => last().approval?.kind === "action" && !session.approval.decision); expect(await bought()).toEqual([]);
     // 상관없는 탭이 주소를 다시 적은 것으로는 막지 않는다. 보고 허용한 주문을 한 번 누른다.
     await order("X", "확인", other); service.decide(1, last().approval!.id, true, 1); await again; expect(await bought()).toEqual(["D"]);
+  }, 40_000);
+
+  outside("결제를 묻다가 시간이 지난 뒤 결제라는 말만 사라지면, 다시 불러도 묻지 않고 누르지 않는다 (#369)", async () => {
+    const { page, session } = await openScene("order"); const at = await refAt(page, ".x"); await service.agentRead(1, false); await page.evaluate(() => { document.querySelector<HTMLElement>(".x")!.onclick = () => { document.title = "눌림"; }; });
+    const press = (): Promise<any> => service.agentAct(1, { action: "click", ref: at }); const waiting = press(); await until(() => last().approval?.kind === "action"); session.askUntil = 0; for (const wake of session.approval.settle) wake(); expect(await waiting).toMatchObject({ status: "waiting_for_user" });
+    await page.evaluate(() => { document.querySelector(".x")!.textContent = "확인"; });
+    for (let turn = 0; turn < 2; turn += 1) await expect(press()).rejects.toThrow("다시 읽"); expect(await page.title()).not.toBe("눌림");
+    // 바뀐 화면을 다시 읽고 고른 것은 새로 판단한다.
+    const { content } = await service.agentRead(1, false) as any; expect(content).toContain("확인"); expect(await service.agentAct(1, { action: "click", ref: ref(content, "확인") })).toMatchObject({ title: "눌림" });
+  }, 40_000);
+
+  it("답을 고를 때 본 확인창이 아니면 답하지 않고 지금 것을 보여 준다 (#369)", async () => {
+    await service.agentOpen(1, local); const session = (service as any).sessions.get(1); const { page } = session;
+    const ask = async (text: string): Promise<void> => { void page.evaluate((said: string) => { setTimeout(() => { document.title = `${said} ${confirm(said)}`; }, 0); }, text); await until(() => last().dialog?.message === text); };
+    await ask("첫째"); expect(await service.agentRead(1, false)).toMatchObject({ dialog: { message: "첫째" } }); const { id } = last().dialog!;
+    // 줄에 서 있는 동안 사용자가 답하고 다음 확인창이 떴다.
+    let go = (): void => undefined; session.agentQueue = new Promise<void>((resolve) => { go = resolve; }); const late = service.agentAct(1, { action: "accept_dialog" });
+    await service.answerDialog(1, false, undefined, id); await vi.waitFor(async () => expect(await page.title()).toBe("첫째 false")); await ask("둘째"); go();
+    expect(await late).toMatchObject({ acted: false, dialog: { message: "둘째" } }); expect(last().dialog?.message).toBe("둘째");
+    // 사용자가 앞의 카드를 누른 것도 다음 것에 답하지 않는다.
+    await service.answerDialog(1, true, undefined, id); expect(last().dialog?.message).toBe("둘째");
+    expect((await service.agentAct(1, { action: "accept_dialog" })).title).toBe("둘째 true");
   }, 40_000);
 
   it("사용자가 직접 조작하는 동안과 읽기 전용 채팅은 에이전트가 조작하지 못한다", async () => {
@@ -1277,6 +1315,27 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await page.evaluate(() => { document.body.innerHTML = "<div style='height:9000px'></div>"; scrollTo(0, 0); }); await rest(500); let free = (): void => undefined; session.inputQueue = new Promise<void>((resolve) => { free = resolve; }); void page.evaluate(() => { alert("잠깐"); }).catch(() => undefined); await until(() => last().dialog); roll(3_000);
     void (service as any).settleDialog(session, false).then(() => (service as any).publish(session)); await until(() => !last().dialog); free(); await session.inputQueue; await rest(500); expect(await top()).toBe(0);
   }, 60_000);
+
+  it("앞 문서의 그림을 보고 누르거나 굴린 것과, 크기를 바꾸는 사이에 굴린 것은 버린다 (#369)", async () => {
+    const { session, page } = await openTouch(); const old = page.documentKey(); const rest = (ms = 400): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms)); const top = (): Promise<number> => page.evaluate(() => scrollY);
+    await page.goto(`${local}/names`); await page.evaluate(() => { document.body.innerHTML = "<button style='position:fixed;left:0;top:0;width:200px;height:200px' onclick='document.title=`눌림`'>누르기</button><div style='height:9000px'></div>"; }); const now = page.documentKey(); expect(now).not.toBe(old);
+    const press = async (seen?: string): Promise<string> => { await page.evaluate(() => { document.title = ""; }); for (const type of ["down", "up"] as const) service.input(1, { kind: "mouse", type, ...(seen ? { page: seen } : {}), x: 50, y: 50, button: "left", clicks: 1 }); await session.inputQueue; await rest(200); return page.title(); };
+    expect(await press(old)).toBe(""); expect(await press(now)).toBe("눌림"); expect(await press()).toBe("눌림");
+    const roll = (seen: string): void => service.input(1, { kind: "wheel", page: seen, x: 400, y: 500, dx: 0, dy: 100 }); roll(old); await rest(); expect(await top()).toBe(0); roll(now); await vi.waitFor(async () => expect(await top()).toBe(100));
+    // 크기를 다 바꿀 때까지 붙잡아 둔다.
+    const inner = service as any; const { resizeWindowToViewport } = inner; let go = (): void => undefined; const held = new Promise<void>((resolve) => { go = resolve; }); let began = false;
+    inner.resizeWindowToViewport = async (...args: any[]) => { began = true; await held; return resizeWindowToViewport.apply(inner, args); };
+    try { const viewing = service.view(1, { width: 700, height: 600, scale: 1 }); await until(() => began); roll(now); go(); await viewing; } finally { go(); delete inner.resizeWindowToViewport; } await rest(); expect(await top()).toBe(100); roll(now); await vi.waitFor(async () => expect(await top()).toBe(200));
+  }, 40_000);
+
+  it("탭을 빨리 옮기면 지나친 탭에 만들던 연결을 남기지 않는다 (#369)", async () => {
+    await service.open(1, `${local}/names`, 1); await service.view(1, { width: 800, height: 600, scale: 1 }); await service.command(1, "newTab"); await service.command(1, "newTab"); const session = (service as any).sessions.get(1);
+    const { newCDPSession } = session.context; const made: Array<{ page: any; left: any }> = []; let go = (): void => undefined; const held = new Promise<void>((resolve) => { go = resolve; });
+    session.context.newCDPSession = async (page: any) => { const cdp = await newCDPSession.call(session.context, page); made.push({ page, left: vi.spyOn(cdp, "detach") }); await held; return cdp; };
+    try { const [first, second] = session.launched.pages(); const passing = service.command(1, "selectTab", 0); await until(() => made.length); const staying = service.command(1, "selectTab", 1); await until(() => session.page === second); go(); await Promise.all([passing, staying]);
+      const left = (page: any): number[] => made.filter((item) => item.page === page).map((item) => item.left.mock.calls.length); expect(left(first)).toEqual([1]); expect(left(second)).toEqual([0]);
+    } finally { go(); session.context.newCDPSession = newCDPSession; }
+  }, 40_000);
 
   it("장면의 크기를 바꾸다 한 번 거절당해도 다시 오고, 브라우저를 닫으면 장면 보내기를 정리한다", async () => {
     const { session, page } = await openTouch(); const wide = (frame: { data: string }): string => imageSize(frame.data).split("x")[0]; await until(() => wide(frames.at(-1)!) === "900"); const { cdp } = session; const { send } = cdp; let refused = 0;
