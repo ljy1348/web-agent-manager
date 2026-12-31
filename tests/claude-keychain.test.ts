@@ -90,7 +90,7 @@ describe("Claude 사용량 조회의 키체인 연결(#207)", () => {
     const { record } = await collectClaudeUsage({ environment: { CLAUDE_CONFIG_DIR: directory }, includeResetCredits: true, readCredentials });
     expect(readCredentials).toHaveBeenCalledWith(directory);
     expect((fetcher.mock.calls[0][1].headers as Record<string, string>).Authorization).toBe("Bearer keychain-token");
-    expect(JSON.parse(record.details_json!).rateLimitResetCredits).toEqual({ availableCount: 1, expiresAt: "2026-12-26T08:00:00.000Z" });
+    expect(JSON.parse(record.details_json!).rateLimitResetCredits).toMatchObject({ availableCount: 1, expiresAt: "2026-12-26T08:00:00.000Z" });
 
     fs.writeFileSync(path.join(directory, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "file-token" } }));
     await collectClaudeUsage({ environment: { CLAUDE_CONFIG_DIR: directory }, readCredentials });

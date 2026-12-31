@@ -1,12 +1,13 @@
 import React, { useState } from "react";
 import { Ellipsis } from "lucide-react";
 import { supportsFeature } from "../../../shared/providers";
+import { resetCreditName, resetCreditRefills, type ResetCreditKind } from "../../../shared/reset-credits";
 import { ActionMenu } from "../../components/ActionMenu";
 import { useComputerApi } from "../../computer-scope";
 import { formatUsageResetAt, needsClaudeKeychain, usageAccountLabel, usageResetCredits, usageWindowText } from "../../lib/format";
 import type { Json } from "../../types";
 import { UsageRow } from "./UsageRow";
-import { formatDate, t } from "../../lib/i18n";
+import { formatDate, t, tLabel } from "../../lib/i18n";
 
 // ISO 문자열 타임스탬프를 사람이 읽기 쉬운 로컬 시각으로 바꾼다.
 export function formatTimestamp(value: string | null | undefined): string {
@@ -24,15 +25,36 @@ function keepaliveReasonLabel(reason: string | null | undefined): string {
   return t("사용량 초기화 감지");
 }
 
-// Codex 사용량 카드에 초기화권 잔여량·기한과 관리자용 사용 버튼을 표시한다.
-function ResetCreditsSummary({ record, canRedeem, redeeming, onRedeem }: { record: Json; canRedeem: boolean; redeeming: boolean; onRedeem(): void }): React.ReactElement | null {
+// 초기화권 기한을 한 줄로 적는다. 여러 개면 가장 이른 것이다.
+function resetCreditExpiry(count: number, expiresAt: string | null): string {
+  if (!expiresAt) return t("기한 정보 없음");
+  return count > 1 ? t("가장 이른 기한 {time}", { time: formatUsageResetAt(expiresAt) }) : t("기한 {time}", { time: formatUsageResetAt(expiresAt) });
+}
+
+// 사용량 카드에 초기화권을 종류별로 보이고, 관리자는 쓸 종류를 고른다(#352). redeeming은 지금 쓰는 중인 종류다.
+function ResetCreditsSummary({ record, canRedeem, redeeming, onRedeem }: { record: Json; canRedeem: boolean; redeeming: string | null; onRedeem(kind?: ResetCreditKind): void }): React.ReactElement | null {
   const credits = usageResetCredits(record);
   if (!credits) return null;
-  return <div className="usage-reset-credits">
+  const button = (kind?: ResetCreditKind): React.ReactElement => <button type="button" className="usage-reset-redeem" aria-label={kind && t("{name} 사용하기", { name: tLabel(resetCreditName(kind)) })} disabled={redeeming !== null} onClick={() => onRedeem(kind)}>{redeeming === (kind?.id ?? "") ? t("사용 중…") : t("사용하기")}</button>;
+  if (!credits.kinds) return <div className="usage-reset-credits">
     <strong>{t("초기화권")}</strong>
     <b>{t("{count}개", { count: credits.availableCount })}</b>
-    <span>{credits.limitOnly ? t("5시간 한도에 걸린 동안만 사용 가능") : credits.expiresAt ? credits.availableCount > 1 ? t("가장 이른 기한 {time}", { time: formatUsageResetAt(credits.expiresAt) }) : t("기한 {time}", { time: formatUsageResetAt(credits.expiresAt) }) : t("기한 정보 없음")}</span>
-    {canRedeem && credits.availableCount > 0 && <button type="button" className="usage-reset-redeem" disabled={redeeming} onClick={onRedeem}>{redeeming ? t("사용 중…") : t("사용하기")}</button>}
+    <span>{credits.limitOnly ? t("5시간 한도에 걸린 동안만 사용 가능") : resetCreditExpiry(credits.availableCount, credits.expiresAt)}</span>
+    {canRedeem && credits.availableCount > 0 && button()}
+  </div>;
+  // 공급자가 개수만 주고 상세에서 빠뜨린 것이 있으면 숨기지 않고 따로 적는다.
+  const unknown = credits.limitOnly ? 0 : credits.availableCount - credits.kinds.reduce((sum, kind) => sum + (kind.limitOnly ? 0 : kind.count), 0);
+  return <div className="usage-reset-credits">
+    <strong>{t("초기화권")}</strong>
+    <ul className="usage-reset-kinds">
+      {credits.kinds.map((kind) => <li key={kind.id}>
+        <div><b>{tLabel(resetCreditName(kind))} · {t("{count}개", { count: kind.count })}</b>
+          <span>{t("채워지는 한도: {limits}", { limits: tLabel(resetCreditRefills(kind.id)) })}</span>
+          <span>{kind.limitOnly ? t("5시간 한도에 걸린 동안만 사용 가능") : resetCreditExpiry(kind.count, kind.expiresAt)}</span></div>
+        {canRedeem && button(kind)}
+      </li>)}
+      {unknown > 0 && <li><div><b>{t("종류를 확인하지 못한 초기화권")} · {t("{count}개", { count: unknown })}</b></div></li>}
+    </ul>
   </div>;
 }
 
@@ -84,7 +106,7 @@ export function UsageList({ usage, providers, admin, refresh }: { usage: Json[];
       setRestartingUsageMonitor(null);
     }
   }
-  const [redeemingResetCreditKey, setRedeemingResetCreditKey] = useState<string | null>(null);
+  const [redeemingResetCredit, setRedeemingResetCredit] = useState<{ key: string; kind: string } | null>(null);
   // 맥 키체인 읽기를 켜거나 끈다. 켤 때는 무엇을 읽는지 먼저 알린다(#207).
   async function setClaudeKeychain(enabled: boolean): Promise<void> {
     if (enabled && !window.confirm(t("맥 키체인에 있는 Claude 로그인 정보를 WAM이 읽도록 허용할까요?\n\n사용량과 초기화권을 조회하고 초기화권을 쓸 때만 읽고, 저장하거나 다른 컴퓨터로 보내지 않습니다. 맥 화면에 허용 창이 뜰 수 있습니다."))) return;
@@ -96,23 +118,29 @@ export function UsageList({ usage, providers, admin, refresh }: { usage: Json[];
     }
   }
 
-  // 확인창 뒤 Codex·Claude 초기화권 하나를 사용하고 대시보드 데이터를 다시 읽는다.
-  async function redeemResetCredit(record: Json): Promise<void> {
+  // 어떤 한도가 채워지는지 확인받은 뒤 고른 종류의 초기화권 하나를 사용하고 대시보드 데이터를 다시 읽는다.
+  async function redeemResetCredit(record: Json, kind?: ResetCreditKind): Promise<void> {
     const credits = usageResetCredits(record);
-    if (!credits || credits.availableCount < 1) return;
+    if (!credits || (kind?.count ?? credits.availableCount) < 1) return;
     const label = providerLabel(record.provider);
-    const expiry = credits.expiresAt ? `\n${t("기한: {time}", { time: formatUsageResetAt(credits.expiresAt) })}` : "";
-    if (!window.confirm(`${t("초기화권 1개를 사용해 현재 {name} 사용량을 초기화할까요?", { name: label })}${expiry}\n\n${t("사용한 초기화권은 되돌릴 수 없습니다.")}`)) return;
-    const key = `${record.provider}:${record.account_id}`;
-    setRedeemingResetCreditKey(key);
+    const kindName = kind && tLabel(resetCreditName(kind));
+    const expiresAt = kind ? kind.expiresAt : credits.expiresAt;
+    const lines = [
+      kindName ? t("{provider} {kind} 1개를 사용할까요?", { provider: label, kind: kindName }) : t("초기화권 1개를 사용해 현재 {name} 사용량을 초기화할까요?", { name: label }),
+      t("채워지는 한도: {limits}", { limits: tLabel(resetCreditRefills(kind?.id ?? (credits.limitOnly ? "weekly_five_hour" : ""))) }),
+      ...(kind?.label && kind.label !== kindName ? [t("공급자가 준 이름: {name}", { name: kind.label })] : []),
+      ...(expiresAt ? [t("기한: {time}", { time: formatUsageResetAt(expiresAt) })] : []),
+    ];
+    if (!window.confirm(`${lines.join("\n")}\n\n${t("사용한 초기화권은 되돌릴 수 없습니다.")}`)) return;
+    setRedeemingResetCredit({ key: usageKey(record), kind: kind?.id ?? "" });
     try {
-      await api(`/usage/${record.provider}/reset-credit/redeem`, { method: "POST", body: JSON.stringify({ accountId: record.account_id }) });
+      await api(`/usage/${record.provider}/reset-credit/redeem`, { method: "POST", body: JSON.stringify({ accountId: record.account_id, kind: kind?.id }) });
       await refresh();
-      window.alert(t("{name} 초기화권을 사용했습니다.", { name: label }));
+      window.alert(`${t("{name} 초기화권을 사용했습니다.", { name: label })}${kindName ? `\n${t("종류: {kind}", { kind: kindName })}` : ""}`);
     } catch (error: any) {
       window.alert(error?.message || t("{name} 초기화권 사용에 실패했습니다.", { name: label }));
     } finally {
-      setRedeemingResetCreditKey(null);
+      setRedeemingResetCredit(null);
     }
   }
   // 사용량 파싱이 이상하거나 실패했을 때 숫자만으로는 원인을 알기 어려워, 파서에 실제로 넘어간
@@ -139,7 +167,7 @@ export function UsageList({ usage, providers, admin, refresh }: { usage: Json[];
           {admin && <button type="button" onClick={() => void loadSnapshot(item)}>{t("조회 원본")}</button>}
           {admin && (item.claude_keychain === "on" || item.claude_keychain === "blocked") && <button type="button" onClick={() => void setClaudeKeychain(false)}>{t("키체인 읽기 끄기")}</button>}
         </ActionMenu>}>
-        {supportsFeature("resetCredits", item.provider) && <ResetCreditsSummary record={item} canRedeem={admin} redeeming={redeemingResetCreditKey === usageKey(item)} onRedeem={() => void redeemResetCredit(item)} />}
+        {supportsFeature("resetCredits", item.provider) && <ResetCreditsSummary record={item} canRedeem={admin} redeeming={redeemingResetCredit?.key === usageKey(item) ? redeemingResetCredit.kind : null} onRedeem={(kind) => void redeemResetCredit(item, kind)} />}
         <KeychainNotice record={item} canAllow={admin} onAllow={() => void setClaudeKeychain(true)} />
         {item.keepalive_sent_at && <p className="usage-note">{t("세션 유지 단답 · 마지막 전송 {time} · {reason}", { time: formatTimestamp(item.keepalive_sent_at), reason: keepaliveReasonLabel(item.keepalive_reason) })}</p>}
         {usageKey(item) in snapshots && (snapshots[usageKey(item)]

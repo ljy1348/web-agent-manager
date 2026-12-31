@@ -7,7 +7,8 @@ import type { UsageRecord, UsageWindow } from "../../shared/types";
 import type { ModelChoice, ModelOptions } from "./provider";
 import { directSnapshot, normalizedPercent, normalizedResetAt, parseRetryAfterMs, UsageThrottledError, type CredentialsReader, type UsageCollection, type UsageCollectorContext } from "./usage-collector";
 import type { ModelOptionsCollectorContext } from "./model-options-collector";
-import type { CodexResetCreditConsumeOptions, CodexResetCreditConsumeOutcome, CodexResetCreditConsumeResult, CodexResetCredits } from "./codex-rate-limits";
+import { resetCreditGoneError, type CodexResetCreditConsumeOptions, type CodexResetCreditConsumeOutcome, type CodexResetCreditConsumeResult, type CodexResetCredits } from "./codex-rate-limits";
+import { groupResetCredits, otherResetCreditId, wasResetCreditSpent, type ResetCreditKind } from "../../shared/reset-credits";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
 import { TextError } from "../core/text-error";
@@ -57,6 +58,7 @@ interface ClaudeCedarEmberGrant {
   usable_now?: unknown;
   use_requires_limit?: unknown;
   cooldown_until?: unknown;
+  gives_back_weekly?: unknown;
 }
 
 interface ClaudeCedarEmberPayload {
@@ -100,6 +102,11 @@ interface ClaudeResetCreditSelection {
   grantId: string | null;
   creditExpiresAtMs: number | null;
   source: "cedar_ember" | "juniper_tide";
+  kind: ResetCreditKind | null;
+}
+
+interface ClaudeResetGrant extends ResetCreditKind {
+  grantId: string | null;
 }
 
 type ClaudeResetCreditFetcher = (url: string, init: RequestInit) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
@@ -172,67 +179,66 @@ function claudeGrantExpiresAt(grant: ClaudeCedarEmberGrant): string | null {
   return normalizedResetAt(grant.ends_at ?? grant.valid_until ?? grant.expires_at ?? grant.deadline);
 }
 
+// 부여 항목이 어떤 한도를 채우는지 정한다. type "full"은 실제 응답에서 봤고, 나머지는 Claude Code 2.1.358의 문구로 짐작한 값이다(#352).
+// 짐작이 틀려도 알 수 있게 받은 이름을 함께 두고, 모르는 종류는 그 이름 그대로 쓴다.
+function claudeGrantKind(grant: ClaudeCedarEmberGrant): Pick<ResetCreditKind, "id" | "label"> {
+  const id = claudeGrantId(grant);
+  const names = [grant.label, grant.type, grant.kind, id].map((value) => typeof value === "string" ? value.trim() : "").filter(Boolean);
+  const label = names[0] ?? null;
+  const type = String(grant.type ?? grant.kind ?? "").trim().toLowerCase();
+  if (grant.gives_back_weekly === true) return { id: "fable", label };
+  if (type === "full") return { id: "full", label };
+  if (/^(?:five|5)[ _-]?h(?:our)?$/.test(type)) return { id: "five_hour", label };
+  if (names.some((name) => /fable/i.test(name))) return { id: "fable", label };
+  return { id: otherResetCreditId(label ?? "unknown"), label };
+}
+
+// 가장 먼저 만료되는 항목. 기한을 모르는 항목은 고르지 않는다.
+function soonestGrant(grants: ClaudeResetGrant[]): ClaudeResetGrant | null {
+  return grants.filter((grant) => !!grant.expiresAt).sort((a, b) => Date.parse(a.expiresAt!) - Date.parse(b.expiresAt!))[0] ?? null;
+}
+
 // Claude OAuth usage 응답의 cedar_ember(부여 초기화권)·juniper_tide(주 1회 5시간 초기화)에서
-// 잔여 수량, 가장 이른 만료 시각, 사용할 grant ID를 추출한다.
+// 종류별 잔여 수량과 가장 이른 만료 시각, 사용할 grant ID를 추출한다. kindId를 주면 그 종류에서만 고른다.
 export function selectClaudeResetCredit(
   payload: ClaudeUsagePayload | null | undefined,
   strategy: "first" | "earliestExpiry" = "first",
+  kindId?: string,
 ): ClaudeResetCreditSelection | null {
   if (!payload || typeof payload !== "object") return null;
-  const cedar = payload.cedar_ember && typeof payload.cedar_ember === "object" ? payload.cedar_ember : null;
-  const juniper = payload.juniper_tide && typeof payload.juniper_tide === "object" ? payload.juniper_tide : null;
-  const cedarUsable = !!cedar && cedar.ineligible_reason !== "surface";
-  const juniperUsable = !!juniper && juniper.ineligible_reason !== "surface";
-  if (!cedarUsable && !juniperUsable) return null;
+  const cedar = payload.cedar_ember && typeof payload.cedar_ember === "object" && payload.cedar_ember.ineligible_reason !== "surface" ? payload.cedar_ember : null;
+  const juniper = payload.juniper_tide && typeof payload.juniper_tide === "object" && payload.juniper_tide.ineligible_reason !== "surface" ? payload.juniper_tide : null;
+  if (!cedar && !juniper) return null;
 
-  if (cedarUsable && cedar) {
-    const rawGrants = Array.isArray(cedar.grants)
-      ? cedar.grants.filter((entry): entry is ClaudeCedarEmberGrant => !!entry && typeof entry === "object")
-      : [];
-    const activeGrants = rawGrants
-      .map((grant) => ({
-        id: claudeGrantId(grant),
-        remaining: claudeGrantRemaining(grant),
-        expiresAt: claudeGrantExpiresAt(grant),
-      }))
-      .filter((grant) => grant.remaining > 0);
-    const totalFromGrants = activeGrants.reduce((sum, grant) => sum + grant.remaining, 0);
-    const availableCount = nonNegativeInt(cedar.resets_left_total) ?? totalFromGrants;
-    const dated = activeGrants
-      .filter((grant): grant is { id: string | null; remaining: number; expiresAt: string } => !!grant.expiresAt)
-      .sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
-    const earliestExpiresAt = dated[0]?.expiresAt ?? null;
-    if (availableCount > 0) {
-      const nextGrantId = typeof cedar.next_grant_id === "string" && cedar.next_grant_id.trim() ? cedar.next_grant_id.trim() : null;
-      const chosen = strategy === "earliestExpiry"
-        ? dated[0] ?? null
-        : (nextGrantId ? activeGrants.find((grant) => grant.id === nextGrantId) : undefined) ?? activeGrants[0] ?? null;
-      const grantId = chosen?.id ?? (strategy === "first" ? nextGrantId : null);
-      const chosenExpiry = chosen?.expiresAt ?? (strategy === "first" ? earliestExpiresAt : null);
-      return {
-        credits: { availableCount, expiresAt: earliestExpiresAt },
-        grantId,
-        creditExpiresAtMs: chosenExpiry ? Date.parse(chosenExpiry) : null,
-        source: "cedar_ember",
-      };
-    }
-  }
+  const rawGrants = Array.isArray(cedar?.grants) ? cedar.grants.filter((entry): entry is ClaudeCedarEmberGrant => !!entry && typeof entry === "object") : [];
+  const listed: ClaudeResetGrant[] = rawGrants
+    .map((grant) => ({ ...claudeGrantKind(grant), grantId: claudeGrantId(grant), count: claudeGrantRemaining(grant), expiresAt: claudeGrantExpiresAt(grant) }))
+    .filter((grant) => grant.count > 0);
+  const grantCount = nonNegativeInt(cedar?.resets_left_total) ?? listed.reduce((sum, grant) => sum + grant.count, 0);
+  const grants = grantCount > 0 ? listed : [];
+  const weekly: ClaudeResetGrant | null = juniper?.available === true && juniper.eligible !== false
+    ? { id: "weekly_five_hour", label: null, grantId: null, count: 1, expiresAt: normalizedResetAt(juniper.weekly_resets_at), limitOnly: true }
+    : null;
+  const all = weekly ? [...grants, weekly] : grants;
+  const kinds = all.length ? { kinds: groupResetCredits(all) } : {};
 
-  if (juniperUsable && juniper && juniper.available === true && juniper.eligible !== false) {
-    const expiresAt = normalizedResetAt(juniper.weekly_resets_at);
-    return {
-      credits: { availableCount: 1, expiresAt, limitOnly: true },
-      grantId: null,
-      creditExpiresAtMs: expiresAt ? Date.parse(expiresAt) : null,
-      source: "juniper_tide",
-    };
-  }
-
+  // 종류를 고르지 않으면 부여받은 것이 하나도 없을 때만 주 1회 초기화를 쓴다.
+  const candidates = kindId !== undefined ? all.filter((grant) => grant.id === kindId) : grantCount > 0 ? grants : all;
+  // 서버는 다음 차례가 아닌 항목을 거절할 수 있어(not_next_grant) 차례인 항목을 먼저 고른다.
+  const nextGrantId = grantCount > 0 && typeof cedar?.next_grant_id === "string" ? cedar.next_grant_id.trim() || null : null;
+  const next = nextGrantId ? candidates.find((grant) => grant.grantId === nextGrantId) : undefined;
+  const chosen = strategy === "earliestExpiry" ? soonestGrant(candidates)
+    : next ?? (kindId !== undefined ? soonestGrant(candidates) : null) ?? candidates[0] ?? null;
   return {
-    credits: { availableCount: 0, expiresAt: null },
-    grantId: null,
-    creditExpiresAtMs: null,
-    source: "cedar_ember",
+    credits: grantCount > 0
+      ? { availableCount: grantCount, expiresAt: soonestGrant(grants)?.expiresAt ?? null, ...kinds }
+      : weekly
+        ? { availableCount: 1, expiresAt: weekly.expiresAt, limitOnly: true, ...kinds }
+        : { availableCount: 0, expiresAt: null },
+    grantId: chosen ? chosen.grantId : strategy === "first" && kindId === undefined ? nextGrantId : null,
+    creditExpiresAtMs: chosen?.expiresAt ? Date.parse(chosen.expiresAt) : null,
+    source: chosen && chosen === weekly ? "juniper_tide" : "cedar_ember",
+    kind: chosen ? groupResetCredits([{ ...chosen, count: 1 }])[0] : null,
   };
 }
 
@@ -358,6 +364,7 @@ function parseClaudeConsumeOutcome(ok: boolean, body: unknown): CodexResetCredit
   const raw = String(record?.outcome ?? record?.status ?? record?.code ?? record?.reason ?? errorRecord?.type ?? errorRecord?.message ?? "").toLowerCase();
   if (raw.includes("already_redeemed") || raw.includes("already_used") || raw.includes("already redeemed")) return "alreadyRedeemed";
   if (raw.includes("not_at_limit") || raw.includes("not_at_wall") || raw.includes("use_requires_limit") || raw.includes("nothing_to_reset")) return "nothingToReset";
+  if (raw.includes("not_next_grant")) return "notNext";
   if (raw.includes("no_grant") || raw.includes("unknown_grant") || raw.includes("no_credit")) return "noCredit";
   if (ok) return "reset";
   return null;
@@ -382,8 +389,9 @@ export async function consumeClaudeResetCredit(
     }
   };
   const beforePayload = await readUsage();
-  const selection = selectClaudeResetCredit(beforePayload, options.expiringBefore ? "earliestExpiry" : "first");
+  const selection = selectClaudeResetCredit(beforePayload, options.expiringBefore ? "earliestExpiry" : "first", options.kind);
   if (!selection) throw new TextError("Claude 초기화권 정보를 확인할 수 없습니다.");
+  if (options.kind !== undefined && !selection.kind) throw resetCreditGoneError("Claude");
   if (selection.credits.availableCount < 1) throw new TextError("사용 가능한 Claude 초기화권이 없습니다.");
   if (options.expiringBefore && (selection.creditExpiresAtMs === null || selection.creditExpiresAtMs > options.expiringBefore.getTime())) {
     throw new TextError("곧 만료되는 Claude 초기화권이 없습니다.");
@@ -410,9 +418,9 @@ export async function consumeClaudeResetCredit(
     outcome = null;
   }
   const after = parseClaudeResetCredits(await readUsage());
-  if (!outcome && after && after.availableCount < selection.credits.availableCount) outcome = "reset";
+  if (!outcome && after && wasResetCreditSpent(selection.credits, after, selection.kind?.id ?? null)) outcome = "reset";
   if (!outcome) throw new TextError("Claude 초기화권 사용 결과를 확인할 수 없습니다.");
-  return { outcome, before: selection.credits, after };
+  return { outcome, before: selection.credits, after, used: selection.kind };
 }
 
 async function optionalJson(file: string): Promise<Record<string, unknown>> {

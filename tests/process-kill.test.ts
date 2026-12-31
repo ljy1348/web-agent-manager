@@ -99,6 +99,18 @@ describe("초기화권 사용 API 안전장치", () => {
     expect(calls).toEqual(["codex:7"]);
   });
 
+  it("고른 초기화권 종류를 그대로 넘기고 잘못된 값은 거부한다(#352)", async () => {
+    const calls: unknown[] = [];
+    const used = { id: "fable", label: "Fable reset", count: 1, expiresAt: null };
+    const usage = { list: () => [], redeemResetCredit: async (...args: unknown[]) => { calls.push(args); return { outcome: "reset", before: { availableCount: 1, expiresAt: null }, after: { availableCount: 0, expiresAt: null }, used }; } } as unknown as UsageMonitor;
+    const port = await listen(buildApp("admin", undefined, undefined, true, usage));
+    const redeem = (kind: unknown) => fetch(`http://127.0.0.1:${port}/usage/codex/reset-credit/redeem`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountId: 7, kind }) });
+    expect(await (await redeem("fable")).json()).toMatchObject({ outcome: "reset", used });
+    expect((await redeem("")).status).toBe(400);
+    expect((await redeem({ id: "fable" })).status).toBe(400);
+    expect(calls).toEqual([["codex", 7, { kind: "fable" }]]);
+  });
+
   it("일반 사용자는 초기화권 사용을 거부한다", async () => {
     const usage = { list: () => [], redeemResetCredit: async () => { throw new Error("호출되면 안 됩니다."); } } as unknown as UsageMonitor;
     const port = await listen(buildApp("user", undefined, undefined, true, usage));

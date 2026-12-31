@@ -20,7 +20,9 @@ import { createLogger } from "../core/logger";
 import type { Notifier } from "./notifier";
 import type { UsageResetNotifier } from "./usage-reset-notifier";
 import { parseUsageResetMoment } from "./usage-reset-notifier";
-import { consumeCodexResetCredit, readCodexResetCredits, type CodexResetCredits, type CodexResetCreditConsumeOptions, type CodexResetCreditConsumeResult } from "../providers/codex-rate-limits";
+import { readResetCredits, resetCreditCounts, resetCreditKindsChanged, resetCreditSummary, spendResetCredit, wasResetCreditSpent, type ResetCreditKind } from "../../shared/reset-credits";
+import { plainText } from "../../shared/i18n";
+import { consumeCodexResetCredit, readCodexResetCredits, resetCreditGoneError, type CodexResetCredits, type CodexResetCreditConsumeOptions, type CodexResetCreditConsumeResult } from "../providers/codex-rate-limits";
 import { consumeClaudeResetCredit } from "../providers/claude-usage-collector";
 import type { ClaudeKeychain } from "./claude-keychain";
 import { killProcessTree, resolveExecutableCommand, resolvePtyCommand } from "../core/windows-command";
@@ -263,25 +265,16 @@ function parseWindows(detailsJson: string | null | undefined): UsageWindow[] {
   }
 }
 
-// 사용량 상세 JSON에서 유효한 Codex 초기화권 요약만 꺼낸다.
-function storedCodexResetCredits(details: Record<string, unknown>): CodexResetCredits | null {
-  const value = details.rateLimitResetCredits;
-  if (!value || typeof value !== "object") return null;
-  const credits = value as Partial<CodexResetCredits>;
-  if (!Number.isInteger(credits.availableCount) || Number(credits.availableCount) < 0) return null;
-  return { availableCount: Number(credits.availableCount), expiresAt: typeof credits.expiresAt === "string" ? credits.expiresAt : null, ...(credits.limitOnly === true ? { limitOnly: true as const } : {}) };
-}
-
-// TUI·app-server의 새 값과 직전 캐시를 합치되 같은 개수의 정상 기한은 보존한다.
+// TUI·app-server의 새 값과 직전 캐시를 합치되 같은 개수의 정상 기한과 종류는 보존한다.
 export function mergeCodexResetCredits(detailsJson: string | null | undefined, credits: CodexResetCredits | null, previousDetailsJson?: string | null): string | null {
   if (!detailsJson) return detailsJson ?? null;
   try {
     const details = JSON.parse(detailsJson) as Record<string, unknown>;
-    const screenCredits = storedCodexResetCredits(details);
+    const screenCredits = readResetCredits(details.rateLimitResetCredits);
     let previousCredits: CodexResetCredits | null = null;
     if (previousDetailsJson) {
       try {
-        previousCredits = storedCodexResetCredits(JSON.parse(previousDetailsJson) as Record<string, unknown>);
+        previousCredits = readResetCredits(JSON.parse(previousDetailsJson).rateLimitResetCredits);
       } catch {
         previousCredits = null;
       }
@@ -292,6 +285,12 @@ export function mergeCodexResetCredits(detailsJson: string | null | undefined, c
         !!candidate && candidate.availableCount === resetCredits?.availableCount && !!candidate.expiresAt
       ));
       if (dated) resetCredits = { ...resetCredits, expiresAt: dated.expiresAt };
+    }
+    if (resetCredits && !resetCredits.kinds) {
+      // 화면에서 읽은 기한은 분까지만 있어 분 단위로 같은 초기화권인지 본다.
+      const minute = (credits: CodexResetCredits | null): number | null => credits?.expiresAt ? Math.floor(Date.parse(credits.expiresAt) / 60_000) : null;
+      const kinds = [screenCredits, previousCredits].find((candidate) => candidate?.kinds && candidate.availableCount === resetCredits?.availableCount && minute(candidate) === minute(resetCredits))?.kinds;
+      if (kinds) resetCredits = { ...resetCredits, kinds };
     }
     return JSON.stringify(resetCredits ? { ...details, rateLimitResetCredits: resetCredits } : details);
   } catch {
@@ -979,7 +978,7 @@ export class UsageMonitor {
     return targets.length;
   }
 
-  // 저장값과 공급자 공식 API를 모두 확인한 뒤 Codex·Claude 초기화권 하나(기본 맨 위, 옵션에 따라 만료 임박 항목)를 사용한다.
+  // 저장값과 공급자 공식 API를 모두 확인한 뒤 Codex·Claude 초기화권 하나(기본 맨 위, 옵션에 따라 고른 종류나 만료 임박 항목)를 사용한다.
   async redeemResetCredit(provider: Provider, accountId?: number, options?: CodexResetCreditConsumeOptions): Promise<CodexResetCreditConsumeResult> {
     if (provider !== "codex" && provider !== "claude") throw new TextError("Codex와 Claude만 초기화권 사용을 지원합니다.");
     const label = provider === "claude" ? "Claude" : "Codex";
@@ -991,7 +990,7 @@ export class UsageMonitor {
       .get(provider, monitor.account.id) as { details_json: string | null } | undefined;
     let stored: CodexResetCredits | null = null;
     try {
-      stored = row?.details_json ? storedCodexResetCredits(JSON.parse(row.details_json) as Record<string, unknown>) : null;
+      stored = row?.details_json ? readResetCredits(JSON.parse(row.details_json).rateLimitResetCredits) : null;
     } catch {
       stored = null;
     }
@@ -1003,17 +1002,25 @@ export class UsageMonitor {
         ? await this.consumeClaudeResetCredit(environment, undefined, options, this.readClaudeCredentials)
         : await this.consumeResetCredit(environment, undefined, options);
       if (result.outcome === "nothingToReset") throw new TextError("현재 사용량은 초기화가 필요하지 않습니다.");
+      if (result.outcome === "notNext") throw new TextError("{label}에서 지금은 이 초기화권을 쓸 수 없다고 답했습니다. 쓴 초기화권은 없습니다.", { label });
+      if (result.outcome === "noCredit" && options?.kind !== undefined) throw resetCreditGoneError(label);
       if (result.outcome === "noCredit") throw new TextError("사용 가능한 {label} 초기화권이 없습니다.", { label });
       if (result.outcome !== "reset" && result.outcome !== "alreadyRedeemed") throw new TextError("{label} 초기화권을 사용하지 못했습니다.", { label });
-      const current = result.after && result.after.availableCount < result.before.availableCount
-        ? result.after
-        : { availableCount: Math.max(0, result.before.availableCount - 1), expiresAt: null };
+      const usedId = result.used?.id ?? null;
+      const current = result.after && wasResetCreditSpent(result.before, result.after, usedId) ? result.after : spendResetCredit(result.before, usedId);
       const detailsJson = mergeCodexResetCredits(row?.details_json ?? JSON.stringify({ windows: [] }), current);
       const now = new Date().toISOString();
       monitor.usageDetailsCheckedAt = Date.now();
       this.update(monitor, { details_json: detailsJson, last_checked_at: now, last_success_at: now });
       this.requestUsage(monitor, true);
       return { ...result, after: current };
+    } catch (error) {
+      // 고른 종류가 사라졌다면 목록이 옛것이다. Claude 초기화권은 1시간마다만 읽으므로 바로 다시 읽는다.
+      if (options?.kind !== undefined) {
+        monitor.resetCreditsCheckedAt = undefined;
+        this.requestUsage(monitor, true);
+      }
+      throw error;
     } finally {
       this.resetCreditRedemptions.delete(key);
     }
@@ -1024,7 +1031,7 @@ export class UsageMonitor {
   private scheduleResetCreditAutoRedeem(monitor: MonitorState, detailsJson: string | null | undefined): void {
     let credits: CodexResetCredits | null = null;
     try {
-      credits = detailsJson ? storedCodexResetCredits(JSON.parse(detailsJson) as Record<string, unknown>) : null;
+      credits = detailsJson ? readResetCredits(JSON.parse(detailsJson).rateLimitResetCredits) : null;
     } catch {
       credits = null;
     }
@@ -1046,7 +1053,7 @@ export class UsageMonitor {
     monitor.resetCreditAutoTimer = setTimeout(() => {
       monitor.resetCreditAutoTimer = undefined;
       monitor.resetCreditAutoExpiresAt = undefined;
-      void this.autoRedeemResetCredit(monitor, expiresAt);
+      void this.autoRedeemResetCredit(monitor, expiresAt, credits?.kinds?.find((kind) => kind.expiresAt === expiresAt));
     }, delay);
     monitor.resetCreditAutoTimer.unref();
   }
@@ -1060,7 +1067,7 @@ export class UsageMonitor {
   }
 
   // 만료 임박 초기화권을 자동으로 사용하고 결과를 알린다. 실시간 목록에서 정말 곧 만료되는 항목만 쓴다.
-  private async autoRedeemResetCredit(monitor: MonitorState, expiresAt: string): Promise<void> {
+  private async autoRedeemResetCredit(monitor: MonitorState, expiresAt: string, expiring?: ResetCreditKind): Promise<void> {
     if (this.stopping) return;
     const provider = monitor.adapter.id;
     if (provider !== "codex" && provider !== "claude") return;
@@ -1074,12 +1081,12 @@ export class UsageMonitor {
     try {
       const result = await this.redeemResetCredit(provider, monitor.account.id, { expiringBefore });
       usageLog.info("reset-credit-auto-redeemed", { provider, accountId: monitor.account.id, expiresAt, outcome: result.outcome });
-      const body = `만료(${creditExpiryText(expiresAt)}) 30분 전이라 ${owner} 초기화권을 자동으로 사용했습니다. 남은 초기화권 ${result.after?.availableCount ?? "?"}개.`;
+      const body = `만료(${creditExpiryText(expiresAt)}) 30분 전이라 ${owner} 초기화권을 자동으로 사용했습니다.${result.used ? ` 쓴 종류: ${plainText(resetCreditSummary(result.used))}.` : ""} 남은 초기화권 ${result.after?.availableCount ?? "?"}개.`;
       void this.notifications?.notify(eventId, `${provider}_reset_credit_auto_redeemed`, body, { title });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       usageLog.warn("reset-credit-auto-redeem-failed", { provider, accountId: monitor.account.id, expiresAt, reason });
-      const body = `만료(${creditExpiryText(expiresAt)}) 임박 ${owner} 초기화권을 자동으로 사용하지 못했습니다: ${reason}`;
+      const body = `만료(${creditExpiryText(expiresAt)}) 임박 ${owner} 초기화권을 자동으로 사용하지 못했습니다${expiring ? `. 종류: ${plainText(resetCreditSummary(expiring))}. 이유` : ""}: ${reason}`;
       void this.notifications?.notify(`${eventId}:failed`, `${provider}_reset_credit_auto_redeem_failed`, body, { title });
     }
   }
@@ -1825,7 +1832,7 @@ export class UsageMonitor {
     if (keepaliveObservationAccepted) await this.reconcileKeepaliveAfterUsage(monitor, keepaliveTrigger);
   }
 
-  // 첫 관측은 기준선만 만들고, 이후 direct 조회의 개수 또는 가장 이른 만료가 실제로 달라진
+  // 첫 관측은 기준선만 만들고, 이후 direct 조회의 개수, 종류 또는 가장 이른 만료가 실제로 달라진
   // 경우에만 외부 알림과 브라우저 이벤트를 보낸다. PTY fallback의 불완전 값은 알림 근거로 쓰지 않는다.
   private notifyResetCreditsChanged(
     monitor: MonitorState,
@@ -1838,23 +1845,25 @@ export class UsageMonitor {
     let previous: CodexResetCredits | null = null;
     let current: CodexResetCredits | null = null;
     try {
-      previous = previousDetailsJson ? storedCodexResetCredits(JSON.parse(previousDetailsJson) as Record<string, unknown>) : null;
-      current = currentDetailsJson ? storedCodexResetCredits(JSON.parse(currentDetailsJson) as Record<string, unknown>) : null;
+      previous = previousDetailsJson ? readResetCredits(JSON.parse(previousDetailsJson).rateLimitResetCredits) : null;
+      current = currentDetailsJson ? readResetCredits(JSON.parse(currentDetailsJson).rateLimitResetCredits) : null;
     } catch {
       return;
     }
     if (!previous || !current) return;
-    if (previous.availableCount === current.availableCount && previous.expiresAt === current.expiresAt) return;
+    const kindsChanged = resetCreditKindsChanged(previous, current);
+    if (previous.availableCount === current.availableCount && previous.expiresAt === current.expiresAt && !kindsChanged) return;
     const title = `${label} 초기화권 변경`;
     const expiry = current.expiresAt ? ` · 가장 이른 만료 ${creditExpiryText(current.expiresAt)}` : "";
     const owner = this.resetCreditOwner(provider, monitor.account.id);
+    const kinds = (current.kinds ?? []).map((kind) => ` ${plainText(resetCreditSummary(kind))} ${kind.count}개${kind.expiresAt ? `, ${creditExpiryText(kind.expiresAt)}까지` : ""}.`).join("");
     const body = current.limitOnly
       ? `${owner}에서 5시간 한도에 걸린 동안만 쓸 수 있는 주 1회 초기화가 1개 있습니다. 한도가 풀리면 목록에서 사라집니다.`
       : previous.limitOnly && current.availableCount === 0
         ? `${owner}의 주 1회 초기화를 지금은 쓸 수 없습니다. 한도가 풀렸거나 이미 사용했습니다.`
-        : `${owner} 초기화권이 ${previous.availableCount}개에서 ${current.availableCount}개로 변경되었습니다${expiry}.`;
+        : `${owner} 초기화권이 ${previous.availableCount === current.availableCount ? `${current.availableCount}개 그대로이고 종류나 기한이` : `${previous.availableCount}개에서 ${current.availableCount}개로`} 변경되었습니다${expiry}.${kinds}`;
     const eventName = `${provider}_reset_credits_changed`;
-    const eventId = `${provider}-reset-credits:${monitor.account.id}:${current.availableCount}:${current.expiresAt ?? "none"}`;
+    const eventId = `${provider}-reset-credits:${monitor.account.id}:${current.availableCount}:${current.expiresAt ?? "none"}${kindsChanged ? `:${resetCreditCounts(current)}` : ""}`;
     void this.notifications?.notify(eventId, eventName, body, { title });
     this.realtime.broadcast(eventName, {
       provider,

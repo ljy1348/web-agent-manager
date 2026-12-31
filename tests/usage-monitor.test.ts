@@ -357,6 +357,16 @@ describe("Codex 초기화권 사용량 상세 병합", () => {
     expect(JSON.parse(merged!).rateLimitResetCredits).toEqual({ availableCount: 1, expiresAt: "2026-08-12T17:28:18.000Z" });
   });
 
+  it("종류를 모르는 새 값은 개수와 기한이 같을 때만 직전 종류를 이어받는다(#352)", () => {
+    const kinds = [{ id: "full", label: "Full reset", count: 1, expiresAt: "2026-08-12T17:28:18.000Z" }];
+    const previous = JSON.stringify({ rateLimitResetCredits: { availableCount: 1, expiresAt: "2026-08-12T17:28:18.000Z", kinds } });
+    const merged = (credits: { availableCount: number; expiresAt: string | null }) => JSON.parse(mergeCodexResetCredits(JSON.stringify({ windows: [] }), credits, previous)!).rateLimitResetCredits.kinds;
+    expect(merged({ availableCount: 1, expiresAt: null })).toEqual(kinds);
+    expect(merged({ availableCount: 1, expiresAt: "2026-08-12T17:28:00.000Z" })).toEqual(kinds);
+    expect(merged({ availableCount: 1, expiresAt: "2026-09-12T17:28:00.000Z" })).toBeUndefined();
+    expect(merged({ availableCount: 2, expiresAt: "2026-08-12T17:28:18.000Z" })).toBeUndefined();
+  });
+
   it("초기화권 개수가 바뀌면 이전 개수의 기한은 이어받지 않는다", () => {
     const previous = JSON.stringify({ rateLimitResetCredits: { availableCount: 1, expiresAt: "2026-08-12T17:28:18.000Z" } });
     const merged = mergeCodexResetCredits(JSON.stringify({ windows: [] }), { availableCount: 0, expiresAt: null }, previous);

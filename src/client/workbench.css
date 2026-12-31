@@ -490,6 +490,9 @@
 .usage-card > .usage-reset-credits { display: flex; flex-wrap: wrap; gap: 4px 8px; margin: 0; padding: 0; border: 0; background: transparent; font-size: 13px; }
 .usage-reset-credits strong, .usage-reset-credits b { color: var(--text); font: inherit; font-weight: 600; }
 .usage-reset-credits span { font-size: 13px; }
+.usage-reset-kinds { display: grid; width: 100%; margin: 0; padding: 0; list-style: none; }
+.usage-reset-kinds li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--border); }
+.usage-reset-kinds li > div { display: grid; min-width: 0; gap: 2px; line-height: 1.45; overflow-wrap: anywhere; }
 .usage-reset-redeem { min-height: 32px; margin-left: auto; padding: 4px 12px; border-color: var(--border-strong); color: var(--accent); font-size: 13px; }
 
 .dash-facts { margin: 0; }

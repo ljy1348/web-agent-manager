@@ -30,6 +30,20 @@ afterEach(() => {
   while (temporaryDirectories.length) fs.rmSync(temporaryDirectories.pop()!, { recursive: true, force: true });
 });
 
+// 여러 종류가 함께 있는 응답. type "full"만 실제 응답에서 본 값이고 나머지는 CLI 문구로 짐작한 모양이다.
+const KINDS_PAYLOAD = {
+  cedar_ember: {
+    next_grant_id: "full-january",
+    grants: [
+      { id: "full-december", type: "full", label: "One full limit reset (December 2026)", resets_left: 1, ends_at: "2026-12-28T00:00:00Z" },
+      { id: "fable-1", type: "partial", label: "Fable reset", resets_left: 1, ends_at: "2026-12-25T00:00:00Z" },
+      { id: "full-january", type: "full", label: "Two full limit resets (January 2027)", resets_left: 2, ends_at: "2027-01-28T00:00:00Z" },
+      { id: "surprise", type: "surprise", label: "Holiday surprise", resets_left: 1 },
+    ],
+  },
+  juniper_tide: { eligible: true, available: true, weekly_resets_at: "2027-01-01T00:00:00Z" },
+};
+
 describe("Claude 초기화권 파싱 및 사용", () => {
   it("cedar_ember 보유 0건(no_grant)과 surface 거부를 구분해 파싱한다", () => {
     expect(parseClaudeResetCredits({
@@ -73,7 +87,7 @@ describe("Claude 초기화권 파싱 및 사용", () => {
 
     const parsed = parseClaudeOAuthUsage(payload);
     const details = JSON.parse(parsed.details_json!);
-    expect(details.rateLimitResetCredits).toEqual({ availableCount: 3, expiresAt: "2026-12-20T06:00:00.000Z" });
+    expect(details.rateLimitResetCredits).toMatchObject({ availableCount: 3, expiresAt: "2026-12-20T06:00:00.000Z" });
   });
 
   it("실측 Anthropic cedar_ember grants의 ends_at 만료 시각을 정확히 파싱한다", () => {
@@ -120,7 +134,63 @@ describe("Claude 초기화권 파싱 및 사용", () => {
     expect(JSON.parse(parsed.details_json!).rateLimitResetCredits).toEqual({
       availableCount: 1,
       expiresAt: "2026-12-25T07:59:00.000Z",
+      kinds: [{ id: "full", label: "One full limit reset (December 2026)", count: 1, expiresAt: "2026-12-25T07:59:00.000Z" }],
     });
+  });
+
+  it("종류별로 개수와 가장 이른 기한을 나누고, 모르는 종류는 받은 이름 그대로 둔다(#352)", () => {
+    expect(parseClaudeResetCredits(KINDS_PAYLOAD)).toEqual({
+      availableCount: 5,
+      expiresAt: "2026-12-25T00:00:00.000Z",
+      kinds: [
+        { id: "full", label: "One full limit reset (December 2026)", count: 3, expiresAt: "2026-12-28T00:00:00.000Z" },
+        { id: "fable", label: "Fable reset", count: 1, expiresAt: "2026-12-25T00:00:00.000Z" },
+        { id: "other:Holiday surprise", label: "Holiday surprise", count: 1, expiresAt: null },
+        { id: "weekly_five_hour", label: null, count: 1, expiresAt: "2027-01-01T00:00:00.000Z", limitOnly: true },
+      ],
+    });
+    // 주간 한도를 돌려준다는 표시가 있으면 이름에 Fable이 없어도 전체 초기화로 보지 않는다.
+    expect(selectClaudeResetCredit({ cedar_ember: { grants: [{ id: "g", type: "full", gives_back_weekly: true }] } })?.kind?.id).toBe("fable");
+  });
+
+  it("고른 종류에서만 고르고, 그 종류가 없으면 아무것도 고르지 않는다(#352)", () => {
+    const pick = (kind?: string) => selectClaudeResetCredit(KINDS_PAYLOAD, "first", kind);
+    expect(pick()).toMatchObject({ grantId: "full-january", source: "cedar_ember", kind: { id: "full", count: 1 } });
+    expect(pick("full")).toMatchObject({ grantId: "full-january" });
+    expect(pick("fable")).toMatchObject({ grantId: "fable-1", kind: { id: "fable" } });
+    expect(pick("weekly_five_hour")).toMatchObject({ grantId: null, source: "juniper_tide" });
+    expect(pick("five_hour")).toMatchObject({ grantId: null, kind: null });
+    // 차례인 항목이 다른 종류면 고른 종류에서 가장 먼저 만료되는 것을 쓴다.
+    expect(selectClaudeResetCredit({ cedar_ember: { ...KINDS_PAYLOAD.cedar_ember, next_grant_id: "fable-1" } }, "first", "full")?.grantId).toBe("full-december");
+  });
+
+  it.each([
+    ["고른 종류가 그사이 사라지면", { ...KINDS_PAYLOAD.cedar_ember, grants: KINDS_PAYLOAD.cedar_ember.grants.filter((grant) => grant.id !== "fable-1") }, null, "고른 Claude 초기화권이 더 없습니다. 다른 초기화권은 쓰지 않았습니다."],
+    ["서버가 차례가 아니라고 거절하면", KINDS_PAYLOAD.cedar_ember, "notNext", null],
+  ])("%s 다른 것을 대신 쓰지 않는다(#352)", async (_name, cedar, outcome, error) => {
+    const dir = createClaudeCredentialsDir();
+    const fetcher = vi.fn(async (_url: string, init: RequestInit) => init.method === "GET"
+      ? { ok: true, status: 200, json: async () => ({ cedar_ember: cedar }) as unknown }
+      : { ok: false, status: 409, json: async () => ({ error: { type: "not_next_grant" } }) as unknown });
+    const attempt = consumeClaudeResetCredit({ CLAUDE_CONFIG_DIR: dir }, fetcher, { kind: "fable" });
+    if (error) await expect(attempt).rejects.toThrow(error);
+    else expect((await attempt).outcome).toBe(outcome);
+    const posts = fetcher.mock.calls.filter(([, init]) => init.method === "POST").map(([, init]) => JSON.parse(String(init.body)).grant_id);
+    expect(posts).toEqual(error ? [] : ["fable-1"]);
+  });
+
+  it("사용 응답을 받지 못해도 고른 종류가 줄었는지로 성공을 가린다(#352)", async () => {
+    const dir = createClaudeCredentialsDir();
+    const { grants } = KINDS_PAYLOAD.cedar_ember;
+    const run = (left: typeof grants) => {
+      const usage = [grants, left];
+      return consumeClaudeResetCredit({ CLAUDE_CONFIG_DIR: dir }, async (_url, init) => {
+        if (init.method !== "GET") throw new Error("시간 초과");
+        return { ok: true, status: 200, json: async () => ({ cedar_ember: { grants: usage.shift() } }) };
+      }, { kind: "fable" });
+    };
+    expect(await run(grants.filter((grant) => grant.id !== "fable-1"))).toMatchObject({ outcome: "reset", used: { id: "fable", label: "Fable reset" } });
+    await expect(run(grants.filter((grant) => grant.id !== "full-december"))).rejects.toThrow("사용 결과를 확인할 수 없습니다");
   });
 
   it("cedar_ember가 비어 있고 juniper_tide가 사용 가능하면 1개로 인식한다", () => {
@@ -168,7 +238,7 @@ describe("Claude 초기화권 파싱 및 사용", () => {
       mode === "수동" ? undefined : { expiringBefore: new Date("2026-12-20T01:30:00Z") },
     );
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       outcome: "reset",
       before: { availableCount: 2, expiresAt: "2026-12-20T01:00:00.000Z" },
       after: { availableCount: 1, expiresAt: "2026-12-25T01:00:00.000Z" },

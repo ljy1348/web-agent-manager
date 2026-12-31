@@ -148,6 +148,7 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
       outcome: "reset" as const,
       before: { availableCount: 1, expiresAt },
       after: { availableCount: 0, expiresAt: null },
+      used: { id: "fable", label: "Fable reset", count: 1, expiresAt },
     }));
     (monitor as any).consumeClaudeResetCredit = consumeClaude;
 
@@ -158,9 +159,40 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
     expect(notifications.notify).toHaveBeenCalledWith(
       `claude-reset-credit-auto:${accountId}:${expiresAt}`,
       "claude_reset_credit_auto_redeemed",
-      expect.stringContaining("Claude 초기화권을 자동으로 사용했습니다"),
+      expect.stringContaining("Claude 초기화권을 자동으로 사용했습니다. 쓴 종류: Fable 사용량 초기화(채워지는 한도: 주간 한도 중 이번 주 Fable로 쓴 만큼). 남은 초기화권 0개."),
       { title: "Claude 초기화권 자동 사용" },
     );
+  });
+
+  it("고른 종류를 넘겨 쓰고, 쓰지 못하면 목록을 바로 다시 읽는다(#352)", async () => {
+    const { monitor, state, consume } = buildMonitor({ availableCount: 3, expiresAt: null });
+    const kind = (id: string, count: number) => ({ id, label: null, count, expiresAt: null });
+    // 사용 뒤 잔여량을 다시 읽지 못한 경우: 고른 종류에서만 하나를 뺀다.
+    consume.mockResolvedValueOnce({ outcome: "reset", before: { availableCount: 3, expiresAt: null, kinds: [kind("full", 2), kind("fable", 1)] }, after: null, used: kind("fable", 1) } as never);
+    const result = await monitor.redeemResetCredit("codex", state.account.id, { kind: "fable" });
+    expect((consume.mock.calls[0] as unknown[])[2]).toEqual({ kind: "fable" });
+    expect(result.after).toEqual({ availableCount: 2, expiresAt: null, kinds: [kind("full", 2)] });
+
+    const requestUsage = (monitor as any).requestUsage as ReturnType<typeof vi.fn>;
+    requestUsage.mockClear();
+    Object.assign(state, { resetCreditsCheckedAt: Date.now() });
+    consume.mockResolvedValueOnce({ outcome: "noCredit", before: { availableCount: 2, expiresAt: null }, after: null, used: null } as never);
+    await expect(monitor.redeemResetCredit("codex", state.account.id, { kind: "fable" })).rejects.toThrow("다른 초기화권은 쓰지 않았습니다");
+    expect(requestUsage).toHaveBeenCalledTimes(1);
+    expect((state as any).resetCreditsCheckedAt).toBeUndefined();
+  });
+
+  it("개수가 같아도 종류가 바뀌면 종류와 채워지는 한도를 알리고, 옛 값과 비교할 때는 알리지 않는다(#352)", () => {
+    const { monitor, state, notifications } = buildMonitor({ availableCount: 1, expiresAt: null });
+    const expiresAt = new Date(2026, 11, 26, 1, 0).toISOString();
+    const details = (kinds?: object[]) => JSON.stringify({ windows: [], rateLimitResetCredits: { availableCount: 1, expiresAt, ...(kinds ? { kinds } : {}) } });
+    const full = [{ id: "full", label: null, count: 1, expiresAt }];
+    const change = (before: string, after: string): void => (monitor as any).notifyResetCreditsChanged(state, before, after);
+    change(details(), details(full));
+    change(details(full), details([...full, { id: "weekly_five_hour", label: null, count: 1, expiresAt, limitOnly: true }]));
+    expect(notifications.notify).not.toHaveBeenCalled();
+    change(details(full), details([{ id: "other:Holiday surprise", label: "Holiday surprise", count: 1, expiresAt }]));
+    expect((notifications.notify.mock.calls[0] as unknown[])[2]).toBe("Codex 초기화권이 1개 그대로이고 종류나 기한이 변경되었습니다 · 가장 이른 만료 12월 26일 01:00. Holiday surprise(채워지는 한도: 확인할 수 없음) 1개, 12월 26일 01:00까지.");
   });
 
   it("계정이 여러 개면 알림에 어느 계정인지와 읽기 쉬운 만료 시각을 적는다 (#222)", () => {
@@ -177,7 +209,7 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
     expect(notify.mock.calls[0][2]).toBe("Claude 초기화권이 0개에서 1개로 변경되었습니다 · 가장 이른 만료 12월 26일 01:00.");
     // 한도에 걸린 동안만 쓸 수 있는 초기화는 새로 받거나 잃은 초기화권처럼 알리지 않는다.
     const weekly = parseClaudeResetCredits({ juniper_tide: { available: true, eligible: true, weekly_resets_at: "2026-12-25T16:00:00Z" } });
-    expect(weekly).toEqual({ availableCount: 1, expiresAt: "2026-12-25T16:00:00.000Z", limitOnly: true });
+    expect(weekly).toMatchObject({ availableCount: 1, expiresAt: "2026-12-25T16:00:00.000Z", limitOnly: true });
     const limited = JSON.stringify({ windows: [], rateLimitResetCredits: weekly });
     (monitor as any).notifyResetCreditsChanged({ adapter, account }, credits(0, null), limited);
     (monitor as any).notifyResetCreditsChanged({ adapter, account }, limited, credits(0, null));

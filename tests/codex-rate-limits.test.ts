@@ -25,7 +25,26 @@ describe("Codex 초기화권 응답 파싱", () => {
       },
     });
 
-    expect(parsed).toEqual({ availableCount: 3, expiresAt: "2026-08-11T17:28:18.000Z" });
+    expect(parsed).toEqual({ availableCount: 3, expiresAt: "2026-08-11T17:28:18.000Z", kinds: [{ id: "full", label: null, count: 2, expiresAt: "2026-08-11T17:28:18.000Z" }] });
+  });
+
+  it("종류별로 나누고, 모르는 종류는 받은 이름 그대로 두며 고른 종류만 쓴다(#352)", async () => {
+    const message = { result: { rateLimitResetCredits: { availableCount: 3, credits: [
+      { id: "a", resetType: "codexRateLimits", title: "Full reset", status: "available", expiresAt: 900 },
+      { id: "b", resetType: "codexRateLimits", title: "Full reset", status: "available", expiresAt: 500 },
+      { id: "c", resetType: "unknown", title: "Weekly bonus", status: "available", expiresAt: 100 },
+    ] } } };
+    expect(parseCodexResetCredits(message)?.kinds).toEqual([
+      { id: "full", label: "Full reset", count: 2, expiresAt: "1970-01-01T00:08:20.000Z" },
+      { id: "other:Weekly bonus", label: "Weekly bonus", count: 1, expiresAt: "1970-01-01T00:01:40.000Z" },
+    ]);
+    expect(selectCodexResetCredit(message, "first", "full")?.creditId).toBe("b");
+
+    const methods: string[] = [];
+    await expect(consumeCodexResetCredit({}, async (method) => { methods.push(method); return message; }, { kind: "other:Gone" })).rejects.toThrow("고른 Codex 초기화권이 더 없습니다. 다른 초기화권은 쓰지 않았습니다.");
+    // 상세 없이 개수만 오면 공급자가 대신 고르게 되므로 쓰지 않는다.
+    await expect(consumeCodexResetCredit({}, async (method) => { methods.push(method); return { result: { rateLimitResetCredits: { availableCount: 1, credits: null } } }; }, { kind: "full" })).rejects.toThrow("고른 Codex 초기화권이 더 없습니다.");
+    expect(methods).toEqual(["account/rateLimits/read", "account/rateLimits/read"]);
   });
 
   it("상세 목록 없이 개수만 온 응답도 표시할 수 있게 보존한다", () => {
@@ -79,7 +98,7 @@ describe("Codex 초기화권 사용", () => {
       ],
     } } });
 
-    expect(selected).toEqual({
+    expect(selected).toMatchObject({
       credits: { availableCount: 2, expiresAt: "1970-01-01T00:00:02.000Z" },
       creditId: "first",
       creditExpiresAt: 3,
@@ -102,7 +121,7 @@ describe("Codex 초기화권 사용", () => {
 
   it("상세 목록이 없으면 backend의 다음 사용 가능 권리 선택을 사용한다", () => {
     expect(selectCodexResetCredit({ result: { rateLimitResetCredits: { availableCount: 1, credits: null } } }))
-      .toEqual({ credits: { availableCount: 1, expiresAt: null }, creditId: null, creditExpiresAt: null });
+      .toEqual({ credits: { availableCount: 1, expiresAt: null }, creditId: null, creditExpiresAt: null, kind: null });
   });
 
   it("허용된 사용 결과만 파싱한다", () => {
@@ -129,8 +148,9 @@ describe("Codex 초기화권 사용", () => {
     ]);
     expect(calls[1].params.creditId).toBe("first");
     expect(calls[1].params.idempotencyKey).toEqual(expect.any(String));
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       outcome: "reset",
+      used: { id: "full" },
       before: { availableCount: 2, expiresAt: "1970-01-01T00:01:40.000Z" },
       after: { availableCount: 1, expiresAt: "1970-01-01T00:03:20.000Z" },
     });

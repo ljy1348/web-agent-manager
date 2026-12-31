@@ -291,13 +291,16 @@ export function createOperationsRouter(
       const accountId = Number(request.body?.accountId);
       const label = provider === "claude" ? "Claude" : "Codex";
       if (!Number.isInteger(accountId) || accountId < 1) throw new TextError("유효한 {label} 계정을 지정해주세요.", { label });
-      const result = await usage.redeemResetCredit(provider, accountId);
+      const kind: unknown = request.body?.kind;
+      if (kind !== undefined && (typeof kind !== "string" || !kind || kind.length > 300)) throw new TextError("초기화권 종류가 올바르지 않습니다.");
+      const result = await usage.redeemResetCredit(provider, accountId, kind === undefined ? undefined : { kind });
       writeAudit(database, request.authUser!.id, "usage.reset_credit.redeem", "provider", provider, {
         accountId,
         outcome: result.outcome,
+        kind: result.used?.id ?? null,
         remainingCount: result.after?.availableCount ?? null,
       });
-      response.json({ outcome: result.outcome, credits: result.after });
+      response.json({ outcome: result.outcome, credits: result.after, used: result.used });
     } catch (error) {
       next(error);
     }

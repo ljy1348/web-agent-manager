@@ -1,6 +1,7 @@
 import type { Json } from "../types";
 import { serverLabel, t } from "./i18n";
 import { plainResetText } from "../../shared/usage-reset";
+import { readResetCredits, type ResetCredits } from "../../shared/reset-credits";
 
 const KST_OFFSET_MS = 9 * 60 * 60_000;
 const MONTHS: Record<string, number> = {
@@ -157,10 +158,10 @@ function weeklyBeforeFiveHour(windows: Json[]): Json[] {
   return ordered;
 }
 
-// Codex 사용량 상세에서 초기화권 요약을 안전하게 꺼낸다.
-export function usageResetCredits(record: Json): Json | null {
+// 사용량 상세에서 초기화권을 안전하게 꺼낸다. 옛 버전 컴퓨터가 보낸 값에는 종류가 없다.
+export function usageResetCredits(record: Json): ResetCredits | null {
   try {
-    return JSON.parse(record.details_json || "{}").rateLimitResetCredits || null;
+    return readResetCredits(JSON.parse(record.details_json || "{}").rateLimitResetCredits);
   } catch {
     return null;
   }
