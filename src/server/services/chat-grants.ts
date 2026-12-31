@@ -2,12 +2,12 @@ import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 import { TextError } from "../core/text-error";
 
-export type GrantKind = "computer" | "shell";
+export type GrantKind = "computer" | "shell" | "site";
 // brief는 저장하지 않아 브라우저를 끄면 없어지는 사이트 허용이다.
-export interface ChatGrant { kind: GrantKind | "folder" | "site" | "attached-site"; target: string; name: string; brief?: true }
+export interface ChatGrant { kind: GrantKind | "folder" | "attached-site"; target: string; name: string; brief?: true }
 
-// 사용자가 채팅에 계속 허용한 컴퓨터와 터미널(#387). 서버를 다시 켜도 남고, 사용자가 채팅 설정에서 거둔다.
-// 사이트 허용은 여기에 두지 않는다. 그 로그인이 있는 브라우저 프로필에 함께 두어, 프로필이 바뀌거나 지워지면 허용도 저절로 없어진다(chat-browser.ts).
+// 사용자가 채팅에 계속 허용한 컴퓨터, 터미널, 사이트(#387). 서버를 다시 켜도 남고, 사용자가 채팅 설정에서 거둔다.
+// 사이트의 대상은 프로젝트의 브라우저마다 다르다. 이름과 거두는 때는 chat-browser.ts가 정한다.
 export class ChatGrants {
   constructor(private readonly database: AppDatabase) {}
 
@@ -21,12 +21,27 @@ export class ChatGrants {
     this.database.prepare("INSERT OR IGNORE INTO chat_grants(chat_id, kind, target) VALUES (?, ?, ?)").run(chatId, kind, target);
   }
 
+  // 이 채팅에 허용한 대상
+  targets(chatId: number, kind: GrantKind): string[] {
+    return this.database.prepare("SELECT target FROM chat_grants WHERE chat_id = ? AND kind = ? ORDER BY id").pluck().all(chatId, kind) as string[];
+  }
+
+  // 이 채팅의 것만 거두고, 있었는지 알린다.
+  remove(chatId: number, kind: GrantKind, target: string): boolean {
+    return this.database.prepare("DELETE FROM chat_grants WHERE chat_id = ? AND kind = ? AND target = ?").run(chatId, kind, target).changes > 0;
+  }
+
+  // 그 글자로 시작하는 대상을 어느 채팅이 받았든 거둔다.
+  dropStarting(kind: GrantKind, prefix: string): void {
+    this.database.prepare("DELETE FROM chat_grants WHERE kind = ? AND substr(target, 1, ?) = ?").run(kind, prefix.length, prefix);
+  }
+
   // 대상이 없어졌다. 어느 채팅이 받았든 거둔다.
   drop(kind: GrantKind, target: string): void {
     this.database.prepare("DELETE FROM chat_grants WHERE kind = ? AND target = ?").run(kind, target);
   }
 
-  // 채팅 설정에 보일 목록. 이미 없는 컴퓨터와 터미널은 넣지 않는다.
+  // 채팅 설정에 보일 목록. 이미 없는 컴퓨터와 터미널은 넣지 않는다. 사이트는 chat-browser.ts가 보탠다.
   list(chatId: number): ChatGrant[] {
     return this.database.prepare(`
       SELECT g.kind, g.target, COALESCE(n.name, CAST(s.number AS TEXT)) AS name FROM chat_grants g

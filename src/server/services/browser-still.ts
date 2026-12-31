@@ -31,7 +31,7 @@ export interface StillFramesOptions {
 // page는 페이지의 지금 장면이고, shown은 화면에 보이는 것이 나타내는 장면이다. 둘이 다르면 늘 찍을 타이머가 걸려 있거나 찍는 중이다.
 // sure는 그림이 shown과 같은 화면이라고 보아도 되는지다. 찍기 앞뒤의 장면이 다르면 모르므로, 화면이 잠잠해졌을 때 한 번만 더 찍는다.
 export class StillFrames {
-  private page: BrowserFrame | null = null; private shown = ""; private sharp = false; private sure = false;
+  private page: BrowserFrame | null = null; private shown: BrowserFrame | null = null; private sharp = false; private sure = false;
   private timer?: ReturnType<typeof setTimeout>; private shooting = false; private misses = 0; private stopped = false;
   private movedAt = 0; private shotAt = 0; private arrived?: () => void;
 
@@ -42,13 +42,13 @@ export class StillFrames {
     const before = this.page; this.page = frame;
     // 찍는 동안 온 것은 다 찍은 뒤 함께 본다.
     if (this.shooting) { this.arrived?.(); return false; }
-    if (before?.data === frame.data) return false;
+    if (same(before, frame)) return false;
     const now = Date.now(); const idle = now - this.options.touchedAt() >= ACTIVE_MS; const moving = now - this.movedAt < MOVING_MS; this.movedAt = now;
-    if (frame.data === this.shown) { if (this.sure) this.clear(); else this.wait(BLINK_MS); return false; }
+    if (same(this.shown, frame)) { if (this.sure) this.clear(); else this.wait(BLINK_MS); return false; }
     const small = idle && before !== null && similar(before, frame);
     // 흐린 장면을 끼우면 커서가 깜박일 때마다 화면이 깜박인다. 보이는 화면에서 벗어난 때부터 센다.
-    if (this.sharp && small && !moving) { if (!this.timer || before.data === this.shown) this.wait(BLINK_MS); return false; }
-    this.shown = frame.data; this.sharp = this.sure = false;
+    if (this.sharp && small && !moving) { if (!this.timer || same(this.shown, before)) this.wait(BLINK_MS); return false; }
+    this.shown = frame; this.sharp = this.sure = false;
     if (!idle) this.misses = 0;
     this.wait(idle ? Math.max(STILL_MS, this.shotAt + this.gap() - now) : STILL_MS);
     return true;
@@ -60,8 +60,8 @@ export class StillFrames {
 
   // 선명한 그림을 쓰지 못할 때 지금 장면을 그대로 보인다.
   private reveal(): void {
-    if (this.page!.data === this.shown) return;
-    this.shown = this.page!.data; this.sharp = this.sure = false; this.options.send(this.page!);
+    if (same(this.shown, this.page)) return;
+    this.shown = this.page; this.sharp = this.sure = false; this.options.send(this.page!);
   }
 
   private clear(): void { clearTimeout(this.timer); this.timer = undefined; }
@@ -88,10 +88,10 @@ export class StillFrames {
     // 찍는 사이 만졌으면 앞뒤가 같아도 잠깐 바뀐 화면이 찍혔을 수 있다.
     const page = this.page!; const touched = this.options.touchedAt() >= from;
     if (data !== null && !touched && similar(before, page)) {
-      const again = this.sharp && this.shown === before.data;
-      this.shown = before.data; this.sharp = true; this.sure = again || page.data === before.data; this.misses = 0;
+      const again = this.sharp && same(this.shown, before);
+      this.shown = before; this.sharp = true; this.sure = again || same(page, before); this.misses = 0;
       this.options.send({ ...before, data, still: true });
-      if (page.data !== before.data) this.wait(BLINK_MS);
+      if (!same(page, before)) this.wait(BLINK_MS);
       return;
     }
     // 찍는 사이 크게 바뀌었거나 찍지 못했다. 지금 장면을 보인다.
@@ -101,6 +101,9 @@ export class StillFrames {
   }
 }
 
+// 같은 문서의 같은 그림인지. 새로고침해 그림이 같아도 문서가 바뀐 것은 알려야, 그 뒤의 누르기가 옛 문서의 것으로 버려지지 않는다.
+function same(a: BrowserFrame | null, b: BrowserFrame | null): boolean { return a?.data === b?.data && a?.page === b?.page; }
+
 function similar(a: BrowserFrame, b: BrowserFrame): boolean {
-  return a.width === b.width && a.height === b.height && Math.abs(a.data.length - b.data.length) <= a.data.length * SMALL_CHANGE;
+  return a.page === b.page && a.width === b.width && a.height === b.height && Math.abs(a.data.length - b.data.length) <= a.data.length * SMALL_CHANGE;
 }

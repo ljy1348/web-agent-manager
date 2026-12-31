@@ -147,6 +147,8 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
       await (await launch("name", { throughTmux: false })).close(); expect(starts()).toBe(2);
       const file = path.join(root, "name", "wam-browser-name"); const saved = fs.readFileSync(file, "utf8"); const { major, userAgent: right } = JSON.parse(saved) as { major: string; userAgent: string }; expect(right).toContain(` Chrome/${major}.`);
       started.mockClear(); await (await launch("name", { throughTmux: false })).close(); expect(starts()).toBe(1);
+      // 프로필을 다른 브라우저로 옮겼으면, 큰 버전이 같아도 앞 브라우저의 이름을 쓰지 않는다.
+      fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(saved), program: "/다른/브라우저", userAgent: "다른 이름" })); started.mockClear(); await (await launch("name", { throughTmux: false })).close(); expect(starts()).toBe(2); expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(JSON.parse(saved));
       fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(saved), major: "99", userAgent: right.replace(/Chrome\/\d+/, "Chrome/99") })); const browser = await launch("name", { throughTmux: false }); expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(JSON.parse(saved));
       try {
         const page = browser.pages()[0]; await page.goto(`http://127.0.0.1:${port}/`);

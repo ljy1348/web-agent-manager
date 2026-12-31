@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StillFrames } from "../src/server/services/browser-still";
+import type { BrowserFrame } from "../src/server/services/realtime";
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -32,6 +33,15 @@ function browser(first = "가") {
 describe("멎은 화면을 선명하게 보내기 (#364)", () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_000_000); });
   afterEach(() => vi.useRealTimers());
+
+  it("새로고침해 그림이 같아도 문서가 바뀌었으면 알린다 (#369)", async () => {
+    const sent: BrowserFrame[] = []; const picture = { data: "가".repeat(2_000), width: 400, height: 700 }; let next: BrowserFrame | null = null;
+    const still = new StillFrames({ touchedAt: () => 0, blocked: () => false, send: (frame) => { sent.push(frame); }, capture: async () => { if (next) still.accept(next); return "선명"; } });
+    expect(still.accept({ ...picture, page: "1" })).toBe(true); expect(still.accept({ ...picture, page: "1" })).toBe(false); expect(still.accept({ ...picture, page: "2" })).toBe(true);
+    // 선명한 그림이 보이는 동안에도, 찍는 사이에 바뀌었어도 마찬가지다.
+    await vi.advanceTimersByTimeAsync(3_000); expect(sent.at(-1)).toMatchObject({ page: "2", still: true }); expect(still.accept({ ...picture, page: "3" })).toBe(true);
+    next = { ...picture, page: "4" }; await vi.advanceTimersByTimeAsync(3_000); expect(sent.at(-1)!.page).toBe("4"); still.stop();
+  });
 
   it("만지는 동안에는 찍지 않고 바로 보이며, 손을 떼면 한 장만 찍는다", async () => {
     const { state, change } = browser();

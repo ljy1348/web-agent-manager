@@ -8,24 +8,20 @@ import { phrase } from "../../shared/i18n";
 export function createBrowserRouter(browser: ChatBrowserService, grants: ChatGrants): Router {
   const router = Router();
   // 로그인된 화면을 다루므로 모든 요청을 관리자만 쓴다.
-  const handle = (run: (chatId: number, request: AuthenticatedRequest) => unknown, name: string | null = "browser") => async (request: AuthenticatedRequest, response: Response, next: NextFunction): Promise<void> => {
+  const handle = (run: (chatId: number, request: AuthenticatedRequest) => unknown, name = "browser") => async (request: AuthenticatedRequest, response: Response, next: NextFunction): Promise<void> => {
     const chatId = Number(request.params.id);
     if (!Number.isInteger(chatId) || chatId < 1) { response.status(400).json({ error: phrase("채팅 번호가 올바르지 않습니다.") }); return; }
-    try { const result = await run(chatId, request) ?? null; response.json(name ? { [name]: result } : result); } catch (error) { next(error); }
+    try { response.json({ [name]: await run(chatId, request) ?? null }); } catch (error) { next(error); }
   };
   const guards = [requireAdmin, requireNonTemporarySession];
-  // 이 채팅에 계속 허용한 것을 보고 거둔다(#387). 사이트 허용은 브라우저 프로필에, 나머지는 DB에 있다.
-  // 사이트의 것을 읽지 못해도 나머지는 보고 거둘 수 있다. 일부만 보인다는 것은 unread로 알린다.
-  const granted = (chatId: number): { grants: unknown[]; unread?: true } => {
-    const rest = grants.list(chatId);
-    try { return { grants: [...rest, ...browser.siteGrants(chatId)] }; } catch { return { grants: rest, unread: true }; }
-  };
-  router.get("/chats/:id/grants", requireAdmin, handle(granted, null));
-  router.post("/chats/:id/grants/revoke", requireAdmin, requireNonTemporarySession, handle(async (chatId, request) => {
+  // 이 채팅에 계속 허용한 것을 보고 거둔다(#387). 브라우저를 끌 때까지만 허용한 사이트도 함께 보인다.
+  const granted = (chatId: number): unknown => [...grants.list(chatId), ...browser.siteGrants(chatId)];
+  router.get("/chats/:id/grants", requireAdmin, handle(granted, "grants"));
+  router.post("/chats/:id/grants/revoke", requireAdmin, requireNonTemporarySession, handle((chatId, request) => {
     const { kind, target } = request.body ?? {}; const userId = request.authUser!.id;
-    if (kind === "site" || kind === "attached-site") await browser.revokeSite(chatId, kind, target, userId); else grants.revoke(chatId, kind, target, userId);
+    if (kind === "site" || kind === "attached-site") browser.revokeSite(chatId, kind, target, userId); else grants.revoke(chatId, kind, target, userId);
     return granted(chatId);
-  }, null));
+  }, "grants"));
   router.get("/chats/:id/browser", ...guards, handle((chatId) => browser.state(chatId)));
   // 직접 그린 화면이 쓰는 그림과 글꼴(#376). 이름은 이 브라우저가 연 페이지의 것만 있다.
   router.get("/chats/:id/browser/asset/:name", ...guards, async (request, response, next) => {

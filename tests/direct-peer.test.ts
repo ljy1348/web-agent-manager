@@ -76,6 +76,8 @@ describe("휴대폰·일반 브라우저와 서버의 직접 연결 (#367)", () 
     // 화면이 길이 끊긴 것을 먼저 알고 다시 청하면, 남아 있는 앞의 길을 놓고 바로 새로 연다. 같은 청이 두 번 온 것은 그대로 둔다.
     const kept = client.lanes.get("0"); const ask = (attempt: number): void => view.main.send(JSON.stringify({ type: "direct_lane", lane: "0", attempt })); ask(kept.attempt); await new Promise((resolve) => setTimeout(resolve, 200)); expect(client.lanes.get("0")).toBe(kept);
     ask(999); await vi.waitFor(() => expect(client.lanes.get("0")?.attempt).toBe(999)); expect(client.lanes.size).toBe(3);
+    // 화면은 앞의 길이 닫힌 것을 보고 제 번호로 다시 청해, 장면을 받을 수 있는 길로 돌아온다.
+    await vi.waitFor(() => { expect(client.lanes.get("0")?.attempt).not.toBe(999); expect(open_()).toBe(3); }, { timeout: 15_000 }); const seen = got.length; client.frames = { next: 900, sent: [], latest: null, window: 4, base: Infinity, basedAt: 0 }; for (let turn = 0; turn < 3; turn += 1) view.hub.browserFrame(new Set([1]), plain); await vi.waitFor(() => expect(got.length).toBeGreaterThanOrEqual(seen + 3));
     client.direct.terminate(); await vi.waitFor(() => expect(client.lanes).toBeUndefined(), { timeout: 5_000 });
   }, 60_000);
 

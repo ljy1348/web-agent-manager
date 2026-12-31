@@ -2043,7 +2043,6 @@ export default {
   "사이트 이름이 올바르지 않습니다.": "The site name is not valid.",
   "사이트 접속, 카드 정보 입력, 결제를 묻지 않고 합니다. 실제로 돈이 나갈 수 있습니다.": "Opens sites, enters card details and pays without asking. Real money can be spent.",
   "사이트·백업": "Sites & backups",
-  "사이트에 허용한 것은 지금 읽지 못했습니다.": "Could not read the sites you allowed right now.",
   "사회자 AI": "Moderator AI",
   "삭제": "Delete",
   "삭제 요청 중…": "Requesting deletion…",

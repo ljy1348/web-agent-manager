@@ -107,16 +107,20 @@ async function describeChrome(port: number): Promise<Record<string, unknown> | n
 }
 
 // 같은 브라우저를 창으로 켰을 때의 이름과 상표 정보(Client Hints). 창 없이 켜면 이름에만 Headless가 붙는다.
-interface BrowserName { major: string; userAgent: string; metadata: Record<string, unknown> }
+// program은 그 브라우저의 실행 파일이다. 프로필은 다른 브라우저로 옮겨 갈 수 있다.
+interface BrowserName { program: string; major: string; userAgent: string; metadata: Record<string, unknown> }
 
 // 이름을 정하지 않고 켠 브라우저에서 읽는다. 크롬은 빈 페이지에는 상표 정보를 알려 주지 않아 크롬 안의 페이지에서 읽는다.
-async function learnName(browser: CdpBrowser, major: string): Promise<BrowserName> {
-  const page = await browser.contexts()[0].newPage(); await page.goto("chrome://version");
-  const { userAgent, metadata } = await page.evaluate(async () => ({
-    userAgent: navigator.userAgent,
-    metadata: await (navigator as unknown as { userAgentData: { getHighEntropyValues(hints: string[]): Promise<Record<string, unknown>> } }).userAgentData.getHighEntropyValues(["architecture", "bitness", "fullVersionList", "model", "platformVersion", "wow64", "formFactors"]),
-  }));
-  return { major, userAgent: userAgent.replace("HeadlessChrome/", "Chrome/"), metadata };
+async function learnName(browser: CdpBrowser): Promise<Pick<BrowserName, "userAgent" | "metadata">> {
+  const page = await browser.contexts()[0].newPage();
+  try {
+    await page.goto("chrome://version");
+    const { userAgent, metadata } = await page.evaluate(async () => ({
+      userAgent: navigator.userAgent,
+      metadata: await (navigator as unknown as { userAgentData: { getHighEntropyValues(hints: string[]): Promise<Record<string, unknown>> } }).userAgentData.getHighEntropyValues(["architecture", "bitness", "fullVersionList", "model", "platformVersion", "wow64", "formFactors"]),
+    }));
+    return { userAgent: userAgent.replace("HeadlessChrome/", "Chrome/"), metadata };
+  } finally { await page.close(); }
 }
 
 // 실행 옵션으로 이름을 정하면 Brave는 상표 정보를 비운다. 그때만 앞서 읽은 원래 값을 페이지에 돌려준다(#389).
@@ -348,9 +352,9 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
   applyProfileLanguage(profile, acceptLanguages);
   let chrome: Running | null = null; let browser: CdpBrowser | null = null;
   try {
-    const port = await freePort();
+    let port = 0;
     const args = [
-      `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, `--lang=${locale}`,
+      `--user-data-dir=${profile}`, `--lang=${locale}`,
       "--no-first-run", "--no-default-browser-check", "--hide-crash-restore-bubble", NO_SELF_UPDATE,
       // 창이 가려져 있어도 채팅 옆 화면은 계속 그려야 한다.
       "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling",
@@ -365,43 +369,45 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
       "--headless=new", `--screen-info={${SCREEN.width}x${SCREEN.height}}`, `--window-size=${WINDOWLESS_SIZE.join()}`,
     ];
     // 이름을 페이지마다 CDP로 바꾸면 워커와 다른 사이트의 틀, 요청 헤더에는 Headless가 남아 이름이 둘이 된다. 켤 때 정하면 모든 곳이 같다(#389).
-    const nameFile = path.join(profile, NAME_FILE); let name: BrowserName | null = null; try { name = JSON.parse(fs.readFileSync(nameFile, "utf8")) as BrowserName; } catch { /* 이 프로필을 처음 켠다. */ }
-    const start = (session: string): Promise<Running> => startProgram(options, session, env, executablePath, [...args, ...(name ? [`--user-agent=${name.userAgent}`] : []), "about:blank"]);
+    const nameFile = path.join(profile, NAME_FILE); let name: BrowserName | null = null;
+    try { const saved = JSON.parse(fs.readFileSync(nameFile, "utf8")) as BrowserName; if (saved.program === executablePath) name = saved; } catch { /* 이 프로필을 처음 켠다. */ }
     // Brave는 크롬과 달리 지난번 탭을 되살리는 것이 기본이라, 새로 연 탭 대신 옛 탭을 다루게 된다. 로그인은 여기에 없다(#355).
     fs.rmSync(path.join(profile, "Default", "Sessions"), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-    chrome = await start(`wam-browser-${port}`);
-    let restarted = false; let renamed = 0;
     const remember = (url?: string): void => fs.writeFileSync(path.join(profile, PORT_FILE), JSON.stringify({ port, pid: chrome?.pid, url }), { mode: 0o600 });
-    remember();
-    let url: string | null = null;
-    for (const until = Date.now() + START_TIMEOUT_MS; !url && Date.now() < until;) {
-      if (chrome.ended()) {
-        const exit = chrome.exit?.();
-        const again = !restarted && (renamed > 0 || !exit || Boolean(exit.signal));
-        log.warn("브라우저가 켜지자마자 꺼졌습니다", { exit, again });
-        // 맥에서 크롬이 켜지다 스스로 죽을 때가 있다(SIGABRT). 한 번만 다시 켠다. tmux가 앞의 것을 아직 거두지 않았을 수 있어 이름을 달리한다. 종료 코드로 끝났으면 다시 켜도 같지만, 이름을 맞추기 전에 한 번 켜졌던 것이면 다시 켠다.
-        if (again) { restarted = true; chrome = await start(`wam-browser-${port}-${renamed}-again`); remember(); continue; }
+    let turn = 0;
+    // 그 이름으로 켜서 답할 때까지 기다린다. proven은 이 브라우저가 이번에 이미 한 번 켜졌는지다.
+    const bring = async (as: BrowserName | null, proven: boolean): Promise<{ url: string; major: string }> => {
+      // tmux가 앞의 것을 아직 거두지 않았거나, 꺼진 사이에 다른 프로그램이 포트를 가져갔을 수 있어 켤 때마다 이름과 포트를 달리한다.
+      const start = async (): Promise<void> => { port = await freePort(); chrome = await startProgram(options, `wam-browser-${port}-${turn += 1}`, env, executablePath, [...args, `--remote-debugging-port=${port}`, ...(as ? [`--user-agent=${as.userAgent}`] : []), "about:blank"]); remember(); };
+      await start(); let again = true;
+      for (const until = Date.now() + START_TIMEOUT_MS; Date.now() < until; await sleep(100)) {
+        if (chrome!.ended()) {
+          // 맥에서 크롬이 켜지다 스스로 죽을 때가 있다(SIGABRT). 한 번만 다시 켠다. 종료 코드로 끝났으면 다시 켜도 같지만, 앞서 켜졌던 것이면 다시 켠다.
+          const exit = chrome!.exit?.(); again &&= proven || !exit || Boolean(exit.signal); log.warn("브라우저가 켜지자마자 꺼졌습니다", { exit, again });
+          if (!again) throw new TextError("브라우저가 켜지자마자 꺼졌습니다. 이 프로젝트의 브라우저 창이 이미 열려 있는지 확인해 주세요.");
+          again = false; await start(); continue;
+        }
+        const described = await describeChrome(port);
+        if (typeof described?.webSocketDebuggerUrl === "string") return { url: described.webSocketDebuggerUrl, major: /\/(\d+)/.exec(String(described.Browser))?.[1] ?? "" };
       }
-      if (chrome.ended()) throw new TextError("브라우저가 켜지자마자 꺼졌습니다. 이 프로젝트의 브라우저 창이 이미 열려 있는지 확인해 주세요.");
-      const described = await describeChrome(port); url = typeof described?.webSocketDebuggerUrl === "string" ? described.webSocketDebuggerUrl : null;
-      if (!url) { await sleep(100); continue; }
-      // 처음 켰거나 브라우저의 버전이 바뀌었으면 이름을 정하지 않고 켜서 읽은 뒤 다시 켠다. 다음부터는 한 번에 켜진다.
-      const major = /\/(\d+)/.exec(String(described!.Browser))?.[1] ?? "";
-      if (name?.major === major || renamed > 1) continue;
-      const running = await CdpBrowser.connect(url, { timeout: START_TIMEOUT_MS });
-      name = name ? null : await learnName(running, major).catch((error) => { log.warn("브라우저의 이름을 읽지 못해 그대로 켭니다", { error }); renamed = 2; return null; });
-      if (renamed > 1) { void running.close().catch(() => undefined); continue; }
-      if (name) fs.writeFileSync(nameFile, JSON.stringify(name), { mode: 0o600 });
-      await closeChrome(chrome, running, profile);
-      renamed += 1; restarted = false; url = null; chrome = await start(`wam-browser-${port}-${renamed}`); remember();
+      throw new TextError("브라우저가 제때 켜지지 않았습니다. 다시 열어 주세요.");
+    };
+    const quit = async (url: string): Promise<void> => { const running = await CdpBrowser.connect(url, { timeout: START_TIMEOUT_MS }); await closeChrome(chrome!, running, profile); };
+    let ready = await bring(name, false);
+    // 처음 켰거나 브라우저의 버전이 바뀌었으면 이름을 정하지 않고 켜서 읽은 뒤 다시 켠다. 다음부터는 한 번에 켜진다.
+    if (name?.major !== ready.major) {
+      if (name) { await quit(ready.url); name = null; ready = await bring(null, true); }
+      const running = await CdpBrowser.connect(ready.url, { timeout: START_TIMEOUT_MS });
+      try { name = { program: executablePath, major: ready.major, ...await learnName(running) }; } catch (error) { log.warn("브라우저의 이름을 읽지 못해 그대로 켭니다", { error }); }
+      if (name) { fs.writeFileSync(nameFile, JSON.stringify(name), { mode: 0o600 }); await closeChrome(chrome!, running, profile); ready = await bring(name, true); } else void running.close().catch(() => undefined);
     }
-    if (!url) throw new TextError("브라우저가 제때 켜지지 않았습니다. 다시 열어 주세요.");
+    const { url } = ready;
     remember(url);
     browser = await CdpBrowser.connect(url, { timeout: START_TIMEOUT_MS });
     const cdp = await browser.newBrowserCDPSession();
     cdp.on("Browser.downloadWillBegin", onDownload);
     await cdp.send("Browser.setDownloadBehavior", { behavior: "deny", eventsEnabled: true });
-    const running = chrome; const connected = browser; const context = browser.contexts()[0];
+    const running = chrome!; const connected = browser; const context = browser.contexts()[0];
     if (name) await restoreMetadata(context, name).catch((error) => log.warn("브라우저의 상표 정보를 맞추지 못했습니다", { error }));
     return {
       context, ...everyPage(context),

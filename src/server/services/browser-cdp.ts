@@ -44,7 +44,8 @@ const MAC_COMMANDS: Record<string, string> = {
 
 interface Point { x: number; y: number }
 const MOUSE_BITS = { left: 1, right: 2, middle: 4 };
-interface MouseOptions { button?: "left" | "middle" | "right"; clickCount?: number }
+// stale은 기다린 뒤 누르기 바로 앞에서, 이제 누르면 안 되는지 묻는다.
+interface MouseOptions { button?: "left" | "middle" | "right"; clickCount?: number; stale?: () => boolean }
 // 고른 요소와 그 자리에서 실제로 눌리는 요소를 함께 읽는 함수. 페이지 안에서 실행한다.
 type PressReader<T> = (element: Element, hit?: Element) => T;
 // 누를 자리와, 그때 읽은 값
@@ -747,7 +748,7 @@ export class CdpPage extends EventEmitter {
     this.mouse = {
       // 단추를 누른 채 움직이면 그 단추도 알려야 글을 고르거나 끌 수 있다.
       move: (x, y, held) => mouse("mouseMoved", x, y, held ? { button: held, buttons: MOUSE_BITS[held] } : {}),
-      down: async (x, y, { button = "left", clickCount = 1 } = {}) => { this.touch(); await this.waitForPaint(); await mouse("mousePressed", x, y, { button, clickCount, buttons: MOUSE_BITS[button] }); },
+      down: async (x, y, { button = "left", clickCount = 1, stale } = {}) => { await this.waitForPaint(); if (stale?.()) return; this.touch(); await mouse("mousePressed", x, y, { button, clickCount, buttons: MOUSE_BITS[button] }); },
       up: (x, y, { button = "left", clickCount = 1 } = {}) => mouse("mouseReleased", x, y, { button, clickCount, buttons: 0 }),
       // 이어서 굴릴 때 차례가 바뀌지 않게 부르는 즉시 보낸다. 새 문서에서는 부르는 쪽이 waitForPaint로 먼저 기다린다.
       wheel: (x, y, deltaX, deltaY) => mouse("mouseWheel", x, y, { deltaX, deltaY }),
