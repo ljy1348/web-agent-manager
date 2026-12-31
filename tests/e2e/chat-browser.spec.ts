@@ -420,8 +420,8 @@ test("휴대폰 화면이 서버와 직접 이어지면 장면과 입력이 먼 
 
 test("칸을 펼치면 주소를 넣기 전에 브라우저를 켜 두고, 빈 화면 대신 안내를 보인다", async ({ page }) => {
   const { log, push } = await open(page, 1_280, 800); log.app = { supported: true, version: "1", hasInstalled: true, useInstalled: false, available: null, job: null, error: null };
-  // 미리 켠 브라우저는 아직 아무것도 열지 않았다.
-  await page.route("**/browser/warm", (route) => { log.posts.push({ path: "warm", body: route.request().postDataJSON() }); return route.fulfill({ json: { browser: { ...RUNNING, url: "", site: "", tabs: [{ index: 0, label: "새 탭", active: true }] } } }); });
+  // 미리 켠 브라우저는 아직 아무것도 열지 않았다. 켜졌다는 소식은 실시간 연결로 오고, 늦게 온 답은 쓰지 않는다.
+  await page.route("**/browser/warm", (route) => { log.posts.push({ path: "warm", body: route.request().postDataJSON() }); push({ ...RUNNING, url: "", site: "", tabs: [{ index: 0, label: "새 탭", active: true }] }); return route.fulfill({ json: { browser: IDLE } }); });
   await page.getByRole("button", { name: "브라우저", exact: true }).click();
   await expect.poll(() => log.posts.map((item) => item.path)).toEqual(["warm"]); await expect(page.getByText("주소를 입력해 브라우저를 여세요")).toBeVisible();
   // 안내를 보이는 동안에도 장면을 청해 두어, 주소를 넣으면 바로 나온다.
@@ -434,12 +434,12 @@ test("칸을 펼치면 주소를 넣기 전에 브라우저를 켜 두고, 빈 �
 // 원격의 화면만 그대로 보이고, 손가락은 받을 수 있는 컴퓨터에는 그대로, 옛 버전의 컴퓨터에는 휠로 전한다.
 for (const fingers of [true, false]) test(`휴대폰에서 끌고 튕기고 누른 것이 원격에 간다 (${fingers ? "손가락 그대로" : "옛 버전에는 휠로"})`, async ({ browser }) => {
   const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 384, height: 800 } }); const page = await context.newPage();
-  let y = 0; let viewed: Json = {}; const clicks: string[] = []; const touches: Json[] = [];
+  let y = 0; let viewed: Json = {}; let live: WebSocketRoute | null = null; const clicks: string[] = []; const touches: Json[] = [];
   try {
     await open(page, 384, 800, { ...RUNNING, device: "fit", ...(fingers ? { touch: true } : {}) }, (socket) => {
       socket.onMessage((text) => {
         const message = JSON.parse(String(text)) as Json;
-        if (message.type === "browser_view") { viewed = message; socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: 1, id: 1, data: SHOT, width: 384, height: 700, scrollY: 0, page: "a" } })); }
+        if (message.type === "browser_view") { viewed = message; live = socket; socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: 1, id: 1, data: SHOT, width: 384, height: 700, scrollY: 0, page: "a" } })); }
         if (message.type !== "browser_input") return;
         if (message.input.kind === "mouse") clicks.push(message.input.type); if (message.input.kind === "wheel") y += message.input.dy; if (message.input.kind === "touch") touches.push(message.input);
       });
@@ -459,6 +459,10 @@ for (const fingers of [true, false]) test(`휴대폰에서 끌고 튕기고 누�
       const [first] = touches; const last = touches.at(-1)!; const zoom = 384 / box.width; expect(first).toMatchObject({ t: 0 }); expect(Math.abs(first.y - last.y - 180 * zoom)).toBeLessThan(2); expect(last.t).toBeGreaterThan(80); for (const [index, item] of touches.entries()) if (index) expect(item.t).toBeGreaterThanOrEqual(touches[index - 1].t);
       // 누르기도 손가락으로 간다. 두 손가락을 대면 거둔다.
       touches.length = 0; await finger("touchStart", 400); await finger("touchEnd"); await expect.poll(kinds).toBe("start end"); touches.length = 0; await spread(); expect(kinds()).toBe("start cancel"); expect([y, clicks]).toEqual([0, []]);
+      // 손가락은 보고 누른 문서와 함께 가고, 댈 때마다 이름이 다르다. 그림이 칸보다 작으면 그 밖의 빈 곳은 눌러도 가지 않는다.
+      const picture = await page.evaluate(() => { const canvas = document.createElement("canvas"); canvas.width = 384; canvas.height = 300; return canvas.toDataURL("image/jpeg").split(",")[1]; });
+      const names = touches.map((item) => item.id); expect(new Set(names).size).toBe(1); live!.send(JSON.stringify({ type: "browser_frame", payload: { chatId: 1, id: 2, data: picture, width: 384, height: 300, scrollY: 0, page: "b" } })); await expect.poll(async () => (await screen.boundingBox())!.height).toBeLessThan(400);
+      touches.length = 0; await finger("touchStart", 500); await finger("touchEnd"); await page.waitForTimeout(200); expect(touches).toEqual([]); await finger("touchStart", 100); await finger("touchEnd"); await expect.poll(kinds).toBe("start end"); expect(touches[0].page).toBe("b"); expect(touches[0].id).not.toBe(names[0]);
     } else {
       // 손가락이 움직인 180px 뒤로 튕긴 만큼 더 가고, 다시 누르면 서고 페이지를 누르지 않는다.
       await drag(600, 420, 8); await finger("touchEnd"); await page.waitForTimeout(350); expect(y).toBeGreaterThan(200); await finger("touchStart", 400); await finger("touchEnd"); await page.waitForTimeout(200); const stopped = y; await page.waitForTimeout(500); expect([y, clicks, touches]).toEqual([stopped, [], []]);

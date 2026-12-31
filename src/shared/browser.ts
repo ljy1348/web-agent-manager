@@ -100,8 +100,8 @@ export type BrowserInput =
   // held는 움직이는 동안 누르고 있는 단추다. 뗀 것을 놓쳐도 다음 움직임에서 바로잡히게 매번 보낸다.
   | { kind: "mouse"; type: "move" | "down" | "up"; x: number; y: number; button: "left" | "right" | "middle"; clicks: number; held?: "left" | "right" | "middle" }
   | { kind: "wheel"; x: number; y: number; dx: number; dy: number }
-  // 손가락으로 끈 것. 슬라이드와 지도도 휴대폰에서처럼 움직이게 그대로 전한다. t는 댄 뒤로 지난 시간(ms)이다.
-  | { kind: "touch"; type: "start" | "move" | "end" | "cancel"; x: number; y: number; t: number }
+  // 손가락 하나. 슬라이드와 지도도 휴대폰에서처럼 움직이게 그대로 전한다. id는 댈 때마다 새로 붙이는 이름, page는 보고 누른 장면의 문서, t는 댄 뒤로 지난 시간(ms)이다.
+  | { kind: "touch"; type: "start" | "move" | "end" | "cancel"; id: string; page: string; x: number; y: number; t: number }
   | MirrorInput
   | { kind: "text"; text: string }
   | { kind: "key"; key: string; modifiers: string[] };
@@ -130,7 +130,8 @@ export function parseBrowserInput(value: unknown): BrowserInput | null {
   }
   if (input.kind === "touch") {
     const t = number("t", 3_600_000);
-    return t === null || t < 0 || !["start", "move", "end", "cancel"].includes(String(input.type)) ? null : { kind: "touch", type: input.type as "move", x, y, t };
+    if (t === null || t < 0 || typeof input.id !== "string" || !input.id || input.id.length > 40 || typeof input.page !== "string" || input.page.length > 200) return null;
+    return ["start", "move", "end", "cancel"].includes(String(input.type)) ? { kind: "touch", type: input.type as "move", id: input.id, page: input.page, x, y, t } : null;
   }
   if (input.kind !== "mouse" || !["move", "down", "up"].includes(String(input.type)) || !["left", "right", "middle"].includes(String(input.button))) return null;
   return { kind: "mouse", type: input.type as "move", x, y, button: input.button as "left", clicks: Math.min(3, Math.max(1, Math.round(number("clicks", 1_000) ?? 1))), ...(["left", "right", "middle"].includes(String(input.held)) ? { held: input.held as "left" } : {}) };

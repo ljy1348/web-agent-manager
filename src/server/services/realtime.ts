@@ -68,6 +68,8 @@ interface ClientState {
   directSince?: number;
   // 화면이 스스로 정한 번호. 회선이 바뀌어 다시 붙은 같은 화면을 알아본다(#378).
   screenId?: string;
+  // 이 화면이 원격 브라우저에 대고 있는 손가락
+  finger?: string;
   receive?: (raw: RawData, direct: boolean) => void;
 }
 
@@ -750,7 +752,7 @@ export class RealtimeHub {
     direct.on("message", (raw) => { if (client.direct === direct) client.receive!(raw, true); });
     direct.on("close", () => {
       if (client.directWaiting === direct) client.directWaiting = undefined;
-      if (client.direct === direct) { client.direct = undefined; this.forgetPace(client); }
+      if (client.direct === direct) { client.direct = undefined; this.dropFinger(client); this.forgetPace(client); }
     });
   }
 
@@ -760,7 +762,7 @@ export class RealtimeHub {
     client.peer = client.direct = client.directWaiting = client.directSince = undefined;
     if (peer) log.info(directSince ? "화면이 원래 연결을 씁니다" : "화면과 직접 연결하지 못했습니다", { reason, seconds: directSince && Math.round((Date.now() - directSince) / 1000) });
     direct?.terminate(); directWaiting?.terminate();
-    if (direct) this.forgetPace(client);
+    if (direct) { this.dropFinger(client); this.forgetPace(client); }
     if (peer) this.peers?.transport.drop(peer);
   }
 
@@ -811,6 +813,7 @@ export class RealtimeHub {
     this.handleMirrorMessage(client, chatId, message);
     if (message.type === "browser_input") {
       const input = parseBrowserInput(message.input);
+      if (input?.kind === "touch") { if (input.type === "start") client.finger = input.id; else if (input.type !== "move" && client.finger === input.id) client.finger = undefined; }
       if (input) this.browserHandlers?.input(chatId, input);
     }
   }
@@ -837,8 +840,15 @@ export class RealtimeHub {
     if (shellId) this.shellHandlers?.unview(shellId, client);
   }
 
+  // 화면이 나가거나 길이 끊기면 뗐다는 말이 오지 않을 수 있으므로 대고 있던 손가락을 거둔다.
+  private dropFinger(client: ClientState): void {
+    const { finger: id, browserChatId } = client; client.finger = undefined;
+    if (id && browserChatId) this.browserHandlers?.input(browserChatId, { kind: "touch", type: "cancel", id, page: "", x: 0, y: 0, t: 0 });
+  }
+
   // 이 화면이 보던 브라우저를 놓는다. 다른 화면도 보고 있지 않을 때만 알린다.
   private releaseBrowser(client: ClientState): void {
+    this.dropFinger(client);
     const chatId = client.browserChatId;
     client.browserChatId = null;
     const mirrored = client.mirror; client.mirror = undefined; client.wants = undefined;

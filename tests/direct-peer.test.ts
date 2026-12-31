@@ -63,8 +63,12 @@ describe("휴대폰·일반 브라우저와 서버의 직접 연결 (#367)", () 
     await vi.waitFor(() => expect(view.seen).toHaveBeenCalledTimes(1));
     // 서버 쪽에서 끊겨도 화면이 원래 연결로 돌아가고, 그 뒤의 입력은 빠지지 않는다.
     const calls = view.changed.mock.calls.length;
+    // 손가락을 댄 채 끊기면 뗐다는 말이 오지 않으므로 서버가 거둔다. 떼고 난 것은 다시 거두지 않는다.
+    const touch = (id: string, type: string): void => sendScreen(view.main, { type: "browser_input", chatId: 1, input: { kind: "touch", type, id, page: "p", x: 1, y: 1, t: 0 } }); const fingers = (): string[] => view.input.mock.calls.map((call) => call.flat().find((value: any) => value?.kind === "touch")).filter(Boolean).map((value: any) => `${value.id} ${value.type}`);
+    for (const [id, type] of [["a", "start"], ["a", "end"], ["b", "start"]]) touch(id, type); await vi.waitFor(() => expect(fingers()).toHaveLength(3));
     view.client().direct.terminate();
     await vi.waitFor(() => expect(linkSocket(view.main)).toBe(view.main), { timeout: 5_000 });
+    expect(fingers()).toEqual(["a start", "a end", "b start", "b cancel"]);
     expect(view.changed.mock.calls.length).toBe(calls + 1);
     for (const text of "ghi") view.type(text);
     await vi.waitFor(() => expect(view.typed()).toBe("abcdefghi"));

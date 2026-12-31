@@ -15,8 +15,8 @@ import { BrowserPickForm, BrowserProblemList, BrowserSizeSelect, BrowserTools, t
 import "./browser-panel.css";
 
 type Send = (message: Record<string, unknown>) => void;
-// 원격에 대고 있는 손가락. timer는 다음 움직임을 묶어 보내려고 기다리는 것이다.
-interface Finger { x: number; y: number; at: number; timer: number }
+// 원격에 대고 있는 손가락. id는 댈 때마다 새로 붙이고, page는 보고 누른 장면의 문서다. timer는 다음 움직임을 묶어 보내려고 기다리는 것이다.
+interface Finger { id: string; page: string; x: number; y: number; at: number; timer: number }
 interface Frame { data: string; width: number; height: number; scrollY?: number; page?: string }
 
 // 채팅의 브라우저 상태를 받아 온다. 같은 프로젝트의 다른 채팅에서 바뀐 것도 함께 반영한다(#288).
@@ -254,10 +254,11 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
     input({ kind: "wheel", x: pending.x, y: pending.y, dx: pending.dx, dy: pending.dy }); pending.dx = 0; pending.dy = 0;
     pending.timer = window.setTimeout(flushScroll, MOVE_GAP_MS);
   }
-  // 손가락의 지금 자리를 전한다. 화면 밖으로 나갔으면 가장자리로 본다.
+  // 손가락의 지금 자리를 전한다. 그림 밖으로 나갔으면 가장자리로 보고, 그림이 가려져 자리를 알 수 없으면 거둔다.
   function finger(type: "start" | "move" | "end" | "cancel"): void {
-    const now = touch.current; const at = now?.finger && point(now.finger.x, now.finger.y, true);
-    if (at) input({ kind: "touch", type, ...at, t: Math.max(0, now.finger!.at - now.from) });
+    const now = touch.current; const held = now?.finger; if (!held) return;
+    const at = type === "cancel" ? null : point(held.x, held.y, true);
+    input({ kind: "touch", type: at ? type : "cancel", id: held.id, page: held.page, x: at?.x ?? 0, y: at?.y ?? 0, t: Math.max(0, held.at - now.from) });
   }
   // 처음 움직임은 바로, 이어지는 것은 묶어서 전한다.
   function drag(event: PointerEvent, held: Finger): void {
@@ -298,9 +299,11 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
           // 두 손가락을 대면 끌거나 누른 것이 아니다. 모두 떼고 다시 댈 때까지 아무것도 하지 않는다.
           if (!event.isPrimary) { drop("cancel"); return; }
           const spot = { x: event.clientX, y: event.clientY };
+          // 그림 옆의 빈 곳을 누른 것은 페이지를 누른 것이 아니다.
+          if (fingers && !point(spot.x, spot.y)) { touch.current = null; return; }
           // 미끄러지는 중에 누르면 서기만 하고 페이지를 누르지 않는다.
           const stopped = glide.current.step(performance.now()) !== null; glide.current.press(event.timeStamp);
-          touch.current = { ...spot, moved: false, stopped, from: event.timeStamp, ...(fingers ? { finger: { ...spot, at: event.timeStamp, timer: 0 } } : {}) }; finger("start"); return;
+          touch.current = { ...spot, moved: false, stopped, from: event.timeStamp, ...(fingers ? { finger: { ...spot, id: Math.random().toString(36).slice(2), page: frameRef.current?.page ?? "", at: event.timeStamp, timer: 0 } } : {}) }; finger("start"); return;
         }
         event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
         keyboard.current?.focus({ preventScroll: true }); press("down", event.clientX, event.clientY, buttonOf(event));
@@ -393,10 +396,11 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
     setBusy(false);
     if (ask) { setPending(address); setAddress(address); } else await run("open", { url: address });
   };
+  // 켜졌다는 소식은 실시간 연결로 온다. 늦게 온 답이 그사이 연 화면을 덮지 않게 답은 쓰지 않는다.
   // 칸을 펼치면 주소를 넣는 동안 브라우저를 켜고 직접 연결도 찾아 둔다. 고를 것이 있거나 켤 자리가 없거나 옛 버전의 컴퓨터면 주소를 넣을 때 켠다.
   useEffect(() => {
     let live = true;
-    void known().then(async (found) => { if (live && found && !running && !needsBrowserApp(found)) { const result = await api(`/chats/${chatId}/browser/warm`, { method: "POST", body: JSON.stringify({ language }) }); if (live && result?.browser) onState(result.browser); } }).catch(() => undefined);
+    void known().then(async (found) => { if (live && found && !running && !needsBrowserApp(found)) await api(`/chats/${chatId}/browser/warm`, { method: "POST", body: JSON.stringify({ language }) }); }).catch(() => undefined);
     return () => { live = false; };
   }, [chatId]);
   const changeApp = (body: { download?: true; useInstalled?: boolean }): Promise<void> => change(body).catch((caught: unknown) => setError(message(caught)));

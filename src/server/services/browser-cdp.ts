@@ -742,7 +742,8 @@ export class CdpPage extends EventEmitter {
       move: (x, y, held) => mouse("mouseMoved", x, y, held ? { button: held, buttons: MOUSE_BITS[held] } : {}),
       down: async (x, y, { button = "left", clickCount = 1 } = {}) => { this.touch(); await this.waitForPaint(); await mouse("mousePressed", x, y, { button, clickCount, buttons: MOUSE_BITS[button] }); },
       up: (x, y, { button = "left", clickCount = 1 } = {}) => mouse("mouseReleased", x, y, { button, clickCount, buttons: 0 }),
-      wheel: async (x, y, deltaX, deltaY) => { await this.waitForPaint(); await mouse("mouseWheel", x, y, { deltaX, deltaY }); },
+      // 이어서 굴릴 때 차례가 바뀌지 않게 부르는 즉시 보낸다. 새 문서에서는 부르는 쪽이 waitForPaint로 먼저 기다린다.
+      wheel: (x, y, deltaX, deltaY) => mouse("mouseWheel", x, y, { deltaX, deltaY }),
     };
     const touch = async (type: string, touchPoints: Array<{ x: number; y: number; id: number }>, timestamp?: number): Promise<void> => { await this.mainSession.send("Input.dispatchTouchEvent", { type, touchPoints, ...(timestamp ? { timestamp } : {}) }); };
     this.finger = {
