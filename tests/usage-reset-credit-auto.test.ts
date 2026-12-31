@@ -242,6 +242,9 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
       // 썼다는 답은 받았지만 다시 조회하지 못했으면 남은 수를 지어내지 않는다.
       const [, used, body] = await run([[FULL, BONUS], null]);
       expect(used).toBe(`${provider}_reset_credit_auto_redeemed`); expect(body).toContain("남은 초기화권은 아직 확인하지 못했습니다"); expect(saved().availableCount).toBe(2);
+      // 목록을 다시 읽을 때까지 같은 것을 되풀이해 쓰지 않는다. 다시 읽어 남은 것이 있으면 이어서 쓴다.
+      notifications.notify.mockClear(); (monitor as any).scheduleResetCreditAutoRedeem(state, details); await vi.advanceTimersByTimeAsync(0); expect((state as any).resetCreditAutoTimer).toBeUndefined(); expect(notifications.notify).not.toHaveBeenCalled();
+      (monitor as any).scheduleResetCreditAutoRedeem(state, JSON.stringify({ rateLimitResetCredits: { ...saved(), availableCount: 1 } })); expect((state as any).resetCreditAutoTimer).toBeDefined();
     });
   }
 

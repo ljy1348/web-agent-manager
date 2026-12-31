@@ -114,9 +114,20 @@ export class FcmNotifier implements Notifier {
     return { enabled: this.config.fcm?.enabled === true, projectConfigured: Boolean(this.config.fcm?.projectId), registeredDevices: row.count };
   }
 
-  // 전송이 필요한 활성 기기를 500개씩 나눠 보내고 만료된 토큰을 자동 비활성화한다.
+  // 보내는 중인 알림. 같은 일을 이 컴퓨터와 연결된 컴퓨터가 함께 알리면 앞의 것이 끝난 뒤에 남은 기기만 보낸다(#393).
+  private readonly sending = new Map<string, Promise<void>>();
+
+  // 같은 번호의 알림을 차례로 보낸다.
   async notify(eventId: string, eventType: string, text: string, presentation?: NotificationPresentation): Promise<void> {
     if (this.config.fcm?.enabled !== true) return;
+    const id = presentation?.shared ?? eventId;
+    const turn = (this.sending.get(id) ?? Promise.resolve()).catch(() => undefined).then(() => this.deliver(id, eventType, text, presentation));
+    this.sending.set(id, turn);
+    try { await turn; } finally { if (this.sending.get(id) === turn) this.sending.delete(id); }
+  }
+
+  // 전송이 필요한 활성 기기를 500개씩 나눠 보내고 만료된 토큰을 자동 비활성화한다.
+  private async deliver(eventId: string, eventType: string, text: string, presentation?: NotificationPresentation): Promise<void> {
     let retryableFailure = false;
     const devices = this.database.prepare(`
       SELECT d.id, d.token FROM push_devices d

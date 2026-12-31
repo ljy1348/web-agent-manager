@@ -10,7 +10,8 @@ import type { PushEventRow } from "./push-event-journal";
 export function remotePushMessage(computer: string, event: PushEventRow): { title: string; body: string } {
   const title = typeof event.title === "string" && event.title ? event.title.replace(/(^|· )#\d+ · /, "$1") : fcmTitle(event.event_type);
   const body = typeof event.body === "string" && event.body ? event.body : "내용을 보려면 이 컴퓨터의 WAM을 업데이트하세요.";
-  return { title: `${computer} · ${title}`.slice(0, 250), body: body.slice(0, 1_000) };
+  // 계정에 생긴 일은 어느 컴퓨터가 알려도 같다.
+  return { title: (event.shared_id ? title : `${computer} · ${title}`).slice(0, 250), body: body.slice(0, 1_000) };
 }
 
 // 연결된 컴퓨터의 채팅을 가리키는 번호를 만든다. 같은 채팅은 늘 같은 번호다(#155).
@@ -71,10 +72,11 @@ export class FederationPushPoller {
       if (!Number.isSafeInteger(event.seq) || event.seq <= after || typeof event.event_id !== "string" || typeof event.event_type !== "string") {
         throw new Error("원격 알림 이벤트 형식 오류");
       }
-      const eventId = `remote:${nodeId}:${event.event_id}`;
+      const shared = typeof event.shared_id === "string" && /^[0-9a-f]{64}$/.test(event.shared_id) ? event.shared_id : undefined;
+      const eventId = shared ?? `remote:${nodeId}:${event.event_id}`;
       const push = { ...remotePushMessage(computer, event), chatId: remoteChatLink(this.database, nodeId, event.chat_id) };
       try {
-        await this.fcm.notify(eventId, event.event_type, push.body, { push });
+        await this.fcm.notify(eventId, event.event_type, push.body, { push, shared });
       } catch (error) {
         // 한 대라도 받았으면 다음 알림으로 넘어간다. 계속 실패하는 기기 하나가 다른 기기의 이후 알림까지 막지 않게 한다(#110).
         if (!this.database.prepare("SELECT 1 FROM fcm_deliveries WHERE event_id = ? AND status = 'sent' LIMIT 1").get(eventId)) throw error;

@@ -2,7 +2,7 @@ import type { AppDatabase } from "../core/database";
 import type { ProviderAdapter } from "../providers/provider";
 import type { Provider, UsageRecord, UsageWindow } from "../../shared/types";
 import type { RealtimeHub } from "./realtime";
-import type { NotificationPresentation, Notifier } from "./notifier";
+import { sharedEventId, type NotificationPresentation, type Notifier } from "./notifier";
 import { todayResetTime } from "../providers/usage-utils";
 import { zonedTimeToUtc } from "./rate-limit-resume";
 import { plainResetText } from "../../shared/usage-reset";
@@ -269,7 +269,9 @@ export class UsageResetNotifier {
     const windowLabel = usageWindowLabel(adapter, schedule.window_id);
     const { title, body } = usageResetMessage(label, windowLabel, schedule.scheduled_reset_at, detectedEarly);
     const eventId = `usage-reset:${schedule.provider}:${schedule.account_id}:${schedule.window_id}:${resetEventKey(schedule.scheduled_reset_at)}`;
-    const presentation: NotificationPresentation = { title, account: { provider: schedule.provider, id: schedule.account_id } };
+    // 컴퓨터마다 읽은 시각이 몇 초씩 달라, 정각 앞뒤로 갈리지 않게 가까운 15분으로 맞춘다.
+    const at = Math.round(new Date(schedule.scheduled_reset_at).getTime() / SAME_RESET_TOLERANCE_MS);
+    const presentation: NotificationPresentation = { title, shared: sharedEventId(this.database, schedule.provider, schedule.account_id, `reset:${schedule.window_id}:${at}`) };
     await this.notifications.notify(eventId, "usage_session_reset", body, presentation);
     this.realtime.broadcast("usage_session_reset", {
       provider: schedule.provider,

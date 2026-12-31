@@ -779,6 +779,7 @@ CREATE TABLE IF NOT EXISTS push_event_journal (
   title TEXT,
   body TEXT,
   chat_id INTEGER,
+  shared_id TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -2386,7 +2387,7 @@ export function openDatabase(config: AppConfig): AppDatabase {
   }
   // 연결된 컴퓨터의 알림도 제목과 내용을 앱 푸시로 전한다(#152).
   const pushEventColumns = database.prepare("PRAGMA table_info(push_event_journal)").all() as Array<{ name: string }>;
-  for (const [name, type] of [["title", "TEXT"], ["body", "TEXT"], ["chat_id", "INTEGER"]]) {
+  for (const [name, type] of [["title", "TEXT"], ["body", "TEXT"], ["chat_id", "INTEGER"], ["shared_id", "TEXT"]]) {
     if (!pushEventColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE push_event_journal ADD COLUMN ${name} ${type}`);
   }
   // CLI가 실제 user turn을 기록하기 전에도 웹에서 보낸 질문은 사용자 활동이다. updated_at은 서버
