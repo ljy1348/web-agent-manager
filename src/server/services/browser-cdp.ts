@@ -556,14 +556,15 @@ export class CdpLocator {
     }
   }
 
-  // 요소를 누른다. expected가 있으면 누르기 바로 앞에서 그 자리에 있는 요소를 다시 읽어, 받아들일 때만 누른다.
+  // 요소를 누른다. expected가 있으면 그 자리에 있는 요소를 다시 읽고, 누르기를 보내기 바로 앞에서 물어 받아들일 때만 누른다.
   async click<T>(options?: { timeout?: number; expected?: { read: PressReader<T>; accept: (value: T) => boolean } }): Promise<void> {
     const deadline = Date.now() + (options?.timeout ?? DEFAULT_TIMEOUT_MS); const { expected } = options ?? {};
     const { handle, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
     try {
       const { point, value } = await this.aim<T | null>(handle, frame, deadline, expected?.read ?? (() => null));
-      if (expected && !expected.accept(value as T)) throw new PressRefused();
-      await this.page.mouse.down(point.x, point.y);
+      let refused = false;
+      await this.page.mouse.down(point.x, point.y, { stale: () => refused = Boolean(expected && !expected.accept(value as T)) });
+      if (refused) throw new PressRefused();
       await sleep(50 + Math.floor(Math.random() * 40));
       await this.page.mouse.up(point.x, point.y);
     } finally { await handle.dispose(); }
@@ -583,8 +584,9 @@ export class CdpLocator {
     try {
       await this.page.waitForPaint(frame);
       await this.page.wake();
-      const before = await read();
+      // 써도 되는 칸인지 본 뒤에 읽는다. 쓰지 않을 비밀번호 칸의 값을 가져오지 않는다.
       await options?.check?.(field);
+      const before = await read(); if (options?.accept && !options.accept()) throw new PressRefused();
       this.page.touch();
       const typed = await field.evaluate((el, value) => {
         const input = el as HTMLInputElement | HTMLTextAreaElement; const box = el as HTMLElement;
@@ -728,7 +730,7 @@ export class CdpPage extends EventEmitter {
   // accept가 있으면 보내기 바로 앞에서 물어 받아들일 때만 보낸다.
   readonly keyboard: {
     insertText: (text: string, accept?: () => boolean) => Promise<void>;
-    press: (key: string, accept?: () => boolean) => Promise<void>;
+    press: (key: string, accept?: () => boolean | Promise<boolean>) => Promise<void>;
   };
 
   constructor(
@@ -769,7 +771,7 @@ export class CdpPage extends EventEmitter {
       },
       press: async (combo, accept) => {
         this.touch();
-        await this.waitForPaint(); if (accept && !accept()) throw new PressRefused();
+        await this.waitForPaint(); if (accept && !await accept()) throw new PressRefused();
         await dispatchKeyCombo(this.mainSession, combo);
       },
     };

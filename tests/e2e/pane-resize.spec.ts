@@ -221,7 +221,7 @@ test("폭을 저장하지 못해도 터미널의 크기를 맞추고, 끄는 중
   await drag(page, sideSeam(page), -150, false); for (const cut of lines.slice()) cut();
   await expect.poll(() => lines.length, { timeout: 15_000 }).toBeGreaterThan(connected); await page.waitForTimeout(1_500); expect(sizes().length).toBe(before);
   await page.mouse.up(); await expect.poll(() => sizes().length).toBeGreaterThan(before); await page.waitForTimeout(500);
-  const after = sizes().slice(before); expect(new Set(after.map((item) => `${item.cols}x${item.rows}`)).size).toBe(1); expect(after[0]).toMatchObject({ rows: settled.rows }); expect(after[0].cols).toBeGreaterThan(settled.cols);
+  expect(sizes().slice(before).some((item) => item.type === "shell_view")).toBe(true); const after = sizes().slice(before); expect(new Set(after.map((item) => `${item.cols}x${item.rows}`)).size).toBe(1); expect(after[0]).toMatchObject({ rows: settled.rows }); expect(after[0].cols).toBeGreaterThan(settled.cols);
   await expect(page.locator(".shell-panel .xterm-rows")).toContainText("결제 취소 뒤 재고를 되돌린다"); expect(await page.evaluate(() => document.documentElement.hasAttribute("data-panes-moving"))).toBe(false);
 });
 

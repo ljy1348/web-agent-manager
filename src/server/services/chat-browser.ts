@@ -25,7 +25,7 @@ import { ChatGrants, type ChatGrant } from "./chat-grants";
 import { isSharedDomain, siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
 import { TEST_PROJECT } from "../../shared/test-access";
 import { addressOrSearch, fieldKind, hostOf, includesSite, isInsidePage, isInternalPage, isLocalPage, leadsToBlockedPage, maskSnapshot, mayUseAsset, normalizeBrowserUrl, paymentWords, readPayment, samePayment, siteOf, type PressText } from "./browser-rules";
-import { addEach, countCookies, hasAll, legacyCookies, parseLoginImport, removeExact, replaceCookies, withoutOwnLogin, type Bookmark, type ImportedCookie, type LoginImport } from "./browser-login-import";
+import { addEach, hasAll, legacyCookies, parseLoginImport, removeExact, replaceCookies, withoutOwnLogin, type Bookmark, type ImportedCookie, type LoginImport } from "./browser-login-import";
 import { DedicatedBrowser, prepareBraveProfile } from "./dedicated-browser";
 import { isReadOnlyChat } from "./project-profile-launch";
 import { TextError } from "../core/text-error";
@@ -105,10 +105,13 @@ interface Finger { id: string; page: Page; seen: string; began: number; x: numbe
 // 아직 아무것도 열지 않은 브라우저인지. 팝업은 주소 없이 내용만 있을 수 있어 탭이 하나뿐일 때만 비었다고 본다.
 const isBlank = (session: Session): boolean => session.page.url() === "about:blank" && session.launched.pages().length < 2;
 
-// imported는 쓰던 브라우저에서 받은 사이트다. credential이 있으면 브라우저가 꺼져 있어 아직 넣지 못했다(#290).
+// imported는 쓰던 브라우저에서 받은 사이트다.
 // legacy는 예전 규칙으로 받아 지금 규칙으로는 나눌 수 없는 이름과 남은 보관함 번호다. 브라우저를 켤 때 지울 쿠키를 골라 지문만 removed로 옮긴다. removed는 다음에 켰을 때 그 쿠키가 하나도 없으면 없앤다. signedOut은 넓게 저장된 로그인 표시에서 사용자가 끈 사이트다.
 // logins는 사이트마다 지금 로그인의 번호다. 계속 허용한 것은 이 번호에 준 것이라, 로그인이 바뀌거나 이 파일이 없어지면 앞의 허용은 맞지 않는다(#387).
-interface SavedSites { rules?: number; language?: Language; signedIn: string[]; signedOut?: string[]; logins?: Record<string, string>; cookieCredential?: string; imported?: Record<string, { at: string; from?: string; credential?: string; login?: string }>; legacy?: Record<string, string | null>; removed?: string[] }
+interface SavedSites { rules?: number; language?: Language; signedIn: string[]; signedOut?: string[]; logins?: Record<string, string>; cookieCredential?: string; imported?: Record<string, SavedImport>; legacy?: Record<string, string | null>; removed?: string[] }
+// 쓰던 브라우저에서 받은 로그인(#290). credential이 있으면 받은 쿠키나 로그아웃을 아직 보관한 쿠키에 담지 못한 것이고, login은 받은 때의 로그인 번호다(#387).
+// 켜져 있든 꺼져 있든 먼저 적고, 브라우저에 넣은 뒤, 그것이 담긴 쿠키를 보관하면서 치운다. 그래서 언제 꺼져도 켤 때 이어서 한다.
+interface SavedImport { at: string; from?: string; credential?: string; login?: string }
 // 어떤 화면을 보고 판단했는지. 읽기와 승인이 같은 기준으로 그 화면이 그대로인지 본다(#308, #291).
 // documents는 그때 있던 틀마다 문서를 몇 번 열었는지다. 안쪽 틀이 다른 문서로 바뀌거나 사라진 것도 화면이 바뀐 것이다.
 // paying은 이 화면에서 결제로 판단한 요소의 번호다. 기다리는 동안 결제라는 말만 사라져도, 다시 읽기 전에는 묻지 않고 누르지 않는다.
@@ -123,8 +126,8 @@ interface SavedCookies { from: BrowserKind | "old" | null; cookies: Awaited<Retu
 interface LoginPlan { saved: SavedCookies; restore: "session" | "missing" | "all" }
 interface Session {
   projectId: number;
-  // 브라우저에 넣었지만 아직 쿠키와 함께 보관하지 못한, 꺼진 동안 받은 로그인
-  applied: string[];
+  // 브라우저에 넣었지만 아직 보관한 쿠키에 담지 못한, 사이트마다 받은 로그인
+  applied: Map<string, SavedImport>;
   launched: LaunchedBrowser;
   context: BrowserContext;
   page: Page;
@@ -795,10 +798,7 @@ export class ChatBrowserService {
       if (!local && (key === "Enter" || key === "Space")) {
         const read = (): Promise<PressInfo> => readKeyTarget(page, key);
         // 기다리는 동안, 또는 누르기 바로 앞에서 고른 칸이 바뀌면 다른 것을 실행하게 된다.
-        return this.approve(session, chatId, url, `${key} 키`, read, (accept) => perform(async (unmoved) => {
-          if (!accept(await read())) throw new PressRefused();
-          await page.keyboard.press(key, unmoved);
-        }));
+        return this.approve(session, chatId, url, `${key} 키`, read, (accept) => perform((unmoved) => page.keyboard.press(key, async () => accept(await read()) && unmoved())));
       }
       return perform((unmoved) => page.keyboard.press(key, unmoved));
     }
@@ -823,10 +823,11 @@ export class ChatBrowserService {
         if (waiting) return waiting;
         if (!this.isAuto(chatId)) session.cardSites.add(allowed);
       }
-      return perform((unmoved) => target.fill(text, { timeout: ACTION_TIMEOUT_MS, accept: unmoved, check: async (field) => {
+      let kind = ""; const mayFill = (): boolean => local || !kind || this.isAuto(chatId) || kind === "card" && session.cardSites.has(allowed);
+      return perform((unmoved) => target.fill(text, { timeout: ACTION_TIMEOUT_MS, accept: () => unmoved() && mayFill(), check: async (field) => {
         // 기다리는 사이 자동 허용이나 카드 허용이 바뀔 수 있어, 넣기 바로 앞에서 다시 본다.
-        const kind = await field.evaluate(fieldKind); if (!unmoved()) { refused = true; throw new Error(SCREEN_CHANGED); }
-        if (local || !kind || this.isAuto(chatId) || kind === "card" && session.cardSites.has(allowed)) return;
+        kind = await field.evaluate(fieldKind); if (!unmoved()) { refused = true; throw new Error(SCREEN_CHANGED); }
+        if (mayFill()) return;
         refused = true; if (kind === "card") throw new Error("카드 정보를 넣어도 되는지 다시 물어야 합니다. 같은 요청을 다시 부르세요."); throw new Error("비밀번호와 인증번호는 사용자가 WAM 브라우저에 직접 입력해야 합니다. 사용자에게 요청하세요.");
       } }));
     }
@@ -1237,7 +1238,7 @@ export class ChatBrowserService {
   private async prepare(projectId: number, launched: LaunchedBrowser, sites: SavedSites, kind: BrowserKind, login: LoginPlan | null, notice: string | null): Promise<Session> {
     const { context } = launched;
     const session: Session = {
-      projectId, applied: [], launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", agentDevice: null, queuedWheel: null, rolling: null, coast: null, wheelTurn: 0, finger: null, fingerAt: 0, scene: 0, delivered: Promise.resolve(), queuedScroll: null, pressing: null, lookedField: { key: "", at: 0 }, mirrored: new Set(), mirror: null, assets: new MirrorAssets(), behind: null,
+      projectId, applied: new Map(), launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", agentDevice: null, queuedWheel: null, rolling: null, coast: null, wheelTurn: 0, finger: null, fingerAt: 0, scene: 0, delivered: Promise.resolve(), queuedScroll: null, pressing: null, lookedField: { key: "", at: 0 }, mirrored: new Set(), mirror: null, assets: new MirrorAssets(), behind: null,
       frameAck: null, stopFrames: null, laidOut: "", hurry: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, lastTouchedAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, cardSites: new Set(), loginSites: new Set(), briefSites: new Set(), unsaved: false,
       approval: null, dialog: null, dialogWaiters: new Set(), notice, standing: notice, kind, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
@@ -1706,7 +1707,14 @@ export class ChatBrowserService {
     for (const item of session.briefSites) if (chatId === undefined ? item.endsWith(` ${site}`) : item === `${chatId} ${site}`) session.briefSites.delete(item);
     if (session.approval?.site === site && (chatId === undefined || session.approval.chatId === chatId)) this.dropApproval(session);
     session.userInputs += 1;
-    if (chatId === undefined) { delete session.sites.logins?.[site]; this.writeSites(session); if (!session.launched.attached) this.dropKept(session.projectId, site); }
+    if (chatId === undefined) { delete session.sites.logins?.[site]; this.replaceImport(session, site); this.writeSites(session); if (!session.launched.attached) this.dropKept(session.projectId, site); }
+  }
+
+  // 로그인이 바뀌었으므로 앞서 받은 로그인은 이제 이 사이트의 것이 아니다. 담지 못한 것은 버리고, 그것을 갱신한 로그인도 같은 로그인으로 보지 않게 한다.
+  private replaceImport({ projectId, sites }: Session, site: string): void {
+    const item = sites.imported?.[site]; if (!item) return;
+    sites.imported![site] = { at: item.at };
+    try { if (item.credential) this.dependencies.vault.remove(item.credential); } catch (error) { log.warn("바뀐 로그인의 받은 쿠키를 치우지 못했습니다", { projectId, error }); }
   }
 
   // 로그인이 바뀌어 쓸 수 없게 된 허용을 치운다. 번호가 달라져 이미 쓰이지 않으므로, 지우지 못해도 멈추지 않는다.
@@ -1814,17 +1822,17 @@ export class ChatBrowserService {
     // 쓰던 브라우저의 로그인은 가져다 두지 않는다(#291).
     if (session.launched.attached || this.isTest(session.projectId)) return;
     // 쿠키를 읽는 사이에 로그인이 바뀐 사이트의 번호는 넣지 않는다.
-    const before = { ...session.sites.logins }; const cookies = await session.context.cookies();
+    const applied = [...session.applied]; const before = { ...session.sites.logins }; const cookies = await session.context.cookies();
     const logins = Object.fromEntries(Object.entries(before).filter(([site, login]) => session.sites.logins?.[site] === login));
     const value = JSON.stringify({ from: session.kind, cookies, logins } satisfies SavedCookies);
     const hash = crypto.createHash("sha256").update(value).digest("hex");
-    if (hash === session.cookieHash) return;
-    // 받은 로그인은 그것이 들어 있는 쿠키를 보관하면서 함께 치운다. 따로 하면 나중에 옛 로그인을 다시 넣거나, 로그아웃한 로그인이 되살아난다(#387).
-    const { vault, database } = this.dependencies; const { applied } = session;
+    if (hash === session.cookieHash && !applied.length) return;
+    // 받은 로그인은 그것이 담긴 쿠키를 보관하면서 함께 치운다. 따로 하면 나중에 옛 로그인을 다시 넣거나, 로그아웃한 로그인이 되살아난다(#387).
+    const { vault, database } = this.dependencies; const done = applied.filter(([site, item]) => session.sites.imported?.[site] === item);
     // 번호(cookieCredential)는 앞 버전이 지울 때만 쓴다. 이 버전은 보관함에서 이름으로 찾는다.
-    session.sites.cookieCredential = database.transaction(() => { for (const credential of applied) vault.remove(credential); return vault.put("project", String(session.projectId), "browser", "session-cookies", value); })();
-    session.cookieHash = hash; session.applied = [];
-    if (applied.length) await this.noteImports(session);
+    session.sites.cookieCredential = database.transaction(() => { for (const [, { credential }] of done) if (credential) vault.remove(credential); return vault.put("project", String(session.projectId), "browser", "session-cookies", value); })();
+    session.cookieHash = hash; for (const [site, item] of applied) if (session.applied.get(site) === item) session.applied.delete(site);
+    if (done.length) await this.settleImports(session, done);
     this.writeSites(session);
   }
 
@@ -1853,32 +1861,43 @@ export class ChatBrowserService {
     await addEach(context, cookies.filter((cookie) => restore === "session" ? cookie.expires === -1 : !have.has(keyOf(cookie))));
   }
 
-  // 켜져 있으면 바로 넣고, 꺼져 있으면 켤 때 넣도록 남긴다. 쿠키가 없으면 그 사이트에서 로그아웃한 것이다.
+  // 받은 로그인을 적어 두고, 켜져 있으면 바로 넣는다. 꺼져 있으면 켤 때 넣는다. 쿠키가 없으면 그 사이트에서 로그아웃한 것이다.
   private async importSite(projectId: number, { site, cookies, from, renewed }: Omit<Extract<LoginImport, { kind: "site" }>, "kind">): Promise<void> {
     const session = this.ownSession(projectId);
-    const { vault } = this.dependencies;
-    const before = this.sitesOf(projectId).imported?.[site]; const previous = before?.credential;
+    const sites = session?.sites ?? this.readSites(projectId); const before = sites.imported?.[site]; const previous = before?.credential;
     // 쿠키를 넣거나 지우기 전에 거둬야, 그사이에 새 로그인으로 연 화면을 앞의 허용으로 읽지 않는다.
     // 다른 계정이 아니라고 볼 수 있을 때만 앞의 허용을 남긴다. 같은 브라우저가 로그아웃 없이 값만 갱신했고, 그 쿠키가 모두 여기에 있어야 한다.
+    // 아직 담지 못한 로그인을 갱신한 것이면, 그것을 받은 뒤로 로그인이 바뀌지 않았어야 한다.
     // 허용은 꺼진 브라우저에도 남아 있으므로, 꺼져 있을 때 받은 로그인도 같은 기준으로 본다(#387).
-    const same = renewed && cookies.length > 0 && before?.from === from && hasAll(session ? await session.context.cookies() : await this.storedCookies(projectId, previous), cookies);
-    const sites = session?.sites ?? this.readSites(projectId);
+    const same = renewed && cookies.length > 0 && before?.from === from && (!previous || before.login === sites.logins?.[site]) && hasAll(session ? await session.context.cookies() : await this.storedCookies(projectId, previous), cookies);
     // 로그인을 지워도 표시는 남긴다. 이미 열린 화면과 사이트 저장소에 내용이 남아 있을 수 있어 AI는 계속 먼저 묻는다. 필요 없으면 사용자가 끈다.
     if (cookies.length) setSignedIn(sites, site, true);
     if (!same) { if (session) this.askAgain(session, site); else delete sites.logins?.[site]; }
     // 로그인했다는 표시를 적지 못하면 새 로그인도 넣지 않는다.
     if (session) this.writeSites(session); else this.saveSites(projectId, sites); if (session?.unsaved) throw new TextError("이 프로젝트의 브라우저 정보를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.");
     if (!session && !same) this.dropKept(projectId, site);
-    const stored = session ? await replaceCookies(session.context, site, cookies) : 0;
-    if (session && previous) vault.remove(previous);
-    // 지우라는 것도 켤 때 해야 하므로 빈 목록으로 남긴다.
-    const credential = session ? undefined : vault.put("project", String(projectId), "browser", `imported:${site}`, JSON.stringify(cookies));
-    if (stored || credential) sites.imported = { ...sites.imported, [site]: { at: new Date().toISOString(), from, ...(credential ? { credential, login: sites.logins?.[site] } : {}) } };
-    else delete sites.imported?.[site];
-    if (session) { this.writeSites(session); this.publish(session); } else this.saveSites(projectId, sites);
+    // 지우라는 것도 빈 목록으로 남긴다.
+    const credential = this.dependencies.vault.put("project", String(projectId), "browser", `imported:${site}`, JSON.stringify(cookies));
+    sites.imported = { ...sites.imported, [site]: { at: new Date().toISOString(), from, credential, login: sites.logins?.[site] } };
+    if (!session) { this.saveSites(projectId, sites); return; }
+    this.writeSites(session);
+    await this.applyImport(session, site);
+    // 보관하지 못하면 다음 정리 때 다시 하고, 그 전에 꺼지면 켤 때 다시 넣는다.
+    await this.keepCookies(session).catch((error) => log.warn("로그인을 저장하지 못했습니다", { projectId, error }));
+    this.publish(session);
   }
 
-  // 꺼져 있는 동안 받은 로그인을 넣는다. imported에는 브라우저에 실제로 쿠키가 있는 것만 남긴다.
+  // 받아 둔 로그인 하나를 브라우저에 넣는다.
+  private async applyImport(session: Session, site: string): Promise<void> {
+    const { sites } = session; const item = sites.imported?.[site];
+    if (!item?.credential) return;
+    // 받은 뒤에 다른 계정으로 로그인했으면, 그 로그인에 준 허용을 이 로그인에 쓰지 않는다.
+    if (sites.logins?.[site] !== item.login) { delete sites.logins?.[site]; this.dropKept(session.projectId, site); }
+    await this.dependencies.vault.withSecret(item.credential, `browser:${session.projectId}`, async (value) => { await replaceCookies(session.context, site, JSON.parse(value) as ImportedCookie[]); });
+    session.applied.set(site, item);
+  }
+
+  // 켤 때, 받아 두고 담지 못한 로그인을 모두 넣는다. 하나가 실패해도 나머지는 넣고, 실패한 것은 남긴다.
   private async applyImports(session: Session): Promise<void> {
     const { vault } = this.dependencies;
     const { sites } = session; const kept = Object.keys(sites.imported ?? {});
@@ -1890,20 +1909,16 @@ export class ChatBrowserService {
     }
     // 지운 것이 저장되지 않은 채 꺼졌으면 다시 나타난다. 켰을 때 하나도 없는 것을 본 뒤에야 그만 지운다.
     if (sites.removed && !await removeExact(session.context, sites.removed, kept)) { delete sites.removed; this.writeSites(session); }
-    const items = Object.entries(sites.imported ?? {}); const waiting = items.flatMap(([site, { credential, login }]) => credential && vault.has(credential) ? [{ site, credential, login }] : []);
-    for (const { site, credential, login } of waiting) {
-      // 앞서 넣거나 보관하지 못해 남은 동안 다른 계정으로 로그인했으면, 그 로그인에 준 허용을 이 로그인에 쓰지 않는다.
-      if (sites.logins?.[site] !== login) { delete sites.logins?.[site]; this.dropKept(session.projectId, site); }
-      await vault.withSecret(credential, `browser:${session.projectId}`, async (value) => { await replaceCookies(session.context, site, JSON.parse(value) as ImportedCookie[]); });
-      session.applied.push(credential);
-    }
-    if (waiting.length) await this.keepCookies(session); else if (items.length) await this.noteImports(session);
+    const items = Object.entries(sites.imported ?? {}); const isWaiting = ({ credential }: SavedImport): boolean => vault.has(credential);
+    for (const [site, item] of items) if (isWaiting(item)) await this.applyImport(session, site).catch((error) => log.warn("가져온 로그인을 넣지 못했습니다", { projectId: session.projectId, site, error }));
+    const settled = items.filter(([, item]) => !isWaiting(item)); if (settled.length) await this.settleImports(session, settled);
+    if (session.applied.size) await this.keepCookies(session);
   }
 
-  // 받은 로그인을 모두 치운 뒤, 브라우저에 실제로 쿠키가 있는 사이트만 목록에 남긴다.
-  private async noteImports(session: Session): Promise<void> {
-    const { sites } = session;
-    for (const [site, item] of Object.entries(sites.imported ?? {})) if (await countCookies(session.context, site)) { delete item.credential; delete item.login; } else delete sites.imported![site];
+  // 담기를 마친 로그인을 목록에 적는다. 브라우저에 실제로 쿠키가 있는 사이트만 남긴다. 그사이 새로 받은 것은 건드리지 않는다.
+  private async settleImports(session: Session, items: Array<[string, SavedImport]>): Promise<void> {
+    const present = new Set((await session.context.cookies()).map(({ domain }) => siteOfHost(domain))); const { imported } = session.sites;
+    for (const [site, item] of items) if (imported?.[site] === item) { if (present.has(site)) { delete item.credential; delete item.login; } else delete imported[site]; }
     this.writeSites(session);
   }
 
