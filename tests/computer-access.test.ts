@@ -201,14 +201,20 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     const { service, main, federation, approve, pc } = await connect(); setTerminalBackend("direct"); const file = path.join(pc.root, "작업 폴더", "횟수"); const count = (): number => fs.readFileSync(file, "utf8").trim().split(/\s+/).length;
     const request = { computer: "윈도우", command: windows ? "Add-Content 횟수 'x'; '했음'" : "echo x >> 횟수; echo 했음" };
     const first = service.command(1, request, undefined, () => undefined); await approve("always"); await first; expect(count()).toBe(1);
-    const after = new ComputerAccessService({ database: main.database, federation, changed: vi.fn(), findComputer: () => ({ id: "pc", name: "윈도우" }) }); const inner = after as any;
-    // 둘째와 셋째는 첫째가 답을 받은 뒤에야 확인을 마친다. 셋째는 그사이 다시 보낸 명령이 끝난 뒤다.
-    const target = inner.target.bind(after); let release: Array<() => void> = []; vi.spyOn(inner, "target").mockImplementationOnce(target).mockImplementationOnce(async (...values) => { await new Promise<void>((resolve) => release.push(resolve)); return target(...values); }).mockImplementationOnce(async (...values) => { await new Promise<void>((resolve) => release.push(resolve)); return target(...values); });
-    const sent = [after.command(1, request), after.command(1, request), after.command(1, request)]; expect(await sent[0]).toMatchObject({ status: "unknown" });
-    release[0](); expect(await sent[1]).toMatchObject({ status: "unknown" }); expect(count()).toBe(1);
-    expect(await after.command(1, request)).toMatchObject({ status: "done" }); expect(count()).toBe(2);
-    release[1](); expect(await sent[2]).toMatchObject({ status: "unknown" }); expect(count()).toBe(2);
-    expect(await after.command(1, request)).toMatchObject({ status: "done" }); expect(count()).toBe(3);
+    const restart = (): ComputerAccessService => new ComputerAccessService({ database: main.database, federation, changed: vi.fn(), findComputer: () => ({ id: "pc", name: "윈도우" }) });
+    // 답이 나갔다는 알림을 붙잡아 두었다가 늦게 부른다.
+    const sent: Array<() => void> = []; const late = (run: () => void): void => { sent.push(run); };
+    let after = restart(); const warned = await Promise.all([after.command(1, request, undefined, late), after.command(1, request, undefined, late)]);
+    expect(warned.map(({ status }) => status)).toEqual(["unknown", "unknown"]);
+    // 경고가 아직 나가지 않았으면 그 뒤에 온 요청도 경고를 받는다.
+    expect(await after.command(1, request, undefined, () => undefined)).toMatchObject({ status: "unknown" }); expect(count()).toBe(1);
+    sent[0](); expect(await after.command(1, request, undefined, late)).toMatchObject({ status: "done" }); expect(count()).toBe(2);
+    // 앞선 경고의 알림이 늦게 와도 그 뒤에 새로 실행한 명령의 기록은 지우지 않는다.
+    sent[1](); after = restart(); expect(await after.command(1, request)).toMatchObject({ status: "unknown" }); expect(count()).toBe(2);
+    // 앞선 실행의 결과를 전했다는 알림도 마찬가지다.
+    expect(await after.command(1, request, undefined, () => undefined)).toMatchObject({ status: "done" }); expect(count()).toBe(3);
+    sent[2](); after = restart(); expect(await after.command(1, request)).toMatchObject({ status: "unknown" }); expect(count()).toBe(3);
+    expect(await after.command(1, request)).toMatchObject({ status: "done" }); expect(count()).toBe(4);
   }, 60_000);
 
   it("한 채팅의 여러 에이전트가 보낸 명령을 함께 실행하고, 결과는 보낸 명령에만 준다 (#363)", async () => {

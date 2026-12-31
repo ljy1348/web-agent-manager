@@ -2341,6 +2341,8 @@ export function openDatabase(config: AppConfig): AppDatabase {
     CREATE TABLE IF NOT EXISTS computer_runs (
       chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
       signature TEXT NOT NULL,
+      -- 실행마다 다른 번호. 뒤에 새로 실행한 같은 명령의 기록을 앞의 요청이 지우지 않게 한다.
+      run TEXT NOT NULL,
       ran_at INTEGER NOT NULL,
       PRIMARY KEY (chat_id, signature)
     );
