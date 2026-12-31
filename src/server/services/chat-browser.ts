@@ -34,7 +34,6 @@ import { writeFileAtomic } from "../routes/helpers";
 const log = createLogger("browser");
 const SCREEN_CHANGED = "기다리는 동안 화면이 바뀌었습니다. 다시 읽고 시도해 주세요.";
 const READ_AGAIN = "화면을 읽은 뒤 화면이 바뀌었거나 사용자가 직접 조작했습니다. 다시 읽고 시도해 주세요.";
-const LIMITED_NOTICE = phrase("이 서버에 가상 화면(Xvfb)이 없어 자동화 방식으로 켰습니다. 막는 사이트가 있을 수 있습니다.");
 const FALLBACK_NOTICE = phrase("전용 브라우저가 켜지지 않아 설치된 브라우저로 열었습니다. 일부 사이트의 로그인은 예전 상태일 수 있습니다.");
 // 켜지지 않은 전용 브라우저를 다시 시도하기까지. 멈춘 것이면 열 때마다 제한 시간을 다 기다린다.
 const BROKEN_MS = 60 * 60_000;
@@ -239,7 +238,7 @@ interface ChatBrowserDependencies {
   executable?: () => string | null;
   // 쓰던 브라우저의 연결 주소. 시험에서 바꿔 끼운다.
   attachEndpoint?: (channel: BrowserChannel) => string;
-  // 시험에서 가상 화면이 없는 서버를 흉내 낸다.
+  // PATH에서 프로그램을 찾는 방법. 시험에서 바꿔 끼운다.
   findProgram?: (name: string) => string | null;
   // 이름이 가리키는 주소. 시험에서 바꿔 끼운다.
   lookup?: (host: string) => Promise<string[]>;
@@ -1204,11 +1203,11 @@ export class ChatBrowserService {
 
   // 켠 브라우저를 등록하고 저장해 둔 로그인을 되살린다.
   private async prepare(projectId: number, launched: LaunchedBrowser, sites: SavedSites, kind: BrowserKind, login: LoginPlan | null, notice: string | null): Promise<Session> {
-    const { context } = launched; const standing = notice ?? (launched.limited ? LIMITED_NOTICE : null);
+    const { context } = launched;
     const session: Session = {
       projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", agentDevice: null, queuedWheel: null, rolling: null, coast: null, wheelTurn: 0, finger: null, fingerAt: 0, scene: 0, delivered: Promise.resolve(), queuedScroll: null, pressing: null, lookedField: { key: "", at: 0 }, mirrored: new Set(), mirror: null, assets: new MirrorAssets(), behind: null,
       frameAck: null, stopFrames: null, laidOut: "", hurry: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, lastTouchedAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, cardSites: new Set(), loginSites: new Set(), briefSites: new Set(), unsaved: false,
-      approval: null, dialog: null, dialogWaiters: new Set(), notice: standing, standing, kind, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
+      approval: null, dialog: null, dialogWaiters: new Set(), notice, standing: notice, kind, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
     if (login) {
       // 다른 브라우저의 로그인으로 바꾸다 멈췄으면 열지 않는다. 비운 것이 저장되면 로그인을 잃는다.
@@ -1317,8 +1316,8 @@ export class ChatBrowserService {
     session.cdp = null;
     this.syncMirror(session);
     // 확인창이 떠 있는 탭에서는 bringToFront·Emulation 명령이 확인창을 닫을 때까지 답하지 않아 탭 전환이 막힌다.
-    // 사람이 쓰는 화면에서는 창이 앞으로 나와 하던 일을 끊으므로, 가려진 탭을 applyViewport에서 그대로 그린다(#355).
-    if (!session.launched.quiet && session.dialog?.page !== page) await this.untilDialog(session, page.bringToFront().catch(() => undefined));
+    // 쓰던 브라우저에서는 창이 앞으로 나와 하던 일을 끊으므로, 가려진 탭을 applyViewport에서 그대로 그린다(#355).
+    if (!session.launched.attached && session.dialog?.page !== page) await this.untilDialog(session, page.bringToFront().catch(() => undefined));
     // 새 탭의 크기를 맞추지 못해도 앞 탭은 놓고, 고른 탭은 화면에 알린다.
     try { await this.cast(session); } catch (error) { this.publish(session); throw error; } finally { void previous?.detach().catch(() => undefined); }
   }
@@ -1355,16 +1354,11 @@ export class ChatBrowserService {
     // 배치가 달라지면 구르던 자리에 다른 칸이 올 수 있어, 크기가 정말 바뀌는 여기에서 휠을 멈춘다.
     const laidOut = `${width} ${height} ${mobile}`; if (session.laidOut !== laidOut) { session.laidOut = laidOut; this.stopWheel(session); }
     if (session.dialog?.page !== page) {
-      const behind = await this.drawBehind(session, page, cdp);
+      if (session.launched.attached) await this.drawBehind(session, cdp);
       if (shownDevice(session) === "fit" && !session.launched.attached) {
         // 기본 모드에서는 개발자도구 기기 에뮬레이션을 끄고 실제 창 크기를 뷰포트에 맞춘다(#342).
         await this.untilDialog(session, cdp.send("Emulation.clearDeviceMetricsOverride").catch(() => undefined));
-        // 고르지 않은 탭은 창 크기를 바꿔도 따라오지 않는다.
-        if (session.viewers.size && !session.launched.limited && !behind) {
-          await this.untilDialog(session, this.resizeWindowToViewport(session, cdp, width, height).catch(() => undefined));
-        } else if (session.viewers.size) {
-          await this.untilDialog(session, cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile }).catch(() => undefined));
-        }
+        if (session.viewers.size) await this.untilDialog(session, this.resizeWindowToViewport(session, cdp, width, height).catch(() => undefined));
       } else {
         await this.untilDialog(session, cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile }).catch(() => undefined));
       }
@@ -1372,25 +1366,16 @@ export class ChatBrowserService {
     return cdp;
   }
 
-  // 창을 앞으로 꺼내지 않고 가려진 탭을 그리게 한다(#355). 페이지가 연 새 탭이 덮었거나, 창을 최소화했거나, 쓰던 브라우저의 탭일 때다.
-  // 이 연결을 끊으면 원래대로 돌아간다. 그렇게 했으면 true다.
-  private async drawBehind(session: Session, page: Page, cdp: CDPSession): Promise<boolean> {
-    if (session.behind === cdp) return true;
-    if (!session.launched.quiet) return false;
-    const hidden = (): Promise<boolean> => page.evaluate(() => document.visibilityState === "hidden").catch(() => false);
-    let needed = Boolean(session.launched.attached);
-    await this.untilDialog(session, (async () => {
-      // 갓 열린 탭은 잠깐 숨은 것으로 나온다.
-      if (!needed && await hidden()) { await new Promise((resolve) => setTimeout(resolve, 200)); needed = await hidden(); }
-      if (needed) await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
-    })().catch(() => undefined));
-    if (needed) session.behind = cdp;
-    return needed;
+  // 쓰던 브라우저의 창을 앞으로 꺼내지 않고 가려진 탭을 그리게 한다(#355). 이 연결을 끊으면 원래대로 돌아간다.
+  private async drawBehind(session: Session, cdp: CDPSession): Promise<void> {
+    if (session.behind === cdp) return;
+    await this.untilDialog(session, cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => undefined));
+    session.behind = cdp;
   }
 
-  // 개발자도구 에뮬레이션 없이 실제 Chrome 창 크기만 조정해 뷰포트 너비·높이를 맞춘다. keepPlace면 창을 옮기지 않는다.
+  // 개발자도구 에뮬레이션 없이 실제 Chrome 창 크기만 조정해 뷰포트 너비·높이를 맞춘다. 창 없이 켰어도 크롬 안에는 창의 크기가 있다.
   private async resizeWindowToViewport(session: Session, cdp: CDPSession, width: number, height: number): Promise<void> {
-    const { page } = session; const keepPlace = session.launched.quiet;
+    const { page } = session;
     const { windowId } = await cdp.send<{ windowId: number }>("Browser.getWindowForTarget");
     // 창의 바깥 크기는 페이지에 묻지 않는다. Brave는 페이지에 가짜 값을 준다(#355).
     const measure = async (): Promise<{ dx: number; dy: number; width: number; height: number }> => {
@@ -1404,10 +1389,10 @@ export class ChatBrowserService {
     const goal = { width, height };
     const widen = (least: number): void => { goal.width = least; goal.height = Math.round(height * least / width); };
     if (session.leastWidth && width < session.leastWidth) widen(session.leastWidth);
-    // 윈도우에서 화면 밖에 둔 창은 크기를 처음 바꿀 때 테두리 두께가 달라지고, 앞서 바꾼 크기가 아직 페이지에 닿지 않았을 수도 있다. 바뀐 크기를 보고 한 번 더 맞춘다(#355).
+    // 앞서 바꾼 크기가 아직 페이지에 닿지 않았을 수 있다. 바뀐 크기를 보고 한 번 더 맞춘다(#355).
     let last = 0;
     for (let tries = 4; tries > 0 && !(now.width === goal.width && now.height === goal.height); tries -= 1) {
-      await cdp.send("Browser.setWindowBounds", { windowId, bounds: { ...(keepPlace ? {} : { left: 0, top: 0 }), width: goal.width + now.dx, height: goal.height + now.dy } });
+      await cdp.send("Browser.setWindowBounds", { windowId, bounds: { left: 0, top: 0, width: goal.width + now.dx, height: goal.height + now.dy } });
       await new Promise((resolve) => setTimeout(resolve, 100));
       now = await measure();
       // 페이지가 멈춰 답하지 않으면 붙잡고 있지 않는다.

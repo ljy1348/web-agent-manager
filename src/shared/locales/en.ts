@@ -2875,7 +2875,6 @@ export default {
   "이 서버 사양에서는 토론을 동시에 {max}개까지 진행할 수 있습니다. 앞선 토론이 끝난 뒤 시작하세요.": "This server can run up to {max} discussions at once. Start after an earlier one ends.",
   "이 서버는 위임 채팅의 계정 지정을 지원하지 않습니다.": "This server does not support choosing an account for a delegated chat.",
   "이 서버는 위임 채팅의 모델 지정을 지원하지 않습니다.": "This server does not support choosing a model for a delegated chat.",
-  "이 서버에 가상 화면(Xvfb)이 없어 자동화 방식으로 켰습니다. 막는 사이트가 있을 수 있습니다.": "This server has no virtual display (Xvfb), so the browser runs in automation mode. Some sites may block it.",
   "이 서버에서는 다른 컴퓨터에 작업을 맡길 수 없습니다.": "This server can't delegate tasks to other computers.",
   "이 서버에서는 다른 컴퓨터에서 확인할 수 없습니다.": "This server can't have another computer check the work.",
   "이 서버에서는 받은 코드를 확인할 수 없습니다.": "This server can't check code it received.",

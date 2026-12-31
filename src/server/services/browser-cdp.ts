@@ -775,7 +775,7 @@ export class CdpPage extends EventEmitter {
   }
 
   // Page/DOM/Network/Accessibility 도메인만 초기화한다(Runtime.enable 미호출).
-  async init(cleanUA?: Record<string, unknown> | null): Promise<void> {
+  async init(): Promise<void> {
     await this.mainSession.send("Page.enable");
     await this.mainSession.send("DOM.enable");
     await this.mainSession.send("Network.enable");
@@ -783,18 +783,18 @@ export class CdpPage extends EventEmitter {
     await this.mainSession.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => undefined);
     const { frameTree } = await this.mainSession.send<{ frameTree: FrameTree }>("Page.getFrameTree");
     this.syncFrameTree(frameTree);
-    if (cleanUA) {
-      this.userAgent = cleanUA;
-      await this.mainSession.send("Emulation.setUserAgentOverride", cleanUA).catch(() => undefined);
-    }
-    await this.setDevice(this.context.device);
+    if (this.context.device || this.context.ownName) await this.rename(this.context.device);
     await this.syncRuntimeMode(this.url());
   }
 
   // 사이트에 알릴 기기를 바꾼다. 다음에 여는 문서부터 쓰이고, 지금 문서가 무엇으로 열렸는지는 document.device에 남는다(#370).
   async setDevice(device: DeviceKind): Promise<void> {
-    if (this.device === device) return;
-    this.userAgent = device ? await this.context.mobileUserAgent(device) : this.context.cleanUAOverride;
+    if (this.device !== device) await this.rename(device);
+  }
+
+  // 그 기기에 맞는 이름을 이 탭과 그 안의 다른 사이트 틀에 알린다.
+  async rename(device: DeviceKind = this.device): Promise<void> {
+    this.userAgent = device ? await this.context.mobileUserAgent(device) : this.context.ownName;
     await Promise.all([this.mainSession, ...this.extraSessions.values()].map((session) => session.send("Emulation.setUserAgentOverride", this.userAgent ?? { userAgent: "" }).catch(() => undefined)));
     this.device = device;
   }
@@ -1442,7 +1442,6 @@ export class CdpContext extends EventEmitter {
   private readonly pagesByTarget = new Map<string, CdpPage>();
   private readonly pendingTargets = new Map<string, Promise<CdpPage | null>>();
   private closed = false;
-  cleanUAOverride: Record<string, unknown> | null = null;
   // 새로 생기는 탭이 따를 기기(#370)
   device: DeviceKind = null;
   // 사용자가 쓰던 브라우저에 연결한 것인지. 사용자가 만졌는지 알 수 없다.
@@ -1458,7 +1457,12 @@ export class CdpContext extends EventEmitter {
   }
 
   browser(): CdpBrowser { return this.cdpBrowser; }
+  // PC로 볼 때 페이지에 알릴 이름. 브라우저가 스스로 알리는 것으로 충분하면 null이다.
+  ownName: Record<string, unknown> | null = null;
   pages(): CdpPage[] { return [...this.pageList]; }
+
+  // PC로 볼 때 쓸 이름을 정한다. 지금 열린 탭과 앞으로 열 탭에 모두 쓴다.
+  async setName(name: Record<string, unknown>): Promise<void> { this.ownName = name; await Promise.all(this.pageList.map((page) => page.rename())); }
   pageByTargetId(targetId: string): CdpPage | null { return this.pagesByTarget.get(targetId) ?? null; }
 
   // 이 브라우저와 같은 버전의 안드로이드 크롬 표기. 버전은 페이지가 아니라 브라우저에 물어, 확인창이 떠 있어도 답이 온다.
@@ -1477,7 +1481,7 @@ export class CdpContext extends EventEmitter {
         const { sessionId } = await this.connection.send<{ sessionId: string }>("Target.attachToTarget", { targetId: target.targetId, flatten: true });
         const session = new CdpSession(this.connection, sessionId, true);
         const page = new CdpPage(this, this.connection, target, session);
-        await page.init(this.cleanUAOverride);
+        await page.init();
         this.pageList.push(page);
         this.pagesByTarget.set(target.targetId, page);
         if (emitPageEvent) this.emit("page", page);
@@ -1653,54 +1657,6 @@ function mobileUserAgent(version: string, kind: "phone" | "tablet"): Record<stri
       platform: "Android", platformVersion: "10.0.0", architecture: "", model: "", mobile, bitness: "", wow64: false,
     },
   };
-}
-
-// HeadlessChrome 표기가 있을 때 실제 Chrome Client Hints 메타데이터를 유지한 채 UA만 정리한다.
-export async function applyCleanUserAgent(context: CdpContext): Promise<void> {
-  const page = context.pages()[0];
-  if (!page) return;
-  const probe = await page.evaluate(async () => {
-    const ua = navigator.userAgent;
-    let ch: Record<string, unknown> | null = null;
-    const uaData = (navigator as Navigator & { userAgentData?: { getHighEntropyValues(hints: string[]): Promise<Record<string, unknown>> } }).userAgentData;
-    if (uaData?.getHighEntropyValues) {
-      ch = await uaData.getHighEntropyValues(["architecture", "bitness", "brands", "fullVersionList", "mobile", "model", "platform", "platformVersion", "wow64"]).catch(() => null);
-    }
-    return { ua, platform: navigator.platform, languages: [...navigator.languages], ch };
-  }).catch(() => null);
-  if (!probe || !probe.ua.includes("Headless")) return;
-
-  const cleanUA = probe.ua.replace(/HeadlessChrome\//g, "Chrome/");
-  const mapBrands = (list: unknown): Array<{ brand: string; version: string }> =>
-    Array.isArray(list)
-      ? list.map((item: { brand?: string; version?: string }) => ({
-          brand: item.brand === "HeadlessChrome" ? "Google Chrome" : String(item.brand ?? ""),
-          version: String(item.version ?? ""),
-        }))
-      : [];
-  const ch = probe.ch;
-  const override: Record<string, unknown> = {
-    userAgent: cleanUA,
-    acceptLanguage: (probe.languages.length ? probe.languages : ["ko-KR", "ko", "en-US", "en"]).join(","),
-    platform: probe.platform || "Linux x86_64",
-    ...(ch ? {
-      userAgentMetadata: {
-        brands: mapBrands(ch.brands),
-        fullVersionList: mapBrands(ch.fullVersionList),
-        platform: String(ch.platform ?? "Linux"),
-        platformVersion: String(ch.platformVersion ?? ""),
-        architecture: String(ch.architecture ?? "x86"),
-        model: String(ch.model ?? ""),
-        mobile: Boolean(ch.mobile),
-        bitness: String(ch.bitness ?? "64"),
-        wow64: Boolean(ch.wow64),
-      },
-    } : {}),
-  };
-  context.cleanUAOverride = override;
-  for (const item of context.pages()) {
-    await item.mainSession.send("Emulation.setUserAgentOverride", override).catch(() => undefined);
-  }
 }
 
 // ── 내부 도우미 ──

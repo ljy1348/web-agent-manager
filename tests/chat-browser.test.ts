@@ -12,8 +12,6 @@ import { CredentialVault } from "../src/server/services/credential-vault";
 import type { BrowserState } from "../src/shared/browser";
 import { closeLeftBrowsers, quietBrowser } from "./quiet-browser";
 
-vi.mock("node:child_process", async (original) => (await import("./without-window")).withoutWindow(await original()));
-
 const executable = quietBrowser(findBrowserExecutable());
 const PAGE = `<!doctype html><title>시험</title><h1>안녕</h1><label>아이디 <input name=id></label><label>비밀번호 <input type=password name=pw></label>
 <button onclick="document.title='검색됨'">검색</button><button onclick="document.title='결제됨'">결제</button><button onclick="document.title=confirm('정말?')?'예':'아니요'">묻기</button>
@@ -1835,21 +1833,19 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     } finally { await service.close(1); chrome.kill("SIGKILL"); await new Promise((resolve) => setTimeout(resolve, 300)); fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
   }, 40_000);
 
-  it("페이지가 연 새 탭에서 앞 탭으로 돌아오면 그 탭을 그리고 누른다. 사람이 쓰는 화면에서는 창을 앞으로 꺼내지 않는다 (#355)", async () => {
+  it("페이지가 연 새 탭에서 앞 탭으로 돌아오면 그 탭을 골라 그리고 누른다 (#355)", async () => {
     await service.open(1, local, 1); await service.view(1, { width: 700, height: 500, scale: 1 });
     const session = (service as any).sessions.get(1); const first = session.page; first.bringToFront = vi.fn(first.bringToFront.bind(first));
     await first.click("text=새 창"); await until(() => last().tabs.length === 2 && session.page !== first);
     await service.command(1, "selectTab", 0); await service.view(1, { width: 640, height: 480, scale: 1 });
     await drawsAndPresses(session, first);
     await until(() => frames.at(-1)?.width === 640);
-    expect(first.bringToFront).toHaveBeenCalledTimes(session.launched.quiet ? 0 : 1);
-    expect(session.launched.quiet).toBe(process.platform !== "linux");
+    expect(first.bringToFront).toHaveBeenCalledTimes(1);
   }, 40_000);
 
   it("서버가 갑자기 꺼져 남은 크롬은 서버가 다시 켜질 때와 기록을 지울 때 닫는다 (#318)", async () => {
     await service.open(1, `${local}/login`, 1);
     const left = (service as any).sessions.get(1); const closed = vi.fn(); left.context.on("close", closed);
-    if (left.launched.limited) return;
     // 새 서버는 남은 크롬을 모른다. 켜자마자 기록을 지워도 크롬이 남지 않아야 한다.
     const next = create();
     try {

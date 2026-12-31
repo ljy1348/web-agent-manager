@@ -1,4 +1,4 @@
-import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -7,11 +7,11 @@ import type { BrowserChannel } from "../../shared/browser";
 import { LANGUAGES, type Language } from "../../shared/i18n";
 import { createLogger } from "../core/logger";
 import { TextError } from "../core/text-error";
-import { applyCleanUserAgent, CdpBrowser, type CdpContext, type CdpPage } from "./browser-cdp";
+import { CdpBrowser, type CdpContext, type CdpPage } from "./browser-cdp";
 import { usesDirectTerminals } from "./direct-terminal";
 import { exactTmuxTarget, startTmuxSession } from "./tmux-input";
 
-// 사람이 직접 쓰는 브라우저이므로 크롬을 평소처럼 보통 창으로 켠 뒤 순수 CDP로 연결한다(#318, #342).
+// 크롬을 창 없이 직접 켠 뒤 순수 CDP로 연결한다(#318, #342). 화면은 채팅 옆에서만 보므로 사람이 쓰는 화면에 창을 띄우지 않고, 리눅스 서버에 가상 화면도 필요 없다(#355).
 const log = createLogger("browser");
 const START_TIMEOUT_MS = 20_000;
 // 맥의 Brave는 스스로 새 버전을 받아 끌 때 앱을 바꾼다. WAM이 확인하지 않은 파일로 바뀌고 버전도 어긋난다(#355). 다른 브라우저는 이 값을 무시한다.
@@ -20,21 +20,17 @@ const CLOSE_TIMEOUT_MS = 5_000;
 // 사용자가 자기 브라우저에서 허용을 누를 시간
 const ATTACH_TIMEOUT_MS = 80_000;
 const PORT_FILE = "wam-browser.json";
+// 이 프로필의 브라우저가 창으로 켰을 때 쓰는 이름
+const NAME_FILE = "wam-browser-name";
 export const SCREEN = { width: 1_920, height: 1_200 };
-// 맥과 윈도우에서는 사람이 쓰는 화면이다. 창을 초점 없이 연다(#355). 최소화하면 그려지지 않고, 되살릴 때 초점을 빼앗는다.
-// 크롬은 창에서 고른 탭만 그리고 탭을 고르면 그 창이 앞으로 나오므로, 탭마다 창을 따로 열어 고를 일을 없앤다.
-// 맥은 맨 뒤에 열지만, 윈도우는 초점 없는 창도 다른 창들 위에 띄우므로 화면 밖에 둔다.
-const QUIET_WINDOW = { newWindow: true, focus: false, ...(process.platform === "win32" ? { left: -20_000, top: 0 } : {}), width: 1_296, height: 888 };
+// 창 없이 켰을 때 페이지가 처음 갖는 크기. 보는 화면이 생기면 그 크기로 바꾼다.
+const WINDOWLESS_SIZE = [1_296, 888];
 const PASSED_ENV = ["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "TEMP", "TMP", "USER", "USERNAME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "SYSTEMROOT", "WINDIR", "COMSPEC", "FONTCONFIG_PATH"];
 
 export interface LaunchedBrowser {
   context: CdpContext;
-  // 보통 창을 띄울 화면이 없어 화면 없는 방식으로 켰다. 막는 사이트가 있을 수 있다.
-  limited: boolean;
   // 쓰던 브라우저에 연결했으면 그 종류. 이때 context에는 사용자의 다른 탭도 있으므로 탭은 pages로만 찾는다(#291).
   attached: BrowserChannel | null;
-  // 사람이 쓰는 화면에 창이 있다. 탭을 앞으로 꺼내거나 창을 옮기면 안 된다(#355).
-  quiet: boolean;
   pages(): CdpPage[];
   newPage(): Promise<CdpPage>;
   onPage(listener: (page: CdpPage) => void): void;
@@ -51,10 +47,10 @@ export interface LaunchOptions {
 interface Running { pid: number | undefined; ended(): boolean; exit?(): { code: number | null; signal: string | null }; kill(): void }
 
 // WAM이 켠 브라우저는 모든 탭을 WAM이 쓴다.
-const everyPage = (context: CdpContext, quiet: boolean): Pick<LaunchedBrowser, "attached" | "quiet" | "pages" | "newPage" | "onPage"> => ({
-  attached: null, quiet,
+const everyPage = (context: CdpContext): Pick<LaunchedBrowser, "attached" | "pages" | "newPage" | "onPage"> => ({
+  attached: null,
   pages: () => context.pages(),
-  newPage: () => context.newPage(quiet ? QUIET_WINDOW : {}),
+  newPage: () => context.newPage(),
   onPage: (listener) => { context.on("page", listener); },
 });
 
@@ -98,31 +94,6 @@ function findProgram(name: string): string | null {
   return (process.env.PATH ?? "").split(path.delimiter).filter(Boolean).map((folder) => path.join(folder, name)).find((file) => fs.existsSync(file)) ?? null;
 }
 
-// 모니터가 없는 리눅스에서 창을 띄울 가상 화면. 브라우저 종료 시 함께 정리한다.
-async function virtualDisplay(program: string, env: Record<string, string>): Promise<{ child: ChildProcess; display: string }> {
-  const child = spawn(program, ["-displayfd", "3", "-screen", "0", `${SCREEN.width}x${SCREEN.height}x24`, "-nolisten", "tcp"], { env, stdio: ["ignore", "ignore", "ignore", "pipe"], detached: true });
-  const number = await new Promise<string>((resolve, reject) => {
-    const fail = (): void => { child.kill(); reject(new TextError("가상 화면을 켜지 못했습니다.")); };
-    const timer = setTimeout(fail, START_TIMEOUT_MS);
-    let text = "";
-    child.once("error", fail);
-    child.once("exit", fail);
-    child.stdio[3]!.on("data", (data: Buffer) => { text += data; if (!text.includes("\n")) return; clearTimeout(timer); child.off("exit", fail); resolve(text.trim()); });
-  });
-  return { child, display: `:${number}` };
-}
-
-// 창을 가상 화면에 꼭 맞춘다. 창 관리자가 없어 최대화가 듣지 않으므로 켠 뒤에 바꾼다.
-async function fillScreen(context: CdpContext): Promise<void> {
-  const page = context.pages()[0];
-  if (!page) return;
-  const cdp = await context.newCDPSession(page);
-  try {
-    const { windowId } = await cdp.send<{ windowId: number }>("Browser.getWindowForTarget");
-    await cdp.send("Browser.setWindowBounds", { windowId, bounds: { left: 0, top: 0, ...SCREEN } });
-  } finally { await cdp.detach().catch(() => undefined); }
-}
-
 // 비어 있는 포트를 고른다. 크롬은 포트를 0으로 맡기면 자동화 중이라고 표시한다.
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -133,6 +104,29 @@ function freePort(): Promise<number> {
 // 그 포트에서 답하는 크롬이 스스로 알리는 값. 없으면 null이다.
 async function describeChrome(port: number): Promise<Record<string, unknown> | null> {
   try { return await (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1_000) })).json() as Record<string, unknown>; } catch { return null; }
+}
+
+// 같은 브라우저를 창으로 켰을 때의 이름과 상표 정보(Client Hints). 창 없이 켜면 이름에만 Headless가 붙는다.
+interface BrowserName { major: string; userAgent: string; metadata: Record<string, unknown> }
+
+// 이름을 정하지 않고 켠 브라우저에서 읽는다. 크롬은 빈 페이지에는 상표 정보를 알려 주지 않아 크롬 안의 페이지에서 읽는다.
+async function learnName(browser: CdpBrowser, major: string): Promise<BrowserName> {
+  const page = await browser.contexts()[0].newPage(); await page.goto("chrome://version");
+  const { userAgent, metadata } = await page.evaluate(async () => ({
+    userAgent: navigator.userAgent,
+    metadata: await (navigator as unknown as { userAgentData: { getHighEntropyValues(hints: string[]): Promise<Record<string, unknown>> } }).userAgentData.getHighEntropyValues(["architecture", "bitness", "fullVersionList", "model", "platformVersion", "wow64", "formFactors"]),
+  }));
+  return { major, userAgent: userAgent.replace("HeadlessChrome/", "Chrome/"), metadata };
+}
+
+// 실행 옵션으로 이름을 정하면 Brave는 상표 정보를 비운다. 그때만 앞서 읽은 원래 값을 페이지에 돌려준다(#389).
+async function restoreMetadata(context: CdpContext, { userAgent, metadata }: BrowserName): Promise<void> {
+  const page = await context.newPage();
+  try {
+    await page.goto("chrome://version");
+    if (await page.evaluate(() => (navigator as unknown as { userAgentData: { brands: unknown[] } }).userAgentData.brands.length)) return;
+    await context.setName({ userAgent, userAgentMetadata: metadata });
+  } finally { await page.close(); }
 }
 
 // 그 포트에서 답하는 크롬의 연결 주소. 없으면 null이다.
@@ -291,7 +285,7 @@ export async function attachBrowser(channel: BrowserChannel, endpointUrl: string
   // WAM의 탭에서 열린 새 창만 함께 쓴다. 사용자가 연 탭은 보지 않는다.
   context.on("page", (page: CdpPage) => { void page.opener().then((opener) => { if (opener && own.has(opener)) add(page); }).catch(() => undefined); });
   return {
-    context, limited: false, attached: channel, quiet: true,
+    context, attached: channel,
     pages: () => context.pages().filter((page) => own.has(page)),
     newPage: async () => { const page = await context.newPage({ focus: false }); add(page); return page; },
     onPage: (listener) => { listeners.push(listener); },
@@ -339,14 +333,6 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
   const env: Record<string, string> = { ...options.env, LANGUAGE: envLanguage };
   await closeLeftover(profile);
   applyProfileLanguage(profile, acceptLanguages);
-  let screen: ChildProcess | null = null;
-  if (process.platform === "linux") {
-    const program = (options.findProgram ?? findProgram)("Xvfb");
-    const display = program ? await virtualDisplay(program, options.env).catch((error) => { log.warn("가상 화면을 켜지 못했습니다", { error }); return null; }) : null;
-    if (display) { screen = display.child; env.DISPLAY = display.display; }
-  }
-  const limited = process.platform === "linux" && !screen;
-  const quiet = process.platform !== "linux";
   let chrome: Running | null = null; let browser: CdpBrowser | null = null;
   try {
     const port = await freePort();
@@ -357,32 +343,44 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
       "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling",
       // 키체인 암호를 묻는 창은 채팅 옆에서 보이지 않는다.
       ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []),
-      ...(process.platform === "linux" ? ["--password-store=basic", "--ozone-platform=x11", "--disable-dev-shm-usage"] : []),
+      ...(process.platform === "linux" ? ["--password-store=basic", "--disable-dev-shm-usage"] : []),
       // 무GPU 리눅스 서버에서도 WebGL 컨텍스트가 null로 비지 않도록 소프트웨어 WebGL을 활성화한다.
       ...(process.platform === "linux" && !hasLinuxGpu() ? ["--enable-unsafe-swiftshader"] : []),
       ...(root() ? ["--no-sandbox"] : []),
-      ...(limited ? ["--headless=new"] : []),
-      // 처음 창은 늘 앞에 뜬다. 창 없이 켠 뒤 연결해서 연다.
-      quiet ? "--no-startup-window" : "about:blank",
+      // 리눅스에서 창 없이 켜면 마우스가 없다고 여겨, 올려야 열리는 메뉴가 나오지 않는다. 마우스는 채팅 옆 화면에서 온다.
+      ...(process.platform === "linux" ? ["--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4"] : []),
+      "--headless=new", `--screen-info={${SCREEN.width}x${SCREEN.height}}`, `--window-size=${WINDOWLESS_SIZE.join()}`,
     ];
+    // 이름을 페이지마다 CDP로 바꾸면 워커와 다른 사이트의 틀, 요청 헤더에는 Headless가 남아 이름이 둘이 된다. 켤 때 정하면 모든 곳이 같다(#389).
+    const nameFile = path.join(profile, NAME_FILE); let name: BrowserName | null = null; try { name = JSON.parse(fs.readFileSync(nameFile, "utf8")) as BrowserName; } catch { /* 이 프로필을 처음 켠다. */ }
+    const start = (session: string): Promise<Running> => startProgram(options, session, env, executablePath, [...args, ...(name ? [`--user-agent=${name.userAgent}`] : []), "about:blank"]);
     // Brave는 크롬과 달리 지난번 탭을 되살리는 것이 기본이라, 새로 연 탭 대신 옛 탭을 다루게 된다. 로그인은 여기에 없다(#355).
     fs.rmSync(path.join(profile, "Default", "Sessions"), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-    chrome = await startProgram(options, `wam-browser-${port}`, env, executablePath, args);
-    let restarted = false;
+    chrome = await start(`wam-browser-${port}`);
+    let restarted = false; let renamed = 0;
     const remember = (url?: string): void => fs.writeFileSync(path.join(profile, PORT_FILE), JSON.stringify({ port, pid: chrome?.pid, url }), { mode: 0o600 });
     remember();
     let url: string | null = null;
     for (const until = Date.now() + START_TIMEOUT_MS; !url && Date.now() < until;) {
       if (chrome.ended()) {
         const exit = chrome.exit?.();
-        const again = !restarted && (!exit || Boolean(exit.signal));
+        const again = !restarted && (renamed > 0 || !exit || Boolean(exit.signal));
         log.warn("브라우저가 켜지자마자 꺼졌습니다", { exit, again });
-        // 맥에서 크롬이 켜지다 스스로 죽을 때가 있다(SIGABRT). 한 번만 다시 켠다. tmux가 앞의 것을 아직 거두지 않았을 수 있어 이름을 달리한다. 종료 코드로 끝났으면 다시 켜도 같다.
-        if (again) { restarted = true; chrome = await startProgram(options, `wam-browser-${port}-again`, env, executablePath, args); remember(); continue; }
+        // 맥에서 크롬이 켜지다 스스로 죽을 때가 있다(SIGABRT). 한 번만 다시 켠다. tmux가 앞의 것을 아직 거두지 않았을 수 있어 이름을 달리한다. 종료 코드로 끝났으면 다시 켜도 같지만, 이름을 맞추기 전에 한 번 켜졌던 것이면 다시 켠다.
+        if (again) { restarted = true; chrome = await start(`wam-browser-${port}-${renamed}-again`); remember(); continue; }
       }
       if (chrome.ended()) throw new TextError("브라우저가 켜지자마자 꺼졌습니다. 이 프로젝트의 브라우저 창이 이미 열려 있는지 확인해 주세요.");
-      url = await endpoint(port);
-      if (!url) await sleep(100);
+      const described = await describeChrome(port); url = typeof described?.webSocketDebuggerUrl === "string" ? described.webSocketDebuggerUrl : null;
+      if (!url) { await sleep(100); continue; }
+      // 처음 켰거나 브라우저의 버전이 바뀌었으면 이름을 정하지 않고 켜서 읽은 뒤 다시 켠다. 다음부터는 한 번에 켜진다.
+      const major = /\/(\d+)/.exec(String(described!.Browser))?.[1] ?? "";
+      if (name?.major === major || renamed > 1) continue;
+      const running = await CdpBrowser.connect(url, { timeout: START_TIMEOUT_MS });
+      name = name ? null : await learnName(running, major).catch((error) => { log.warn("브라우저의 이름을 읽지 못해 그대로 켭니다", { error }); renamed = 2; return null; });
+      if (renamed > 1) { void running.close().catch(() => undefined); continue; }
+      if (name) fs.writeFileSync(nameFile, JSON.stringify(name), { mode: 0o600 });
+      await closeChrome(chrome, running, profile);
+      renamed += 1; restarted = false; url = null; chrome = await start(`wam-browser-${port}-${renamed}`); remember();
     }
     if (!url) throw new TextError("브라우저가 제때 켜지지 않았습니다. 다시 열어 주세요.");
     remember(url);
@@ -391,17 +389,13 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
     cdp.on("Browser.downloadWillBegin", onDownload);
     await cdp.send("Browser.setDownloadBehavior", { behavior: "deny", eventsEnabled: true });
     const running = chrome; const connected = browser; const context = browser.contexts()[0];
-    if (quiet) await context.newPage(QUIET_WINDOW);
-    // headless 실행 등으로 HeadlessChrome 표기가 붙으면 실제 Chrome Client Hints를 유지한 채 UA만 정리한다.
-    await applyCleanUserAgent(context).catch((error) => log.warn("UA 표기를 정리하지 못했습니다", { error }));
-    if (screen) await fillScreen(context).catch((error) => log.warn("창 크기를 가상 화면에 맞추지 못했습니다", { error }));
+    if (name) await restoreMetadata(context, name).catch((error) => log.warn("브라우저의 상표 정보를 맞추지 못했습니다", { error }));
     return {
-      context, limited, ...everyPage(context, quiet),
-      close: async () => { const clean = await closeChrome(running, connected, profile); screen?.kill(); fs.rmSync(path.join(profile, PORT_FILE), { force: true }); return clean; },
+      context, ...everyPage(context),
+      close: async () => { const clean = await closeChrome(running, connected, profile); fs.rmSync(path.join(profile, PORT_FILE), { force: true }); return clean; },
     };
   } catch (error) {
     if (chrome) await closeChrome(chrome, browser, profile);
-    screen?.kill();
     throw error;
   }
 }

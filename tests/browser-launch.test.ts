@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -8,7 +8,7 @@ import { cpuList, keepWithinCores, launchBrowser } from "../src/server/services/
 import { findBrowserExecutable } from "../src/server/services/browser-rules";
 import { closeLeftBrowsers, quietBrowser } from "./quiet-browser";
 
-vi.mock("node:child_process", async (original) => (await import("./without-window")).withoutWindow(await original()));
+vi.mock("node:child_process", async (original) => { const real = await original<typeof import("node:child_process")>(); return { ...real, spawn: vi.fn(real.spawn) }; });
 
 const executable = quietBrowser(findBrowserExecutable());
 
@@ -16,7 +16,6 @@ function parentPid(pid: number): string {
   return spawnSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
 }
 const hasTmux = !spawnSync("tmux", ["-V"]).error;
-const hasScreen = process.platform !== "linux" || (process.env.PATH ?? "").split(":").some((folder) => fs.existsSync(path.join(folder, "Xvfb")));
 
 describe("CPU 한도에 맞춰 켜기 (#369)", () => {
   it("컨테이너의 한도가 호스트의 코어보다 적을 때만 한도만큼의 코어에 묶는다", () => {
@@ -59,12 +58,12 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
   }, 60_000);
   afterAll(() => { server.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
 
-  it.skipIf(!hasScreen)("평소 쓰는 크롬과 같은 모습으로 켜고, 내려받기는 막는다", async () => {
+  it("평소 쓰는 크롬과 같은 모습으로 켜고, 내려받기는 막는다", async () => {
     const onDownload = vi.fn(); const browser = await launch("plain", { onDownload });
     try {
       const page = browser.context.pages()[0]; await page.goto(url);
-      expect(browser.limited).toBe(false);
       expect(await page.evaluate(marks)).toEqual({ webdriver: false, headless: false });
+      expect(await page.evaluate(() => (navigator as unknown as { userAgentData: { brands: Array<{ brand: string }> } }).userAgentData.brands.map(({ brand }) => brand))).toContain("Chromium");
       await page.click("a"); await vi.waitFor(() => expect(onDownload).toHaveBeenCalled(), { timeout: 5_000 });
     } finally { await browser.close(); }
     expect(fs.existsSync(path.join(root, "plain", "wam-browser.json"))).toBe(false);
@@ -82,26 +81,16 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     } finally { await again.close(); }
   }, 60_000);
 
-  it.runIf(process.platform === "linux" && hasScreen)("창을 가상 화면에 꼭 맞춘다 (#342)", async () => {
-    const browser = await launch("window");
+  // 켤 때의 인자로 본다. 시험이 창을 띄워 보면 사용자의 화면을 가린다.
+  it("사람이 쓰는 화면에 창을 띄우지 않고 켠다 (#355)", async () => {
+    const started = vi.mocked(spawn); started.mockClear(); const browser = await launch("windowless", { throughTmux: false });
     try {
-      // 크롬은 화면과 똑같은 크기의 창을 1px 줄이므로 그만큼은 허용한다.
-      const gaps = () => browser.context.pages()[0].evaluate(() => [screenX, screenY, screen.width - outerWidth, screen.height - outerHeight]);
-      await vi.waitFor(async () => { for (const gap of await gaps()) expect([0, 1]).toContain(gap); }, { timeout: 5_000 });
+      expect(started.mock.calls.find(([file]) => file === executable)?.[1]).toContain("--headless=new");
+      expect(await browser.pages()[0].evaluate(() => [document.visibilityState, outerWidth])).toEqual(["visible", 1_296]);
     } finally { await browser.close(); }
   }, 60_000);
 
-  // 맥의 시험은 창 없이 켜므로(quietBrowser) 창의 자리를 볼 수 없다.
-  it.runIf(process.platform === "win32" && process.env.WAM_TEST_BROWSER_WINDOW === "1")("사람이 쓰는 화면에서는 탭마다 창을 화면 밖에 열어, 탭을 고르지 않아도 모두 그린다 (#355)", async () => {
-    const browser = await launch("quiet");
-    try {
-      expect(browser.quiet).toBe(true); expect(browser.pages()).toHaveLength(1);
-      const pages = [browser.pages()[0], await browser.newPage()];
-      for (const page of pages) expect(await page.evaluate(() => [document.visibilityState, screenX < -10_000, outerWidth > 1_000])).toEqual(["visible", true, true]);
-    } finally { await browser.close(); }
-  }, 60_000);
-
-  it.skipIf(!hasScreen)("WAM 언어 설정에 맞춰 브라우저 언어와 Accept-Language를 설정한다 (#342)", async () => {
+  it("WAM 언어 설정에 맞춰 브라우저 언어와 Accept-Language를 설정한다 (#342)", async () => {
     const ko = await launch("lang-ko", { language: "ko" });
     try {
       const page = ko.context.pages()[0];
@@ -118,7 +107,7 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     } finally { await en.close(); }
   }, 60_000);
 
-  it.skipIf(!hasScreen)("서버가 갑자기 꺼져 남은 크롬은 닫고 같은 프로필을 다시 연다", async () => {
+  it("서버가 갑자기 꺼져 남은 크롬은 닫고 같은 프로필을 다시 연다", async () => {
     const first = await launch("left"); const closed = vi.fn(); first.context.on("close", closed);
     const second = await launch("left");
     try {
@@ -127,17 +116,40 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     } finally { await second.close(); await first.close(); }
   }, 60_000);
 
-  it.runIf(process.platform === "linux")("가상 화면이 없으면 화면 없는 방식으로 켜고 그렇다고 알리며 UA 표기를 정리한다", async () => {
-    const browser = await launch("limited", { findProgram: () => null });
+  it("본문, 워커, 다른 사이트의 틀과 그 요청이 모두 창으로 켠 크롬과 같은 이름을 쓴다 (#389)", async () => {
+    const heard = new Map<string, http.IncomingHttpHeaders>();
+    const tell = "const tell = async (from) => fetch('/heard?' + from + '&' + encodeURIComponent(JSON.stringify({ ua: navigator.userAgent, brands: navigator.userAgentData?.brands?.map(({ brand }) => brand).sort() })));";
+    const names = new Map<string, { ua: string; brands?: string[] }>();
+    const site = http.createServer((request, response) => {
+      const [file, query = ""] = request.url!.split("?"); heard.set(file, request.headers);
+      if (file === "/heard") { const [from, said] = query.split("&"); names.set(from, JSON.parse(decodeURIComponent(said))); heard.set(`/heard ${from}`, request.headers); response.end(); return; }
+      response.setHeader("content-type", file.endsWith(".js") ? "text/javascript" : "text/html");
+      const bodies: Record<string, string> = { "/worker.js": `${tell} tell("worker");`, "/shared.js": `${tell} tell("shared");`, "/service.js": `${tell} self.oninstall = (event) => event.waitUntil(tell("service"));`, "/frame": `<script>${tell} tell("frame")</script>` };
+      response.end(bodies[file] ?? `<iframe src="http://localhost:${port}/frame"></iframe><script>${tell} tell("page"); new Worker("/worker.js"); new SharedWorker("/shared.js"); navigator.serviceWorker.register("/service.js");</script>`);
+    }).listen(0); await new Promise((resolve) => site.once("listening", resolve)); const { port } = site.address() as { port: number };
+    const started = vi.mocked(spawn); const starts = () => started.mock.calls.filter(([, args]) => args?.some((arg) => arg.endsWith(path.join(root, "name")))).length; started.mockClear();
     try {
-      expect(browser.limited).toBe(true);
-      const page = browser.context.pages()[0];
-      await page.goto(url);
-      expect(await page.evaluate(marks)).toEqual({ webdriver: false, headless: false });
-    } finally { await browser.close(); }
+      // 처음에는 이름을 알아내려고 한 번 더 켜고, 다음부터는 한 번에 켠다. 버전이 바뀌면 다시 맞춘다.
+      await (await launch("name", { throughTmux: false })).close(); expect(starts()).toBe(2);
+      const file = path.join(root, "name", "wam-browser-name"); const saved = fs.readFileSync(file, "utf8"); const { major, userAgent: right } = JSON.parse(saved) as { major: string; userAgent: string }; expect(right).toContain(` Chrome/${major}.`);
+      started.mockClear(); await (await launch("name", { throughTmux: false })).close(); expect(starts()).toBe(1);
+      fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(saved), major: "99", userAgent: right.replace(/Chrome\/\d+/, "Chrome/99") })); const browser = await launch("name", { throughTmux: false }); expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(JSON.parse(saved));
+      try {
+        const page = browser.pages()[0]; await page.goto(`http://127.0.0.1:${port}/`);
+        await vi.waitFor(() => expect([...names.keys()].sort()).toEqual(["frame", "page", "service", "shared", "worker"]), { timeout: 10_000 });
+        for (const [from, name] of names) expect([from, name.ua]).toEqual([from, right]);
+        // Brave는 이름을 정하면 상표 정보를 비운다. 페이지와 그 안의 틀에는 원래 값을 돌려주지만 워커에는 돌려줄 수 없다.
+        for (const from of ["page", "frame"]) expect([from, names.get(from)!.brands]).toEqual([from, names.get("page")!.brands]);
+        expect(names.get("page")!.brands).toContain("Chromium"); expect(names.get("page")!.brands!.join()).not.toContain("Headless");
+        for (const [from, headers] of heard) if (from !== "/favicon.ico") { expect([from, headers["user-agent"]]).toEqual([from, right]); }
+        // 워커의 요청에는 창으로 켠 크롬도 이 헤더를 보내지 않는다.
+        for (const from of ["/frame", "/heard page", "/heard frame"]) expect(heard.get(from)!["sec-ch-ua"]).toBe(heard.get("/")!["sec-ch-ua"]);
+        expect(heard.get("/")!["sec-ch-ua"]).toContain("Chromium"); expect(await page.evaluate(marks)).toEqual({ webdriver: false, headless: false });
+      } finally { await browser.close(); }
+    } finally { site.closeAllConnections(); site.close(); }
   }, 60_000);
 
-  it.skipIf(!hasScreen)("스스로 끝나 저장까지 했는지 알려 준다", async () => {
+  it("스스로 끝나 저장까지 했는지 알려 준다", async () => {
     expect(await (await launch("clean")).close()).toBe(true);
     const crashed = await launch("crashed"); const closed = vi.fn(); crashed.context.on("close", closed);
     // 이 시험이 켠 크롬만 끝낸다.
@@ -146,7 +158,7 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     expect(await crashed.close()).toBe(false);
   }, 60_000);
 
-  it.skipIf(!hasScreen || !hasTmux)("tmux를 거쳐 켜면 tmux의 자식으로 뜨고, 서버의 환경변수는 받지 않으며, 똑같이 닫힌다 (#336)", async () => {
+  it.skipIf(!hasTmux)("tmux를 거쳐 켜면 tmux의 자식으로 뜨고, 서버의 환경변수는 받지 않으며, 똑같이 닫힌다 (#336)", async () => {
     const before = process.env.TMUX_TMPDIR; const { TMUX } = process.env; delete process.env.TMUX;
     // 쓰고 있는 tmux를 건드리지 않게 따로 켠다.
     process.env.TMUX_TMPDIR = fs.mkdtempSync(path.join(os.tmpdir(), "wam-tm-"));
@@ -174,7 +186,7 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     }
   }, 90_000);
 
-  it.skipIf(!hasScreen)("기록한 포트를 다른 프로젝트의 크롬이 쓰고 있으면 닫지 않는다", async () => {
+  it("기록한 포트를 다른 프로젝트의 크롬이 쓰고 있으면 닫지 않는다", async () => {
     const other = await launch("other"); const closed = vi.fn(); other.context.on("close", closed);
     try {
       const saved = JSON.parse(fs.readFileSync(path.join(root, "other", "wam-browser.json"), "utf8"));
@@ -186,7 +198,7 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     } finally { await other.close(); }
   }, 60_000);
 
-  it.skipIf(process.platform === "win32" || !hasScreen)("멈춰서 답하지 않는 앞의 크롬은 끝내고 새로 켠다 (#342)", async () => {
+  it.skipIf(process.platform === "win32")("멈춰서 답하지 않는 앞의 크롬은 끝내고 새로 켠다 (#342)", async () => {
     const stuck = await launch("stuck"); const { pid } = JSON.parse(fs.readFileSync(path.join(root, "stuck", "wam-browser.json"), "utf8")) as { pid: number };
     process.kill(pid, "SIGSTOP");
     try {
@@ -195,7 +207,7 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     } finally { try { process.kill(pid, "SIGKILL"); } catch { /* 이미 끝났다. */ } await stuck.close(); }
   }, 60_000);
 
-  it.skipIf(!hasScreen)("닫지 못하고 실패한 시험의 크롬도 정리한다 (#355)", async () => {
+  it("닫지 못하고 실패한 시험의 크롬도 정리한다 (#355)", async () => {
     const left = await launch("forgotten"); const closed = vi.fn(); left.context.on("close", closed);
     await closeLeftBrowsers(profiles);
     await vi.waitFor(() => expect(closed).toHaveBeenCalled(), { timeout: 5_000 });
@@ -209,7 +221,7 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 10_000, interval: 200 });
   }, 30_000);
 
-  it.skipIf(process.platform === "win32" || !hasScreen)("크롬이 켜지다 스스로 죽으면 한 번 다시 켠다 (#355)", async () => {
+  it.skipIf(process.platform === "win32")("크롬이 켜지다 스스로 죽으면 한 번 다시 켠다 (#355)", async () => {
     const file = path.join(root, "crash-once"); const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
     fs.writeFileSync(file, `#!/bin/sh\nif [ ! -e ${quote(`${file}.done`)} ]; then touch ${quote(`${file}.done`)}; kill -ABRT $$; fi\nexec ${quote(executable!)} "$@"\n`, { mode: 0o700 });
     // tmux는 끝난 것을 바로 거두지 않을 수 있어 다시 켤 때 이름이 겹치면 안 된다.
@@ -217,6 +229,13 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
       fs.rmSync(`${file}.done`, { force: true }); const browser = await launch(`crash-${throughTmux}`, { executablePath: file, throughTmux });
       try { await browser.pages()[0].goto(url); expect(await browser.pages()[0].textContent("a")).toBe("file"); } finally { expect(await browser.close()).toBe(true); }
     }
+  }, 60_000);
+
+  it.skipIf(process.platform === "win32")("이름을 맞추고 다시 켤 때 한 번 꺼져도 다시 켠다 (#389)", async () => {
+    const file = path.join(root, "quit-once"); const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
+    fs.writeFileSync(file, `#!/bin/sh\ncase "$*" in *--user-agent=*) if [ ! -e ${quote(`${file}.done`)} ]; then touch ${quote(`${file}.done`)}; exit 9; fi;; esac\nexec ${quote(executable!)} "$@"\n`, { mode: 0o700 });
+    const browser = await launch("quit", { executablePath: file, throughTmux: false });
+    try { expect(fs.existsSync(`${file}.done`)).toBe(true); await browser.pages()[0].goto(url); expect(await browser.pages()[0].textContent("a")).toBe("file"); } finally { expect(await browser.close()).toBe(true); }
   }, 60_000);
 
   it("켜지자마자 꺼지면 이유를 알리고 오래 기다리지 않는다", async () => {
