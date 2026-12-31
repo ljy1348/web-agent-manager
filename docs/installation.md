@@ -46,7 +46,7 @@ npm run desktop
 npm run desktop:package
 ```
 
-맥(Apple Silicon)이나 윈도우의 Git Bash에서는 저장소를 받은 뒤 `bash scripts/build-desktop-local.sh`로 GitHub 빌드와 같은 앱을 만들 수 있다. GitHub CLI 로그인이 필요하고, 맥에는 Xcode 명령줄 도구도 있어야 한다. 결과는 `release/local`에 놓이고, 이 컴퓨터에 설치된 앱의 [업데이트로도 받을 수 있다](operations/app-update.md#이-컴퓨터에서-만든-앱으로-업데이트). 저장소에 올릴 권한이 있으면 `--publish`를 붙여 미리보기로 공개할 수 있다. 다른 운영체제의 앱은 GitHub가 같은 번호로 만들고, 모두 모이면 하나로 공개한다. 공개하려면 커밋을 먼저 푸시해야 한다. GitHub 빌드와 달리 완성된 앱을 켜 보는 확인은 하지 않으므로 정식 버전은 GitHub에서 만든다.
+맥(Apple Silicon)이나 윈도우의 Git Bash에서는 저장소를 받은 뒤 `bash scripts/build-desktop-local.sh`로 GitHub 빌드와 같은 앱을 만들 수 있다. GitHub CLI 로그인이 필요하고, 맥에는 Xcode 명령줄 도구도 있어야 한다. 결과는 `release/local`에 놓이고, 이 컴퓨터에 설치된 앱의 [업데이트로도 받을 수 있다](operations/app-update.md#이-컴퓨터에서-만든-앱으로-업데이트). 맥에서는 `--all`을 붙이면 윈도우(x64)와 리눅스(x64) 앱까지 모두 만든다. Rosetta, Docker, wine은 필요 없다. 저장소에 올릴 권한이 있으면 `--publish`로 세 앱을 만들어 미리보기 하나로 공개할 수 있다. 공개하려면 커밋을 먼저 푸시해야 한다. GitHub 빌드와 달리 완성된 앱을 켜 보는 확인은 하지 않으므로 정식 버전은 GitHub에서 만든다.
 
 [릴리스 페이지](https://github.com/ljy1348/web-agent-manager/releases)에는 파일마다 설명이 함께 나온다. 보통은 아래 표의 설치 파일 하나만 받으면 된다.
 
