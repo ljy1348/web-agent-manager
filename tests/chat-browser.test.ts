@@ -615,6 +615,21 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await service.close(1); await service.open(1, page, 1); expect(await session()).toBeUndefined();
   }, 120_000);
 
+  it("사이트별로 나뉜 쿠키가 있어도 로그인을 받고 지우며, 껐다 켜도 나뉜 채로 남긴다 (#387)", async () => {
+    const inner = service as any; const live = (): any => inner.sessions.get(1).context; const page = internal || external; const partitionKey = { topLevelSite: "https://example.com", hasCrossSiteAncestor: false };
+    const send = (site: string, value: string): Promise<void> => service.importLogin(1, { kind: "site", site, sender: "one", cookies: value ? [{ name: "session", value, domain: `.${site}`, path: "/", secure: true, httpOnly: false, expires: -1 }] : [] } as any);
+    const split = (value: string): Promise<void> => live().addCookies([{ name: "session", value, domain: ".example.com", path: "/", secure: true, sameSite: "None", partitionKey }]);
+    const all = async (): Promise<unknown[]> => (await live().cookies()).filter(({ domain }: any) => domain === ".example.com").map((item: any) => [item.value, item.partitionKey ?? null]);
+    await service.clear(1, 1); await service.open(1, page, 1); await split("P"); expect(await all()).toEqual([["P", partitionKey]]);
+    await send("example.com", "A"); expect(await all()).toEqual([["A", null]]); await split("Q");
+    await service.close(1); await service.open(1, page, 1); expect((await all()).sort()).toEqual([["A", null], ["Q", partitionKey]]);
+    // 한 사이트를 지우지 못해도 나머지는 모두 지운다.
+    await send("example.org", "B"); const target = live().pages()[0].mainSession; const post = target.send.bind(target);
+    const stuck = vi.spyOn(target, "send").mockImplementation(async (...given: any[]) => { if (given[0] === "Network.deleteCookies" && given[1].domain === ".example.com") return {}; return post(...given); });
+    try { await expect(service.importLogin(1, { kind: "clear" })).rejects.toThrow("지우지 못했습니다"); } finally { stuck.mockRestore(); }
+    expect((await live().cookies()).some(({ domain }: any) => domain === ".example.org")).toBe(false); await service.importLogin(1, { kind: "clear" }); expect(await all()).toEqual([]);
+  }, 90_000);
+
   it("종류를 본 뒤 카드 칸으로 바뀐 칸에는 허용 없이 넣지 않는다 (#394)", async () => {
     const page = internal || external; await service.clear(1, 1); await service.open(1, page, 1); const tab = (service as any).sessions.get(1).page;
     try {

@@ -116,6 +116,9 @@ interface AxNode {
   backendDOMNodeId?: number;
 }
 
+// 어느 사이트 안에서 심은 쿠키인지(CHIPS, `Partitioned`). 이름이 같아도 이 값이 다르면 다른 쿠키다.
+export interface CookiePartition { topLevelSite: string; hasCrossSiteAncestor: boolean }
+
 export interface BrowserCookie {
   name: string;
   value: string;
@@ -125,6 +128,7 @@ export interface BrowserCookie {
   httpOnly: boolean;
   secure: boolean;
   sameSite?: "Strict" | "Lax" | "None";
+  partitionKey?: CookiePartition;
 }
 
 export interface CookieInput {
@@ -137,6 +141,7 @@ export interface CookieInput {
   httpOnly?: boolean;
   secure?: boolean;
   sameSite?: "Strict" | "Lax" | "None";
+  partitionKey?: CookiePartition;
 }
 
 export interface CdpRequest {
@@ -1552,7 +1557,8 @@ export class CdpContext extends EventEmitter {
 
   async cookies(): Promise<BrowserCookie[]> {
     const { cookies } = await this.connection.send<{ cookies: Array<Record<string, unknown>> }>("Storage.getCookies");
-    return cookies.map((item) => ({
+    // 임시 틀이 심은 쿠키는 가리킬 이름이 없어 따로 지우거나 보관할 수 없고, 그 틀과 함께 없어진다.
+    return cookies.filter((item) => item.partitionKeyOpaque !== true).map((item) => ({
       name: String(item.name ?? ""),
       value: String(item.value ?? ""),
       domain: String(item.domain ?? ""),
@@ -1561,6 +1567,7 @@ export class CdpContext extends EventEmitter {
       httpOnly: item.httpOnly === true,
       secure: item.secure === true,
       ...(typeof item.sameSite === "string" ? { sameSite: item.sameSite as "Strict" | "Lax" | "None" } : {}),
+      ...(item.partitionKey ? { partitionKey: { topLevelSite: String((item.partitionKey as CookiePartition).topLevelSite), hasCrossSiteAncestor: (item.partitionKey as CookiePartition).hasCrossSiteAncestor === true } } : {}),
     }));
   }
 
@@ -1576,29 +1583,20 @@ export class CdpContext extends EventEmitter {
       httpOnly: cookie.httpOnly === true,
       ...(cookie.expires !== undefined && cookie.expires > 0 ? { expires: cookie.expires } : {}),
       ...(cookie.sameSite ? { sameSite: cookie.sameSite } : {}),
+      ...(cookie.partitionKey ? { partitionKey: cookie.partitionKey } : {}),
     }));
     await this.connection.send("Storage.setCookies", { cookies: formatted });
   }
 
-  async clearCookies(filter?: { name?: string; domain?: string | RegExp; path?: string }): Promise<void> {
-    if (!filter) { await this.connection.send("Storage.clearCookies"); return; }
-    const all = await this.cookies();
-    const matched = all.filter((cookie) => {
-      if (filter.name !== undefined && cookie.name !== filter.name) return false;
-      if (filter.path !== undefined && cookie.path !== filter.path) return false;
-      if (filter.domain !== undefined) {
-        if (filter.domain instanceof RegExp) { if (!filter.domain.test(cookie.domain)) return false; }
-        else if (cookie.domain !== filter.domain) return false;
-      }
-      return true;
-    });
+  async clearCookies(): Promise<void> { await this.connection.send("Storage.clearCookies"); }
+
+  // 준 쿠키만 지운다. 지우지 못해도 알려 주지 않으므로, 꼭 없어져야 하면 다시 읽어 확인한다.
+  async removeCookies(cookies: BrowserCookie[]): Promise<void> {
     const session = this.pageList[0]?.mainSession;
-    for (const cookie of matched) {
-      if (session) {
-        await session.send("Network.deleteCookies", { name: cookie.name, domain: cookie.domain, path: cookie.path }).catch(() => undefined);
-      } else {
-        await this.connection.send("Storage.setCookies", { cookies: [{ name: cookie.name, value: "", domain: cookie.domain, path: cookie.path, expires: 1 }] }).catch(() => undefined);
-      }
+    for (const { name, domain, path, secure, partitionKey } of cookies) {
+      const at = { name, domain, path, ...(partitionKey ? { partitionKey } : {}) };
+      if (session) await session.send("Network.deleteCookies", at).catch(() => undefined);
+      else await this.connection.send("Storage.setCookies", { cookies: [{ ...at, value: "", secure, expires: 1 }] }).catch(() => undefined);
     }
   }
 

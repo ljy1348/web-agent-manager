@@ -46,14 +46,9 @@ export function withoutOwnLogin(body: unknown, ownUrls: readonly string[]): unkn
   return { ...body as object, cookies: cookies.filter((cookie: { domain?: unknown } | null) => typeof cookie?.domain !== "string" || !own.some((host) => belongsTo(cookie.domain as string, host))) };
 }
 
-// 고른 도메인의 쿠키를 지운다.
-async function removeCookies(context: CdpContext, chosen: (domain: string) => boolean): Promise<void> {
-  const domains = [...new Set((await context.cookies()).map(({ domain }) => domain).filter(chosen))];
-  if (domains.length) await context.clearCookies({ domain: new RegExp(`^(?:${domains.map((domain) => domain.replace(/[^\w-]/g, "\\$&")).join("|")})$`) });
-}
-
 type StoredCookie = BrowserCookie;
-const cookieKey = ({ name, domain, path }: { name: string; domain?: string; path?: string }): string => JSON.stringify([name, domain, path]);
+// 쿠키의 정체. 나뉘지 않은 쿠키는 앞 버전이 적어 둔 지문과 같아야 해서 셋만 쓴다.
+export const cookieKey = ({ name, domain, path, partitionKey }: Pick<CookieInput, "name" | "domain" | "path" | "partitionKey">): string => JSON.stringify([name, domain, path, ...(partitionKey ? [partitionKey.topLevelSite, partitionKey.hasCrossSiteAncestor] : [])]);
 const fingerprint = (cookie: StoredCookie): string => crypto.createHash("sha256").update(JSON.stringify([cookieKey(cookie), cookie.value])).digest("base64url");
 
 // 예전 규칙으로 함께 받았지만 지금은 다른 사이트인 쿠키의 지문. 어느 것을 더 보낼지는 사용자가 사이트마다 다시 고른다. kept는 그 뒤에 다시 고른 사이트다.
@@ -64,7 +59,7 @@ export async function legacyCookies(context: CdpContext, names: string[], kept: 
 // 지문이 같은 쿠키만 지우고, 있었던 수를 준다. 그 뒤에 새로 한 로그인은 값이 달라 건드리지 않는다.
 export async function removeExact(context: CdpContext, fingerprints: string[], kept: string[]): Promise<number> {
   const found = (await context.cookies()).filter((cookie) => !kept.includes(siteOfHost(cookie.domain)) && fingerprints.includes(fingerprint(cookie)));
-  for (const { name, domain, path } of found) await context.clearCookies({ name, domain, path });
+  await context.removeCookies(found);
   return found.length;
 }
 
@@ -82,11 +77,11 @@ export async function addEach(context: CdpContext, cookies: Parameters<CdpContex
 // 그 사이트의 쿠키를 받은 것으로 바꾼다. 받을 때와 같은 규칙으로 그 사이트의 것만 지우고 넣는다.
 // 지우라는 요청은 실패해도 알려 주지 않으므로, 앞의 쿠키가 정말 없어졌는지 다시 읽어 본다. 남아 있으면 바꾼 것이 아니다.
 export async function replaceCookies(context: CdpContext, site: string, received: ImportedCookie[]): Promise<void> {
-  const present = async (): Promise<string[]> => (await context.cookies()).filter(({ domain }) => siteOfHost(domain) === site).map(fingerprint);
-  const old = new Set(await present());
+  const present = async (): Promise<StoredCookie[]> => (await context.cookies()).filter(({ domain }) => siteOfHost(domain) === site);
+  let now = await present(); const old = new Set(now.map(fingerprint));
   for (let left = 3; old.size; left -= 1) {
-    await removeCookies(context, (domain) => siteOfHost(domain) === site);
-    if (!(await present()).some((item) => old.has(item))) break;
+    await context.removeCookies(now); now = await present();
+    if (!now.some((cookie) => old.has(fingerprint(cookie)))) break;
     if (left <= 1) throw new Error("앞의 로그인을 지우지 못했습니다.");
   }
   const cookies = received.filter(({ domain }) => siteOfHost(domain!) === site);

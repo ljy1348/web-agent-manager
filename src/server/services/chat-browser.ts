@@ -25,7 +25,7 @@ import { ChatGrants, type ChatGrant } from "./chat-grants";
 import { isSharedDomain, siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
 import { TEST_PROJECT } from "../../shared/test-access";
 import { addressOrSearch, fieldKind, hostOf, includesSite, isInsidePage, isInternalPage, isLocalPage, leadsToBlockedPage, maskSnapshot, mayUseAsset, normalizeBrowserUrl, paymentWords, readPayment, samePayment, siteOf, type PressText } from "./browser-rules";
-import { addEach, hasAll, legacyCookies, parseLoginImport, removeExact, replaceCookies, withoutOwnLogin, type Bookmark, type ImportedCookie, type LoginImport } from "./browser-login-import";
+import { addEach, cookieKey, hasAll, legacyCookies, parseLoginImport, removeExact, replaceCookies, withoutOwnLogin, type Bookmark, type ImportedCookie, type LoginImport } from "./browser-login-import";
 import { DedicatedBrowser, prepareBraveProfile } from "./dedicated-browser";
 import { isReadOnlyChat } from "./project-profile-launch";
 import { TextError } from "../core/text-error";
@@ -385,8 +385,11 @@ export class ChatBrowserService {
     fs.mkdirSync(this.profileDir(projectId), { recursive: true, mode: 0o700 });
     if (received.kind === "bookmarks") { fs.writeFileSync(this.bookmarksFile(projectId), JSON.stringify(received.bookmarks), { mode: 0o600 }); return; }
     if (received.kind === "clear") {
-      for (const site of Object.keys(this.sitesOf(projectId).imported ?? {})) await this.importSite(projectId, { site, cookies: [], from: "", renewed: false });
+      // 하나를 지우지 못해도 나머지는 모두 지운 뒤에 알린다.
+      const failed: unknown[] = [];
+      for (const site of Object.keys(this.sitesOf(projectId).imported ?? {})) await this.importSite(projectId, { site, cookies: [], from: "", renewed: false }).catch((error) => failed.push(error));
       fs.rmSync(this.bookmarksFile(projectId), { force: true });
+      if (failed.length) throw failed[0];
       return;
     }
     await this.importSite(projectId, received);
@@ -1847,7 +1850,7 @@ export class ChatBrowserService {
   }
 
   // 꺼진 브라우저를 켜면 그 사이트에 있을 쿠키. 아직 넣지 못한 로그인이 있으면 그것이 저장해 둔 쿠키를 대신한다.
-  private async storedCookies(projectId: number, credential?: string): Promise<Array<Pick<ImportedCookie, "name" | "domain" | "path">>> {
+  private async storedCookies(projectId: number, credential?: string): Promise<Array<Pick<ImportedCookie, "name" | "domain" | "path" | "partitionKey">>> {
     if (!credential) return (await this.savedCookies(projectId)).cookies;
     let cookies: ImportedCookie[] = [];
     try { await this.dependencies.vault.withSecret(credential, `browser:${projectId}`, async (text) => { cookies = JSON.parse(text) as ImportedCookie[]; }); } catch (error) { log.warn("가져온 로그인을 읽지 못했습니다", { projectId, error }); }
@@ -1855,10 +1858,9 @@ export class ChatBrowserService {
   }
 
   private async restoreCookies({ context }: Session, { saved: { cookies }, restore }: LoginPlan): Promise<void> {
-    const keyOf = ({ name, domain, path: at }: SavedCookies["cookies"][number]): string => JSON.stringify([name, domain, at]);
-    const have = new Set(restore === "missing" ? (await context.cookies()).map(keyOf) : []);
+    const have = new Set(restore === "missing" ? (await context.cookies()).map(cookieKey) : []);
     if (restore === "all") await context.clearCookies();
-    await addEach(context, cookies.filter((cookie) => restore === "session" ? cookie.expires === -1 : !have.has(keyOf(cookie))));
+    await addEach(context, cookies.filter((cookie) => restore === "session" ? cookie.expires === -1 : !have.has(cookieKey(cookie))));
   }
 
   // 받은 로그인을 적어 두고, 켜져 있으면 바로 넣는다. 꺼져 있으면 켤 때 넣는다. 쿠키가 없으면 그 사이트에서 로그아웃한 것이다.
