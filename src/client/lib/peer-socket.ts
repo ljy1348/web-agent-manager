@@ -18,7 +18,7 @@ export class PeerSocket extends EventTarget {
     this.peer = new RTCPeerConnection({ iceServers: stun.map((urls) => ({ urls })) });
     this.peer.ondatachannel = ({ channel }) => {
       // 서버가 살아 있는지 묻는 통로. 물을 때마다 답한다.
-      if (channel.label === "watch") { channel.onmessage = () => { if (channel.readyState === "open") channel.send("p"); }; return; }
+      if (channel.label === "watch") { channel.onmessage = () => this.tell(channel, "p"); return; }
       this.channel = channel;
       channel.binaryType = "arraybuffer";
       channel.onmessage = ({ data }) => { if (typeof data !== "string") this.read(new Uint8Array(data as ArrayBuffer)); else if (data === "E") this.close(); };
@@ -44,7 +44,7 @@ export class PeerSocket extends EventTarget {
     if (this.readyState !== 1 || this.channel?.readyState !== "open") return;
     const body = new TextEncoder().encode(text); const bytes = new Uint8Array(body.length + 4);
     new DataView(bytes.buffer).setUint32(0, body.length); bytes.set(body, 4);
-    for (let at = 0; at < bytes.length; at += CHUNK_BYTES) this.channel.send(bytes.subarray(at, at + CHUNK_BYTES));
+    for (let at = 0; at < bytes.length; at += CHUNK_BYTES) this.tell(this.channel, bytes.subarray(at, at + CHUNK_BYTES));
   }
 
   close(): void {
@@ -54,9 +54,15 @@ export class PeerSocket extends EventTarget {
     this.dispatchEvent(new Event("close"));
   }
 
+  // 통로로 보낸다. 막 닫혔거나 더 담지 못하면 던지므로, 끊긴 것으로 보고 다른 길로 넘어가게 한다.
+  private tell(channel: RTCDataChannel, data: string | Uint8Array<ArrayBuffer>): void {
+    if (channel.readyState !== "open") return;
+    try { channel.send(data as never); } catch { this.close(); }
+  }
+
   // 나뉘어 온 조각을 모아 글 하나가 다 차면 알린다. 받은 만큼 바로 알려야 서버가 이어 보낸다.
   private read(chunk: Uint8Array): void {
-    if (this.channel?.readyState === "open") this.channel.send(String(chunk.length));
+    if (this.channel) this.tell(this.channel, String(chunk.length));
     this.parts.push(chunk); this.size += chunk.length;
     while (this.readyState !== 3) {
       if (!this.need) {

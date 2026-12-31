@@ -454,7 +454,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
         if (turn) { await service.revokeSite(1, "attached-site", "127.0.0.1", 1); const again = service.agentRead(1, false); await allow("site", false); expect(await again).toMatchObject({ status: "denied" }); }
         await service.close(1); expect(granted(1)).toEqual(["site 127.0.0.1"]); expect(fs.readFileSync(path.join(root, "browser-profiles", "project-1", "wam-sites.json"), "utf8")).toBe(saved);
       }
-    } finally { await service.close(1); const ended = new Promise((resolve) => chrome.once("exit", resolve)); chrome.kill(); await ended; fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+    } finally { await service.close(1); const ended = new Promise((resolve) => chrome.once("exit", resolve)); chrome.kill("SIGKILL"); await ended; await new Promise((resolve) => setTimeout(resolve, 300)); fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
   }, 60_000);
 
   outside("Enter와 Space도 실제로 눌리는 결제 단추의 이름으로 묻고, 안쪽 틀까지 따라간다 (#342)", async () => {
