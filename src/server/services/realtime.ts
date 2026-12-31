@@ -24,6 +24,9 @@ import { parseBrowserInput, type BrowserInput, type BrowserState, type BrowserVi
 // 시청자마다 따로 세는 장면. sent는 보냈지만 봤다는 답이 없는 장면이고, latest는 자리가 나면 보낼 가장 새 장면이다.
 // window는 답을 기다리지 않고 이어 보낼 장수, base는 요즘 가장 빨랐던 답의 시간이다. acked는 답이 온 가장 새 장면의 번호, lane은 그 장면을 보낸 길이다. last는 가장 나중에 보낸 장면으로, 받기 전에 그 길이 끊기면 다시 보낸다.
 interface ViewerFrames { next: number; acked?: number; lastAt?: number; sent: Array<{ id: number; at: number; still: boolean; lane?: ScreenSocket }>; last?: { id: number; lane: ScreenSocket; frame: BrowserFrame }; latest: BrowserFrame | null; window: number; base: number; basedAt: number; low?: number; seen?: number; before?: { window: number; late: number }; note?: { from: number; to: number; made: number; waits: number[]; bytes: number }; retry?: NodeJS.Timeout }
+// 장면만 나르는 보조 길. attempt는 화면이 붙인 시도의 번호라, 앞 시도의 늦은 답을 가려낸다.
+interface Lane { link: string; attempt?: number; screen?: PeerScreen }
+const newFrames = (next = 1): ViewerFrames => ({ next, sent: [], latest: null, window: FRAME_WINDOW_START, base: Infinity, basedAt: 0 });
 
 interface ClientState {
   socket: WebSocket;
@@ -69,7 +72,7 @@ interface ClientState {
   // 장면을 글자로 바꾸지 않고 받을 수 있는 화면인지
   binary?: boolean;
   // 장면만 나르는 보조 길. 신호가 빠져 한 길이 막혀도 다음 장면은 다른 길로 간다(#369).
-  lanes?: Map<string, { link: string; screen?: PeerScreen }>;
+  lanes?: Map<string, Lane>;
   // 화면이 스스로 정한 번호. 회선이 바뀌어 다시 붙은 같은 화면을 알아본다(#378).
   screenId?: string;
   // 이 화면이 원격 브라우저에 대고 있는 손가락
@@ -280,7 +283,7 @@ export class RealtimeHub {
     for (const client of [...this.clients]) {
       const chatId = client.browserChatId;
       if (!chatId || !chatIds.has(chatId) || !this.isUsable(client)) continue;
-      const frames = client.frames ??= { next: 1, sent: [], latest: null, window: FRAME_WINDOW_START, base: Infinity, basedAt: 0 };
+      const frames = client.frames ??= newFrames();
       frames.latest = frame; if (!frame.still) this.noteFrame(client, frames);
       ready = this.sendLatestFrame(client) || ready;
     }
@@ -295,27 +298,30 @@ export class RealtimeHub {
   // 기다리던 가장 새 장면을 보내고, 다음 장면도 바로 보낼 수 있으면 true를 준다.
   // 자리가 없으면 자리가 날 때까지 스스로 다시 보고, 나면 다음 장면을 달라고 한다. 그래야 화면이 멈춘 뒤에도 마지막 장면이 간다.
   private sendLatestFrame(client: ClientState): boolean {
-    const { frames } = client; if (!frames || client.wants === "none") return false;
+    // 장면은 모두 여기로 나가므로 권한도 여기서 본다. 늦게 끊긴 길이나 타이머가 불러도 권한이 끝난 화면에는 보내지 않는다.
+    const { frames } = client; if (!frames || client.wants === "none" || !this.clients.has(client) || !this.isUsable(client)) return false;
     const lanes = this.frameLanes(client);
-    // 뒤에 보낸 장면이 먼저 도착했으면 앞의 것은 그 길만 막힌 것이다. 회선에 줄 선 것으로 세지 않는다.
-    const waiting = (): ViewerFrames["sent"] => frames.sent.filter(({ id }) => id > (frames.acked ?? 0));
-    // 답이 늦는 장면. 그 길은 신호가 빠져 막힌 것일 수 있어 고르지 않는다.
-    const late = (): ViewerFrames["sent"] => frames.base === Infinity ? [] : frames.sent.filter(({ at }) => Date.now() - at > lateAnswer(frames.base) + FRAME_STUCK_MS);
-    // 막히지 않은 길 가운데 가장 한가한 길
-    const load = (lane: ScreenSocket): number => frames.sent.filter((frame) => frame.lane === lane).length;
-    const free = (): ScreenSocket | undefined => { const stuck = new Set(late().map(({ lane }) => lane)); return lanes.filter((lane) => lane.bufferedAmount <= FRAME_BUFFER_BYTES && !stuck.has(lane)).sort((a, b) => load(a) - load(b))[0]; };
-    const hasRoom = (): boolean => {
+    // 다음 장면을 보낼 길. 보낼 자리가 없으면 없다. 한 번의 판단에는 같은 시각을 쓴다.
+    const pick = (): ScreenSocket | undefined => {
+      const now = Date.now(); const acked = frames.acked ?? 0;
       // 답을 기다리는 시간은 장면마다 따로 잰다. 하나가 늦었다고 방금 보낸 것까지 받은 것으로 보지 않는다.
-      const lost = frames.sent.filter(({ at }) => Date.now() - at > FRAME_ACK_MS);
-      if (lost.some(({ id }) => id > (frames.acked ?? 0))) frames.window = 1;
+      const lost = frames.sent.filter(({ at }) => now - at > FRAME_ACK_MS);
+      if (lost.some(({ id }) => id > acked)) frames.window = 1;
       if (lost.length) frames.sent = frames.sent.filter((frame) => !lost.includes(frame));
-      // 한 길만 늦으면 그 길이 막힌 것일 수 있어, 다른 길로 가장 새 장면을 한 장 보내 본다. 그것도 늦으면 회선에 줄이 선 것이므로 멈춘다.
-      const ahead = waiting(); const slow = new Set(late().filter((frame) => ahead.includes(frame)).map(({ lane }) => lane));
-      if (slow.size > 1) return false;
-      return ahead.filter(({ lane }) => !slow.has(lane)).length < (frames.latest?.still || slow.size ? 1 : Math.floor(frames.window)) && Boolean(free());
+      // 답이 늦는 장면. 그 길은 신호가 빠져 막힌 것일 수 있어 고르지 않는다.
+      const late = frames.base === Infinity ? [] : frames.sent.filter(({ at }) => now - at > lateAnswer(frames.base) + FRAME_STUCK_MS);
+      // 뒤에 보낸 장면이 먼저 도착했으면 앞의 것은 그 길만 막힌 것이다. 회선에 줄 선 것으로 세지 않는다.
+      // 한 길만 늦으면 다른 길로 가장 새 장면을 한 장 보내 본다. 그것도 늦으면 회선에 줄이 선 것이므로 멈춘다.
+      const slow = new Set(late.filter(({ id }) => id > acked).map(({ lane }) => lane)); if (slow.size > 1) return undefined;
+      const ahead = frames.sent.filter(({ id, lane }) => id > acked && !slow.has(lane)).length;
+      if (ahead >= (frames.latest?.still || slow.size ? 1 : Math.floor(frames.window))) return undefined;
+      // 막히지 않은 길 가운데 가장 한가한 길
+      const load = (lane: ScreenSocket): number => frames.sent.filter((frame) => frame.lane === lane).length;
+      return lanes.filter((lane) => lane.bufferedAmount <= FRAME_BUFFER_BYTES && !late.some((frame) => frame.lane === lane)).sort((a, b) => load(a) - load(b))[0];
     };
-    if (frames.latest && hasRoom()) {
-      const id = frames.next++; frames.lastAt = Date.now(); const lane = free()!; const { latest } = frames; const { data, ...about } = latest; const head = { chatId: client.browserChatId, id, ...about };
+    const lane = frames.latest ? pick() : undefined;
+    if (frames.latest && lane) {
+      const id = frames.next++; frames.lastAt = Date.now(); const { latest } = frames; const { data, ...about } = latest; const head = { chatId: client.browserChatId, id, ...about };
       frames.sent.push({ id, at: Date.now(), still: Boolean(latest.still), lane });
       // 직접 이은 길로는 사진을 그대로 보낸다. 글자로 바꾸면 3분의 1이 커진다.
       const bytes = client.binary && lane instanceof PeerScreen ? pictureOf(latest) : undefined;
@@ -323,8 +329,8 @@ export class RealtimeHub {
       if (bytes) (lane as PeerScreen).sendFrame(head, bytes); else lane.send(JSON.stringify({ type: "browser_frame", payload: { ...head, data } }));
       frames.last = { id, lane, frame: latest }; frames.latest = null;
     }
-    if (hasRoom()) { clearTimeout(frames.retry); frames.retry = undefined; return true; }
-    frames.retry ??= setTimeout(() => { frames.retry = undefined; if (client.frames === frames && this.isUsable(client)) this.resumeFrames(client); }, FRAME_RETRY_MS);
+    if (pick()) { clearTimeout(frames.retry); frames.retry = undefined; return true; }
+    frames.retry ??= setTimeout(() => { frames.retry = undefined; if (client.frames === frames) this.resumeFrames(client); }, FRAME_RETRY_MS);
     frames.retry.unref();
     return false;
   }
@@ -618,7 +624,7 @@ export class RealtimeHub {
         // 화면 번호는 기다리지 않고 받는다. 같은 화면이 다시 붙은 것이면 앞의 연결을 바로 닫아 이어 쓴다. 나머지는 차례를 기다린다.
         if (client.waiting && message.type !== "screen_id") { if (client.waiting.length < 100) client.waiting.push(raw); return; }
         if (message.type === "screen_id") { if (!direct) this.replaceScreen(client, (message as { id?: unknown }).id); return; }
-        if (/^direct_/.test(message.type ?? "")) { if (!direct) this.prepareDirect(client, message as { type: string; sdp?: string; why?: string; lane?: unknown }); return; }
+        if (/^direct_/.test(message.type ?? "")) { if (!direct) this.prepareDirect(client, message as { type: string; sdp?: string; why?: string; lane?: unknown; attempt?: unknown }); return; }
         // 지름길로 옮긴 뒤 원래 연결로 늦게 온 터미널 요청은 옮기기 전의 것이다.
         if (direct ? !DIRECT_MESSAGE.test(message.type ?? "") : client.direct && DIRECT_MESSAGE.test(message.type ?? "")) return;
         // 클라이언트가 우리 ping에 답한 것. 위에서 이미 생존 시각을 갱신했으므로 더 할 일이 없다.
@@ -722,7 +728,7 @@ export class RealtimeHub {
 
   // 화면이 더 빠른 길로 옮기게 돕는다. 이 컴퓨터의 앱이면 바로 붙을 표를 주고(#331), 아니면 WebRTC로 직접 잇는다(#367).
   // 권한은 원래 연결의 것을 그대로 쓰고, 원래 연결이 끊기면 함께 끊긴다.
-  private prepareDirect(client: ClientState, message: { type: string; sdp?: string; why?: string; lane?: unknown }): void {
+  private prepareDirect(client: ClientState, message: { type: string; sdp?: string; why?: string; lane?: unknown; attempt?: unknown }): void {
     const { type } = message;
     if (type === "direct_request") {
       const peer = client.relayed && this.mayPeer(client) && Boolean(this.peers?.settings.enabled);
@@ -737,10 +743,11 @@ export class RealtimeHub {
       if (client.peer) try { this.peers?.transport.answer(client.peer, message.sdp ?? ""); } catch { this.stopDirect(client, "화면이 보낸 접속 정보를 읽지 못했습니다."); }
       return;
     }
-    if (type === "direct_lane") { void this.startLane(client, message.lane); return; }
+    if (type === "direct_lane") { void this.startLane(client, message.lane, message.attempt); return; }
     if (type === "direct_lane_answer") {
       const lane = client.lanes?.get(String(message.lane));
-      if (lane) try { this.peers?.transport.answer(lane.link, message.sdp ?? ""); } catch { this.peers?.transport.drop(lane.link); }
+      // 앞 시도의 답은 지금의 길에 쓰지 않는다. 옛 화면은 번호를 보내지 않는다.
+      if (lane && lane.attempt === message.attempt) try { this.peers?.transport.answer(lane.link, message.sdp ?? ""); } catch { this.peers?.transport.drop(lane.link); }
       return;
     }
     if (type === "direct_stop") { this.stopDirect(client, DIRECT_ENDS[message.why ?? ""] ?? "화면이 닫았습니다."); return; }
@@ -790,10 +797,10 @@ export class RealtimeHub {
   }
 
   // 이미 직접 이은 화면에 장면만 나르는 길을 하나 더 연다. 열리지 않거나 끊기면 남은 길로 보낸다.
-  private async startLane(client: ClientState, name: unknown): Promise<void> {
+  private async startLane(client: ClientState, name: unknown, attempt: unknown): Promise<void> {
     const lanes = client.lanes ??= new Map();
     if (!this.peers?.settings.enabled || !client.peer || !client.direct || typeof name !== "string" || !/^\d$/.test(name) || lanes.has(name) || lanes.size >= MAX_LANES) return;
-    const { transport, stun } = this.peers; const lane: { link: string; screen?: PeerScreen } = { link: crypto.randomUUID() }; const { link } = lane; lanes.set(name, lane);
+    const { transport, stun } = this.peers; const lane: Lane = { link: crypto.randomUUID(), ...(typeof attempt === "number" ? { attempt } : {}) }; const { link } = lane; lanes.set(name, lane);
     const current = (): boolean => client.lanes?.get(name) === lane && this.clients.has(client);
     const timer = setTimeout(() => transport.drop(link), PEER_OPEN_MS); timer.unref();
     const gone = (): void => {
@@ -812,7 +819,7 @@ export class RealtimeHub {
         },
         closed: gone, stream: (stream) => stream.destroy(),
       }, stun, undefined, PEER_WINDOW_BYTES);
-      if (current()) client.socket.send(JSON.stringify({ type: "direct_lane_sdp", payload: { lane: name, sdp, stun } })); else transport.drop(link);
+      if (current()) client.socket.send(JSON.stringify({ type: "direct_lane_sdp", payload: { lane: name, attempt: lane.attempt, sdp, stun } })); else transport.drop(link);
     } catch { gone(); }
   }
 
@@ -848,8 +855,8 @@ export class RealtimeHub {
     }
   }
 
-  // 길이 바뀌면 앞의 길에서 잰 속도와 답을 버린다.
-  private forgetPace(client: ClientState): void { clearTimeout(client.frames?.retry); client.frames = undefined; }
+  // 길이 바뀌면 앞의 길에서 잰 속도와 답을 버린다. 번호는 이어서 센다. 앞의 길에 남은 장면이 늦게 닿아도 화면이 새 장면을 옛것으로 보지 않는다.
+  private forgetPace(client: ClientState): void { clearTimeout(client.frames?.retry); client.frames = client.frames && newFrames(client.frames.next); }
 
   // 같은 컴퓨터의 앱이 표를 들고 직접 붙는다. 쿠키를 쓰지 않으므로 다른 사이트가 대신 붙을 수 없다.
   private acceptDirect(request: IncomingMessage, socket: Duplex, head: Buffer): void {

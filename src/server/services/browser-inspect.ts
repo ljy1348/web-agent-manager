@@ -25,8 +25,8 @@ export function deviceKind(device: BrowserDevice): DeviceKind { return device ==
 // 페이지 안에서 돌며 줄어 보이는 비율과, 굴리면 고른 칸의 값이 바뀔 수 있는지 읽는다.
 export function readZoom(): { scale: number; changes: boolean } {
   let focused = document.activeElement;
-  // 같은 사이트의 틀은 안까지 본다. 다른 사이트의 틀은 볼 수 없어 바뀔 수 있는 것으로 본다.
-  for (let inside: Document | null; focused?.tagName === "IFRAME" && (inside = (focused as HTMLIFrameElement).contentDocument); ) focused = inside.activeElement;
+  // 같은 사이트의 틀과 그림자 요소는 안까지 본다. 다른 사이트의 틀은 볼 수 없어 바뀔 수 있는 것으로 본다.
+  for (let inner: Element | null | undefined; (inner = focused?.shadowRoot?.activeElement ?? (focused?.tagName === "IFRAME" ? (focused as HTMLIFrameElement).contentDocument?.activeElement : null)); ) focused = inner;
   return { scale: window.visualViewport?.scale ?? 1, changes: focused?.tagName === "IFRAME" || focused?.tagName === "INPUT" && (focused as HTMLInputElement).type === "number" };
 }
 

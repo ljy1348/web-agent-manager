@@ -30,6 +30,8 @@ describe("장면 켜고 끄기 (#369)", () => {
     const { sent, asked, state, cast, want } = setup(); await want("big"); void want("small"); void want(null); await want("big"); expect(sent.filter((item) => item !== "끔").length).toBeLessThan(4); expect(sent.at(-1)).toBe("크게");
     // 같은 것을 여러 번 부탁해도 일은 하나만 돌고, 되풀이해 거절당해도 밀린 일이 쌓이지 않는다.
     const count = sent.length; await Promise.all(Array.from({ length: 20 }, () => want("big"))); expect(sent).toHaveLength(count);
+    // 크롬이 답하지 않아도 그만두면 곧바로 끝난다. 새 탭이 앞 탭을 기다리지 않게 한다.
+    const stuck = setup(); stuck.state.hold = new Promise(() => undefined); const hung = stuck.want("big"); await stuck.cast.stop(); await hung; expect(stuck.asked).toEqual(["크게", "끔"]);
     let go!: () => void; state.hold = new Promise((resolve) => { go = resolve; }); const starting = want("small"); await vi.waitFor(() => expect(asked.at(-1)).toBe("작게")); const stopping = cast.stop(); go(); await Promise.all([starting, stopping]); expect(cast.receiving).toBe(false); expect(asked.at(-1)).toBe("끔"); await want("big"); expect(cast.receiving).toBe(false); expect(asked.at(-1)).toBe("끔");
   });
 });

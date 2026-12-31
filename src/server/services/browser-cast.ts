@@ -14,6 +14,9 @@ export class Screencast {
   private work: Promise<void> | null = null;
   private rest: NodeJS.Timeout | undefined;
   private ended = false;
+  private end!: () => void;
+  // 그만두면 크롬의 답을 기다리지 않는다.
+  private readonly over = new Promise<void>((resolve) => { this.end = resolve; });
 
   constructor(private readonly cdp: Pick<CdpSession, "send">, private readonly wanted: () => object | null, private readonly halted: () => void) {}
 
@@ -28,7 +31,7 @@ export class Screencast {
   }
 
   // 다시 켜지 않는다.
-  stop(): Promise<void> { this.ended = true; clearTimeout(this.rest); return this.halt(); }
+  stop(): Promise<void> { this.ended = true; this.end(); clearTimeout(this.rest); return this.halt(); }
 
   private async settle(): Promise<void> {
     let tries = 0;
@@ -37,9 +40,9 @@ export class Screencast {
       while (!this.ended && this.on !== this.wanted()) {
         if (this.on) { await this.halt(); continue; }
         const next = this.wanted()!; this.on = next;
-        try { await this.cdp.send("Page.startScreencast", { ...next }); } catch (error) {
+        try { await Promise.race([this.cdp.send("Page.startScreencast", { ...next }), this.over]); } catch (error) {
           this.on = null; tries += 1; if (tries >= RETRIES && this.wanted() === next) throw error;
-          await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+          await Promise.race([new Promise((resolve) => setTimeout(resolve, RETRY_MS)), this.over]);
         }
       }
     } catch (error) {

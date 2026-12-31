@@ -73,6 +73,8 @@ const VIDEO_AREA = 0.2;
 // 휠이 이보다 뜸하거나 자리가 이만큼 옮겨 갔으면 새로 굴리는 것으로 보고 페이지의 비율을 다시 읽는다.
 const ROLLING_MS = 400;
 const ROLLING_PX = 40;
+// 마우스가 이만큼 안에서 떨린 것은 같은 자리다. 더 옮겼으면 앞의 휠에 합치지 않아, 남은 양이 옆 칸으로 넘어가지 않는다.
+const STILL_PX = 4;
 // 한 번에 이보다 많이 굴리면 마우스 휠의 한 칸으로 보고 나눠 굴린다. 터치패드는 이미 잘게 온다. 남은 양은 COAST_MS마다 약 3분의 2씩 준다.
 const NOTCH_PX = 50;
 const COAST_MS = 45;
@@ -109,12 +111,9 @@ const isBlank = (session: Session): boolean => session.page.url() === "about:bla
 interface SavedSites { rules?: number; language?: Language; allowed?: string[]; signedIn: string[]; signedOut?: string[]; cookieCredential?: string; imported?: Record<string, { at: string; from?: string; credential?: string }>; legacy?: Record<string, string | null>; removed?: string[] }
 // 어떤 화면을 보고 판단했는지. 읽기와 승인이 같은 기준으로 그 화면이 그대로인지 본다(#308, #291).
 // documents는 그때 있던 틀마다 문서를 몇 번 열었는지다. 안쪽 틀이 다른 문서로 바뀌거나 사라진 것도 화면이 바뀐 것이다.
-// rewritten과 targets는 같은 주소를 다시 적은 페이지에서 조작할 것이 읽은 그대로인지 볼 때 쓴다.
-interface Look { page: Page; url: string; documents: Map<Frame, number>; inputs: number; rewritten: number; targets?: Map<string, string> }
-// 사용자에게 보인 결제 내용과, 그때까지 페이지가 같은 주소를 다시 적은 수. 그 뒤로 다시 적었으면 다른 주문일 수 있다.
-interface PaymentCard { info: PressInfo; rewritten: number }
+interface Look { page: Page; url: string; documents: Map<Frame, number>; inputs: number }
 // renewedAt은 다른 카드가 있던 자리에 새로 띄운 때다. 앞의 카드를 보고 누른 허용이 새 카드에 쓰이지 않게 한다.
-interface PendingApproval extends BrowserApproval { signature: string; renewedAt?: number; decision?: "allow" | "deny"; expiresAt: number; look: Look | null; payment: PaymentCard | null; settle: Array<() => void> }
+interface PendingApproval extends BrowserApproval { signature: string; renewedAt?: number; decision?: "allow" | "deny"; expiresAt: number; look: Look | null; payment: PressInfo | null; settle: Array<() => void> }
 // 전용 브라우저로 켰는지, 설치된 브라우저로 켰는지(#355)
 type BrowserKind = "own" | "installed";
 // 보관함의 쿠키. from은 그 쿠키가 있던 브라우저이고 모든 쿠키가 들어 있다. old는 앞 버전이 만료일 없는 쿠키만 적었거나 지운 것, null은 읽지 못한 것이다.
@@ -327,7 +326,7 @@ export class ChatBrowserService {
     const session = this.require(chatId);
     this.touch(session);
     session.lastUserInputAt = Date.now();
-    if (["back", "forward", "reload", "newTab", "selectTab", "closeTab"].includes(String(command))) session.userInputs += 1;
+    if (["back", "forward", "reload", "newTab", "selectTab", "closeTab"].includes(String(command))) { session.userInputs += 1; this.stopWheel(session); }
     if (command === "back") await session.page.goBack({ timeout: NAVIGATION_TIMEOUT_MS, waitUntil: "commit" }).catch(() => null);
     else if (command === "forward") await session.page.goForward({ timeout: NAVIGATION_TIMEOUT_MS, waitUntil: "commit" }).catch(() => null);
     else if (command === "reload") await session.page.reload({ timeout: NAVIGATION_TIMEOUT_MS, waitUntil: "commit" }).catch(() => null);
@@ -622,7 +621,7 @@ export class ChatBrowserService {
     if (session.dialog) return;
     // 앞의 조작을 기다리는 동안 온 휠은 하나로 합친다. 서버가 바빠도 밀리지 않는다(#369).
     const { x, y, dx, dy } = input; const queued = session.queuedWheel; const page = session.page.documentKey();
-    if (queued?.page === page && Math.hypot(queued.x - x, queued.y - y) <= ROLLING_PX) { Object.assign(queued, { x, y, dx: queued.dx + dx, dy: queued.dy + dy }); return; }
+    if (queued?.page === page && Math.hypot(queued.x - x, queued.y - y) <= STILL_PX) { Object.assign(queued, { x, y, dx: queued.dx + dx, dy: queued.dy + dy }); return; }
     const wheel: QueuedWheel = session.queuedWheel = { x, y, dx, dy, page, turn: session.wheelTurn };
     // 줄에서 꺼낸 휠에는 더 합치지 않는다.
     enqueue(() => { if (session.queuedWheel === wheel) session.queuedWheel = null; return this.applyWheel(session, wheel); });
@@ -727,15 +726,17 @@ export class ChatBrowserService {
     const { page } = session;
     const url = page.url();
     const local = isLocalPage(url);
-    // 조작할 요소. 키는 고른 칸에 들어가므로 무엇에 하는지 모른다.
-    const ref = action === "press" ? null : String(params.ref ?? "");
-    if (ref !== null && !/^\w{1,40}$/.test(ref)) throw new Error("web_agent_manager_browser_read에서 받은 ref가 필요합니다.");
     // 이미 바뀐 화면으로 사용자에게 승인을 묻지 않는다.
-    await this.assertAsRead(session, chatId, ref);
+    // 네이버처럼 다 열린 뒤 스스로 화면을 새로 고쳐 적는 사이트가 있다. 사용자가 손대지 않았으면 새로 읽어 바로 돌려줘, AI가 이어서 고르게 한다(#369).
+    const read = session.readAt.get(chatId);
+    if (read && read.page === page && read.url === url && read.inputs === session.userInputs && !await this.sameLook(session, read) && read.inputs === session.userInputs) {
+      return { ...await this.read(session, chatId, false), acted: false, message: "읽은 뒤에 페이지가 스스로 바뀌어 이 조작은 하지 않았습니다. 아래는 새로 읽은 화면입니다. 여기에서 다시 골라 조작하세요." };
+    }
+    await this.assertAsRead(session, chatId);
     // 요소를 찾고 승인을 받는 일은 앞에서 끝내고, 모든 동작을 여기로 모아 실행하기 바로 앞에서 읽은 화면 그대로인지 본다.
     // 누를 자리를 찾는 동안에도 사용자가 손을 대거나 AI를 멈출 수 있어, 누르거나 넣기 바로 앞에서 unmoved로 한 번 더 본다.
     const perform = async (run: (unmoved: () => boolean) => Promise<unknown>): Promise<AgentBrowserResult> => {
-      await this.assertAsRead(session, chatId, ref); const { userInputs } = session; const { rewritten } = page; const unmoved = (): boolean => session.userInputs === userInputs && page.rewritten === rewritten && !this.hasChanged(session, page, url);
+      await this.assertAsRead(session, chatId); const { userInputs } = session; const main = page.mainFrame(); const loads = loadsOf(session, main); const unmoved = (): boolean => session.userInputs === userInputs && loadsOf(session, main) === loads && !this.hasChanged(session, page, url);
       this.assertUnchanged(session, page, url);
       if (page.renewing()) throw new Error("고른 화면 크기에 맞게 페이지를 다시 여는 중입니다. 다시 읽고 시도해 주세요.");
       // 누르거나 넣은 뒤에는 앞서 읽은 화면과 받아 둔 허용을 쓰지 않는다. 글은 넣다가 실패해도 이미 바뀌었을 수 있지만, 거절한 것은 넣지 않은 것이다.
@@ -757,6 +758,8 @@ export class ChatBrowserService {
       }
       return perform(() => page.keyboard.press(key));
     }
+    const ref = String(params.ref ?? "");
+    if (!/^\w{1,40}$/.test(ref)) throw new Error("web_agent_manager_browser_read에서 받은 ref가 필요합니다.");
     const target = page.locator(`aria-ref=${ref}`);
     await target.evaluate(() => true, undefined, { timeout: 2_000 }).catch(() => { throw new Error("그 요소가 화면에 없습니다. 화면을 다시 읽어 주세요."); });
     if (action === "click") {
@@ -837,7 +840,7 @@ export class ChatBrowserService {
     const { page } = session;
     // 아직 아무것도 열지 않은 틀은 뺀다. 늦게 뜨는 광고나 지도가 처음 열린 것은 읽은 내용이 바뀐 것이 아니다.
     const frames = page.frames().filter((frame) => frame === page.mainFrame() || !["", "about:blank"].includes(frame.url()));
-    return { page, url: page.url(), documents: new Map(frames.map((frame) => [frame, loadsOf(session, frame)])), inputs: session.userInputs, rewritten: page.rewritten };
+    return { page, url: page.url(), documents: new Map(frames.map((frame) => [frame, loadsOf(session, frame)])), inputs: session.userInputs };
   }
 
   // 그때 본 화면이 그대로인지 본다. 기다리는 일을 모두 마친 뒤에 한 번에 견준다.
@@ -848,14 +851,10 @@ export class ChatBrowserService {
   }
 
   // 에이전트가 읽은 뒤 사용자가 누르거나 입력했거나, 탭이나 주소가 바뀌었으면 다시 읽게 한다(#308).
-  // 페이지가 같은 주소를 다시 적었으면 조작할 ref가 읽은 그대로인지도 본다. null이면 무엇에 하는지 몰라 다시 읽게 한다.
-  private async assertAsRead(session: Session, chatId: number, ref: string | null): Promise<void> {
+  private async assertAsRead(session: Session, chatId: number): Promise<void> {
     const read = session.readAt.get(chatId);
     if (!read) throw new Error("먼저 화면을 읽어 주세요.");
-    const { page } = read; const { rewritten } = page;
-    const sameTarget = async (): Promise<boolean> => { if (rewritten === read.rewritten) return true; const now = ref && await page.describeTarget(ref); return Boolean(now) && now === read.targets?.get(ref!); };
-    // 기다리는 일이 있는 것부터 보고, 사용자가 손댔는지는 마지막에 본다.
-    if (!await sameTarget() || !await this.sameLook(session, read) || page.rewritten !== rewritten) throw new Error("화면을 읽은 뒤 화면이 바뀌었거나 사용자가 직접 조작했습니다. 다시 읽고 시도해 주세요.");
+    if (!await this.sameLook(session, read)) throw new Error("화면을 읽은 뒤 화면이 바뀌었거나 사용자가 직접 조작했습니다. 다시 읽고 시도해 주세요.");
   }
 
   // 동작을 끝내고 바뀐 화면을 돌려준다. 확인창이 뜨면 동작이 끝나지 않으므로 먼저 알린다.
@@ -894,7 +893,7 @@ export class ChatBrowserService {
     // 모으는 사이 로그인이 바뀌어 허용을 거뒀으면 모은 것을 버리고 사용자에게 다시 묻는다.
     if (await this.mustAsk(session, chatId, url, "read")) return this.read(session, chatId, screenshot, retry);
     // 읽는 사이 한 번이라도 옮겨 다니면 주소가 같아도 다른 화면이 섞일 수 있다(#308).
-    if (page.url() === url && loadsOf(session, page.mainFrame()) === readAt.documents.get(page.mainFrame())) { session.readAt.set(chatId, { ...readAt, targets: page.seenTargets() }); return result; }
+    if (page.url() === url && loadsOf(session, page.mainFrame()) === readAt.documents.get(page.mainFrame())) { session.readAt.set(chatId, readAt); return result; }
     // 열리자마자 주소를 고쳐 쓰는 페이지가 많아 한 번은 처음부터 다시 읽는다.
     if (retry && page.url() === url) return this.read(session, chatId, screenshot, false);
     throw new Error("읽는 동안 화면이 바뀌었습니다. 다시 읽어 주세요.");
@@ -978,18 +977,19 @@ export class ChatBrowserService {
 
   // 돈이 나가는 것이면 사용자에게 묻고 누른다(#346). accept는 누르기 바로 앞에서 읽은 것이 허용한 그대로인지 본다.
   private async approve(session: Session, chatId: number, url: string, verb: string, read: () => Promise<PressInfo>, press: (accept: (now: PressInfo) => boolean) => Promise<AgentBrowserResult>): Promise<AgentBrowserResult> {
-    // 읽기 전에 세야 읽는 사이에 다시 적은 것도 안다.
-    const { page } = session; let { rewritten } = page; let info = await read(); let again = false; const { id } = info;
+    let info = await read(); let again = false; let paying = false; const { id } = info;
     for (let turn = 0; turn < 3; turn += 1) {
-      const asked = info; let granted: PressInfo | null = null; const shown = rewritten;
+      const asked = info; let granted: PressInfo | null = null;
+      // 결제를 묻던 것에서 결제라는 말이 사라졌으면 다른 것이다. 묻지 않고 누르는 것으로 넘어가지 않는다.
+      if (paying && !paymentIn(asked).length) break;
       if (paymentIn(asked).length) {
-        const card: PaymentCard = { info: asked, rewritten: shown };
+        paying = true; const card = { info: asked };
         const waiting = await this.askUser(session, { chatId, kind: "action", site: siteOf(url), summary: `${verb}: ${cardText(asked)}` }, `${verb} ${id}`, card, again);
         if (waiting) return waiting;
         // 자동 허용으로 지나간 것은 사용자가 허용한 것이 아니다. 누르기 전에 끄면 다시 묻는다.
         granted = this.isAuto(chatId) ? null : card.info; again = granted !== null;
       }
-      try { return await press((now) => { info = now; ({ rewritten } = page); return (!now.id || now.id === id) && (!paymentIn(now).length || this.isAuto(chatId) || granted !== null && rewritten === shown && samePress(granted, now)); }); } catch (error) {
+      try { return await press((now) => { info = now; return (!now.id || now.id === id) && (this.isAuto(chatId) || (granted ? samePress(granted, now) : !paying && !paymentIn(now).length)); }); } catch (error) {
         // 마우스를 올리면 나타난 결제 단추이거나, 그사이 자동 허용이 꺼졌거나, 답하는 동안 상품이나 금액이 바뀌었다. 바뀐 내용으로 다시 묻는다.
         if (!(error instanceof PressRefused) || info.id && info.id !== id) throw error;
       }
@@ -999,14 +999,14 @@ export class ChatBrowserService {
 
   // 허용되면 null을, 아직이거나 거절되면 에이전트에게 돌려줄 답을 준다.
   // 설명은 짧게 줄인 글이라, 무엇을 허용했는지는 key와 결제 내용(payment)으로 구별한다. 허용되면 payment에 사용자가 본 카드의 내용을 담는다. 나중에 같은 요청을 다시 불러도 대상이 다르면 새로 묻는다. again은 방금 허용한 것이 바뀌어 다시 묻는다는 뜻이다.
-  private async askUser(session: Session, request: Omit<BrowserApproval, "id">, key = "", payment: PaymentCard | null = null, again = false): Promise<AgentBrowserResult | null> {
+  private async askUser(session: Session, request: Omit<BrowserApproval, "id">, key = "", payment: { info: PressInfo } | null = null, again = false): Promise<AgentBrowserResult | null> {
     // 기다리는 동안 자동 허용을 켜거나 끌 수 있어, 물을 때마다 지금 상태를 본다(#346).
     if (this.isAuto(request.chatId)) return null;
     if (this.isTest(session.projectId)) throw new Error("시험용 브라우저에서는 사용자에게 허용을 물을 수 없습니다. 시험할 기기에서 직접 조작하거나, 사용자가 이 채팅의 브라우저 자동 허용을 켠 뒤 시험을 새로 시작하세요.");
     const signature = JSON.stringify([request.chatId, request.kind, request.site, key]);
     // 물어본 뒤 사용자가 금액이나 수량을 고쳤으면 앞서 받은 승인을 쓰지 않는다. 읽기 허용은 화면과 상관없다(#308).
     const waiting = session.approval;
-    const same = waiting?.signature === signature && (!payment || waiting.payment !== null && waiting.payment.rewritten === payment.rewritten && samePress(waiting.payment.info, payment.info));
+    const same = waiting?.signature === signature && (!payment || waiting.payment !== null && samePress(waiting.payment, payment.info));
     const stale = Boolean(same && waiting.look && !await this.sameLook(session, waiting.look));
     const look = request.kind === "action" ? session.readAt.get(request.chatId) ?? null : null;
     let approval = session.approval;
@@ -1017,7 +1017,7 @@ export class ChatBrowserService {
       const replaced = again || approval && !approval.decision && approval.expiresAt >= Date.now();
       this.dropApproval(session);
       const chat = this.dependencies.database.prepare("SELECT title FROM chats WHERE id = ?").get(request.chatId) as { title: string | null } | undefined;
-      approval = { ...request, chatTitle: chat?.title?.slice(0, 80) ?? "", id: crypto.randomUUID(), signature, ...(replaced ? { renewedAt: Date.now() } : {}), expiresAt: Date.now() + APPROVAL_LIFE_MS, look, payment, settle: [] };
+      approval = { ...request, chatTitle: chat?.title?.slice(0, 80) ?? "", id: crypto.randomUUID(), signature, ...(replaced ? { renewedAt: Date.now() } : {}), expiresAt: Date.now() + APPROVAL_LIFE_MS, look, payment: payment?.info ?? null, settle: [] };
       session.approval = approval;
       this.publish(session);
       // 방금 허용한 사용자에게 바뀐 카드를 다시 보일 때는 알리지 않는다.
@@ -1034,7 +1034,7 @@ export class ChatBrowserService {
     if (this.isAuto(request.chatId) || request.kind === "site" && allowsSite(session.sites, request.chatId, request.site)) return null;
     if (session.approval !== approval) return session.paused ? { status: "stopped", message: "사용자가 요청을 멈췄습니다." } : { status: "waiting_for_user", message: "로그인이나 화면이 바뀌어 앞선 승인 요청을 거뒀습니다. 같은 요청을 다시 부르면 사용자에게 다시 묻습니다." };
     if (!approval.decision) return { status: "waiting_for_user", message: `사용자의 승인을 기다립니다(${request.summary}). 사용자에게 WAM의 브라우저에서 확인해 달라고 알리고, 승인되면 같은 요청을 다시 부르세요.` };
-    session.approval = null; if (payment && approval.payment) payment.info = approval.payment.info;
+    session.approval = null; if (payment && approval.payment) payment.info = approval.payment;
     this.publish(session);
     return approval.decision === "allow" ? null : { status: "denied", message: "사용자가 거절했습니다. 다른 방법으로 우회하지 말고 사용자에게 물어보세요." };
   }
@@ -1290,7 +1290,8 @@ export class ChatBrowserService {
 
   private async show(session: Session, page: Page): Promise<void> {
     if (session.page === page && session.cdp) return;
-    const previous = session.cdp; this.turn(session);
+    // 앞 탭의 장면 보내기를 바로 그만둔다. 멈춘 탭이면 켜기를 되풀이하느라 새 탭이 오래 기다린다.
+    const previous = session.cdp; this.turn(session); void session.stopFrames?.().catch(() => undefined);
     session.page = page;
     session.cdp = null;
     this.syncMirror(session);
@@ -1309,7 +1310,7 @@ export class ChatBrowserService {
 
   // 휴대폰이나 태블릿 크기로 바꾼다. 배치가 달라지므로 앞서 읽은 화면으로는 조작하지 못하게 한다(#292).
   private async resize(session: Session): Promise<void> {
-    session.userInputs += 1;
+    session.userInputs += 1; this.stopWheel(session);
     await this.cast(session);
     this.publish(session);
   }
@@ -1397,7 +1398,9 @@ export class ChatBrowserService {
   // 지금 탭과 크기로 장면 보내기를 맞춘다. 보는 화면이 없거나 모두 직접 그리고 있으면 크기만 맞추고 멈춘다. 겹쳐 부르면 이중으로 보내므로 차례로 한다.
   private cast(session: Session, retries = 3): Promise<void> {
     // 다시 열리는 동안에도 보던 화면이 나오게, 장면을 켠 뒤에 기기를 맞춘다.
-    const task = session.castQueue.then(() => this.restartCast(session, retries)).then(() => this.fitDevice(session).catch((error) => log.warn("고른 화면 크기에 맞게 다시 열지 못했습니다", { error })));
+    // 장면을 켜지 못했어도 기기는 맞춘다. 장면은 나중에 스스로 다시 켜진다.
+    const started = session.castQueue.then(() => this.restartCast(session, retries));
+    const task = started.catch(() => undefined).then(() => this.fitDevice(session).catch((error) => log.warn("고른 화면 크기에 맞게 다시 열지 못했습니다", { error }))).then(() => started);
     session.castQueue = task.catch(() => undefined);
     return task;
   }
@@ -1607,7 +1610,7 @@ export class ChatBrowserService {
     if (rolling.changes) { session.userInputs += 1; page.touch(); }
     // 크롬은 휠의 양을 페이지의 단위로 쓴다. 줄어 보이는 페이지도 손가락만큼 움직이게 나눈다(#370).
     const step = { dx: dx / rolling.scale, dy: dy / rolling.scale }; const { coast } = session;
-    if (coast?.page === seen) { Object.assign(coast, { x, y, dx: coast.dx + step.dx, dy: coast.dy + step.dy }); return; }
+    if (coast?.page === seen && Math.hypot(coast.x - x, coast.y - y) <= STILL_PX) { coast.dx += step.dx; coast.dy += step.dy; return; }
     // 숫자 칸은 휠이 온 횟수만큼 값이 바뀌므로 나누지 않는다.
     if (rolling.changes || Math.hypot(dx, dy) < NOTCH_PX) { this.relay(session, page.mouse.wheel(x, y, step.dx, step.dy)); return; }
     void this.coastWheel(session, page, session.coast = { page: seen, x, y, ...step, turn });
