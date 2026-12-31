@@ -208,9 +208,22 @@ async function closeChrome(chrome: Running, browser: CdpBrowser | null, profile?
   return clean;
 }
 
-// 크롬을 직접 켠다.
-function startDirectly(executablePath: string, args: string[], env: Record<string, string>): Running {
-  const child = spawn(executablePath, args, { env, stdio: "ignore", detached: process.platform !== "win32" });
+// 루트로 켠 크롬의 그래픽 프로세스는 루트의 특권을 내려놓는다. 다른 사용자의 홈처럼 남에게 닫힌 폴더 아래에 브라우저가 있으면
+// 제 그래픽 파일을 열지 못해 WebGL이 꺼진다(#390). 특권 없이도 그 폴더까지 들어갈 수 있는 그룹을 고른다. 바꿀 필요가 없거나 그런 그룹이 없으면 undefined다.
+export function groupToReach(file: string): number | undefined {
+  if (!root()) return undefined;
+  const folders: fs.Stats[] = [];
+  for (let folder = path.dirname(file); ; folder = path.dirname(folder)) { folders.push(fs.statSync(folder)); if (folder === path.dirname(folder)) break; }
+  const opens = (groups: number[]): boolean => folders.every(({ uid, gid, mode }) => mode & (uid === 0 ? 0o100 : groups.includes(gid) ? 0o010 : 0o001));
+  if (opens([process.getgid!(), ...process.getgroups!()])) return undefined;
+  const group = folders.map(({ gid }) => gid).find((gid) => opens([gid]));
+  if (group === undefined) log.warn("브라우저가 있는 폴더의 권한 때문에 WebGL이 켜지지 않을 수 있습니다", { folder: path.dirname(file) });
+  return group;
+}
+
+// 크롬을 직접 켠다. group을 주면 그 그룹으로 켠다.
+function startDirectly(executablePath: string, args: string[], env: Record<string, string>, group?: number): Running {
+  const child = spawn(executablePath, args, { env, stdio: "ignore", detached: process.platform !== "win32", ...(group === undefined ? {} : { gid: group }) });
   let failed = false;
   child.once("error", () => { failed = true; });
   return {
@@ -323,7 +336,7 @@ async function startProgram(options: LaunchOptions, name: string, env: Record<st
   // 있어도 쓸 수 없는 컴퓨터에서는 묶지 않고 켠다.
   const usable = kept.program === program || await new Promise<boolean>((resolve) => { execFile(kept.program, ["-c", kept.args[1], "true"], { timeout: 5_000 }, (error) => resolve(!error)); });
   if (!usable) log.warn("브라우저를 정한 코어에 묶지 못해 그대로 켭니다", { cpus: kept.args[1] });
-  return startDirectly(usable ? kept.program : program, usable ? kept.args : args, env);
+  return startDirectly(usable ? kept.program : program, usable ? kept.args : args, env, groupToReach(program));
 }
 
 // 프로필 하나로 브라우저를 켠다.

@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { cpuList, keepWithinCores, launchBrowser } from "../src/server/services/browser-launch";
+import { cpuList, groupToReach, keepWithinCores, launchBrowser } from "../src/server/services/browser-launch";
 import { findBrowserExecutable } from "../src/server/services/browser-rules";
 import { closeLeftBrowsers, quietBrowser } from "./quiet-browser";
 
@@ -27,6 +27,20 @@ describe("CPU 한도에 맞춰 켜기 (#369)", () => {
     for (const same of [kept(4, [0, 1, 2, 3]), kept(8, [0, 1, 2, 3]), kept(undefined, [0, 1]), kept(2, []), kept(2, [0, 1, 2, 3], null)]) expect(same).toEqual(plain);
   });
   it("커널이 적은 코어 번호를 푼다", () => { expect(cpuList("0-3")).toEqual([0, 1, 2, 3]); expect(cpuList("1,4-5")).toEqual([1, 4, 5]); expect(cpuList("")).toEqual([]); });
+});
+
+describe.runIf(process.platform === "linux" && process.getuid?.() === 0)("루트로 켜기 (#390)", () => {
+  it("다른 사용자의 홈처럼 닫힌 폴더 아래의 브라우저는 그 폴더에 들어갈 수 있는 그룹으로 켠다", () => {
+    const top = fs.mkdtempSync(path.join(os.tmpdir(), "wam-reach-")); const home = path.join(top, "home"); const own = path.join(home, "data"); fs.mkdirSync(own, { recursive: true, mode: 0o700 }); const file = path.join(own, "brave");
+    const set = (mode: number, user = 1_234, group = 1_234): number | undefined => { fs.chownSync(home, user, group); fs.chmodSync(home, mode); return groupToReach(file); };
+    try {
+      fs.chmodSync(top, 0o755);
+      expect(set(0o750)).toBe(1_234); expect(set(0o755)).toBeUndefined(); expect(set(0o750, 0, 0)).toBeUndefined(); expect(set(0o700)).toBeUndefined();
+      // 그 그룹으로는 정말 들어가지고, 바꾸지 않으면 들어가지지 않는다. 특권을 내려놓고 본다.
+      set(0o750); const reach = (gid: number): number | null => spawnSync("setpriv", ["--bounding-set=-all", "--inh-caps=-all", `--regid=${gid}`, "--clear-groups", "/bin/ls", own]).status;
+      if (!spawnSync("setpriv", ["--version"]).error) { expect(reach(1_234)).toBe(0); expect(reach(0)).not.toBe(0); }
+    } finally { fs.rmSync(top, { recursive: true, force: true }); }
+  });
 });
 
 describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
