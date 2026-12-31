@@ -35,7 +35,7 @@ export async function startStage(delay = 0, outside = "", rate = Infinity) {
   app.use("/api", createBrowserRouter(service));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo; const { token } = createWebSession(database, { sessionTtlHours: 1 } as unknown as AppConfig, 1)!;
-  const sent: Json[] = []; const received: Json[] = []; let bytes = 0; const wait = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, delay));
+  const sent: Json[] = []; const received: Json[] = []; let bytes = 0; const wait = (): Promise<void> => delay ? new Promise((resolve) => setTimeout(resolve, delay)) : Promise.resolve();
   // 답을 보내지 않게 붙잡아 둔 화면(앱을 뒤로 보낸 휴대폰)
   const held = new Map<Page, Array<() => void>>(); const lines = new Map<Page, { close: () => void }>();
   // 이만큼의 자원 요청은 회선이 끊긴 것처럼 실패한다.
@@ -43,8 +43,8 @@ export async function startStage(delay = 0, outside = "", rate = Infinity) {
   // 직접 그린 문서가 실제로 부른 WAM의 주소. 보안 정책이 막은 것은 여기까지 오지 않는다.
   const inner: string[] = [];
   // 채팅 화면을 열고 브라우저 칸을 펼친다. url이 비어 있으면 이미 켜 둔 브라우저를 함께 본다.
-  const open = async (page: Page, url: string, device?: "phone"): Promise<void> => {
-    await page.addInitScript({ content: "try { localStorage.setItem('wam-browser-fast', '1'); } catch { /* 틀 안 */ }" });
+  const open = async (page: Page, url: string, device?: "phone", fast = true): Promise<void> => {
+    if (fast) await page.addInitScript({ content: "try { localStorage.setItem('wam-browser-fast', '1'); } catch { /* 틀 안 */ }" });
     await page.routeWebSocket("**/ws**", (route) => {
       const upstream = new NodeWebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { Cookie: `web_agent_manager_session=${token}` } });
       const ready = new Promise<void>((resolve) => upstream.once("open", () => resolve()));

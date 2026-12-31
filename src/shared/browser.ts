@@ -76,6 +76,8 @@ export interface BrowserState {
   // AI가 확인하느라 잠깐 바꾼 크기인지, 고른 크기에 맞게 다시 여는 중이라 글자와 누르기를 받지 않는지(#370)
   deviceByAgent?: boolean;
   renewing?: boolean;
+  // 손가락의 움직임을 그대로 받을 수 있는지. 옛 버전의 컴퓨터에는 휠로 보낸다.
+  touch?: boolean;
   problems?: number;
   // 쓰던 브라우저에 연결한 상태면 그 종류(#291)
   attached?: BrowserChannel | null;
@@ -97,15 +99,12 @@ export type MirrorInput =
 export type BrowserInput =
   // held는 움직이는 동안 누르고 있는 단추다. 뗀 것을 놓쳐도 다음 움직임에서 바로잡히게 매번 보낸다.
   | { kind: "mouse"; type: "move" | "down" | "up"; x: number; y: number; button: "left" | "right" | "middle"; clicks: number; held?: "left" | "right" | "middle" }
-  // id는 이 휠을 처리한 뒤 BrowserScroll로 돌려받을 번호다(#369).
-  | { kind: "wheel"; x: number; y: number; dx: number; dy: number; id?: number }
+  | { kind: "wheel"; x: number; y: number; dx: number; dy: number }
+  // 손가락으로 끈 것. 슬라이드와 지도도 휴대폰에서처럼 움직이게 그대로 전한다. t는 댄 뒤로 지난 시간(ms)이다.
+  | { kind: "touch"; type: "start" | "move" | "end" | "cancel"; x: number; y: number; t: number }
   | MirrorInput
   | { kind: "text"; text: string }
   | { kind: "key"; key: string; modifiers: string[] };
-
-// 휠에 대한 답(#369). 받은 번호마다 반드시 한 번 답한다. 합쳐서 처리한 것은 번호를 모두 담는다. page는 그 문서의 이름이다.
-// moved는 안쪽 칸까지 보아 무엇이든 굴러갔는지이고, null이면 아직 모른다. at은 처리하기 전후의 위치와 끝이며, 읽지 못했으면 없다.
-export interface BrowserScroll { ids: number[]; page: string; moved: boolean | null; at?: { from: number; y: number; max: number } }
 
 const KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 const MODIFIERS = new Set(["Shift", "Alt", "ControlOrMeta"]);
@@ -127,8 +126,11 @@ export function parseBrowserInput(value: unknown): BrowserInput | null {
   if (x === null || y === null || x < 0 || y < 0) return null;
   if (input.kind === "wheel") {
     const dx = number("dx", 10_000); const dy = number("dy", 10_000);
-    const id = number("id", Number.MAX_SAFE_INTEGER);
-    return dx === null || dy === null ? null : { kind: "wheel", x, y, dx, dy, ...(id === null ? {} : { id }) };
+    return dx === null || dy === null ? null : { kind: "wheel", x, y, dx, dy };
+  }
+  if (input.kind === "touch") {
+    const t = number("t", 3_600_000);
+    return t === null || t < 0 || !["start", "move", "end", "cancel"].includes(String(input.type)) ? null : { kind: "touch", type: input.type as "move", x, y, t };
   }
   if (input.kind !== "mouse" || !["move", "down", "up"].includes(String(input.type)) || !["left", "right", "middle"].includes(String(input.button))) return null;
   return { kind: "mouse", type: input.type as "move", x, y, button: input.button as "left", clicks: Math.min(3, Math.max(1, Math.round(number("clicks", 1_000) ?? 1))), ...(["left", "right", "middle"].includes(String(input.held)) ? { held: input.held as "left" } : {}) };

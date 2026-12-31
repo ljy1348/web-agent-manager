@@ -1,13 +1,13 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Ellipsis, Globe, Hand, Plus, RotateCw, X } from "lucide-react";
-import type { BrowserInput, BrowserPick, BrowserScroll, BrowserState } from "../../../shared/browser";
+import type { BrowserInput, BrowserPick, BrowserState } from "../../../shared/browser";
 import type { MirrorPiece } from "../../../shared/browser-mirror";
 import { api, resolveApiUrl } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { sendScreen, useScreenLink } from "../../lib/direct-socket";
 import { FrameCanvas } from "./frame-canvas";
 import { canMirror, PageView, type FrameWant } from "./page-view";
-import { Glide, ScrollFollow } from "./scroll-follow";
+import { Glide } from "./glide";
 import { language, serverLabel, t } from "../../lib/i18n";
 import { BrowserAppCard, BrowserAppStatus, needsBrowserApp, useBrowserApp } from "./BrowserAppCard";
 import { BrowserImportDialog } from "./BrowserImportDialog";
@@ -15,6 +15,8 @@ import { BrowserPickForm, BrowserProblemList, BrowserSizeSelect, BrowserTools, t
 import "./browser-panel.css";
 
 type Send = (message: Record<string, unknown>) => void;
+// 원격에 대고 있는 손가락. timer는 다음 움직임을 묶어 보내려고 기다리는 것이다.
+interface Finger { x: number; y: number; at: number; timer: number }
 interface Frame { data: string; width: number; height: number; scrollY?: number; page?: string }
 
 // 채팅의 브라우저 상태를 받아 온다. 같은 프로젝트의 다른 채팅에서 바뀐 것도 함께 반영한다(#288).
@@ -70,10 +72,10 @@ export function BrowserRequests({ chatId, state, onState }: { chatId: number; st
   </div>;
 }
 
-// 서버가 밀려 답하지 못한 휠이 이보다 쌓이면 더 미끄러지지 않는다. 쌓인 만큼 손을 뗀 뒤에도 굴러간다.
-const MAX_PENDING = 25;
 const SPECIAL_KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 
+// 휠과 손가락의 움직임을 전하는 가장 짧은 간격. 반 프레임이다.
+const MOVE_GAP_MS = 8;
 // 손가락으로 쓰는 화면인지. 이때는 페이지의 입력칸을 눌러도 자판이 뜨지 않아 따로 쓰는 칸이 필요하다.
 const touchScreen = (): boolean => window.matchMedia("(pointer: coarse)").matches;
 // 보고 있는 기기의 종류. 채팅 옆 칸은 태블릿에서도 좁으므로 칸이 아니라 화면으로 정한다(#370).
@@ -93,21 +95,19 @@ const readFast = (): boolean => { try { return window.localStorage.getItem(FAST_
 const saveFast = (on: boolean): void => { try { if (on) window.localStorage.setItem(FAST_KEY, "1"); else window.localStorage.removeItem(FAST_KEY); } catch { /* 저장하지 못해도 이번 화면에서는 바뀐다. */ } };
 
 // direct면 원격 페이지를 이 기기에서 직접 그린다(#376). 고를 때와 고른 자리를 보일 때는 자리가 정확한 장면을 쓴다.
-function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direct, onPick, marked }: { chatId: number; socket: WebSocket | null; typing: boolean; onTyping: (open: boolean) => void; renewing: boolean; direct: boolean; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
+function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direct, fingers, onPick, marked }: { chatId: number; socket: WebSocket | null; typing: boolean; onTyping: (open: boolean) => void; renewing: boolean; direct: boolean; fingers: boolean; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
   const link = useScreenLink(main);
   const box = useRef<HTMLDivElement>(null);
   const keyboard = useRef<HTMLTextAreaElement>(null);
   const touchKeys = useRef<HTMLInputElement>(null);
   const image = useRef<HTMLCanvasElement>(null);
   const canvas = useRef<FrameCanvas | null>(null);
-  const follow = useRef(new ScrollFollow());
   const glide = useRef(new Glide());
-  // 미끄러지기 시작할 때까지 보낸 마지막 휠의 번호
-  const glideFrom = useRef<number | null>(null);
-  const painting = useRef(0);
+  const gliding = useRef(0);
   const frameRef = useRef<Frame | null>(null);
   const early = useRef<Frame | null>(null);
-  const touch = useRef<{ x: number; y: number; moved: boolean; stopped: boolean } | null>(null);
+  // from은 댄 때, finger는 원격에 댄 손가락의 지금 자리다.
+  const touch = useRef<{ x: number; y: number; moved: boolean; stopped: boolean; from: number; finger?: Finger } | null>(null);
   const lastDown = useRef({ at: 0, x: 0, y: 0, count: 0 });
   const wheel = useRef({ x: 0, y: 0, dx: 0, dy: 0, timer: 0 });
   const movedAt = useRef(0);
@@ -164,14 +164,6 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
     };
     const receive = (event: MessageEvent): void => {
       if (typeof event.data !== "string") return;
-      if (event.data.startsWith('{"type":"browser_scroll"')) {
-        const { payload } = JSON.parse(event.data) as { payload: BrowserScroll & { chatId: number } };
-        if (payload.chatId !== chatId) return;
-        // 미끄러지며 굴린 것이 아무것도 움직이지 않았으면 선다. 그 전에 끌던 때의 답은 보지 않는다.
-        const id = follow.current.settle(payload, performance.now());
-        if (id !== null && payload.moved === false && glideFrom.current !== null && id > glideFrom.current) glide.current.stop();
-        return;
-      }
       if (event.data.startsWith('{"type":"browser_mirror"')) {
         const { payload } = JSON.parse(event.data) as { payload: MirrorPiece & { chatId: number } };
         if (payload.chatId === chatId) page?.receive(payload);
@@ -200,34 +192,28 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
   useLayoutEffect(() => view.current?.fit(), [mirrored, frame]);
   useEffect(() => () => send({ type: "browser_leave" }), [chatId, main]);
 
-  useEffect(() => () => { cancelAnimationFrame(painting.current); canvas.current?.close(); canvas.current = null; }, []);
+  useEffect(() => () => { cancelAnimationFrame(gliding.current); canvas.current?.close(); canvas.current = null; }, []);
 
   useEffect(() => { const first = early.current; if (first && image.current) { early.current = null; void show(first); } });
 
-  // 장면을 풀어 그린다. 먼저 밀어 둔 만큼은 새 장면의 위치에 맞춰 줄인다.
+  // 받은 장면을 그린다. 원격의 화면을 그대로 보이고, 아직 모르는 부분을 지어내지 않는다.
   async function show(next: Frame): Promise<void> {
     // 첫 장면은 캔버스가 놓인 뒤에 그린다. 멈춰 있는 페이지는 다음 장면이 오지 않으므로 버리지 않는다.
     if (!image.current) { early.current = next; return; }
     const target = canvas.current ??= new FrameCanvas(image.current);
-    if (!await target.load(next.data, next.scrollY === undefined ? undefined : next.scrollY / next.height, next.page).catch(() => false) || canvas.current !== target) return;
+    if (!await target.show(next.data).catch(() => false) || canvas.current !== target) return;
+    if (frameRef.current?.page !== next.page) glide.current.stop();
     frameRef.current = next;
     if (target.picture) view.current?.frame(target.picture, next);
-    if (follow.current.frame(next)) glide.current.stop();
-    paint();
   }
 
-  // 지금 장면을 손가락만큼 밀어 그린다. 밀어 둔 것이 있거나 미끄러지는 동안에는 이어서 그린다.
-  function paint(): void {
-    cancelAnimationFrame(painting.current); painting.current = 0;
-    const now = performance.now(); const { x, y } = wheel.current;
-    const move = glide.current.step(now);
-    if (move) { if (follow.current.ended(move.dy) || follow.current.pending > MAX_PENDING) glide.current.stop(); else push(x, y, move.dx, move.dy); }
-    const shift = follow.current.shift(now);
-    canvas.current?.draw(shift / (frameRef.current?.height || 1));
-    if (move || shift) painting.current = requestAnimationFrame(paint);
+  // 튕긴 뒤 멈출 때까지 프레임마다 굴린다.
+  function slide(): void {
+    const move = glide.current.step(performance.now()); const { x, y } = wheel.current;
+    if (move) { push(x, y, move.dx, move.dy); gliding.current = requestAnimationFrame(slide); }
   }
 
-  // 휠은 기본 스크롤을 막아야 하므로 직접 등록한다.
+  // React가 다루지 않는 신호를 직접 등록한다. 휠은 기본 스크롤을 막아야 한다.
   useEffect(() => {
     const element = box.current;
     if (!element) return;
@@ -236,8 +222,10 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
       const unit = event.deltaMode === 1 ? 16 : 1;
       scroll(event.clientX, event.clientY, event.deltaX * unit, event.deltaY * unit);
     };
-    element.addEventListener("wheel", onWheel, { passive: false });
-    return () => element.removeEventListener("wheel", onWheel);
+    // pointermove는 다음 프레임까지 기다렸다가 온다. 손가락은 기다리지 않는 신호로 받는다. 이 신호가 없는 브라우저는 pointermove로 받는다.
+    const onRaw = (event: Event): void => { if (fingers && !onPick && (event as PointerEvent).pointerType === "touch") swipe(event as PointerEvent); };
+    element.addEventListener("wheel", onWheel, { passive: false }); element.addEventListener("pointerrawupdate", onRaw);
+    return () => { element.removeEventListener("wheel", onWheel); element.removeEventListener("pointerrawupdate", onRaw); };
   });
 
   // 화면의 위치를 원격 페이지의 좌표로 바꾼다. 누른 채 밖으로 나갔으면(outside) 가장자리로 본다.
@@ -250,23 +238,43 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
   }
   function scroll(clientX: number, clientY: number, dx: number, dy: number): void {
     const at = point(clientX, clientY);
-    if (!at) return;
-    push(at.x, at.y, dx, dy);
-    if (!painting.current) painting.current = requestAnimationFrame(paint);
+    if (at) push(at.x, at.y, dx, dy);
   }
   // 원격 페이지의 좌표로 굴린다.
   function push(x: number, y: number, dx: number, dy: number): void {
-    const pending = wheel.current; follow.current.add(dy);
+    const pending = wheel.current;
     Object.assign(pending, { x, y }); pending.dx += dx; pending.dy += dy;
     // 처음 것은 바로 보내고, 이어지는 것만 묶어 보낸다(#366).
     if (!pending.timer) flushScroll();
   }
-  // 모인 만큼 보내고, 더 모이면 40ms 뒤에 이어 보낸다.
+  // 모인 만큼 보내고, 더 모이면 조금 뒤에 이어 보낸다.
   function flushScroll(): void {
     const pending = wheel.current; pending.timer = 0;
     if (!pending.dx && !pending.dy) return;
-    input({ kind: "wheel", x: pending.x, y: pending.y, dx: pending.dx, dy: pending.dy, id: follow.current.flush(performance.now()) }); pending.dx = 0; pending.dy = 0;
-    pending.timer = window.setTimeout(flushScroll, 40);
+    input({ kind: "wheel", x: pending.x, y: pending.y, dx: pending.dx, dy: pending.dy }); pending.dx = 0; pending.dy = 0;
+    pending.timer = window.setTimeout(flushScroll, MOVE_GAP_MS);
+  }
+  // 손가락의 지금 자리를 전한다. 화면 밖으로 나갔으면 가장자리로 본다.
+  function finger(type: "start" | "move" | "end" | "cancel"): void {
+    const now = touch.current; const at = now?.finger && point(now.finger.x, now.finger.y, true);
+    if (at) input({ kind: "touch", type, ...at, t: Math.max(0, now.finger!.at - now.from) });
+  }
+  // 처음 움직임은 바로, 이어지는 것은 묶어서 전한다.
+  function drag(event: PointerEvent, held: Finger): void {
+    const spot = { x: event.clientX, y: event.clientY, at: event.timeStamp }; Object.assign(held, spot); if (held.timer) return;
+    finger("move"); held.timer = window.setTimeout(() => { held.timer = 0; if (touch.current?.finger === held && held.at !== spot.at) finger("move"); }, MOVE_GAP_MS);
+  }
+  // 대고 있던 손가락을 거둔다.
+  function drop(type: "end" | "cancel"): void { window.clearTimeout(touch.current?.finger?.timer); finger(type); touch.current = null; }
+  // 손가락이 움직였다. 같은 움직임이 두 가지 신호로 온다.
+  function swipe(event: PointerEvent): void {
+    const start = touch.current; if (!start || !event.isPrimary) return;
+    if (start.finger) { if (start.finger.at !== event.timeStamp) drag(event, start.finger); return; }
+    if (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 8) return;
+    // 화면에 줄여 보일 때도 손가락이 움직인 만큼 그림이 움직이게 한다.
+    const zoom = (frameRef.current?.width ?? 1) / (image.current?.getBoundingClientRect().width || 1); const dx = (start.x - event.clientX) * zoom; const dy = (start.y - event.clientY) * zoom;
+    scroll(event.clientX, event.clientY, dx, dy); glide.current.move(dx, dy, event.timeStamp);
+    Object.assign(start, { x: event.clientX, y: event.clientY, moved: true, stopped: false });
   }
   function press(type: "down" | "up", clientX: number, clientY: number, button: "left" | "right" | "middle" = "left"): void {
     const at = point(clientX, clientY, type === "up"); const last = lastDown.current;
@@ -287,26 +295,19 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
       onPointerDown={(event) => {
         if (onPick) { event.preventDefault(); return; }
         if (event.pointerType === "touch") {
+          // 두 손가락을 대면 끌거나 누른 것이 아니다. 모두 떼고 다시 댈 때까지 아무것도 하지 않는다.
+          if (!event.isPrimary) { drop("cancel"); return; }
+          const spot = { x: event.clientX, y: event.clientY };
           // 미끄러지는 중에 누르면 서기만 하고 페이지를 누르지 않는다.
           const stopped = glide.current.step(performance.now()) !== null; glide.current.press(event.timeStamp);
-          glideFrom.current = null;
-          // 두 손가락을 대면 끌거나 튕긴 것이 아니다. 모두 떼고 다시 댈 때까지 아무것도 하지 않는다.
-          touch.current = event.isPrimary ? { x: event.clientX, y: event.clientY, moved: false, stopped } : null; return;
+          touch.current = { ...spot, moved: false, stopped, from: event.timeStamp, ...(fingers ? { finger: { ...spot, at: event.timeStamp, timer: 0 } } : {}) }; finger("start"); return;
         }
         event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
         keyboard.current?.focus({ preventScroll: true }); press("down", event.clientX, event.clientY, buttonOf(event));
       }}
       onPointerMove={(event) => {
         if (onPick) return;
-        const start = touch.current;
-        if (event.pointerType === "touch") {
-          if (!start || !event.isPrimary || (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 8)) return;
-          // 화면에 줄여 보일 때도 손가락이 움직인 만큼 그림이 움직이게 한다.
-          const zoom = (frameRef.current?.width ?? 1) / (image.current?.getBoundingClientRect().width || 1); const dx = (start.x - event.clientX) * zoom; const dy = (start.y - event.clientY) * zoom;
-          scroll(event.clientX, event.clientY, dx, dy); glide.current.move(dx, dy, event.timeStamp);
-          touch.current = { x: event.clientX, y: event.clientY, moved: true, stopped: false };
-          return;
-        }
+        if (event.pointerType === "touch") { swipe(event.nativeEvent); return; }
         if (Date.now() - movedAt.current < 50) return;
         movedAt.current = Date.now();
         const held = event.buttons & 1 ? "left" : event.buttons & 2 ? "right" : event.buttons & 4 ? "middle" : undefined;
@@ -317,11 +318,14 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direc
         // 누를 때 고르면 떼는 동작이 페이지로 간다.
         if (onPick) { const at = point(event.clientX, event.clientY); if (at) onPick(at); return; }
         if (event.pointerType !== "touch") { press("up", event.clientX, event.clientY, buttonOf(event)); return; }
-        const start = touch.current; touch.current = null;
-        if (start?.moved) { if (glide.current.release(event.timeStamp)) { glideFrom.current = follow.current.sent; paint(); } return; }
+        const start = touch.current;
+        // 튕기거나 다음 장으로 넘기거나 누르는 것은 원격 페이지가 스스로 한다.
+        if (start?.finger) { Object.assign(start.finger, { x: event.clientX, y: event.clientY, at: event.timeStamp }); drop("end"); return; }
+        touch.current = null;
+        if (start?.moved) { if (glide.current.release(event.timeStamp)) slide(); return; }
         if (start && !start.stopped) { press("down", event.clientX, event.clientY); press("up", event.clientX, event.clientY); }
       }}
-      onPointerCancel={() => { touch.current = null; glide.current.stop(); }}>
+      onPointerCancel={() => { drop("cancel"); glide.current.stop(); }}>
       <div className={`browser-frame${renewing ? " renewing" : ""}`} aria-busy={renewing || undefined} hidden={!frame} style={frame ? { width: `min(${frame.width}px, 100cqw${mirrored ? "" : `, ${100 * frame.width / frame.height}cqh`})` } : undefined}>
         <canvas ref={image} role="img" aria-label={t("브라우저 화면")} aria-hidden={mirrored || undefined} style={frame ? { aspectRatio: `${frame.width} / ${frame.height}` } : undefined} />
         <div className="browser-pages" ref={pages} inert={!mirrored} />
@@ -451,7 +455,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
     {picking && <p className="browser-status" role="status">{t("고칠 곳을 누르세요. 페이지는 눌리지 않습니다.")}</p>}
     {running && showProblems && Boolean(state!.problems) && <BrowserProblemList chatId={chatId} url={state!.url} count={state!.problems!} onAsk={ask} />}
     {floating && <BrowserRequests chatId={chatId} state={state} onState={onState} />}
-    {running ? <><BrowserScreen chatId={chatId} socket={socket} typing={typing} onTyping={setTyping} direct={direct} renewing={Boolean(state!.renewing)} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : choosing ? <BrowserAppCard app={app!} onDownload={() => { setPending(pending ?? address); void changeApp({ download: true }); }} onSkip={useOther} /> : <div className="browser-empty"><Globe size={28} aria-hidden="true" />
+    {running ? <><BrowserScreen chatId={chatId} socket={socket} typing={typing} onTyping={setTyping} direct={direct} fingers={Boolean(state!.touch)} renewing={Boolean(state!.renewing)} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : choosing ? <BrowserAppCard app={app!} onDownload={() => { setPending(pending ?? address); void changeApp({ download: true }); }} onSkip={useOther} /> : <div className="browser-empty"><Globe size={28} aria-hidden="true" />
       <b>{busy ? t("브라우저를 켜는 중…") : t("주소를 입력해 브라우저를 여세요")}</b>
       <p>{t("여기서 로그인하면 AI가 이어서 작업합니다. 만든 화면은 localhost 주소로 볼 수 있습니다.")}</p>
     </div>}

@@ -713,6 +713,8 @@ export class CdpPage extends EventEmitter {
     up: (x: number, y: number, options?: MouseOptions) => Promise<void>;
     wheel: (x: number, y: number, dx: number, dy: number) => Promise<void>;
   };
+  // 손가락 하나. at은 손가락이 실제로 움직인 때(초)다. 크롬이 이것으로 튕긴 속도를 잰다.
+  readonly finger: { start: (x: number, y: number, at: number) => Promise<void>; move: (x: number, y: number, at: number) => Promise<void>; end: (at: number) => Promise<void>; cancel: () => Promise<void> };
 
   readonly keyboard: {
     insertText: (text: string) => Promise<void>;
@@ -741,6 +743,11 @@ export class CdpPage extends EventEmitter {
       down: async (x, y, { button = "left", clickCount = 1 } = {}) => { this.touch(); await this.waitForPaint(); await mouse("mousePressed", x, y, { button, clickCount, buttons: MOUSE_BITS[button] }); },
       up: (x, y, { button = "left", clickCount = 1 } = {}) => mouse("mouseReleased", x, y, { button, clickCount, buttons: 0 }),
       wheel: async (x, y, deltaX, deltaY) => { await this.waitForPaint(); await mouse("mouseWheel", x, y, { deltaX, deltaY }); },
+    };
+    const touch = async (type: string, touchPoints: Array<{ x: number; y: number; id: number }>, timestamp?: number): Promise<void> => { await this.mainSession.send("Input.dispatchTouchEvent", { type, touchPoints, ...(timestamp ? { timestamp } : {}) }); };
+    this.finger = {
+      start: (x, y, at) => touch("touchStart", [{ x, y, id: 1 }], at),
+      move: (x, y, at) => touch("touchMove", [{ x, y, id: 1 }], at), end: (at) => touch("touchEnd", [], at), cancel: () => touch("touchCancel", []),
     };
 
     this.keyboard = {

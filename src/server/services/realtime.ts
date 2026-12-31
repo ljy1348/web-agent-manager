@@ -19,7 +19,7 @@ import type { ShellState } from "../../shared/shells";
 import type { TestAccessService, TestScope } from "./test-access";
 import { MirrorViewer, type MirrorAudience, type MirrorBody } from "./mirror-viewer";
 import type { MirrorShot } from "../../shared/browser-mirror";
-import { parseBrowserInput, type BrowserInput, type BrowserScroll, type BrowserState, type BrowserViewport } from "../../shared/browser";
+import { parseBrowserInput, type BrowserInput, type BrowserState, type BrowserViewport } from "../../shared/browser";
 
 // 시청자마다 따로 세는 장면. sent는 보냈지만 봤다는 답이 없는 장면이고, latest는 자리가 나면 보낼 가장 새 장면이다.
 // window는 답을 기다리지 않고 이어 보낼 장수, base는 요즘 가장 빨랐던 답의 시간이다.
@@ -364,13 +364,6 @@ export class RealtimeHub {
   shellState(payload: ShellState): void { this.sendToAdmins("shell_state", payload); }
 
   // 열린 주소와 승인 요청이 실려 있어 관리자에게만 보낸다.
-  // 휠을 처리한 뒤의 위치를 그 브라우저를 보는 화면에 장면과 같은 길로 보낸다(#369).
-  browserScroll(chatIds: ReadonlySet<number>, payload: BrowserScroll): void {
-    for (const client of this.clients) {
-      if (client.browserChatId && chatIds.has(client.browserChatId) && this.isUsable(client)) this.screenSocket(client).send(JSON.stringify({ type: "browser_scroll", payload: { chatId: client.browserChatId, ...payload } }));
-    }
-  }
-
   // 이 브라우저를 직접 그리는 화면들
   private mirrorViewers(chatIds: ReadonlySet<number>): MirrorViewer[] {
     return [...this.clients].flatMap((client) => client.mirror && client.browserChatId && chatIds.has(client.browserChatId) && this.isUsable(client) ? [client.mirror] : []);

@@ -9,7 +9,7 @@ import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { isInsidePage, findBrowserExecutable } from "../src/server/services/browser-rules";
 import { ChatBrowserService } from "../src/server/services/chat-browser";
 import { CredentialVault } from "../src/server/services/credential-vault";
-import type { BrowserScroll, BrowserState } from "../src/shared/browser";
+import type { BrowserState } from "../src/shared/browser";
 import { closeLeftBrowsers, quietBrowser } from "./quiet-browser";
 
 vi.mock("node:child_process", async (original) => (await import("./without-window")).withoutWindow(await original()));
@@ -28,7 +28,7 @@ function imageSize(data: string): string {
 
 describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   let server: http.Server; let port = 0; let root = ""; let database: AppDatabase; let service: ChatBrowserService;
-  const states: BrowserState[] = []; const frames: Array<{ data: string; width: number; height: number; still?: boolean; scrollY?: number; page?: string }> = []; const scrolls: BrowserScroll[] = [];
+  const states: BrowserState[] = []; const frames: Array<{ data: string; width: number; height: number; still?: boolean; scrollY?: number; page?: string }> = [];
   // 외부 사이트처럼 다루게 하려고 이 컴퓨터로 이어지는 다른 이름을 쓴다.
   let external = ""; let local = ""; let internal = "";
   // Windows의 크롬은 0.0.0.0을 열지 않는다. 승인 판정은 운영체제와 상관없는 코드라 다른 곳에서 확인한다.
@@ -53,7 +53,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   const create = (capacity = { cpuCores: 2, availableMemory: 8e9, cpuUsage: 0 }): ChatBrowserService => new ChatBrowserService({
     database, dataDir: root, ownUrls: ["http://127.0.0.1:1"], vault: new CredentialVault(database, root), capacity: () => capacity,
     attachEndpoint: () => attachUrl, executable: () => executable,
-    transport: { browserFrame: (_ids, frame) => { frames.push(frame); return frames.length < room; }, browserState: (state) => { states.push(state); }, browserScroll: (_ids, scroll) => { scrolls.push(scroll); }, browserMirror: () => undefined, mirrorRoom: () => false, framesWanted: () => wanted },
+    transport: { browserFrame: (_ids, frame) => { frames.push(frame); return frames.length < room; }, browserState: (state) => { states.push(state); }, browserMirror: () => undefined, mirrorRoom: () => false, framesWanted: () => wanted },
   });
 
   beforeAll(async () => {
@@ -1016,29 +1016,25 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect(await page.evaluate(() => (window as any).kept)).toBe("남음"); expect(service.state(1).notice).toBeNull();
   }, 30_000);
 
-  it("휠을 처리한 뒤 실제 위치를 화면의 픽셀로 알린다. 폭 980으로 줄어 보이는 페이지도 굴린 만큼 움직인다 (#369, #370)", async () => {
-    await service.open(1, `${local}/names`, 1); await service.view(1, { width: 900, height: 700, scale: 2 }); const { page } = (service as any).sessions.get(1);
+  it("폭 980으로 줄어 보이는 페이지도 굴린 만큼 움직이고, 쉬지 않고 굴려도 빠뜨리지 않는다 (#369, #370)", async () => {
+    await service.open(1, `${local}/names`, 1); await service.view(1, { width: 900, height: 700, scale: 2 }); const { page } = (service as any).sessions.get(1); const top = (): Promise<number> => page.evaluate(() => scrollY * visualViewport!.scale);
     await page.evaluate(() => { document.body.style.cssText = "height:9000px;background:linear-gradient(red,blue)"; });
-    let id = 0; const roll = async (dy: number, y = 300): Promise<BrowserScroll> => { id += 1; service.input(1, { kind: "wheel", x: 100, y, dx: 0, dy, id }); await until(() => scrolls.at(-1)?.ids.includes(id)); return scrolls.at(-1)!; };
-    expect(await roll(120.5)).toMatchObject({ page: page.documentKey(), moved: true }); expect(Math.abs(scrolls.at(-1)!.at!.y - 120.5)).toBeLessThan(1.5);
+    const roll = (dy: number): void => service.input(1, { kind: "wheel", x: 100, y: 300, dx: 0, dy }); const reach = (want: number): Promise<void> => vi.waitFor(async () => expect(Math.abs(await top() - want)).toBeLessThan(3), { timeout: 5_000 });
+    roll(120.5); await reach(120.5);
     // 크기를 바꾼 바로 뒤에 굴려도 새 배율로 움직인다.
     await service.command(1, "device", undefined, "phone"); await vi.waitFor(async () => expect(await page.evaluate(() => visualViewport!.scale)).toBeLessThan(0.5), { timeout: 5_000 });
-    const from = await page.evaluate(() => scrollY * visualViewport!.scale); const reply = await roll(120); const after = reply.at!; expect(Math.abs(after.y - from - 120)).toBeLessThan(2);
-    const max = await page.evaluate(() => (document.scrollingElement!.scrollHeight - visualViewport!.height) * visualViewport!.scale); expect(Math.abs(after.max - max)).toBeLessThan(2);
-    await until(() => Math.abs((frames.at(-1)?.scrollY ?? 0) - after.y) < 2); expect(frames.at(-1)!.page).toBe(reply.page);
-    // 쉬지 않고 잇달아 굴려도 답마다 그 번호까지 굴린 만큼이고, 합쳐져도 모두 굴러간다. 섞이면 화면이 손가락보다 앞서거나 놓친다.
-    const start = after.y; const first = id; scrolls.length = 0;
-    for (let turn = 0; turn < 15; turn += 1) { id += 1; service.input(1, { kind: "wheel", x: 100, y: 300, dx: 0, dy: 20, id }); await new Promise((resolve) => setTimeout(resolve, 12)); }
-    await until(() => scrolls.at(-1)?.ids.includes(id)); for (const { ids, at } of scrolls) { expect(Math.abs(at!.y - start - 20 * (ids.at(-1)! - first)), `${ids.at(-1)! - first}번째`).toBeLessThan(3); expect(at!.y - at!.from).toBeGreaterThan(15); }
-    // 합친 것까지 번호마다 꼭 한 번 답한다.
-    expect(scrolls.flatMap((scroll) => scroll.ids)).toEqual(Array.from({ length: 15 }, (_, turn) => first + 1 + turn));
-    // 맨 위에서 위로 굴리면 아무것도 움직이지 않는다. 안쪽 칸만 굴러가면 페이지의 위치는 그대로지만 움직인 것이다.
-    await roll(-5_000); expect(await roll(-50)).toMatchObject({ moved: false, at: { y: 0 } });
-    await page.evaluate(() => { document.body.innerHTML = "<div style='position:fixed;inset:0;overflow:auto'><div style='height:9000px'></div></div>"; }); expect(await roll(90)).toMatchObject({ moved: true, at: { y: 0 } });
-    // 웹 컴포넌트 안에서 굴러가는 칸도 알아본다.
-    await page.evaluate(() => { document.body.innerHTML = "<div id=host></div>"; document.querySelector("#host")!.attachShadow({ mode: "open" }).innerHTML = "<div style='position:fixed;inset:0;overflow:auto'><div style='height:9000px'></div></div>"; }); expect(await roll(90)).toMatchObject({ moved: true, at: { y: 0 } });
-    // 페이지가 바빠 늦게 그려도 굴러가지 않는다고 답하지 않는다.
-    await page.evaluate(() => { document.body.innerHTML = ""; document.body.style.height = "9000px"; const busy = (): void => { const end = performance.now() + 180; while (performance.now() < end); requestAnimationFrame(busy); }; requestAnimationFrame(busy); }); expect((await roll(90)).moved).not.toBe(false);
+    const from = await top(); roll(120); await reach(from + 120); await until(() => Math.abs((frames.at(-1)?.scrollY ?? 0) - from - 120) < 3); expect(frames.at(-1)!.page).toBe(page.documentKey());
+    for (let turn = 0; turn < 15; turn += 1) { roll(20); await new Promise((resolve) => setTimeout(resolve, 12)); } await reach(from + 420);
+    // 페이지가 바빠도 굴린 만큼 모두 굴러간다.
+    await page.evaluate(() => { const busy = (): void => { const end = performance.now() + 180; while (performance.now() < end); requestAnimationFrame(busy); }; requestAnimationFrame(busy); }); for (let turn = 0; turn < 5; turn += 1) roll(20); await reach(from + 520);
+  }, 40_000);
+
+  it("손가락을 대고 있던 화면이 닫히면 원격에서는 누르지 않은 것으로 하고 뗀다. 굴러가기만 한 것은 내용을 바꾼 것으로 세지 않는다", async () => {
+    await service.open(1, `${local}/names`, 1); await service.view(1, { width: 900, height: 700, scale: 1 }); const session = (service as any).sessions.get(1); const { page } = session;
+    await page.evaluate(() => { document.body.style.height = "9000px"; const seen: string[] = (window as any).seen = []; for (const type of ["touchstart", "touchend", "touchcancel", "click"]) addEventListener(type, () => seen.push(type)); }); const seen = (): Promise<string[]> => page.evaluate(() => (window as any).seen); const touch = (type: "start" | "move" | "end", y: number, t: number): void => service.input(1, { kind: "touch", type, x: 300, y, t }); await until(() => frames.length);
+    // 회선이 막혔다가 한꺼번에 와도 폰의 시간대로 튕긴다.
+    const inputs = session.userInputs; touch("start", 600, 0); for (let step = 1; step <= 8; step += 1) touch("move", 600 - step * 40, 200 + step * 16); touch("end", 280, 330); await vi.waitFor(async () => expect(await page.evaluate(() => scrollY)).toBeGreaterThan(400), { timeout: 5_000 }); expect(session.finger).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 1_500)); await page.evaluate(() => { (window as any).seen.length = 0; }); touch("start", 600, 0); touch("move", 560, 20); await vi.waitFor(async () => expect(await seen()).toEqual(["touchstart"])); service.unview(1); await vi.waitFor(async () => expect((await seen()).slice(1)).toEqual(["touchcancel"])); expect(session.finger).toBeNull(); expect(session.userInputs).toBeLessThanOrEqual(inputs + 1);
   }, 40_000);
 
   it("모두 직접 그려 장면을 만들지 않는 동안에도 크기, 기기, 탭, 확인창, AI의 조작이 되고, 필요해지면 다시 켠다 (#376)", async () => {
@@ -1069,11 +1065,11 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     } finally { wanted = true; }
   }, 60_000);
 
-  it("확인창이 떠 있을 때 굴려도 번호마다 답하고, 닫은 뒤에는 다시 굴러간다 (#369)", async () => {
+  it("확인창이 떠 있을 때 굴린 것은 버리고, 닫은 뒤에는 다시 굴러간다 (#369)", async () => {
     await service.open(1, `${local}/names`, 1); await service.view(1, { width: 900, height: 700, scale: 1 }); const session = (service as any).sessions.get(1); const { page } = session;
-    await page.evaluate(() => { document.body.style.height = "9000px"; setTimeout(() => confirm("지울까요?"), 0); }); await until(() => session.dialog); scrolls.length = 0;
-    for (const id of [1, 2, 3]) service.input(1, { kind: "wheel", x: 100, y: 300, dx: 0, dy: 50, id }); await until(() => scrolls.flatMap((scroll) => scroll.ids).length === 3); expect(scrolls.every((scroll) => scroll.moved === false && !scroll.at)).toBe(true);
-    await service.answerDialog(1, false, undefined); service.input(1, { kind: "wheel", x: 100, y: 300, dx: 0, dy: 50, id: 4 }); await until(() => scrolls.at(-1)?.ids.includes(4)); expect(scrolls.at(-1)).toMatchObject({ moved: true, at: { from: 0 } });
+    await page.evaluate(() => { document.body.style.height = "9000px"; setTimeout(() => confirm("지울까요?"), 0); }); await until(() => session.dialog);
+    for (let turn = 0; turn < 3; turn += 1) service.input(1, { kind: "wheel", x: 100, y: 300, dx: 0, dy: 50 }); await until(() => session.inputPending === 0);
+    await service.answerDialog(1, false, undefined); service.input(1, { kind: "wheel", x: 100, y: 300, dx: 0, dy: 50 }); await vi.waitFor(async () => expect(await page.evaluate(() => scrollY)).toBe(50), { timeout: 5_000 });
   }, 40_000);
 
   it("크기를 바꾼 뒤 옛 크기의 장면이 마지막으로 와도 옛 그림이 남지 않는다 (#292)", async () => {
