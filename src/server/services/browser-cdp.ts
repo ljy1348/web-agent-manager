@@ -670,7 +670,7 @@ class CdpFrameLocator {
 interface ScreenshotOptions { type?: "jpeg" | "png"; quality?: number; density?: number; clip?: { x: number; y: number; width: number; height: number }; timeout?: number; ready?: number; cancelled?: () => boolean }
 
 // 정한 시간 안에 끝나지 않으면 기다리기를 그만둔다. 하던 일은 그대로 이어진다.
-function within<T>(task: Promise<T>, ms: number): Promise<T> {
+export function within<T>(task: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   return Promise.race([task, new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`${ms}ms 안에 끝나지 않았습니다.`)), ms); })]).finally(() => clearTimeout(timer));
 }

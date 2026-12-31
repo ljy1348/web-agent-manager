@@ -3,7 +3,7 @@ import dns from "node:dns/promises";
 import fs from "node:fs";
 import path from "node:path";
 import { readCliPromptSettings } from "./cli-prompt-automation";
-import { inPage, PressRefused } from "./browser-cdp";
+import { inPage, PressRefused, within } from "./browser-cdp";
 import type { CdpContext as BrowserContext, CdpDialog as Dialog, CdpElementHandle as ElementHandle, CdpFrame as Frame, CdpPage as Page, CdpSession as CDPSession } from "./browser-cdp";
 import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
@@ -58,6 +58,14 @@ const DIALOG_LIFE_MS = 2 * 60_000;
 // 저절로 움직이는 화면은 이만큼 쉬며 받아 서버를 덜 쓰고, 사용자가 만진 뒤 FOLLOW_MS 동안은 쉬지 않고 받는다. 튕겨서 미끄러지는 시간까지 넣었다.
 const FRAME_GAP_MS = 30;
 const FOLLOW_MS = 2_500;
+// 큰 화면은 크롬이 장면을 사진으로 줄이는 데 가장 오래 걸린다. 굴리거나 영상을 보는 동안에는 코어 하나에 이만큼의 점까지만 보내고, 멈추면 본래 크기로 되돌린다(#369).
+const MOVING_PIXELS_PER_CORE = 250_000;
+const MOVING_QUALITY = 60;
+const SETTLED_MS = 300;
+// 화면이 쉬지 않고 바뀌는 동안 이만큼마다 영상을 보고 있는지 확인한다. 광고처럼 작은 움직임에는 글자가 흐려지지 않게 줄이지 않는다.
+const VIDEO_CHECK_MS = 1_500;
+const VIDEO_FRAMES = 8;
+const VIDEO_AREA = 0.2;
 // 휠이 이보다 뜸하거나 자리가 이만큼 옮겨 갔으면 새로 굴리는 것으로 보고 페이지의 비율을 다시 읽는다.
 const ROLLING_MS = 400;
 const ROLLING_PX = 40;
@@ -146,6 +154,8 @@ interface Session {
   behind: CDPSession | null;
   frameAck: (() => void) | null;
   stopFrames: (() => Promise<void>) | null;
+  // 굴리기 시작했거나 굴러가는 중임을 장면 보내기에 알린다. 그동안은 장면을 작게 받는다
+  hurry: (() => void) | null;
   castQueue: Promise<unknown>;
   paused: boolean;
   stopping?: Promise<void>;
@@ -547,7 +557,7 @@ export class ChatBrowserService {
     const moving = (input.kind === "mouse" || input.kind === "node") && input.type === "move"; const rolling = input.kind === "wheel" || input.kind === "scroll" || input.kind === "roll"; const releasing = (input.kind === "mouse" || input.kind === "node") && input.type === "up";
     if (!session || input.kind === "touch" || (session.inputPending > 20 && moving)) return;
     this.touch(session);
-    session.lastTouchedAt = Date.now();
+    session.lastTouchedAt = Date.now(); if (rolling) session.hurry?.();
     if (!moving) session.lastUserInputAt = session.lastTouchedAt;
     // 고른 크기에 맞게 다시 여는 중이면 옛 화면이라, 받으면 쓴 글이 사라진다. 누르던 것을 떼는 것만 받는다(#370).
     if (session.page.renewing() && !moving && !rolling && !releasing) return;
@@ -1129,7 +1139,7 @@ export class ChatBrowserService {
     const { context } = launched; const standing = notice ?? (launched.limited ? LIMITED_NOTICE : null);
     const session: Session = {
       projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", agentDevice: null, queuedWheel: null, rolling: null, coast: null, finger: null, fingerAt: 0, scene: 0, delivered: Promise.resolve(), queuedScroll: null, pressing: null, lookedField: { key: "", at: 0 }, mirrored: new Set(), mirror: null, assets: new MirrorAssets(), behind: null,
-      frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, lastTouchedAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
+      frameAck: null, stopFrames: null, hurry: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, lastTouchedAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: standing, standing, kind, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
     if (login) {
@@ -1348,17 +1358,20 @@ export class ChatBrowserService {
   private async restartCast(session: Session, retries: number): Promise<void> {
     await session.stopFrames?.();
     session.stopFrames = null;
-    session.frameAck = null;
+    session.frameAck = null; session.hurry = null;
     // 찍는 중에 크기를 바꾸면 다 찍은 크롬이 옛 크기로 되돌린다. 오래 걸리면 다른 탭으로 옮기는 일까지 막지 않게, 다 찍은 뒤 다시 한다.
     const { page } = session;
     if (!await page.sized(CAST_PATIENCE_MS)) { void page.sized().then(() => { if (session.page === page && !session.stopFrames) return this.cast(session); }).catch(() => undefined); return; }
     const cdp = await page.exclusive(() => this.applyViewport(session));
     if (!this.needsFrames(session) || session.page !== page) return;
     const { width, height, scale } = shownSize(session);
+    // 움직이는 동안의 크기. 휴대폰은 화면이 작아 그대로 받는다.
+    const shrink = session.viewport.touch ? 1 : Math.min(1, Math.sqrt(MOVING_PIXELS_PER_CORE * this.dependencies.capacity().cpuCores / (width * height)));
+    let small = false; let casting = false; let video = false; let drawn = 0; let settling: NodeJS.Timeout | undefined;
     // 크롬은 앞 장면의 답을 받기 전에도 한두 장을 더 보내므로 멈춰 둔 것이 여럿일 수 있다.
     let held: number[] = [];
     // 만진 뒤에는 바로 답한다. 타이머를 거치면 0ms로 적어도 윈도우에서는 15ms까지 늦는다.
-    const next = (sessionId: number): void => { const reply = (): void => void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined); if (Date.now() - session.lastTouchedAt < FOLLOW_MS) reply(); else setTimeout(reply, FRAME_GAP_MS); };
+    const next = (sessionId: number): void => { const reply = (): void => void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined); if (small || Date.now() - session.lastTouchedAt < FOLLOW_MS) reply(); else setTimeout(reply, FRAME_GAP_MS); };
     const release = (): void => { const waiting = held; held = []; waiting.forEach(next); };
     session.frameAck = release;
     // 앞서 바꾼 창 크기가 늦게 끝나면 크롬이 옛 크기로 그린다. 화면이 멈춰 있으면 옛 그림이 남으므로, 페이지의 크기와 다르면 크기부터 다시 맞춘다(#292).
@@ -1382,10 +1395,10 @@ export class ChatBrowserService {
         if (!fresh) throw new Error("찍은 뒤의 장면이 오지 않았습니다.");
         return data.toString("base64");
       },
-      send: (frame) => { this.dependencies.transport.browserFrame(session.viewers, frame); }, touchedAt: () => session.lastTouchedAt, blocked: () => held.length > 0 || Boolean(session.dialog),
+      send: (frame) => { this.dependencies.transport.browserFrame(session.viewers, frame); }, touchedAt: () => session.lastTouchedAt, blocked: () => held.length > 0 || small || Boolean(session.dialog),
     }) : null; const sent = still ? 1 : scale;
     const onFrame = ({ data, sessionId, metadata }: { data: string; sessionId: number; metadata?: { deviceWidth?: number; deviceHeight?: number; scrollOffsetY?: number; pageScaleFactor?: number } }): void => {
-      if (!running) return;
+      if (!running) return; drawn += 1;
       // 스크롤 위치는 페이지의 단위로 온다. 화면에 보이는 픽셀로 바꿔 알린다.
       const zoom = metadata?.pageScaleFactor || 1; const top = (session.mirror?.page === page ? session.mirror.top : null) ?? metadata?.scrollOffsetY;
       const frame = { data, width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height, scrollY: top === undefined ? undefined : top * zoom, page: page.documentKey() };
@@ -1400,20 +1413,43 @@ export class ChatBrowserService {
     const start = async (): Promise<void> => {
       if (ended) return;
       // 답이 늦으면 크롬이 새 장면을 건너뛴다. 그 순간 페이지가 멈추면 끝 모습이 오지 않으므로, 마지막 장면은 꼭 받게 한다.
-      running = true; await cdp.send("Page.startScreencast", { sendLastFrame: true, format: "jpeg", quality: still ? 50 : 75, maxWidth: Math.round(width * sent), maxHeight: Math.round(height * sent) });
+      const factor = small ? shrink : sent; casting = small;
+      running = true; await cdp.send("Page.startScreencast", { sendLastFrame: true, format: "jpeg", quality: small ? MOVING_QUALITY : still ? 50 : 75, maxWidth: Math.round(width * factor), maxHeight: Math.round(height * factor) });
     };
+    // 장면의 크기를 바꾼다. 다시 켜면 크롬이 지금 장면을 새 크기로 바로 준다. 찍느라 멈춘 동안에는 다시 켤 때 바뀐다.
+    let resizing = Promise.resolve();
+    const resize = (next: boolean): void => {
+      if (small === next || ended) return;
+      small = next; resizing = resizing.then(async () => { if (ended || !running || casting === small) return; await halt(); if (!paused) await start(); }).catch(() => undefined);
+    };
+    let paused = false;
     const resume = async (): Promise<void> => {
       if (ended) return;
       // 다시 켜면 크롬이 지금 장면을 바로 준다.
       fresh = false; let timer: NodeJS.Timeout | undefined; const first = new Promise<void>((resolve) => { drew = resolve; timer = setTimeout(resolve, CAST_PATIENCE_MS); });
       await start().then(() => first, () => undefined); clearTimeout(timer);
     };
-    const cast = page.cast = { pause: halt, resume };
-    const stop = async (): Promise<void> => { ended = true; if (page.cast === cast) page.cast = null; still?.stop(); cdp.off("Page.screencastFrame", onFrame); await halt(); drew?.(); };
+    const cast = page.cast = { pause: () => { paused = true; return halt(); }, resume: () => { paused = false; return resume(); } };
+    // 쉬지 않고 바뀌는 화면이 영상이면 작게 받고, 영상이 멎으면 되돌린다.
+    const looking = shrink < 1 ? setInterval(() => {
+      const busy = drawn >= VIDEO_FRAMES; drawn = 0;
+      void (busy ? this.watchingVideo(page, width * height) : Promise.resolve(false)).then((next) => { video = next; if (!settling) resize(video); });
+    }, VIDEO_CHECK_MS) : undefined;
+    if (shrink < 1) session.hurry = () => { clearTimeout(settling); settling = setTimeout(() => { settling = undefined; resize(video); }, SETTLED_MS); resize(true); };
+    const stop = async (): Promise<void> => { ended = true; clearInterval(looking); clearTimeout(settling); if (page.cast === cast) page.cast = null; still?.stop(); cdp.off("Page.screencastFrame", onFrame); await halt(); drew?.(); };
     cdp.on("Page.screencastFrame", onFrame);
     session.stopFrames = stop;
     // 마침 새 문서로 바뀌는 순간이면 크롬이 거절한다. 잠깐 뒤 다시 켠다.
     await start().catch(async () => { await new Promise((resolve) => setTimeout(resolve, FRAME_CHECK_MS * 2)); await start(); });
+  }
+
+  // 화면의 5분의 1이 넘는 영상을 틀고 있는지. 유튜브처럼 틀 안에 있는 것도 본다.
+  private async watchingVideo(page: Page, area: number): Promise<boolean> {
+    const found = await Promise.all(page.frames().map((frame) => within(frame.evaluate(() => [...document.querySelectorAll("video")].reduce((most, video) => {
+      const box = video.getBoundingClientRect(); const wide = Math.min(box.right, innerWidth) - Math.max(box.left, 0); const tall = Math.min(box.bottom, innerHeight) - Math.max(box.top, 0);
+      return video.paused || video.ended || wide <= 0 || tall <= 0 ? most : Math.max(most, wide * tall);
+    }, 0)), VIDEO_CHECK_MS).catch(() => 0)));
+    return Math.max(0, ...found) >= area * VIDEO_AREA;
   }
 
   // 직접 그린 화면의 조작을 원격 페이지의 같은 요소에 한다(#376). 그사이 다른 문서로 넘어갔으면 버린다.
@@ -1530,7 +1566,7 @@ export class ChatBrowserService {
     const { coast } = session; let last = Date.now() - COAST_STEP_MS;
     while (coast && session.coast === coast) {
       if (session.page !== page || page.documentKey() !== coast.page || session.dialog) { session.coast = null; return; }
-      const now = Date.now(); const rest = Math.hypot(coast.dx, coast.dy); const part = rest <= 3 ? 1 : 1 - Math.exp((last - now) / COAST_MS); last = now;
+      session.hurry?.(); const now = Date.now(); const rest = Math.hypot(coast.dx, coast.dy); const part = rest <= 3 ? 1 : 1 - Math.exp((last - now) / COAST_MS); last = now;
       const dx = part === 1 ? coast.dx : coast.dx * part; const dy = part === 1 ? coast.dy : coast.dy * part; coast.dx -= dx; coast.dy -= dy;
       if (part === 1) session.coast = null;
       const sent = page.mouse.wheel(coast.x, coast.y, dx, dy).catch(() => undefined); this.relay(session, sent);

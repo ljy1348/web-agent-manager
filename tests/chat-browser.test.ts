@@ -1126,6 +1126,20 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     roll(3_000); await new Promise((resolve) => setTimeout(resolve, 40)); touch("w", "start", 600, 0); expect(session.coast).toBeNull(); await new Promise((resolve) => setTimeout(resolve, 300)); expect(await top()).toBeLessThan(3_300); touch("w", "cancel", 0, 0);
   }, 40_000);
 
+  it("굴리거나 영상을 보는 동안에는 장면을 작게 받고, 멈추면 본래 크기로 돌아오며, 작은 광고에는 줄이지 않는다", async () => {
+    const { page } = await openTouch(); const wide = (frame: { data: string }): number => { const bytes = Buffer.from(frame.data, "base64"); for (let at = 2; ;) { const kind = bytes[at + 1]; if (kind >= 0xc0 && kind <= 0xc2) return bytes.readUInt16BE(at + 7); at += 2 + bytes.readUInt16BE(at + 2); } };
+    const last = (): number => wide(frames.at(-1)!); const full = 900; const small = Math.round(full * Math.sqrt(500_000 / (900 * 700))); await until(() => last() === full);
+    // 굴리기: 바로 작아지고, 멈추면 끝 모습이 본래 크기로 온다. 알리는 화면의 크기는 그대로라 누르는 자리가 어긋나지 않는다.
+    for (let count = 0; count < 5; count += 1) { service.input(1, { kind: "wheel", x: 300, y: 500, dx: 0, dy: 100 }); await new Promise((resolve) => setTimeout(resolve, 60)); }
+    const moving = frames.at(-1)!; expect(Math.abs(wide(moving) - small)).toBeLessThan(2); expect(moving).toMatchObject({ width: 900, height: 700 }); await until(() => last() === full); await vi.waitFor(() => expect(frames.at(-1)!.scrollY).toBeCloseTo(500, 1));
+    // 쉬지 않고 바뀌는 작은 그림에는 줄이지 않는다.
+    await page.evaluate(() => { const box = document.createElement("div"); box.style.cssText = "position:fixed;left:0;top:0;width:120px;height:60px"; document.body.append(box); let count = 0; setInterval(() => { box.style.background = `rgb(${count = (count + 9) % 255},0,0)`; }, 30); });
+    await new Promise((resolve) => setTimeout(resolve, 3_500)); expect(last()).toBe(full);
+    // 큰 영상은 틀고 있는 동안 작게 받고, 멈추면 되돌린다.
+    await page.evaluate(async () => { const canvas = document.createElement("canvas"); canvas.width = 600; canvas.height = 400; const pen = canvas.getContext("2d")!; let count = 0; setInterval(() => { pen.fillStyle = `rgb(0,${count = (count + 9) % 255},0)`; pen.fillRect(0, 0, 600, 400); }, 30); const video = document.createElement("video"); video.muted = true; video.style.cssText = "position:fixed;left:100px;top:100px;width:600px;height:400px"; video.srcObject = canvas.captureStream(30); document.body.append(video); await video.play(); });
+    await vi.waitFor(() => expect(Math.abs(last() - small)).toBeLessThan(2), { timeout: 8_000 }); await page.evaluate(() => document.querySelector("video")!.pause()); await vi.waitFor(() => expect(last()).toBe(full), { timeout: 8_000 });
+  }, 60_000);
+
   it("미리 켠 빈 화면은 보내지 않고, 연 페이지부터 보낸다", async () => {
     await service.warm(1, 1); await service.view(1, { width: 900, height: 700, scale: 1 }); await new Promise((resolve) => setTimeout(resolve, 1_000)); expect(frames).toHaveLength(0);
     await service.open(1, `${local}/names`, 1); await until(() => frames.length); expect(frames[0].page).toBe((service as any).sessions.get(1).page.documentKey());
