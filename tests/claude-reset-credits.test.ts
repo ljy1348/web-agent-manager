@@ -143,7 +143,9 @@ describe("Claude 초기화권 파싱 및 사용", () => {
       availableCount: 5,
       expiresAt: "2026-12-25T00:00:00.000Z",
       kinds: [
-        { id: "full", label: "One full limit reset (December 2026)", count: 3, expiresAt: "2026-12-28T00:00:00.000Z" },
+        { id: "full", label: "One full limit reset (December 2026)", count: 3, expiresAt: "2026-12-28T00:00:00.000Z",
+          // 가장 이른 것은 12월이지만, 고르면 실제로 쓰이는 것은 서버가 차례로 정한 1월 것이다.
+          next: { label: "Two full limit resets (January 2027)", expiresAt: "2027-01-28T00:00:00.000Z" } },
         { id: "fable", label: "Fable reset", count: 1, expiresAt: "2026-12-25T00:00:00.000Z" },
         { id: "other:Holiday surprise", label: "Holiday surprise", count: 1, expiresAt: null },
         { id: "weekly_five_hour", label: null, count: 1, expiresAt: "2027-01-01T00:00:00.000Z", limitOnly: true },

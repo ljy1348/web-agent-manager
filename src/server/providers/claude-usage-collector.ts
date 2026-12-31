@@ -220,13 +220,13 @@ export function selectClaudeResetCredit(
     ? { id: "weekly_five_hour", label: null, grantId: null, count: 1, expiresAt: normalizedResetAt(juniper.weekly_resets_at), limitOnly: true }
     : null;
   const all = weekly ? [...grants, weekly] : grants;
-  const kinds = all.length ? { kinds: groupResetCredits(all) } : {};
 
   // 종류를 고르지 않으면 부여받은 것이 하나도 없을 때만 주 1회 초기화를 쓴다.
   const candidates = kindId !== undefined ? all.filter((grant) => grant.id === kindId) : grantCount > 0 ? grants : all;
   // 서버는 다음 차례가 아닌 항목을 거절할 수 있어(not_next_grant) 차례인 항목을 먼저 고른다.
   const nextGrantId = grantCount > 0 && typeof cedar?.next_grant_id === "string" ? cedar.next_grant_id.trim() || null : null;
   const next = nextGrantId ? candidates.find((grant) => grant.grantId === nextGrantId) : undefined;
+  const kinds = all.length ? { kinds: groupResetCredits(all, all.find((grant) => nextGrantId && grant.grantId === nextGrantId)) } : {};
   const chosen = strategy === "earliestExpiry" ? soonestGrant(candidates)
     : next ?? (kindId !== undefined ? soonestGrant(candidates) : null) ?? candidates[0] ?? null;
   return {

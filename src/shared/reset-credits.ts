@@ -12,6 +12,8 @@ export interface ResetCreditKind {
   count: number;
   // 이 종류에서 가장 이른 만료
   expiresAt: string | null;
+  // 이 종류를 고르면 실제로 쓰이는 것. 위의 이름이나 기한과 다를 때만 있다.
+  next?: { label: string | null; expiresAt: string | null };
   // 한도에 걸린 동안만 쓸 수 있는 주 1회 초기화. 부여받은 초기화권의 개수(availableCount)에는 넣지 않는다(#222).
   limitOnly?: true;
 }
@@ -30,6 +32,7 @@ const KNOWN_KINDS: Record<string, { name: string; refills: string }> = {
   full: { name: phrase("전체 한도 초기화"), refills: phrase("5시간·주간 등 모든 한도") },
   fable: { name: phrase("Fable 사용량 초기화"), refills: phrase("주간 한도 중 이번 주 Fable로 쓴 만큼") },
   five_hour: { name: phrase("5시간 한도 초기화"), refills: phrase("5시간 한도") },
+  unnamed: { name: phrase("종류를 확인하지 못한 초기화권"), refills: phrase("확인할 수 없음") },
   weekly_five_hour: { name: phrase("주 1회 5시간 한도 초기화"), refills: phrase("5시간 한도") },
 };
 
@@ -53,8 +56,13 @@ export function resetCreditSummary(kind: ResetCreditKind): LocalizedText {
   return phrase("{name}(채워지는 한도: {limits})", { name: { text: resetCreditName(kind) }, limits: { text: resetCreditRefills(kind.id) } });
 }
 
-// 낱개 초기화권을 종류별로 묶는다. 받은 순서를 지킨다.
-export function groupResetCredits(items: readonly ResetCreditKind[]): ResetCreditKind[] {
+// 고를 것 가운데 가장 먼저 만료되는 것. 기한이 적힌 것이 없으면 맨 앞이다.
+export function firstToUse<T extends { expiresAt: string | null }>(items: readonly T[]): T | undefined {
+  return items.filter(({ expiresAt }) => expiresAt).sort((a, b) => Date.parse(a.expiresAt!) - Date.parse(b.expiresAt!))[0] ?? items[0];
+}
+
+// 낱개 초기화권을 종류별로 묶는다. 받은 순서를 지킨다. turn은 공급자가 다음 차례로 정한 것이다.
+export function groupResetCredits(items: readonly ResetCreditKind[], turn?: ResetCreditKind): ResetCreditKind[] {
   const groups = new Map<string, ResetCreditKind>();
   for (const { id, label, count, expiresAt, limitOnly } of items) {
     const group = groups.get(id);
@@ -64,6 +72,10 @@ export function groupResetCredits(items: readonly ResetCreditKind[]): ResetCredi
     }
     group.count += count;
     if (expiresAt && (!group.expiresAt || Date.parse(expiresAt) < Date.parse(group.expiresAt))) group.expiresAt = expiresAt;
+  }
+  for (const group of groups.values()) {
+    const next = turn?.id === group.id ? turn : firstToUse(items.filter(({ id }) => id === group.id))!;
+    if (next.label !== group.label || next.expiresAt !== group.expiresAt) group.next = { label: next.label?.slice(0, NAME_LENGTH) ?? null, expiresAt: next.expiresAt };
   }
   return [...groups.values()];
 }
@@ -81,6 +93,7 @@ export function readResetCredits(value: unknown): ResetCredits | null {
       label: typeof kind.label === "string" ? kind.label : null,
       count: kind.count,
       expiresAt: typeof kind.expiresAt === "string" ? kind.expiresAt : null,
+      ...(kind.next && typeof kind.next === "object" ? { next: { label: typeof kind.next.label === "string" ? kind.next.label : null, expiresAt: typeof kind.next.expiresAt === "string" ? kind.next.expiresAt : null } } : {}),
       ...(kind.limitOnly === true ? { limitOnly: true as const } : {}),
     }] : []
   ));
@@ -92,10 +105,15 @@ export function readResetCredits(value: unknown): ResetCredits | null {
   };
 }
 
-// 고른 종류가 실제로 줄었는지 본다. 종류를 모르는 값은 전체 개수로 비교한다.
+// 상세에 모든 초기화권이 들어 있는지. 공급자가 일부를 빠뜨리면 종류별 개수를 믿을 수 없다.
+function hasEveryKind({ kinds, availableCount, limitOnly }: ResetCredits): boolean {
+  return (kinds ?? []).reduce((sum, kind) => sum + (kind.limitOnly && !limitOnly ? 0 : kind.count), 0) >= availableCount;
+}
+
+// 고른 종류가 실제로 줄었는지 본다. 종류를 모르거나 일부가 빠진 값은 전체 개수로 비교한다.
 export function wasResetCreditSpent(before: ResetCredits, after: ResetCredits, kindId: string | null): boolean {
   const count = (credits: ResetCredits): number => credits.kinds?.find((kind) => kind.id === kindId)?.count ?? 0;
-  return kindId && before.kinds && (after.kinds || after.availableCount === 0)
+  return kindId && before.kinds && hasEveryKind(before) && hasEveryKind(after)
     ? count(after) < count(before)
     : after.availableCount < before.availableCount;
 }
@@ -103,9 +121,12 @@ export function wasResetCreditSpent(before: ResetCredits, after: ResetCredits, k
 // 잔여량을 다시 읽지 못했을 때 고른 종류에서 하나를 뺀 값을 만든다. 남은 것의 기한은 다음 조회에서 채운다.
 export function spendResetCredit(credits: ResetCredits, kindId: string | null): ResetCredits {
   const used = credits.kinds?.find((kind) => kind.id === kindId);
-  const kinds = credits.kinds?.map((kind) => kind === used ? { ...kind, count: kind.count - 1, expiresAt: null } : kind).filter((kind) => kind.count > 0);
+  const kinds = credits.kinds?.map((kind) => kind === used ? { ...kind, count: kind.count - 1, expiresAt: null, next: undefined } : kind).filter((kind) => kind.count > 0);
+  const weekly = kinds?.find((kind) => kind.limitOnly); const left = credits.availableCount - (used?.limitOnly && !credits.limitOnly ? 0 : 1);
+  // 부여받은 것을 다 쓰고 주 1회 초기화만 남았으면, 처음부터 그것만 있을 때와 같은 값으로 만든다.
+  if (used && weekly && left <= 0) return { availableCount: 1, expiresAt: weekly.expiresAt, limitOnly: true, kinds: [weekly] };
   return {
-    availableCount: Math.max(0, credits.availableCount - (used?.limitOnly && !credits.limitOnly ? 0 : 1)),
+    availableCount: Math.max(0, left),
     expiresAt: null,
     // 어느 종류를 썼는지 모르면 종류별 개수도 믿을 수 없다.
     ...(used && kinds?.length ? { kinds } : {}),

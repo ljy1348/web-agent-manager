@@ -257,14 +257,15 @@ test("이슈로 작업공간을 만드는 사이 컴퓨터를 바꾸면 다른 �
   expect([made, prompts]).toEqual([0, 0]);
 });
 
-test("승인 요청 조회가 한 번 실패해도 다른 컴퓨터의 채팅을 다시 불러온다", async ({ page }) => {
+test("승인 요청 조회가 실패해도 다른 컴퓨터의 채팅은 보이고, 승인 요청은 다시 불러온다", async ({ page }) => {
   let failed = 0;
   await page.clock.install();
   await open(page, 1440, 900, { failApprovals: () => failed++ === 0 });
   const remote = page.locator(".active-chats-group:visible").getByRole("button", { name: /맥에서 빌드 고치기/ });
   await expect.poll(() => failed).toBe(1);
-  await expect(remote).toHaveCount(0);
+  await expect(remote).toContainText("작업용 맥");
   await page.clock.runFor(80_000);
+  await expect.poll(() => failed).toBeGreaterThan(1);
   await expect(remote).toContainText("작업용 맥");
 });
 
@@ -334,7 +335,8 @@ test("다른 컴퓨터에 맡긴 채팅을 페이지를 새로 불러오지 않�
 test("열려 있는 채팅은 컴퓨터와 상관없이 최근에 대화한 순서로 보인다 (#329)", async ({ page }) => {
   await open(page, 1440, 900);
   const idle = (id: number, title: string, times: object) => ({ id, project_id: 1, project_name: "shop-web", provider: "claude", status: "running", title, busy: 0, ...times });
-  await page.route("**/api/chats?scope=active", (route) => route.fulfill({ json: { chats: [
+  // 꺼진 컴퓨터의 주소까지 잡지 않게 메인의 주소만 고른다.
+  await page.route(/^https?:\/\/[^/]+\/api\/chats\?scope=active$/, (route) => route.fulfill({ json: { chats: [
     idle(1, "메인 어제", { recent_at: "2026-12-28T03:00:00.000Z", updated_at: "2026-12-29T09:00:00.000Z" }), idle(4, "메인 방금", { recent_at: "2026-12-29T06:00:00.000Z" }),
   ] } }));
   // 옛 버전 컴퓨터는 recent_at 없이 두 가지 형식의 시각을 준다.

@@ -124,11 +124,12 @@ export function UsageList({ usage, providers, admin, refresh }: { usage: Json[];
     if (!credits || (kind?.count ?? credits.availableCount) < 1) return;
     const label = providerLabel(record.provider);
     const kindName = kind && tLabel(resetCreditName(kind));
-    const expiresAt = kind ? kind.expiresAt : credits.expiresAt;
+    // 종류를 묶은 값이 아니라 실제로 쓰일 것의 이름과 기한을 보인다.
+    const using = kind?.next ?? kind; const expiresAt = using ? using.expiresAt : credits.expiresAt;
     const lines = [
       kindName ? t("{provider} {kind} 1개를 사용할까요?", { provider: label, kind: kindName }) : t("초기화권 1개를 사용해 현재 {name} 사용량을 초기화할까요?", { name: label }),
       t("채워지는 한도: {limits}", { limits: tLabel(resetCreditRefills(kind?.id ?? (credits.limitOnly ? "weekly_five_hour" : ""))) }),
-      ...(kind?.label && kind.label !== kindName ? [t("공급자가 준 이름: {name}", { name: kind.label })] : []),
+      ...(using?.label && using.label !== kindName ? [t("공급자가 준 이름: {name}", { name: using.label })] : []),
       ...(expiresAt ? [t("기한: {time}", { time: formatUsageResetAt(expiresAt) })] : []),
     ];
     if (!window.confirm(`${lines.join("\n")}\n\n${t("사용한 초기화권은 되돌릴 수 없습니다.")}`)) return;

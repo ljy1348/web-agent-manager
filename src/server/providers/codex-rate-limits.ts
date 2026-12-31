@@ -97,14 +97,14 @@ function codexCreditExpiry(row: CodexCreditRow): number | null {
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
-// 낱개 초기화권의 종류를 정한다. CLI가 아는 종류는 전체 한도를 채우는 codexRateLimits("Full reset")뿐이고, 나머지는 받은 이름으로 둔다.
+// 낱개 초기화권의 종류를 정한다. CLI가 아는 종류는 전체 한도를 채우는 codexRateLimits("Full reset")뿐이고, 나머지는 받은 이름으로 둔다. 이름도 종류도 오지 않으면 짐작하지 않는다.
 function codexCreditKind(row: CodexCreditRow): ResetCreditKind {
   const text = (value: unknown): string | null => typeof value === "string" && value.trim() ? value.trim() : null;
   const [title, type] = [text(row.title), text(row.resetType)];
-  const full = (type === null || type === "codexRateLimits") && (title === null || /^full reset$/i.test(title));
+  const full = (type !== null || title !== null) && (type === null || type === "codexRateLimits") && (title === null || /^full reset$/i.test(title));
   const name = title ?? type ?? "";
   const expiry = codexCreditExpiry(row);
-  return { id: full ? "full" : otherResetCreditId(name), label: name || null, count: 1, expiresAt: expiry === null ? null : new Date(expiry * 1_000).toISOString() };
+  return { id: full ? "full" : name ? otherResetCreditId(name) : "unnamed", label: name || null, count: 1, expiresAt: expiry === null ? null : new Date(expiry * 1_000).toISOString() };
 }
 
 // app-server 응답에서 초기화권 개수와 가장 이른 만료 시각, 종류별 개수를 추린다.

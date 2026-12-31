@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import { codexAppServerClientVersion, consumeCodexResetCredit, isCodexResetCreditsScreenReady, parseCodexResetCreditConsumeOutcome, parseCodexResetCredits, parseCodexResetCreditsScreen, selectCodexResetCredit } from "../src/server/providers/codex-rate-limits";
+import { resetCreditName, resetCreditRefills, spendResetCredit, wasResetCreditSpent } from "../src/shared/reset-credits";
 
 describe("Codex app-server 초기화", () => {
   it("clientInfo 버전이 현재 package 버전과 일치한다", () => {
@@ -25,7 +26,17 @@ describe("Codex 초기화권 응답 파싱", () => {
       },
     });
 
-    expect(parsed).toEqual({ availableCount: 3, expiresAt: "2026-08-11T17:28:18.000Z", kinds: [{ id: "full", label: null, count: 2, expiresAt: "2026-08-11T17:28:18.000Z" }] });
+    expect(parsed).toEqual({ availableCount: 3, expiresAt: "2026-08-11T17:28:18.000Z", kinds: [{ id: "unnamed", label: null, count: 2, expiresAt: "2026-08-11T17:28:18.000Z" }] });
+    // 이름도 종류도 없으면 무엇이 채워지는지 짐작해 적지 않는다.
+    expect(resetCreditName({ id: "unnamed", label: null })).toBe("종류를 확인하지 못한 초기화권"); expect(resetCreditRefills("unnamed")).toBe("확인할 수 없음");
+  });
+
+  it("상세가 일부 빠졌으면 종류별 개수로 썼다고 판단하지 않고, 마지막 부여형을 쓰면 주 1회 것만 남은 값을 만든다 (#352)", () => {
+    const full = { id: "full", label: null, count: 1, expiresAt: null }; const other = { id: "other:B", label: "B", count: 1, expiresAt: null }; const before = { availableCount: 2, expiresAt: null, kinds: [full, other] };
+    expect(wasResetCreditSpent(before, { availableCount: 2, expiresAt: null, kinds: [other] }, "full")).toBe(false); expect(wasResetCreditSpent(before, { availableCount: 1, expiresAt: null, kinds: [other] }, "full")).toBe(true); expect(wasResetCreditSpent(before, { availableCount: 1, expiresAt: null, kinds: [full] }, "full")).toBe(false);
+    const weekly = { id: "weekly_five_hour", label: null, count: 1, expiresAt: "2027-01-01T00:00:00.000Z", limitOnly: true as const };
+    expect(spendResetCredit({ availableCount: 1, expiresAt: null, kinds: [full, weekly] }, "full")).toEqual({ availableCount: 1, expiresAt: weekly.expiresAt, limitOnly: true, kinds: [weekly] });
+    expect(spendResetCredit({ availableCount: 1, expiresAt: null, kinds: [full, weekly] }, weekly.id)).toEqual({ availableCount: 1, expiresAt: null, kinds: [full] });
   });
 
   it("종류별로 나누고, 모르는 종류는 받은 이름 그대로 두며 고른 종류만 쓴다(#352)", async () => {
@@ -150,7 +161,7 @@ describe("Codex 초기화권 사용", () => {
     expect(calls[1].params.idempotencyKey).toEqual(expect.any(String));
     expect(result).toMatchObject({
       outcome: "reset",
-      used: { id: "full" },
+      used: { id: "unnamed" },
       before: { availableCount: 2, expiresAt: "1970-01-01T00:01:40.000Z" },
       after: { availableCount: 1, expiresAt: "1970-01-01T00:03:20.000Z" },
     });

@@ -5,7 +5,7 @@ const windows = [{ id: "session", label: "Current session", usedPercent: 100, re
 const LONG = "Holiday thank-you reset for early annual subscribers (December 2026 – January 2027)";
 const kinds = [
   { id: "full", label: "One full limit reset (December 2026)", count: 2, expiresAt: "2027-01-05T07:59:00.000Z" },
-  { id: "fable", label: "Fable reset", count: 1, expiresAt: "2027-01-02T07:59:00.000Z" },
+  { id: "fable", label: "Fable reset", count: 1, expiresAt: "2027-01-02T07:59:00.000Z", next: { label: "Fable reset (February)", expiresAt: "2027-02-02T07:59:00.000Z" } },
   { id: `other:${LONG}`, label: LONG, count: 12, expiresAt: null },
   { id: "weekly_five_hour", label: null, count: 1, expiresAt: "2027-01-03T22:00:00.000Z", limitOnly: true },
 ];
@@ -49,7 +49,7 @@ for (const [name, width, height] of [["desktop", 1280, 900], ["mobile", 390, 844
     gone = true;
     await rows.nth(1).getByRole("button").click();
     await expect.poll(() => dialogs.length).toBe(4);
-    expect(dialogs[2]).toBe("Claude Fable 사용량 초기화 1개를 사용할까요?\n채워지는 한도: 주간 한도 중 이번 주 Fable로 쓴 만큼\n공급자가 준 이름: Fable reset\n기한: 01월 02일 16:59\n\n사용한 초기화권은 되돌릴 수 없습니다.");
+    expect(dialogs[2]).toBe("Claude Fable 사용량 초기화 1개를 사용할까요?\n채워지는 한도: 주간 한도 중 이번 주 Fable로 쓴 만큼\n공급자가 준 이름: Fable reset (February)\n기한: 02월 02일 16:59\n\n사용한 초기화권은 되돌릴 수 없습니다.");
     expect(dialogs[3]).toContain("다른 초기화권은 쓰지 않았습니다");
     // 종류가 없는 옛 버전 값은 전처럼 쓰되 채워지는 한도를 모른다고 알린다.
     await page.locator(".usage-card").filter({ hasText: "Codex" }).getByRole("button", { name: "사용하기" }).click();
