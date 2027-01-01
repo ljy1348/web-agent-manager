@@ -73,6 +73,12 @@ describe("승인 요약·버튼 라벨", () => {
     });
   });
 
+  it("이미 답한 승인은 권한 요청으로 보지 않는다", () => {
+    const chat = { id: 1, status: "running", busy: 1 };
+    expect(chatActivity(chat, [{ chat_id: 1, status: "accepted" }, { chat_id: 2, status: "pending" }]).label).toBe("작업중");
+    expect(chatActivity(chat, [{ chat_id: 1, status: "accepted" }, { chat_id: 1, status: "pending" }]).label).toBe("권한 요청");
+  });
+
   it("다른 앱에서 작업 중인 대화는 WAM에서 켜면 WAM의 상태를 따른다 (#151)", () => {
     expect(chatActivity({ id: 1, status: "stopped", external_busy: 1 }, [])).toEqual({ label: "앱 작업중", className: "working" });
     expect(chatActivity({ id: 1, status: "running", busy: 0, external_busy: 1 }, [])).toEqual({ label: "대기중", className: "idle" });

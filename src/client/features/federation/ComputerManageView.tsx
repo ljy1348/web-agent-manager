@@ -94,7 +94,7 @@ function TerminalSection({ onOpenChat }: { onOpenChat(chatId: number): void }): 
   const stop = (chat: Json): Promise<void> => stopChatTerminal(chat.title, async () => { await api(`/chats/${chat.id}/stop`, { method: "POST" }); reload(); });
 
   return <>
-    {error && <p className="error-text" role="alert">{error}</p>}
+    {(error || approvals.error) && <div className="error" role="alert">{error || approvals.error}</div>}
     {data && !chats.length && <p className="muted">{t("열려 있는 터미널이 없습니다.")}</p>}
     <ul className="computer-manage-list">{chats.map((chat) => <li key={chat.id}>
       <div className="computer-manage-row">

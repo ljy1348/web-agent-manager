@@ -627,7 +627,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
     && Number(item.delegation_source_chat_id) === Number(selectedChat?.id)
   ));
   // 채팅 상태에 뒤에서 도는 서브 에이전트를 합쳐 표시한다.
-  const activityOf = (chat: Json) => chatActivity(withSubagents(chat), pendingApprovals);
+  const activityOf = (chat: Json) => chatActivity(withSubagents(chat), approvals);
   const selectedActivity = selectedChat ? activityOf(selectedChat) : null;
   const backgroundSummary = selectedChat && selectedActivity?.className === "background"
     ? t("서브 에이전트 {count}개", { count: withSubagents(selectedChat).working_subagents })
@@ -1398,14 +1398,13 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
     const items = (activeChats || []) as Json[];
     const elsewhere = (otherComputerChats || []) as OtherComputerChat[];
     if ((!items.length && !elsewhere.length) || selectingChats) return null;
-    const pending = (approvals || []).filter((item: Json) => item.status === "pending");
     const hereName = ((computerProjectGroups || []) as Json[]).length > 1 ? activeNodeId ? activeComputerName || t("원격 컴퓨터") : MAIN_COMPUTER : "";
     const sections: Array<{ key: string; label: string; chats: Array<{ chat: Json; activity: { label: string; className: string }; other?: OtherComputerChat }> }> = [
       { key: "active-attention", label: t("답변 필요"), chats: [] }, { key: "active-working", label: t("작업 중"), chats: [] }, { key: "active-idle", label: t("열려 있음"), chats: [] },
     ];
     const sectionOf = ({ className }: { className: string }): number => ["needs-approval", "rate-limited", "error"].includes(className) ? 0 : ["working", "background"].includes(className) ? 1 : 2;
     for (const chat of items) {
-      const activity = chatActivity(withSubagents(chat), pending);
+      const activity = chatActivity(withSubagents(chat), approvals || []);
       sections[sectionOf(activity)].chats.push({ chat, activity });
     }
     // 다른 컴퓨터의 채팅도 같은 묶음에 컴퓨터 이름과 함께 보여준다(#193).

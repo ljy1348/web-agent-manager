@@ -165,7 +165,7 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
     await page.route(/\/nodes\/mac\/api\/(?:chats(?:\/search|\/9|\/9\/messages)?|approvals)(?:\?|$)/, async (route) => {
       const url = new URL(route.request().url());
       if (url.searchParams.has("around")) around.push(url.searchParams.get("around")!);
-      if (url.pathname.endsWith("/approvals")) return route.fulfill({ json: { approvals: [{ id: "a", chat_id: 9, status: "pending", request_type: "permission", request_payload: "{}" }] } });
+      if (url.pathname.endsWith("/approvals")) return route.fulfill({ json: { approvals: [{ id: "a", chat_id: 9, status: "pending", request_type: "permission", request_payload: "{}" }, ...[10, 11, 12].map((id) => ({ id: `done${id}`, chat_id: id, status: "accepted", request_type: "permission", request_payload: "{}" }))] } });
       if (url.pathname.endsWith("/search")) return route.fulfill({ json: { terms: ["결제"], truncated: false, indexing: false, results: [{ chatId: 9, title: "결제 고치기", provider: "antigravity", projectId: 1, projectName: "shop-web", updatedAt: "2026-12-20 01:00:00", titleMatch: false, count: 1, hits: [{ messageId: "m7", role: "assistant", createdAt: "2026-12-01T05:00:00.000Z", snippet: "결제는 멱등 키로 막았습니다." }] }] } });
       if (url.pathname.endsWith("/messages")) return route.fulfill({ json: { messages, hasMore: false, hasNewer: false } });
       return route.fulfill({ json: url.pathname.endsWith("/9") ? { chat: chats[0] } : { chats } });
@@ -188,3 +188,14 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
     expect(around).toContain("m7");
   });
 }
+
+for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) test(`관리 화면은 승인 목록을 받지 못하면 이유를 알린다 (${device})`, async ({ page }) => {
+  await open(page, width, height);
+  await page.route(/\/nodes\/mac\/api\/approvals/, (route) => route.fulfill({ status: 500, json: { error: "승인 목록을 읽지 못했습니다." } }));
+  await page.locator(".federation-computer-card", { hasText: "작업용 맥" }).getByRole("button", { name: "관리", exact: true }).click();
+  const view = page.getByRole("region", { name: "작업용 맥 관리" });
+  await view.getByRole("tab", { name: "터미널" }).click();
+  await expect(view.getByRole("alert")).toContainText("승인 목록을 읽지 못했습니다.");
+  await expect(view).toContainText("맥에서 결제 화면 고치기");
+  await page.screenshot({ path: `artifacts/smallfix-manage-approvals-failed-${device}.png` });
+});

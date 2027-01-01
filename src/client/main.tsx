@@ -1833,7 +1833,7 @@ function App(): React.ReactElement {
     const here = several ? computerLabel(activeNodeId, connectedComputers) : "";
     const requests: AttentionRequest[] = [...pending.map((item) => ({ nodeId: activeNodeId, computer: here, item })), ...otherComputerApprovals]
       .map((entry) => ({ ...entry, project: projectName(entry.nodeId, entry.item.chat_project_id), provider: label(entry.item.provider) }));
-    const alerts: AttentionAlert[] = [...allProjectActiveChats.map((item) => ({ nodeId: activeNodeId, computer: here, chat: item, activity: chatActivity(item, pending) })), ...otherComputerChats]
+    const alerts: AttentionAlert[] = [...allProjectActiveChats.map((item) => ({ nodeId: activeNodeId, computer: here, chat: item, activity: chatActivity(item, approvals) })), ...otherComputerChats]
       .filter((entry) => ["rate-limited", "error"].includes(entry.activity.className)).map((entry) => ({ ...entry, provider: label(entry.chat.provider) }));
     return { requests, alerts, count: requests.length + alerts.length };
   }, [approvals, otherComputerApprovals, otherComputerChats, allProjectActiveChats, computerProjectGroups, connectedComputers, activeNodeId, providers]);
@@ -1862,8 +1862,7 @@ function App(): React.ReactElement {
     onLogout={() => { void api("/auth/logout", { method: "POST" }).catch(() => undefined).then(() => window.location.reload()); }} />{securityDialog}</>;
   const testOnly = user.access_scope === "test_only";
   // 위쪽 메뉴에 모든 프로젝트의 답변 필요·작업 중 채팅 수를 보여준다(#130).
-  const pendingApprovalList = approvals.filter((item) => item.status === "pending");
-  const activeStates = allProjectActiveChats.map((item) => ({ chat: item, state: chatActivity(item, pendingApprovalList).className }));
+  const activeStates = allProjectActiveChats.map((item) => ({ chat: item, state: chatActivity(item, approvals).className }));
   // 휴대폰의 채팅 화면에서는 지금 보는 채팅 밖에서 기다리는 것만 센다. 이 채팅의 요청은 대화 안에 보인다.
   const attentionOutside = attention.requests.filter((item) => item.nodeId !== activeNodeId || Number(item.item.chat_id) !== Number(chat?.id)).length
     + attention.alerts.filter((item) => item.nodeId !== activeNodeId || Number(item.chat.id) !== Number(chat?.id)).length;

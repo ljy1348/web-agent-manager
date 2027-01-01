@@ -24,14 +24,13 @@ const ATTENTION_STATES = ["rate-limited", "error"];
 
 // 답을 기다리는 요청을 맨 위에 두고, 그 아래에 지금 돌고 있는 채팅을 보여준다(#130).
 export function WorkNow({ requests, approvals, activeChats, otherComputerChats, projects, providerLabel, decide, openChat, openComputerChat }: Props): React.ReactElement {
-  const pending = approvals.filter((item) => item.status === "pending");
   const projectName = (id: unknown): string => projects.find((item) => Number(item.id) === Number(id))?.name || t("프로젝트");
   const rows = activeChats
-    .map((chat) => ({ chat, activity: chatActivity(chat, pending) }))
+    .map((chat) => ({ chat, activity: chatActivity(chat, approvals) }))
     .filter(({ activity }) => ["working", "background"].includes(activity.className) || ATTENTION_STATES.includes(activity.className))
     .sort((left, right) => Number(ATTENTION_STATES.includes(right.activity.className)) - Number(ATTENTION_STATES.includes(left.activity.className)));
   const elsewhere = otherComputerChats.filter(({ activity }) => !["idle", "completed"].includes(activity.className));
-  const idleCount = activeChats.filter((chat) => chatActivity(chat, pending).className === "idle").length + otherComputerChats.length - elsewhere.length;
+  const idleCount = activeChats.filter((chat) => chatActivity(chat, approvals).className === "idle").length + otherComputerChats.length - elsewhere.length;
   return <>
     {requests.length > 0 && <section className="dash-waiting" aria-label={t("답을 기다리는 요청")}>
       <h3>{t("답을 기다리는 요청")} <span>{requests.length}</span></h3>

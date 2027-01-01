@@ -214,15 +214,16 @@ export function withBackgroundWork(activity: ChatActivity, subagents = 0): ChatA
   return activity.className === "idle" && subagents > 0 ? { label: t("뒤에서 작업중 {count}", { count: subagents }), className: "background" } : activity;
 }
 
-// 채팅의 실행 상태와 pending 승인을 합쳐 사용자가 볼 작업 상태를 계산한다. busy는 서버가 채팅별로 DB에
+// 채팅의 실행 상태와 승인 목록을 합쳐 사용자가 볼 작업 상태를 계산한다. busy는 서버가 채팅별로 DB에
 // 영속화해 관리하는 값을 그대로 받되, 종료 상태는 남아 있는 옛 busy 값보다 우선한다.
 // 서버가 목록에 넣어 준 서브 에이전트 수(working_subagents)도 반영해, 어느 화면에서 봐도 같은 상태가 나오게 한다(#229).
-export function chatActivity(chat: Json, pendingApprovals: Json[]): ChatActivity {
-  return withBackgroundWork(ownActivity(chat, pendingApprovals), Number(chat.working_subagents) || 0);
+// 승인 목록에는 이미 답한 것도 섞여 있으므로 기다리는 것만 여기서 고른다.
+export function chatActivity(chat: Json, approvals: Json[]): ChatActivity {
+  return withBackgroundWork(ownActivity(chat, approvals), Number(chat.working_subagents) || 0);
 }
 
-function ownActivity(chat: Json, pendingApprovals: Json[]): ChatActivity {
-  if (pendingApprovals.some((item) => item.chat_id === chat.id)) return { label: t("권한 요청"), className: "needs-approval" };
+function ownActivity(chat: Json, approvals: Json[]): ChatActivity {
+  if (approvals.some((item) => item.status === "pending" && item.chat_id === chat.id)) return { label: t("권한 요청"), className: "needs-approval" };
   if (!!chat.rate_limit_waiting) return { label: t("리밋 대기"), className: "rate-limited" };
   if (!!chat.external_busy && ["stopped", "error"].includes(chat.status)) return { label: t("앱 작업중"), className: "working" };
   if (chat.status === "stopped" && recentlyDoneInApp(chat.external_done_at)) return { label: t("앱 완료"), className: "completed" };
