@@ -83,6 +83,15 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     expect(fs.existsSync(path.join(root, "plain", "wam-browser.json"))).toBe(false);
   }, 60_000);
 
+  // 켜면 그래픽 이름이 SwiftShader로 보여 검색을 막는 사이트가 있다.
+  it.runIf(process.platform === "linux" && !fs.existsSync("/dev/dri"))("그래픽카드가 없는 리눅스에서는 WebGL을 켜지 않는다 (#395)", async () => {
+    const browser = await launch("webgl");
+    try {
+      const page = browser.context.pages()[0]; await page.goto(url);
+      expect(await page.evaluate(() => ["webgl", "webgl2"].map((kind) => document.createElement("canvas").getContext(kind) === null))).toEqual([true, true]);
+    } finally { await browser.close(); }
+  }, 60_000);
+
   it("지난번 탭을 되살리도록 정해져 있어도 새 탭 하나로 시작한다 (#355)", async () => {
     const first = await launch("again"); await first.pages()[0].goto(url); await first.close();
     // Brave는 처음부터 이렇게 정해져 있다.

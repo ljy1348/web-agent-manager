@@ -362,8 +362,8 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
       // 키체인 암호를 묻는 창은 채팅 옆에서 보이지 않는다.
       ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []),
       ...(process.platform === "linux" ? ["--password-store=basic", "--disable-dev-shm-usage"] : []),
-      // 무GPU 리눅스 서버에서도 WebGL 컨텍스트가 null로 비지 않도록 소프트웨어 WebGL을 활성화한다.
-      ...(process.platform === "linux" && !hasLinuxGpu() ? ["--enable-unsafe-swiftshader"] : []),
+      // 그래픽카드가 없는 리눅스에서는 WebGL을 끈다. CPU로 흉내 내면 그래픽 이름이 SwiftShader로 보여 검색을 막는 사이트가 있다. 크롬은 옵션이 없어도 스스로 흉내 낸다(#395).
+      ...(process.platform === "linux" && !hasLinuxGpu() ? ["--disable-3d-apis"] : []),
       ...(root() ? ["--no-sandbox"] : []),
       // 리눅스에서 창 없이 켜면 마우스가 없다고 여겨, 올려야 열리는 메뉴가 나오지 않는다. 마우스는 채팅 옆 화면에서 온다.
       ...(process.platform === "linux" ? ["--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4"] : []),
