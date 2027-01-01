@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { runGitCommand } from "../src/server/core/git-command";
 import { commitFiles } from "../src/server/services/commit-selection";
 import { approveFirst, committed, git, hook, lines, repo, status, useRepository, write } from "./support/commit-repo";
+import { WINDOWS } from "./support/platform";
 
 useRepository();
 
@@ -41,5 +43,16 @@ describe("커밋 훅과 승인한 범위 (#431)", () => {
     await commitFiles(repo, ["a.txt"], "고침"); expect(committed()).toEqual(["A version.txt", "M a.txt"]); expect(status()).toEqual([]);
     write("a.txt", lines(2)); write("b.txt", "고르지 않음\n"); fs.rmSync(path.join(repo, ".git", "once")); hook("post-commit", '[ -e .git/once ] && exit 0', ": > .git/once", "git add b.txt", "git commit -qm 더함"); const head = git("rev-parse", "HEAD");
     await expect(commitFiles(repo, ["a.txt"], "둘")).rejects.toThrow(/커밋에 넣었습니다: b\.txt\..*취소했습니다/); expect(git("rev-parse", "HEAD")).toBe(head); expect(status()).toEqual([" M a.txt", " M b.txt"]);
+  });
+
+  it.runIf(WINDOWS)("훅이 한도를 넘겨 끊은 커밋이 뒤늦게 만들어지지 않는다", async () => {
+    // 윈도우의 cmd\git.exe는 진짜 Git을 따로 띄우는 껍데기다. 서버는 이것을 쓴다.
+    const wrapper = path.resolve(git("--exec-path"), "../../../cmd"); expect(fs.existsSync(path.join(wrapper, "git.exe"))).toBe(true);
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PATH")), PATH: `${wrapper};${process.env.PATH}` };
+    write("a.txt", lines(1)); git("add", "a.txt"); hook("pre-commit", ": > .git/started", "sleep 6"); const head = git("rev-parse", "HEAD");
+    const index = path.join(repo, ".git", "wam-index"); fs.copyFileSync(path.join(repo, ".git", "index"), index);
+    await expect(runGitCommand(repo, ["commit", "-m", "늦은 커밋"], { env: { ...env, GIT_INDEX_FILE: index }, timeout: 4_000 })).rejects.toMatchObject({ killed: true });
+    expect(fs.existsSync(path.join(repo, ".git", "started"))).toBe(true); fs.rmSync(index, { force: true });
+    await new Promise((resolve) => setTimeout(resolve, 8_000)); expect(git("rev-parse", "HEAD")).toBe(head);
   });
 });

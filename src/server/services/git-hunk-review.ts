@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { posix } from "node:path";
-import { gitInvocation, runGitCommand, withoutFailureSecrets } from "../core/git-command";
+import { gitInvocation, killWholeGit, runGitCommand, withoutFailureSecrets } from "../core/git-command";
 import { TextError } from "../core/text-error";
 import { phrase } from "../../shared/i18n";
 
@@ -103,6 +103,7 @@ async function applyPatch(cwd: string, patch: string, decision: HunkDecision): P
     : ["apply", "--reverse", "--recount", "--whitespace=nowarn", "-"]);
   return new Promise((resolve, reject) => {
     const child = spawn("git", call.args, { cwd, env: call.env, stdio: ["pipe", "pipe", "pipe"] });
+    killWholeGit(child);
     let stderr = "";
     const timeout = setTimeout(() => child.kill("SIGKILL"), 15_000);
     child.stderr.on("data", (chunk: Buffer) => { if (stderr.length < 8_000) stderr += chunk.toString("utf8"); });

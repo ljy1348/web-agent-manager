@@ -1,9 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { KeyedQueue } from "./keyed-queue";
 import { TextError } from "./text-error";
+import { killProcessTree } from "./windows-command";
 
 const execute = promisify(execFile);
 const writes = new KeyedQueue();
@@ -156,11 +157,20 @@ export function withoutFailureSecrets(error: unknown, keys = ["message", "stack"
   return error;
 }
 
+// 시간이나 출력이 한도를 넘어 Git을 끊을 때 하위 프로세스까지 끝낸다. 윈도우의 git.exe는 진짜 Git을 따로 띄우는 껍데기라,
+// 껍데기만 끝내면 훅을 기다리던 Git이 실패로 알린 뒤에도 커밋을 만든다. 그때는 임시 색인을 이미 지워 모든 파일을 지우는 커밋이 된다.
+export function killWholeGit(child: ChildProcess): void {
+  if (process.platform !== "win32") return;
+  const kill = child.kill.bind(child);
+  child.kill = (signal) => { killProcessTree(child.pid, () => kill(signal)); return true; };
+}
+
 // WAM의 모든 Git 실행이 거치는 함수
 export async function runGitCommand(cwd: string, args: string[], options: GitOptions = {}): Promise<{ stdout: string; stderr: string }> {
   try {
     const call = await gitInvocation(cwd, args, options);
     const running = execute("git", call.args, { cwd, env: call.env, timeout: options.timeout ?? 30_000, maxBuffer: options.maxBuffer ?? 5 * 1024 * 1024, encoding: options.encoding ?? "utf8" });
+    killWholeGit(running.child);
     if (options.input !== undefined) {
       // 다 읽기 전에 Git이 끝나면 쓰기 오류가 난다. 실패한 이유는 Git의 종료 결과로 알린다.
       running.child.stdin?.on("error", () => undefined);
