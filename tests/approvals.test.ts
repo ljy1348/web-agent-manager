@@ -1,5 +1,8 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { approvalActions, approvalSummary, chatActivity } from "../src/client/lib/approvals";
+import { ApprovalCard } from "../src/client/components/ApprovalCard";
+import { approvalActions, approvalSummary, chatActivity, needsAnswer } from "../src/client/lib/approvals";
 
 describe("승인 요약·버튼 라벨", () => {
   it("Claude PermissionRequest 훅(permission)은 tool_name/tool_input에서 실제 명령을 요약한다", () => {
@@ -73,6 +76,12 @@ describe("승인 요약·버튼 라벨", () => {
     });
   });
 
+  it("이미 답한 승인은 권한 요청으로 보지 않는다", () => {
+    const chat = { id: 1, status: "running", busy: 1 };
+    expect(chatActivity(chat, [{ chat_id: 1, status: "accepted" }, { chat_id: 2, status: "pending" }]).label).toBe("작업중");
+    expect(chatActivity(chat, [{ chat_id: 1, status: "accepted" }, { chat_id: 1, status: "pending" }]).label).toBe("권한 요청");
+  });
+
   it("다른 앱에서 작업 중인 대화는 WAM에서 켜면 WAM의 상태를 따른다 (#151)", () => {
     expect(chatActivity({ id: 1, status: "stopped", external_busy: 1 }, [])).toEqual({ label: "앱 작업중", className: "working" });
     expect(chatActivity({ id: 1, status: "running", busy: 0, external_busy: 1 }, [])).toEqual({ label: "대기중", className: "idle" });
@@ -101,5 +110,19 @@ describe("Codex 훅 승인 카드(#95)", () => {
     expect(approvalSummary(item)).toBe("Bash: touch /tmp/x");
     // Claude 권한 요청은 기존처럼 세션 허용을 유지한다.
     expect(approvalActions({ provider: "claude", request_type: "permission" }).map((action) => action.decision)).toEqual(["accept", "acceptForSession", "decline"]);
+  });
+});
+
+describe("제때 답하지 못한 요청(#432)", () => {
+  it("시간이 지난 카드는 무엇을 물었는지 보여주고, 허용 대신 다시 묻기를 준다", () => {
+    const item = { id: "a", provider: "claude", chat_id: 1, status: "expired", late_state: "open", request_type: "permission", request_payload: JSON.stringify({ tool_name: "Bash", tool_input: { command: "npm publish" } }) };
+    const html = (patch = {}) => renderToStaticMarkup(createElement(ApprovalCard, { item: { ...item, ...patch }, decide: async () => undefined }));
+    expect(html()).toContain("npm publish"); expect(html()).toContain("거부한 것은 아닙니다"); expect(html()).toContain("다시 묻기"); expect(html()).not.toContain("허용");
+    expect(html({ late_state: "waiting" })).not.toContain("다시 묻기</button>");
+    expect(html({ request_payload: JSON.stringify({ tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "어느 쪽으로 할까요?", options: [{ label: "왼쪽" }] }] } }) })).toContain("어느 쪽으로 할까요?");
+    expect(["open", "waiting", "failed", "sent", "closed"].filter((late_state) => needsAnswer({ ...item, late_state }))).toEqual(["open", "waiting", "failed"]);
+    // 옛 버전의 컴퓨터가 준 카드는 그대로 답할 수 있다.
+    expect(html({ status: "pending", late_state: undefined })).toContain("허용");
+    expect(html({ status: "pending", expires_at: new Date().toISOString() })).toContain("답이 없으면 실행하지 않습니다");
   });
 });

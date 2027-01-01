@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attachmentName, joinDraft, splitDraft } from "../src/client/lib/draft-attachments";
+import { attachmentName, joinDraft, prependDraft, splitDraft } from "../src/client/lib/draft-attachments";
 
 const PDF = ".web-agent-manager-uploads/7/1798190000000_0a1b2c3d_회의 자료.pdf";
 const PNG = ".web-agent-manager-uploads/7/1798190000001_0a1b2c3d_화면.png";
@@ -15,6 +15,13 @@ describe("입력창 초안의 첨부", () => {
     const body = "[첨부: artifacts/a.png]\n이 [첨부: x] 는 뭐야";
     expect(splitDraft(body)).toEqual({ body, attachments: [] });
     expect(splitDraft("[첨부: .web-agent-manager-uploads/7/../../etc/passwd]").attachments).toEqual([]);
+  });
+
+  it("보내지 못한 글을 되돌릴 때 그 사이 쓴 글과 파일을 지우지 않는다 (#308)", () => {
+    const failed = joinDraft({ body: "보내지 못한 글", attachments: [PDF] });
+    expect(prependDraft(failed, "")).toBe(failed);
+    expect(splitDraft(prependDraft(failed, joinDraft({ body: "새로 쓴 글", attachments: [PNG, PDF] })))).toEqual({ body: "보내지 못한 글\n\n새로 쓴 글", attachments: [PDF, PNG] });
+    expect(splitDraft(prependDraft(failed, joinDraft({ body: "", attachments: [PNG] })))).toEqual({ body: "보내지 못한 글", attachments: [PDF, PNG] });
   });
 
   it("같은 파일은 한 번만 보이고 이름에서 저장용 접두어를 뺀다", () => {

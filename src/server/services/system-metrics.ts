@@ -5,6 +5,10 @@ import si from "systeminformation";
 import type { RealtimeHub } from "./realtime";
 import type { AppDatabase } from "../core/database";
 import type { Provider } from "../../shared/types";
+import type { SummaryDisk } from "../../shared/computer-status";
+import { meaningfulDisks, type RawDisk } from "./system-summary";
+import { SEAT_PROJECT } from "../../shared/browser-seat";
+import { phrase } from "../../shared/i18n";
 
 export interface ProcessChatLink {
   chatId: number;
@@ -19,7 +23,8 @@ export interface SystemSnapshot {
   cpuPercent: number;
   loadAverage: number[];
   memory: { total: number; used: number; available: number; swapTotal: number; swapUsed: number };
-  disks: Array<{ mount: string; size: number; used: number; usePercent: number }>;
+  // 전체 현황과 같은 기준으로 고른 디스크. 맥의 시스템 볼륨과 설치 파일은 뺀다(#344).
+  disks: SummaryDisk[];
   network: { rxBytes: number; txBytes: number };
   processes: Array<{ pid: number; name: string; cpu: number; memory: number; chat: ProcessChatLink | null; group: ProcessGroup }>;
   uptimeSeconds: number;
@@ -57,7 +62,7 @@ export function withoutProcesses(snapshot: SystemSnapshot): SystemSnapshot {
 export interface SystemMetricsRuntime {
   currentLoad(): Promise<{ currentLoad: number; avgLoad: number; currentLoadUser: number; currentLoadSystem: number }>;
   mem(): Promise<{ total: number; used: number; available: number; swaptotal: number; swapused: number }>;
-  fsSize(): Promise<Array<{ mount: string; size: number; used: number; use: number }>>;
+  fsSize(): Promise<RawDisk[]>;
   networkStats(): Promise<Array<{ rx_bytes: number; tx_bytes: number }>>;
   processes(): Promise<{ list: Array<{ pid: number; parentPid: number; name: string; cpu: number; memRss: number }> }>;
   panePids(): Map<string, number>;
@@ -191,9 +196,9 @@ export function classifySystemProcesses(
 // 프로세스 하나가 화면에서 어느 묶음에 들어갈지 정한다.
 export function processGroup(chat: ProcessChatLink | null, isSystem: boolean): ProcessGroup {
   if (chat) return { kind: "chat", key: `chat:${chat.chatId}`, label: `${chat.projectName} · ${chat.title}` };
-  if (isSystem) return { kind: "system", key: "system", label: "web-agent-manager 시스템" };
+  if (isSystem) return { kind: "system", key: "system", label: phrase("web-agent-manager 시스템") };
   // 터미널에서 직접 띄운 CLI 세션 등 앱이 관리하지 않는 프로세스다. 함부로 종료하면 안 되므로 라벨로 알린다.
-  return { kind: "other", key: "other", label: "기타 프로세스 (앱이 띄우지 않음)" };
+  return { kind: "other", key: "other", label: phrase("기타 프로세스 (앱이 띄우지 않음)") };
 }
 
 // tmux pane의 최상위 pid에서 시작해 자식 프로세스까지 채팅 정보를 전파한다.
@@ -233,7 +238,9 @@ export class SystemMetricsService {
   private timer?: NodeJS.Timeout;
   private collecting = false;
   private processesStale = false;
+  private allProcesses: SystemSnapshot["processes"] = [];
   private latest?: SystemSnapshot;
+  private summaryDisks: SummaryDisk[] = [];
   private readonly recent: SystemSnapshot[] = [];
   private lastNetworkCollectionAt = 0;
   private lastProcessCollectionAt = 0;
@@ -263,6 +270,14 @@ export class SystemMetricsService {
   // 최신 지표와 최근 순환 이력을 반환한다.
   snapshot(): { latest: SystemSnapshot | null; recent: SystemSnapshot[] } {
     return { latest: this.latest ?? null, recent: this.recent };
+  }
+
+  // 이름을 가리지 않은 모든 프로그램. 화면 목록은 AI와 관련된 것만 보이지만, 부하의 원인을 찾을 때는 디비나 브라우저도 봐야 한다(#434).
+  processes(): SystemSnapshot["processes"] { return this.allProcesses; }
+
+  // 전체 현황에 보여줄 디스크. 중복 연결과 읽기 전용 이미지를 뺀 목록이다(#271).
+  disks(): SummaryDisk[] {
+    return this.summaryDisks;
   }
 
   // 터미널이나 프로세스를 끈 직후 목록을 바로 다시 읽는다. 정기 수집만 기다리면 최대 1분간 남아 있어 실패한 것처럼 보인다(#235).
@@ -306,8 +321,7 @@ export class SystemMetricsService {
         const pidToChat = linkProcessesToChats(processResult.list, chats, this.runtime.panePids());
         // 채팅 매핑을 먼저 확정한 뒤 남은 프로세스에서 시스템을 골라야 채팅 소속이 시스템으로 흡수되지 않는다.
         const systemPids = classifySystemProcesses(processResult.list, new Set(pidToChat.keys()), this.serverPid);
-        processSnapshot = processResult.list
-          .filter((process) => /^(codex|claude|grok|agy|node|tmux)/i.test(process.name))
+        this.allProcesses = processResult.list
           // systeminformation의 memRss는 KiB 단위인데 화면은 바이트로 포맷해 실제보다 1024배 작게
           // 보였다(claude 421MB가 0.4MB로 표시됨, 2026-08-06 확인) — 여기서 바이트로 맞춰 내보낸다.
           .map((process) => {
@@ -321,11 +335,11 @@ export class SystemMetricsService {
               group: processGroup(chat, systemPids.has(process.pid)),
             };
           });
+        processSnapshot = this.allProcesses.filter((process) => /^(codex|claude|grok|agy|node|tmux)/i.test(process.name));
         this.lastProcessCollectionAt = collectedAt;
       }
-      let diskSnapshot = this.latest?.disks ?? [];
       if (diskResult) {
-        diskSnapshot = diskResult.map((disk) => ({ mount: disk.mount, size: disk.size, used: disk.used, usePercent: disk.use }));
+        this.summaryDisks = meaningfulDisks(diskResult);
         this.lastDiskCollectionAt = collectedAt;
       }
       const counts = this.database.prepare(`
@@ -334,14 +348,14 @@ export class SystemMetricsService {
           SUM(CASE WHEN status IN ('starting', 'resuming', 'stopping') THEN 1 ELSE 0 END) AS starting,
           SUM(CASE WHEN status = 'stopped' THEN 1 ELSE 0 END) AS stopped,
           SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error
-        FROM chats WHERE delete_requested_at IS NULL
+        FROM chats WHERE delete_requested_at IS NULL AND project_id NOT IN (SELECT id FROM projects WHERE active = ${SEAT_PROJECT})
       `).get() as { total: number; running: number; starting: number; stopped: number; error: number };
       this.latest = {
         timestamp: new Date(collectedAt).toISOString(),
         cpuPercent: load.currentLoad,
         loadAverage: [load.avgLoad, load.currentLoadUser, load.currentLoadSystem],
         memory: { total: memory.total, used: memory.used, available: memory.available, swapTotal: memory.swaptotal, swapUsed: memory.swapused },
-        disks: diskSnapshot,
+        disks: this.summaryDisks,
         network: networkSnapshot,
         processes: processSnapshot,
         uptimeSeconds: this.runtime.uptime(),

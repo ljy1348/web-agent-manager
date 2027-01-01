@@ -4,14 +4,22 @@ import type { Duplex } from "node:stream";
 import type { TLSSocket } from "node:tls";
 import { WebSocket } from "ws";
 import { createLogger } from "../core/logger";
+import { DirectStreams } from "./direct-streams";
 import type { DirectTransport } from "./direct-transport";
+import type { MainRoutes } from "./main-route";
 import { securePcSide, tunnelByteStream, TUNNEL_MAX_PAYLOAD } from "./tunnel-crypto";
+import { phrase } from "../../shared/i18n";
 
 export type UplinkState = "connecting" | "connected" | "rejected";
+// visits는 앱이 메인을 볼 때 쓰는 통로다.
+interface DirectState { link: string; open: boolean; transport: DirectTransport; visits?: DirectStreams }
 export interface UplinkTarget { mainUrl: string; nodeId: string; psk: Buffer; token: string }
 
 const IDLE_CONNECTIONS = 3;
 const MAX_CONNECTIONS = 48;
+const VISIT_WAIT_MS = 10_000;
+// 메인이 컴퓨터 하나에 허용하는 수와 같다.
+const MAX_VISITS = 32;
 const MAX_RETRY_MS = 60_000;
 // 메인이 연결을 해제했을 때의 재시도 간격. 메인이 잘못 응답한 경우를 위해 완전히 멈추지는 않는다.
 const REJECTED_RETRY_MS = 10 * 60_000;
@@ -40,10 +48,11 @@ export class TunnelUplink {
   private retryTimer?: NodeJS.Timeout;
   private closed = false;
   private currentState: UplinkState = "connecting";
-  private direct?: { link: string; open: boolean; transport: DirectTransport };
+  private direct?: DirectState;
   private failure: { reason: string; loggedAt: number } | null = null;
 
-  constructor(private readonly target: UplinkTarget, private readonly server: Server, private readonly silenceMs = 70_000) {}
+  // routes가 있으면 직접 연결이 열려 있는 동안 앱이 그 길로 메인을 보게 한다(#334).
+  constructor(private readonly target: UplinkTarget, private readonly server: Server, private readonly silenceMs = 70_000, private readonly routes?: MainRoutes) {}
 
   get state(): UplinkState { return this.currentState; }
   // 연결하지 못하고 있으면 마지막 이유(#180).
@@ -99,10 +108,10 @@ export class TunnelUplink {
     let reason = "";
     let stream: Duplex | undefined;
     // 메인의 확인 신호가 끊기면 절전이나 망 변경으로 죽은 연결로 보고 새로 건다.
-    const goneSilent = (): void => { reason = "메인의 응답이 끊겼습니다."; webSocket.terminate(); };
+    const goneSilent = (): void => { reason = phrase("메인의 응답이 끊겼습니다."); webSocket.terminate(); };
     let silence = setTimeout(goneSilent, this.silenceMs);
     webSocket.on("ping", () => { clearTimeout(silence); silence = setTimeout(goneSilent, this.silenceMs); });
-    webSocket.on("unexpected-response", (_request, response) => { rejected = response.statusCode === 401; reason = rejected ? "메인이 이 컴퓨터의 연결을 거부했습니다(HTTP 401)." : `메인이 HTTP ${response.statusCode}로 응답했습니다.`; response.resume(); webSocket.terminate(); });
+    webSocket.on("unexpected-response", (_request, response) => { rejected = response.statusCode === 401; reason = rejected ? phrase("메인이 이 컴퓨터의 연결을 거부했습니다(HTTP 401).") : `메인이 HTTP ${response.statusCode}로 응답했습니다.`; response.resume(); webSocket.terminate(); });
     webSocket.on("error", (error) => { reason ||= error.message; webSocket.terminate(); });
     webSocket.on("close", () => {
       clearTimeout(silence);
@@ -110,8 +119,8 @@ export class TunnelUplink {
       this.sockets.delete(webSocket);
       if (!used) this.waiting -= 1;
       if (this.closed) return;
-      if (!ready) { this.noteFailure(reason || "연결이 바로 끊겼습니다."); return this.retryLater(rejected); }
-      if (!this.sockets.size) { this.currentState = "connecting"; this.noteFailure(reason || "메인과의 연결이 끊겼습니다."); }
+      if (!ready) { this.noteFailure(reason || phrase("연결이 바로 끊겼습니다.")); return this.retryLater(rejected); }
+      if (!this.sockets.size) { this.currentState = "connecting"; this.noteFailure(reason || phrase("메인과의 연결이 끊겼습니다.")); }
       this.fill();
     });
     webSocket.on("open", () => {
@@ -142,22 +151,40 @@ export class TunnelUplink {
   }
 
   // 메인이 보낸 접속 정보를 받아 직접 연결을 시작한다. 메인마다 하나만 두고, 새로 요청하면 이전 것을 닫는다(#167).
-  async answerDirect(transport: DirectTransport, offer: string, stun: string[]): Promise<string> {
+  // visits는 메인이 이 컴퓨터의 앱 접속을 받을 수 있는 버전인지다.
+  async answerDirect(transport: DirectTransport, offer: string, stun: string[], visits = false): Promise<string> {
     this.closeDirect();
     const link = crypto.randomUUID();
-    const direct = { link, open: false, transport };
+    const direct: DirectState = { link, open: false, transport };
     this.direct = direct;
     return transport.start(link, {
-      opened: () => { direct.open = true; },
-      closed: () => { if (this.direct === direct) this.direct = undefined; },
+      opened: () => {
+        direct.open = true;
+        if (!visits || !this.routes || this.direct !== direct) return;
+        const { nodeId, psk } = this.target;
+        const streams = direct.visits = new DirectStreams({ open: () => transport.openStream(link), secure: (socket) => securePcSide(socket, nodeId, psk), ready: "secureConnect", max: MAX_VISITS });
+        const visit = async (): Promise<Duplex> => { const stream = await streams.take(VISIT_WAIT_MS); if (!stream) throw new Error("직접 연결의 통로를 열지 못했습니다."); return stream; };
+        this.routes.start(this.target.mainUrl, direct, visit).catch((error: Error) => log.warn("앱이 메인을 직접 볼 길을 열지 못했습니다", { reason: error.message }));
+      },
+      closed: () => { if (this.direct === direct) this.endDirect(); },
       stream: (socket) => { if (this.closed) socket.destroy(); else { const secure = this.serve(socket); secure.on("close", () => socket.destroy()); } },
     }, stun, offer);
   }
 
   closeDirect(): void {
+    const direct = this.endDirect();
+    direct?.transport.drop(direct.link);
+  }
+
+  // 직접 연결이 끝났다. 앱을 원래 길로 돌리고 열어 둔 통로를 정리한다.
+  private endDirect(): DirectState | undefined {
     const direct = this.direct;
     this.direct = undefined;
-    direct?.transport.drop(direct.link);
+    if (!direct) return undefined;
+    this.routes?.stop(this.target.mainUrl, direct);
+    direct.open = false;
+    direct.visits?.close();
+    return direct;
   }
 
   get isDirect(): boolean { return Boolean(this.direct?.open); }

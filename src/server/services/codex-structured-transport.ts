@@ -14,6 +14,8 @@ import type { CredentialVault } from "./credential-vault";
 import { PromptDeliveryUnknownError } from "./prompt-delivery";
 import { chatCallerArgs, type ChatCallerRegistry } from "./chat-caller";
 import { projectProfileLaunch } from "./project-profile-launch";
+import { TextError, errorValue } from "../core/text-error";
+import { phrase, plainText, type LocalizedText, type Message } from "../../shared/i18n";
 
 interface StructuredChatRow extends ChatRecord {
   workspace_path: string;
@@ -36,7 +38,7 @@ interface StructuredSession {
 }
 
 export interface CodexStructuredTransportCallbacks {
-  onStatus(chatId: number, status: ChatRecord["status"], error: string | null): void;
+  onStatus(chatId: number, status: ChatRecord["status"], error: string | null, errorText?: LocalizedText): void;
   onBusy(chatId: number, busy: boolean): void;
   onEvent(event: NormalizedAgentEvent): void;
   onHistorySignal(): void;
@@ -71,7 +73,12 @@ export function codexModelId(display: string | null | undefined): string | null 
 // 응답 실패 사유를 화면 문구로 바꾼다. 서버가 JSON 본문을 그대로 주면 message만 꺼내고, 이 PC의 CLI가 모르는 모델이면
 // 할 일을 알려 준다. 앱에서 쓰던 최신 모델을 오래된 CLI로 이어 갈 때 생긴다(#122).
 export function describeCodexTurnFailure(reason: string | undefined): string {
-  if (!reason) return "Codex 응답 실패: 원인을 알 수 없습니다. Codex 로그인과 네트워크를 확인하세요.";
+  return plainText(codexTurnFailure(reason));
+}
+
+// 응답 실패 문구를 번역할 수 있게 틀과 값으로 만든다.
+function codexTurnFailure(reason: string | undefined): Message {
+  if (!reason) return phrase("Codex 응답 실패: 원인을 알 수 없습니다. Codex 로그인과 네트워크를 확인하세요.");
   let message = reason;
   try {
     const body = JSON.parse(reason) as { error?: { message?: unknown }; message?: unknown };
@@ -79,8 +86,8 @@ export function describeCodexTurnFailure(reason: string | undefined): string {
     if (typeof inner === "string" && inner) message = inner;
   } catch { /* JSON이 아니면 원문을 그대로 쓴다. */ }
   const model = /['"`]([^'"`]+)['"`] model is not supported/i.exec(message)?.[1];
-  if (!model) return `Codex 응답 실패: ${message}`;
-  return `이 컴퓨터의 Codex CLI에서 ${model} 모델을 쓸 수 없습니다. Codex CLI를 최신 버전으로 업데이트하고 WAM을 다시 시작하거나, 위에서 다른 모델을 골라 '모델 적용'을 누른 뒤 다시 보내세요. (${message})`;
+  if (!model) return phrase("Codex 응답 실패: {message}", { message });
+  return phrase("이 컴퓨터의 Codex CLI에서 {model} 모델을 쓸 수 없습니다. Codex CLI를 최신 버전으로 업데이트하고 WAM을 다시 시작하거나, 위에서 다른 모델을 골라 '모델 적용'을 누른 뒤 다시 보내세요. ({message})", { model, message });
 }
 
 const CODEX_APP_SERVER_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
@@ -162,7 +169,7 @@ export class CodexStructuredTransportService {
     const affected = new Set([...dispatching.map((row) => row.chat_id), ...accepted.map((row) => row.chat_id)]);
     for (const chatId of affected) {
       this.callbacks.onBusy(chatId, false);
-      this.callbacks.onStatus(chatId, "error", "서버 재시작으로 응답이 끊겼습니다. 대화를 확인한 뒤 '세션 시작'을 누르면 이어서 쓸 수 있습니다.");
+      this.callbacks.onStatus(chatId, "error", phrase("서버 재시작으로 응답이 끊겼습니다. 대화를 확인한 뒤 '세션 시작'을 누르면 이어서 쓸 수 있습니다."));
     }
     return affected.size;
   }
@@ -255,7 +262,7 @@ export class CodexStructuredTransportService {
     }
     const row = this.requireRow(chatId);
     if (row.current_turn_id || row.state === "turn_accepted") {
-      throw new Error("Codex 구조화 채팅이 응답 중입니다. 완료 후 다음 메시지를 보내주세요.");
+      throw new TextError("Codex 구조화 채팅이 응답 중입니다. 완료 후 다음 메시지를 보내주세요.");
     }
     const at = this.now().toISOString();
     this.database.prepare(`INSERT INTO codex_structured_delivery_receipts(
@@ -292,7 +299,7 @@ export class CodexStructuredTransportService {
           SET state='delivery_unknown', error_code=?, updated_at=? WHERE chat_id=?`)
           .run(code, failedAt, chatId);
       })();
-      this.callbacks.onStatus(chatId, "error", "메시지가 전달됐는지 확인하지 못해 다시 보내지 않았습니다. 대화를 확인한 뒤 '세션 시작'을 눌러 주세요.");
+      this.callbacks.onStatus(chatId, "error", phrase("메시지가 전달됐는지 확인하지 못해 다시 보내지 않았습니다. 대화를 확인한 뒤 '세션 시작'을 눌러 주세요."));
       throw new PromptDeliveryUnknownError(
         "Codex에 turn 시작을 요청했지만 ACK를 확인하지 못했습니다. 자동 재전송하지 않고 확인 필요 상태로 보존했습니다.",
         contentHash(content),
@@ -303,7 +310,7 @@ export class CodexStructuredTransportService {
   async interrupt(chatId: number): Promise<void> {
     await this.ensureConnected(chatId);
     const row = this.requireRow(chatId);
-    if (!row.current_turn_id) throw new Error("중단할 Codex 구조화 turn이 없습니다.");
+    if (!row.current_turn_id) throw new TextError("중단할 Codex 구조화 turn이 없습니다.");
     await this.sessions.get(chatId)!.adapter.interrupt(row.current_turn_id);
   }
 
@@ -320,7 +327,7 @@ export class CodexStructuredTransportService {
     this.approvals.closeChatApprovals(chatId, "Codex 구조화 세션이 종료되어 자동으로 정리되었습니다.");
     this.callbacks.onBusy(chatId, false);
     this.callbacks.onStatus(chatId, needsReconciliation ? "error" : "stopped",
-      needsReconciliation ? "메시지 처리 여부를 확인하지 못했습니다. 대화를 확인한 뒤 '세션 시작'을 눌러 주세요." : null);
+      needsReconciliation ? phrase("메시지 처리 여부를 확인하지 못했습니다. 대화를 확인한 뒤 '세션 시작'을 눌러 주세요.") : null);
   }
 
   close(): void {
@@ -333,7 +340,7 @@ export class CodexStructuredTransportService {
     if (live) return live.connecting;
     const row = this.requireRow(chatId);
     if (["delivery_unknown", "error"].includes(row.state)) {
-      return Promise.reject(new Error("앞선 메시지의 처리 여부를 확인하지 못했습니다. 대화를 확인한 뒤 '세션 시작'을 누르면 이어서 쓸 수 있습니다."));
+      return Promise.reject(new TextError("앞선 메시지의 처리 여부를 확인하지 못했습니다. 대화를 확인한 뒤 '세션 시작'을 누르면 이어서 쓸 수 있습니다."));
     }
     const chat = this.chat(chatId);
     const adapter: CodexStructuredSessionAdapter = new CodexStructuredSessionAdapter(
@@ -358,7 +365,7 @@ export class CodexStructuredTransportService {
         const open = (mcpEnvironment: Record<string, string>) => {
           const profile = projectProfileLaunch(chat.preset_config_json, chat.workspace_path);
           if (profile && (profile.additionalWritePaths.length || profile.allowedTools.length || profile.disallowedTools.length || profile.reasoningEffort)) {
-            throw new Error("Codex app-server 후보는 이 project profile 실행 옵션을 아직 안전하게 적용할 수 없습니다.");
+            throw new TextError("Codex app-server 후보는 이 project profile 실행 옵션을 아직 안전하게 적용할 수 없습니다.");
           }
           const input = {
             chatId,
@@ -395,8 +402,8 @@ export class CodexStructuredTransportService {
           const message = error instanceof Error ? error.message : String(error);
           this.database.prepare("UPDATE codex_structured_transports SET state='assigned', error_code=?, updated_at=? WHERE chat_id=?")
             .run(safeErrorCode(error), failedAt, chatId);
-          this.callbacks.onStatus(chatId, "stopped", `Codex app-server에 연결하지 못했습니다: ${message}`);
-          throw new Error(`Codex app-server에 연결하지 못했습니다. Codex CLI 설치·로그인을 확인하세요. (${message})`);
+          this.callbacks.onStatus(chatId, "stopped", `Codex app-server에 연결하지 못했습니다: ${message}`, phrase("Codex app-server에 연결하지 못했습니다: {message}", { message: errorValue(error) }));
+          throw new TextError("Codex app-server에 연결하지 못했습니다. Codex CLI 설치·로그인을 확인하세요. ({message})", { message });
         }
         if (!hasDelivery && !current.current_turn_id) {
           const failedAt = this.now().toISOString();
@@ -409,7 +416,7 @@ export class CodexStructuredTransportService {
         const failedAt = this.now().toISOString();
         this.database.prepare("UPDATE codex_structured_transports SET state='error', error_code=?, updated_at=? WHERE chat_id=?")
           .run(safeErrorCode(error), failedAt, chatId);
-        this.callbacks.onStatus(chatId, "error", "Codex 구조화 세션 연결을 복구하지 못했습니다.");
+        this.callbacks.onStatus(chatId, "error", phrase("Codex 구조화 세션 연결을 복구하지 못했습니다."));
         throw error;
       }
     };
@@ -436,7 +443,7 @@ export class CodexStructuredTransportService {
       .run(this.now().toISOString(), chatId);
     this.approvals.closeChatApprovals(chatId, "Codex app-server가 종료되어 자동으로 정리되었습니다.");
     this.callbacks.onBusy(chatId, false);
-    this.callbacks.onStatus(chatId, "stopped", interrupted ? "Codex app-server가 종료되어 응답이 중단되었습니다. 메시지를 보내면 다시 연결합니다." : null);
+    this.callbacks.onStatus(chatId, "stopped", interrupted ? phrase("Codex app-server가 종료되어 응답이 중단되었습니다. 메시지를 보내면 다시 연결합니다.") : null);
   }
 
   // 사용자가 화면에서 직접 다시 시작했을 때만 확인 필요 상태를 푼다. 불확실한 메시지는 다시 보내지 않고 기록도 그대로 둔다(#110).
@@ -466,13 +473,15 @@ export class CodexStructuredTransportService {
           SET state='active', current_turn_id=NULL, updated_at=? WHERE chat_id=? AND state <> 'delivery_unknown'`)
           .run(at, event.chatId);
       })();
+      // app-server는 턴이 끝나면 답을 기다리던 요청을 거둔다. 시간을 두지 않고 기다리므로 카드도 여기서 닫는다(#432).
+      this.approvals.closeChatApprovals(event.chatId, "Codex 턴이 끝나 자동으로 정리되었습니다.", "app_server_");
       this.callbacks.onBusy(event.chatId, false);
       this.callbacks.onHistorySignal();
       // 터미널이 없는 app-server 채팅은 실패 사유를 채팅 오류로 보여주고, 다음 턴이 성공하면 지운다(#143).
       const reason = event.type === "turn.failed" ? this.sessions.get(event.chatId)?.adapter.takeTurnError(event.chatId) : undefined;
-      const failure = event.type === "turn.failed" ? describeCodexTurnFailure(reason) : null;
+      const failure = event.type === "turn.failed" ? codexTurnFailure(reason) : null;
       const previous = this.database.prepare("SELECT last_error AS error FROM chats WHERE id=?").get(event.chatId) as { error: string | null } | undefined;
-      if (failure || previous?.error) this.callbacks.onStatus(event.chatId, "running", failure);
+      if (failure || previous?.error) this.callbacks.onStatus(event.chatId, "running", failure && plainText(failure), failure && typeof failure !== "string" ? failure : undefined);
     }
     if (event.type === "session.ended") {
       this.callbacks.onStatus(event.chatId, "stopped", null);
@@ -493,7 +502,7 @@ export class CodexStructuredTransportService {
   private chat(chatId: number): StructuredChatRow {
     const chat = this.database.prepare(`SELECT c.*, COALESCE(c.worktree_path, p.path) AS workspace_path
       FROM chats c JOIN projects p ON p.id=c.project_id WHERE c.id=?`).get(chatId) as StructuredChatRow | undefined;
-    if (!chat || chat.provider !== "codex") throw new Error("Codex 구조화 채팅을 찾을 수 없습니다.");
+    if (!chat || chat.provider !== "codex") throw new TextError("Codex 구조화 채팅을 찾을 수 없습니다.");
     return chat;
   }
 }

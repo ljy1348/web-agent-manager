@@ -8,7 +8,7 @@ import type { ProviderAdapter } from "../src/server/providers/provider";
 const spawnSyncMock = vi.hoisted(() => vi.fn());
 const ptySpawnMock = vi.hoisted(() => vi.fn());
 
-vi.mock("node:child_process", () => ({ spawnSync: spawnSyncMock }));
+vi.mock("node:child_process", () => ({ spawnSync: spawnSyncMock, execFile: vi.fn() }));
 vi.mock("node-pty", () => ({ spawn: ptySpawnMock }));
 
 const { openDatabase } = await import("../src/server/core/database");
@@ -51,7 +51,7 @@ function buildManager() {
   const realtime = { setTerminalHandlers: () => undefined, broadcast: vi.fn(), terminal: vi.fn() };
   const approvals = { setTerminalDecisionHandler: () => undefined, setTerminalLiveCheckHandler: () => undefined, closeChatApprovals: vi.fn() };
   const manager = new SessionManager(database, [adapter], realtime as never, approvals as never, { notify: vi.fn().mockResolvedValue(undefined) }, { resolveForChat: () => ({ id: 1, config_dir: null }), environment: () => ({}) } as never);
-  return { database, manager, chatId, tmuxName };
+  return { database, manager, chatId, tmuxName, realtime };
 }
 
 // spawnSync로 나간 tmux 상태줄·창 크기 변경 호출 인자만 순서대로 모은다.
@@ -75,6 +75,31 @@ describe("tmux 재연결 시 서버 화면 영역 맞춤 (#235)", () => {
     // 서버 클라이언트가 붙기 전에 창이 맞춰져 있어야 첫 화면부터 하단이 잘리지 않는다.
     const resizeIndex = spawnSyncMock.mock.calls.findIndex((call) => (call[1] as string[])?.[0] === "resize-window");
     expect(spawnSyncMock.mock.invocationCallOrder[resizeIndex]).toBeLessThan(ptySpawnMock.mock.invocationCallOrder[0]);
+    manager.close();
+  });
+
+  // 서버를 다시 켜면 화면이 터미널보다 먼저 구독한다. 그때 청한 줄 수를 잊으면 기본 36줄이 된다(#358).
+  it("터미널이 붙기 전에 화면이 청한 줄 수로 붙고, 보는 화면이 없어지면 기본으로 돌아간다", () => {
+    const { manager, chatId, tmuxName, realtime } = buildManager();
+    const internals = manager as unknown as { terminals: Map<number, { rows: number; pty: { onData: ReturnType<typeof vi.fn> } }>; attach(chat: unknown): void; getChat(id: number): unknown; releaseTerminalView(id: number): void };
+
+    manager.resizeTerminal(chatId, 70);
+    manager.start(chatId, false);
+    expect(viewFitCalls().at(-1)).toEqual(["resize-window", "-t", `=${tmuxName}:`, "-x", "256", "-y", "70"]);
+    expect((ptySpawnMock.mock.calls[0][2] as { rows: number }).rows).toBe(70);
+    const terminal = internals.terminals.get(chatId)!;
+    expect(terminal.rows).toBe(70);
+    terminal.pty.onData.mock.calls[0][0]("hello");
+    expect(realtime.terminal).toHaveBeenLastCalledWith(chatId, "hello", 70);
+
+    // CLI를 다시 켠 경우도 같다.
+    internals.terminals.delete(chatId);
+    internals.attach(internals.getChat(chatId));
+    expect(internals.terminals.get(chatId)!.rows).toBe(70);
+    internals.releaseTerminalView(chatId);
+    internals.terminals.delete(chatId);
+    internals.attach(internals.getChat(chatId));
+    expect(internals.terminals.get(chatId)!.rows).toBe(36);
     manager.close();
   });
 

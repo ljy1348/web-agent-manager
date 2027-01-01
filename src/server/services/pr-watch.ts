@@ -9,6 +9,8 @@ import type { GitHubCommandRunner } from "./github-auto-merge";
 import type { GitWorkspaceService } from "./git-workspaces";
 import type { Notifier } from "./notifier";
 import type { SessionManager } from "./session-manager";
+import { TextError, errorValue, savedText, storedDetail } from "../core/text-error";
+import { phrase, plainText, type LocalizedText } from "../../shared/i18n";
 
 const log = createLogger("pr-watch");
 const POLL_MS = 2 * 60_000;
@@ -26,8 +28,8 @@ const MAX_BOTS = 20;
 const botName = (login: string): string => login.trim().replace(/^@/, "").replace(/\[bot\]$/i, "").toLowerCase();
 
 export type PrWatchState = "waiting" | "watching" | "limit" | "closed" | "error";
-interface WatchRow { chat_id: number; enabled: number; pr_number: number | null; manual: number; pr_url: string; pr_title: string; max_rounds: number; rounds: number; state: PrWatchState; detail: string; bots: string | null; seen: string | null; failed_sha: string; created_by: number | null; checked_at: string | null }
-export interface PrWatchView { enabled: boolean; prNumber: number | null; manual: boolean; url: string; title: string; maxRounds: number; rounds: number; state: PrWatchState; detail: string; bots: string[]; checkedAt: string | null }
+interface WatchRow { chat_id: number; enabled: number; pr_number: number | null; manual: number; pr_url: string; pr_title: string; max_rounds: number; rounds: number; state: PrWatchState; detail: string; detail_text: string | null; bots: string | null; seen: string | null; failed_sha: string; created_by: number | null; checked_at: string | null }
+export interface PrWatchView { enabled: boolean; prNumber: number | null; manual: boolean; url: string; title: string; maxRounds: number; rounds: number; state: PrWatchState; detail: string; detailText?: LocalizedText; bots: string[]; checkedAt: string | null }
 
 interface PullRequest { number: number; state: string; title: string; url: string; headRefOid: string; statusCheckRollup: Array<Record<string, unknown>> | null }
 interface GithubItem { id: number; body: string | null; login: string; type: string; association: string; at: string | null; state?: string; path?: string; line?: number | null; reviewId?: number | null; replyTo?: number | null; url: string }
@@ -100,20 +102,20 @@ export class PrWatchService {
   get(chatId: number): PrWatchView {
     const row = this.row(chatId);
     if (!row) return { enabled: false, prNumber: null, manual: false, url: "", title: "", maxRounds: DEFAULT_PR_ROUNDS, rounds: 0, state: "waiting", detail: "", bots: DEFAULT_REVIEW_BOTS, checkedAt: null };
-    return { enabled: Boolean(row.enabled), prNumber: row.pr_number, manual: Boolean(row.manual), url: row.pr_url, title: row.pr_title, maxRounds: row.max_rounds, rounds: row.rounds, state: row.state, detail: row.detail, bots: row.bots ? JSON.parse(row.bots) as string[] : DEFAULT_REVIEW_BOTS, checkedAt: row.checked_at };
+    return { enabled: Boolean(row.enabled), prNumber: row.pr_number, manual: Boolean(row.manual), url: row.pr_url, title: row.pr_title, maxRounds: row.max_rounds, rounds: row.rounds, state: row.state, detail: row.detail, detailText: savedText(row.detail_text, row.detail), bots: row.bots ? JSON.parse(row.bots) as string[] : DEFAULT_REVIEW_BOTS, checkedAt: row.checked_at };
   }
 
   // 켜면 횟수를 처음부터 세고 바로 한 번 확인한다. PR 번호를 비우면 이 채팅의 브랜치로 찾는다.
   async set(chatId: number, input: { enabled?: unknown; maxRounds?: unknown; prNumber?: unknown; bots?: unknown }, user: AuthUser): Promise<PrWatchView> {
     const { database } = this.dependencies;
-    if (!database.prepare("SELECT 1 FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(chatId)) throw Object.assign(new Error("채팅을 찾을 수 없습니다."), { statusCode: 404 });
-    if (typeof input.enabled !== "boolean") throw new Error("켜고 끄는 값이 올바르지 않습니다.");
+    if (!database.prepare("SELECT 1 FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(chatId)) throw new TextError("채팅을 찾을 수 없습니다.", {}, 404);
+    if (typeof input.enabled !== "boolean") throw new TextError("켜고 끄는 값이 올바르지 않습니다.");
     const maxRounds = input.maxRounds === undefined ? this.row(chatId)?.max_rounds ?? DEFAULT_PR_ROUNDS : Number(input.maxRounds);
-    if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_ROUNDS) throw new Error(`반복 횟수는 1~${MAX_ROUNDS}번으로 정해주세요.`);
+    if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_ROUNDS) throw new TextError("반복 횟수는 1~{max}번으로 정해주세요.", { max: MAX_ROUNDS });
     const prNumber = input.prNumber === undefined || input.prNumber === null || input.prNumber === "" ? null : Number(input.prNumber);
-    if (prNumber !== null && (!Number.isInteger(prNumber) || prNumber < 1)) throw new Error("PR 번호가 올바르지 않습니다.");
+    if (prNumber !== null && (!Number.isInteger(prNumber) || prNumber < 1)) throw new TextError("PR 번호가 올바르지 않습니다.");
     const bots = input.bots === undefined ? null : Array.isArray(input.bots) ? [...new Set(input.bots.map((item) => botName(String(item))).filter(Boolean))] : [];
-    if (input.bots !== undefined && (!Array.isArray(input.bots) || bots!.length > MAX_BOTS || bots!.some((item) => !/^[a-z0-9][a-z0-9_-]{0,99}$/.test(item)))) throw new Error("봇 이름은 GitHub에 보이는 영문 이름으로 적어주세요.");
+    if (input.bots !== undefined && (!Array.isArray(input.bots) || bots!.length > MAX_BOTS || bots!.some((item) => !/^[a-z0-9][a-z0-9_-]{0,99}$/.test(item)))) throw new TextError("봇 이름은 GitHub에 보이는 영문 이름으로 적어주세요.");
     if (!input.enabled) {
       database.prepare("UPDATE pr_watches SET enabled = 0 WHERE chat_id = ?").run(chatId);
     } else {
@@ -121,7 +123,7 @@ export class PrWatchService {
       // 같은 PR을 이어서 볼 때는 이미 넘긴 의견을 다시 보내지 않는다. 머지된 PR이었으면 새 PR을 찾는다.
       const same = previous && previous.state !== "closed" && previous.manual === (prNumber === null ? 0 : 1) && (prNumber === null || previous.pr_number === prNumber);
       database.prepare(`INSERT INTO pr_watches(chat_id, enabled, pr_number, manual, max_rounds, created_by) VALUES (?, 1, ?, ?, ?, ?)
-        ON CONFLICT(chat_id) DO UPDATE SET enabled = 1, pr_number = excluded.pr_number, manual = excluded.manual, max_rounds = excluded.max_rounds, created_by = excluded.created_by, rounds = 0, state = 'waiting', detail = ''`)
+        ON CONFLICT(chat_id) DO UPDATE SET enabled = 1, pr_number = excluded.pr_number, manual = excluded.manual, max_rounds = excluded.max_rounds, created_by = excluded.created_by, rounds = 0, state = 'waiting', detail = '', detail_text = NULL`)
         .run(chatId, prNumber ?? (same ? previous.pr_number : null), prNumber === null ? 0 : 1, maxRounds, user.id);
       if (!same) database.prepare("UPDATE pr_watches SET seen = NULL, failed_sha = '', pr_url = '', pr_title = '' WHERE chat_id = ?").run(chatId);
       this.retry.delete(chatId);
@@ -162,8 +164,8 @@ export class PrWatchService {
     } catch (error) {
       const failures = (this.retry.get(chatId)?.failures ?? 0) + 1;
       this.retry.set(chatId, { failures, at: now + Math.min(MAX_BACKOFF_MS, POLL_MS * 2 ** (failures - 1)) });
-      const message = error instanceof Error ? (error as Error & { stderr?: string }).stderr?.trim() || error.message : String(error);
-      this.update(chatId, { state: "error", detail: message.slice(0, 300), checked_at: new Date().toISOString() });
+      const reason = (error as { stderr?: string } | null)?.stderr?.trim() || errorValue(error); const message = plainText(reason);
+      this.update(chatId, { state: "error", ...storedDetail(typeof reason === "string" ? message.slice(0, 300) : reason), checked_at: new Date().toISOString() });
       log.warn("check_failed", { chatId, failures, error: message.slice(0, 300) });
     }
   }
@@ -175,15 +177,15 @@ export class PrWatchService {
     // 하던 작업이나 기다리는 글이 있으면 끝난 뒤에 한꺼번에 넘긴다.
     if (!row?.enabled || !chat || chat.busy || !this.isFree(chatId)) return;
     const user = database.prepare("SELECT id, username, role FROM users WHERE id = ? AND role = 'admin'").get(row.created_by) as AuthUser | undefined;
-    if (!user) return this.update(chatId, { enabled: 0, state: "error", detail: "켠 관리자 계정이 없어 멈췄습니다. 다시 켜주세요." });
+    if (!user) return this.update(chatId, { enabled: 0, state: "error", ...storedDetail(phrase("켠 관리자 계정이 없어 멈췄습니다. 다시 켜주세요.")) });
     const cwd = await workspaces.workspacePath(chat.project_id, chatId);
     const number = row.pr_number ?? await this.findPullRequest(cwd);
-    if (number === null) return this.update(chatId, { state: "waiting", detail: "", checked_at: new Date().toISOString() });
+    if (number === null) return this.update(chatId, { state: "waiting", ...storedDetail(""), checked_at: new Date().toISOString() });
     const pr = JSON.parse(await runner("gh", ["pr", "view", String(number), "--json", "number,state,title,url,headRefOid,statusCheckRollup"], cwd)) as PullRequest;
     const base = { pr_number: pr.number, pr_url: pr.url, pr_title: pr.title, checked_at: new Date().toISOString() };
-    if (pr.state !== "OPEN") return this.update(chatId, { ...base, enabled: 0, state: "closed", detail: pr.state === "MERGED" ? "머지됨" : "닫힘" });
+    if (pr.state !== "OPEN") return this.update(chatId, { ...base, enabled: 0, state: "closed", ...storedDetail(pr.state === "MERGED" ? "머지됨" : "닫힘") });
     const { feedback, skipped } = await this.readFeedback(cwd, pr.number, row.bots ? JSON.parse(row.bots) as string[] : DEFAULT_REVIEW_BOTS);
-    const detail = skipped.length ? `받지 않은 봇: ${skipped.join(", ")}` : "";
+    const detail = storedDetail(skipped.length ? phrase("받지 않은 봇: {names}", { names: skipped.join(", ") }) : "");
     // 처음 볼 때는 마지막 커밋보다 먼저 달린 의견을 이미 반영한 것으로 본다.
     let seen = row.seen === null ? null : new Set(JSON.parse(row.seen) as string[]);
     if (!seen) {
@@ -194,9 +196,9 @@ export class PrWatchService {
     const fresh = feedback.filter((item) => !seen.has(item.key));
     const failed = failedChecks(pr.statusCheckRollup);
     const checks = failed?.length && row.failed_sha !== pr.headRefOid ? failed : [];
-    if (!fresh.length && !checks.length) return this.update(chatId, { ...base, state: row.state === "limit" ? "limit" : "watching", detail });
+    if (!fresh.length && !checks.length) return this.update(chatId, { ...base, state: row.state === "limit" ? "limit" : "watching", ...detail });
     if (row.rounds >= row.max_rounds) {
-      this.update(chatId, { ...base, state: "limit", detail: "" });
+      this.update(chatId, { ...base, state: "limit", ...storedDetail("") });
       if (row.state !== "limit") void this.dependencies.notifications.notify(`pr-watch-limit:${chatId}:${pr.number}:${pr.headRefOid}`, "pr_watch_limit",
         `PR #${pr.number}에 새 의견이나 실패한 검사가 있지만 ${row.max_rounds}번 고쳐서 자동 전달을 멈췄습니다.\n채팅: ${chat.title || `#${chatId}`}\n${pr.url}`,
         { push: { title: `PR #${pr.number} 자동 전달 멈춤`, body: `${row.max_rounds}번 고쳤지만 의견이 남았습니다. 확인해주세요.`, chatId } });
@@ -210,7 +212,7 @@ export class PrWatchService {
     const attach = (material: string): string => writeChatAttachment(chatId, chat.path, cwd, `github-pr-${pr.number}-${round}.md`, `${material}\n`);
     const prompt = buildPrPrompt(pr, fresh, checks, round, row.max_rounds, attach);
     const { item } = database.transaction(() => {
-      this.update(chatId, { ...base, state: "watching", detail, rounds: round, seen: JSON.stringify(feedback.map((entry) => entry.key)), ...(checks.length ? { failed_sha: pr.headRefOid } : {}) });
+      this.update(chatId, { ...base, state: "watching", ...detail, rounds: round, seen: JSON.stringify(feedback.map((entry) => entry.key)), ...(checks.length ? { failed_sha: pr.headRefOid } : {}) });
       return queue.enqueueIdempotent(chatId, prompt, user, `pr-watch:${chatId}:${pr.number}:${pr.headRefOid}:${round}:${fresh.at(-1)?.key ?? "checks"}`);
     })();
     writeAudit(database, user.id, "chat.pr_feedback", "chat", chatId, { prNumber: pr.number, feedback: fresh.length, checks: checks.length, round });

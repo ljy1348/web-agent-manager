@@ -1,3 +1,5 @@
+import { TextError } from "../src/server/core/text-error";
+import { noteLimitSeen, recordTurnEnds } from "../src/server/services/turn-results";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -8,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { requiresRecentReauthentication } from "../src/server/core/auth";
 import { openDatabase } from "../src/server/core/database";
+import { GrokAdapter } from "../src/server/providers/grok";
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { MessengerService, parseMessengerRequest } from "../src/server/services/messenger";
 import { splitText } from "../src/server/services/messenger-connection";
@@ -73,6 +76,12 @@ async function fakeService(kind: "slack" | "discord") {
 
 const ALLOWED = { slack: { user: "UALLOW1", channel: "CWORK01" }, discord: { user: "200000000000000001", channel: "500000000000000001" } };
 
+// 완료 알림은 턴의 결과를 확인한 뒤에 온다(#400). 그만큼 시간이 지난 것으로 하고 부른다.
+async function settled(run: () => Promise<void>): Promise<void> {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5_000);
+  try { await run(); } finally { clock.mockRestore(); }
+}
+
 async function setup(kind: "slack" | "discord", options: { approvers?: string[] } = {}) {
   const fake = await fakeService(kind);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-messenger-"));
@@ -91,7 +100,7 @@ async function setup(kind: "slack" | "discord", options: { approvers?: string[] 
   const interrupt = vi.fn(async () => undefined);
   const service = new MessengerService({
     database, vault, publicUrl: "https://wam.example",
-    adapters: ["claude", "codex"].map((id) => ({ id, displayLabel: id === "claude" ? "Claude Code" : "Codex" })) as never,
+    adapters: ["claude", "codex", "grok", "antigravity"].map((id) => ({ id, displayLabel: id === "claude" ? "Claude Code" : "Codex" })) as never,
     accounts: { requireForProvider: (provider: string) => database.prepare("SELECT * FROM agent_accounts WHERE provider = ? ORDER BY id LIMIT 1").get(provider) } as never,
     sessions: { start: (chatId: number) => { database.prepare("UPDATE chats SET status = 'running', history_file = ? WHERE id = ?").run(`h${chatId}`, chatId); }, interrupt } as never,
     queue: {
@@ -117,7 +126,7 @@ async function setup(kind: "slack" | "discord", options: { approvers?: string[] 
     const prompt = prompts.filter((item) => item.chatId === chatId).at(-1)!;
     const at = new Date().toISOString();
     histories.set(`h${chatId}`, { messages: [...before, { id: "1", role: "user", kind: "message", content: prompt.text, createdAt: at }, { id: "2", role: "assistant", kind: "message", content: answer, createdAt: at }], turnEndedAt: at });
-    await service.notify("completed:1", "task_completed", "", { push: { title: "", body: "", chatId } });
+    await settled(() => service.notify("completed:1", "task_completed", "", { push: { title: "", body: "", chatId } }));
   };
   return { fake, database, service, input, prompts, complete, histories, decide, interrupt, state };
 }
@@ -287,10 +296,137 @@ describe("Slack에서 일 시키기", () => {
     const { chatId } = prompts[0]; const at = (minutes: number): string => new Date(Date.now() + minutes * 60_000).toISOString();
     const message = (id: string, role: string, content: string, minutes: number) => ({ id, role, kind: "message", content, createdAt: at(minutes) });
     // 요청하기 전에 같은 글로 시킨 일의 답도 올리지 않는다.
-    histories.set(`h${chatId}`, { messages: [message("0", "user", "계속", -9), message("1", "assistant", "예전 답", -8), message("2", "user", "계속", 0), message("3", "assistant", "메신저 답", 1), message("4", "user", "계속", 5), message("5", "assistant", "WAM에서만 볼 답", 6)], turnEndedAt: at(6) });
+    histories.set(`h${chatId}`, { messages: [message("0", "user", "계속", -9), message("1", "assistant", "예전 답", -8), message("2", "user", "계속", 0), { ...message("3", "assistant", "메신저 답", 1), kind: "turn_end" }, message("4", "user", "계속", 5), message("5", "assistant", "WAM에서만 볼 답", 6)], turnEndedAt: at(6) });
     database.prepare("UPDATE chats SET busy = 0 WHERE id = ?").run(chatId);
     await service.notify("completed:9", "task_completed", "", { push: { title: "", body: "", chatId } });
     expect(fake.sent().slice(1).map((item) => item.body.text)).toEqual(["메신저 답"]);
+  });
+
+  it("오류로 끝나면 진행 글 대신 이유를, 사용자가 멈추면 멈췄다고 올리고, 한도에 걸리면 이어서 답할 때까지 기다린다 (#400)", async () => {
+    for (const [end, expected] of [
+      [{ messages: [{ role: "assistant", kind: "turn_error", content: "API Error: 500" }] }, ["오류로 끝났습니다. API Error: 500"]],
+      [{ messages: [{ role: "system", kind: "error", content: "invalid model" }], turnEndedAt: "now" }, ["오류로 끝났습니다. invalid model"]],
+      [{ messages: [{ role: "user", kind: "text", content: "[Request interrupted by user]" }] }, ["WAM에서 작업을 멈췄습니다."]],
+      [{ messages: [], turnEndedAt: "now", turnInterrupted: true }, ["WAM에서 작업을 멈췄습니다."]],
+      [{ messages: [{ role: "system", kind: "error", content: "한도" }], turnEndedAt: "now", limitNotice: "한도" }, []],
+    ] as Array<[{ messages: object[]; turnEndedAt?: string }, string[]]>) {
+      const { fake, prompts, service, histories } = await setup("slack");
+      fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME1", user: "UALLOW1", text: "고쳐줘", ts: slackTs() }); await until(() => fake.sent().length === 1);
+      const { chatId } = prompts[0]; const createdAt = new Date().toISOString();
+      histories.set(`h${chatId}`, { ...end, turnEndedAt: end.turnEndedAt ? createdAt : null, messages: [{ role: "user", kind: "message", content: "고쳐줘" }, { role: "assistant", kind: "message", content: "먼저 보겠습니다" }, ...end.messages].map((message, index) => ({ id: String(index), createdAt, ...message })) });
+      await service.notify("completed:1", "task_failed", "", { push: { title: "", body: "", chatId } });
+      expect(fake.sent().slice(1).map((item) => item.body.text)).toEqual(expected);
+    }
+  });
+
+  it("한도가 풀려 WAM이 이어서 시킨 답도 처음 요청의 답으로 올린다 (#400)", async () => {
+    for (const [stop, resumed] of [[{ role: "assistant", kind: "turn_error", content: "You've hit your weekly limit · resets Dec 31, 7am" }, true], [{ role: "system", kind: "error", content: "You've hit your usage limit." }, true], [{ role: "system", kind: "error", content: "You've hit your usage limit." }, false]] as Array<[object, boolean]>) {
+      const { fake, prompts, database, service, histories } = await setup("slack");
+      fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME1", user: "UALLOW1", text: "고쳐줘", ts: slackTs() }); await until(() => fake.sent().length === 1);
+      const { chatId } = prompts[0]; const createdAt = new Date().toISOString();
+      const resumedAt = new Date(Date.parse(createdAt) + 1_000).toISOString();
+      if (resumed) database.prepare("INSERT INTO audit_logs(action, target_type, target_id) VALUES ('chat.limit_resume', 'chat', ?)").run(String(chatId));
+      histories.set(`h${chatId}`, { turnEndedAt: resumedAt, messages: [{ role: "user", kind: "message", content: "고쳐줘" }, { role: "assistant", kind: "message", content: "먼저 보겠습니다" }, stop, { role: "user", kind: "message", content: "계속" }, { role: "assistant", kind: "message", content: "고쳤습니다" }].map((item, index) => ({ id: String(index), createdAt: index < 3 ? createdAt : resumedAt, ...item })) } as never);
+      await settled(() => service.notify("completed:1", "task_completed", "", { push: { title: "", body: "", chatId } }));
+      expect(fake.sent().slice(1).map((item) => item.body.text)).toEqual([resumed ? "고쳤습니다" : "오류로 끝났습니다. You've hit your usage limit."]);
+    }
+  });
+
+  it("한도를 기록에 남기지 않는 agy가 한도로 멈추면 멈췄다고 알리지 않고, 이어서 한 답을 올린다 (#400)", async () => {
+    const { fake, prompts, database, service, histories } = await setup("slack");
+    fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME1", user: "UALLOW1", text: "고쳐줘", ts: slackTs() }); await until(() => fake.sent().length === 1);
+    const { chatId } = prompts[0]; const createdAt = new Date().toISOString(); const sent = (): unknown[] => fake.sent().slice(1).map((item) => item.body.text);
+    const record = (end: object, ...rest: object[]): void => { histories.set(`h${chatId}`, { turnEndedAt: createdAt, ...end, messages: [{ role: "user", kind: "message", content: "고쳐줘" }, { role: "assistant", kind: "message", content: "먼저 보겠습니다" }, ...rest].map((message, index) => ({ id: String(index), createdAt, ...message })) }); };
+    const notify = (): Promise<void> => service.notify("completed:1", "task_completed", "", { push: { title: "", body: "", chatId } });
+    database.prepare("UPDATE chats SET provider = 'antigravity' WHERE id = ?").run(chatId);
+    database.prepare("UPDATE chats SET busy = 0 WHERE id = ?").run(chatId); noteLimitSeen(database, chatId, "한도", new Date(Date.now() + 1_000));
+    record({ turnInterrupted: true }); await notify(); expect(sent()).toEqual([]);
+    // 이어서 하기 직전에는 대기 목록이 비어 있다. 그 틈에 주기 확인이 돌아도 멈췄다고 하지 않는다.
+    const now = Date.now(); vi.spyOn(Date, "now").mockReturnValue(now + 5 * 60_000); await service.tick(); vi.mocked(Date.now).mockRestore(); expect(sent()).toEqual([]); database.prepare("INSERT INTO audit_logs(action, target_type, target_id) VALUES ('chat.limit_resume', 'chat', ?)").run(String(chatId));
+    const later = new Date(Date.now() + 2_000).toISOString();
+    record({ turnEndedAt: later }, { role: "user", kind: "message", content: "계속", createdAt: later }, { role: "assistant", kind: "message", content: "고쳤습니다", createdAt: later }); await notify(); expect(sent()).toEqual([]);
+    // 화면을 확인할 5초가 지나야 올린다.
+    const resumed = Date.now(); vi.spyOn(Date, "now").mockReturnValue(resumed + 6_000); await notify(); vi.mocked(Date.now).mockRestore(); expect(sent()).toEqual(["고쳤습니다"]);
+  });
+
+  // 공급자마다 제 방식으로 끝을 남긴 기록. Claude는 메시지로, 나머지는 세션의 표시로 남긴다.
+  const recorder = (provider: string, histories: Map<string, any>, chatId: number) => {
+    const messages: object[] = []; const start = Date.now(); const at = (seconds: number): string => new Date(start + seconds * 1_000).toISOString();
+    const write = (seconds: number, role: string, content: string, kind = "message"): void => { messages.push({ id: `${chatId}-${messages.length}`, role, kind, content, createdAt: at(seconds) }); };
+    const save = (marks: object = { turnEndedAt: null }): void => { histories.set(`h${chatId}`, { messages: [...messages], ...(provider === "claude" ? {} : marks) }); };
+    return {
+      ask: (seconds: number, content: string): void => { write(seconds, "user", content); save(); },
+      answer: (seconds: number, content: string): void => { write(seconds, "assistant", content); if (provider === "claude") write(seconds, "assistant", "", "turn_end"); save({ turnEndedAt: at(seconds) }); },
+      limit: (seconds: number): void => { write(seconds, "assistant", "먼저 보겠습니다"); if (provider === "claude") write(seconds, "assistant", "You've hit your weekly limit · resets Dec 31, 7am", "turn_error"); save({ turnEndedAt: at(seconds), limitNotice: provider === "codex" ? "한도" : null }); },
+      stop: (seconds: number): void => { write(seconds, "assistant", "먼저 보겠습니다"); if (provider === "claude") write(seconds, "user", "[Request interrupted by user]", "text"); save({ turnEndedAt: at(seconds), turnInterrupted: true }); },
+    };
+  };
+  const ALL = ["claude", "codex", "grok", "antigravity"];
+
+  it.each(ALL.flatMap((provider) => (["answer", "stop", "limit"] as const).map((second) => [provider, second] as const)))("%s에 이어서 보낸 두 요청의 답을 턴마다 올리고, 다음 턴이 어떻게 끝나도(%s) 앞선 답을 버리지 않는다 (#400)", async (provider, second) => {
+    const { fake, prompts, database, service, histories } = await setup("slack"); const ts = slackTs(); const sent = (): string[] => fake.sent().map((item) => item.body.text).filter((text) => !text.includes("전달했습니다") && !text.includes("시작했습니다") && !text.includes("작업 중"));
+    fake.slackEvent({ type: "app_mention", channel: "CWORK01", user: "UALLOW1", text: "<@UBOT00> 첫 일", ts }); await until(() => fake.sent().length === 1);
+    const { chatId } = prompts[0]; database.prepare("UPDATE chats SET provider = ? WHERE id = ?").run(provider, chatId); const log = recorder(provider, histories, chatId); const before = sent().length;
+    const notify = (): Promise<void> => service.notify("completed:1", "task_completed", "", { push: { title: "", body: "", chatId } });
+    const now = Date.now(); const later = async (seconds: number, run: () => unknown): Promise<void> => { vi.spyOn(Date, "now").mockReturnValue(now + seconds * 1_000); try { await run(); } finally { vi.mocked(Date.now).mockRestore(); } };
+    log.ask(0, "첫 일"); log.answer(1, "첫 답");
+    // 기록 동기화가 첫 일의 끝을 적었지만, 완료 알림이 오기 전에 다음 일이 들어간다.
+    recordTurnEnds(database, { id: chatId, provider }, histories.get(`h${chatId}`));
+    fake.slackEvent({ type: "app_mention", channel: "CWORK01", user: "UALLOW1", text: "<@UBOT00> 둘째 일", ts: slackTs(), thread_ts: ts }); await until(() => prompts.length === 2); await until(() => (database.prepare("SELECT COUNT(*) AS count FROM messenger_prompts").get() as { count: number }).count === 2);
+    log.ask(2, "둘째 일"); if (second === "stop") service.turnInterrupted(chatId);
+    await later(7, notify); expect(sent().slice(before)).toEqual(["첫 답"]);
+    if (second === "answer") log.answer(8, "둘째 답"); else log[second](8);
+    await later(9, () => { if (second === "limit") noteLimitSeen(database, chatId, "한도", new Date(now + 9_000)); return notify(); }); await later(20, notify);
+    expect(sent().slice(before + 1)).toEqual(second === "answer" ? ["둘째 답"] : []);
+  });
+
+  it.each(ALL)("%s가 한도로 멈춘 뒤 WAM에서 직접 \"계속\"을 시켜도 멈춘 턴의 진행 글을 답으로 올리지 않는다 (#400)", async (provider) => {
+    const { fake, prompts, database, service, histories } = await setup("slack");
+    fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME1", user: "UALLOW1", text: "고쳐줘", ts: slackTs() }); await until(() => fake.sent().length === 1);
+    const { chatId } = prompts[0]; database.prepare("UPDATE chats SET provider = ? WHERE id = ?").run(provider, chatId); const log = recorder(provider, histories, chatId); const now = Date.now();
+    log.ask(0, "고쳐줘"); log.limit(1); noteLimitSeen(database, chatId, "한도", new Date(now + 2_000)); await service.notify("completed:1", "task_completed", "", { push: { title: "", body: "", chatId } });
+    vi.spyOn(Date, "now").mockReturnValue(now + 60_000);
+    try { log.ask(50, "계속"); await service.notify("completed:1", "task_completed", "", { push: { title: "", body: "", chatId } }); } finally { vi.mocked(Date.now).mockRestore(); }
+    const texts = fake.sent().slice(1).map((item) => item.body.text); expect(texts).toEqual([expect.stringContaining("다른 일이 시작됐습니다")]);
+  });
+
+  it.each(ALL)("%s가 일하는 중에 WAM에서 다른 말을 하면, 그때까지의 진행 글을 답으로 올리지 않는다 (#400)", async (provider) => {
+    const { fake, prompts, database, service, histories } = await setup("slack");
+    fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME1", user: "UALLOW1", text: "고쳐줘", ts: slackTs() }); await until(() => fake.sent().length === 1);
+    const { chatId } = prompts[0]; database.prepare("UPDATE chats SET provider = ? WHERE id = ?").run(provider, chatId); const at = (seconds: number): string => new Date(Date.now() + seconds * 1_000).toISOString();
+    const message = (role: string, content: string, seconds: number, kind = "message") => ({ id: String(seconds), role, kind, content, createdAt: at(seconds) });
+    histories.set(`h${chatId}`, { messages: [message("user", "고쳐줘", 0), message("assistant", "먼저 보겠습니다", 1), message("user", "이것도 해줘", 2), message("assistant", "다 했습니다", 3, provider === "claude" ? "turn_end" : "message")], turnEndedAt: provider === "claude" ? null : at(3) });
+    await settled(() => service.notify("completed:1", "task_completed", "", { push: { title: "", body: "", chatId } }));
+    expect(fake.sent().slice(1).map((item) => item.body.text)).toEqual([expect.stringContaining("다른 일이 시작됐습니다")]);
+  });
+
+  it("긴 답을 올린 뒤 덧붙이는 안내만 실패하면 답을 다시 올리지 않는다 (#400)", async () => {
+    const { fake, prompts, service, complete } = await setup("slack");
+    fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME1", user: "UALLOW1", text: "길게 답해줘", ts: slackTs() }); await until(() => fake.sent().length === 1);
+    const connection = (service as any).connections.get("slack"); const original = connection.send.bind(connection);
+    let notes = 0; vi.spyOn(connection, "send").mockImplementation(async (...args: unknown[]) => { if (String(args[1]).includes("앞부분만 올렸습니다")) { notes += 1; throw new Error("끊김"); } return original(...args); });
+    // 나눠 올릴 수 있는 길이를 넘겨야 안내가 붙는다.
+    const answer = "긴 답 ".repeat(6_000); const { parts, truncated } = splitText(answer, 3_500); expect(truncated).toBe(true);
+    await complete(prompts[0].chatId, answer);
+    // 답을 올리지 못한 것으로 되돌려 두었으면 다음 완료 알림에서 다시 올린다.
+    await settled(() => service.notify("completed:2", "task_completed", "", { push: { title: "", body: "", chatId: prompts[0].chatId } }));
+    expect(notes).toBe(1); expect(fake.sent().filter((item) => String(item.body.text).includes("긴 답 긴 답"))).toHaveLength(parts.length);
+  });
+
+  it("Grok의 옛 대화에 같은 글이 있어도 이번 답만 올린다 (#359)", async () => {
+    const { fake, prompts, database, service, histories } = await setup("slack");
+    fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME1", user: "UALLOW1", text: "계속해줘", ts: slackTs() }); await until(() => fake.sent().length === 1);
+    const { chatId } = prompts[0]; const folder = fs.mkdtempSync(path.join(os.tmpdir(), "wam-grok-")); cleanups.push(() => fs.rmSync(folder, { recursive: true, force: true }));
+    const write = (name: string, rows: object[]): void => fs.writeFileSync(path.join(folder, name), rows.map((row) => JSON.stringify(row)).join("\n"));
+    const turn = (index: number, answer: string): object[] => [{ type: "user", content: [{ type: "text", text: "<user_query>\n계속해줘\n</user_query>" }], prompt_index: index }, { type: "assistant", content: answer }];
+    const sentAt = (index: number, at: number): object => ({ timestamp: Math.floor(at / 1_000), params: { update: { sessionUpdate: "user_message_chunk", _meta: { promptIndex: index } }, _meta: { agentTimestampMs: at } } });
+    write("summary.json", [{ info: { id: "g1", cwd: "/tmp" }, created_at: new Date(Date.now() - 9 * 3_600_000).toISOString() }]);
+    write("chat_history.jsonl", [...turn(0, "옛 답"), ...turn(1, "이번 답")]); write("updates.jsonl", [sentAt(0, Date.now() - 8 * 3_600_000), sentAt(1, Date.now())]);
+    const session = new GrokAdapter().parseHistoryFile(path.join(folder, "chat_history.jsonl"))!;
+    histories.set(`h${chatId}`, { messages: session.messages, turnEndedAt: new Date().toISOString() });
+    database.prepare("UPDATE chats SET busy = 0 WHERE id = ?").run(chatId);
+    await settled(() => service.notify("completed:9", "task_completed", "", { push: { title: "", body: "", chatId } }));
+    expect(fake.sent().slice(1).map((item) => item.body.text)).toEqual(["이번 답"]);
   });
 
   it("올리지 못한 권한 요청은 끝나기 전까지 다시 올리고, 올린 것은 되풀이하지 않는다", async () => {
@@ -356,6 +492,15 @@ describe("Slack에서 일 시키기", () => {
     database.prepare("UPDATE approvals SET status = 'declined', decision = 'decline' WHERE id = 'approval-0004'").run();
     await service.tick();
     expect(fake.calls.at(-1)).toMatchObject({ route: "/chat.update", body: { text: expect.stringContaining("거부") } });
+    // 제때 답하지 않은 것과 닫은 것은 거부한 것이 아니다(#432).
+    for (const [id, status, decision, text] of [["approval-0005", "expired", "expired", "제때 답이 없어"], ["approval-0006", "dismissed", "dismiss", "닫힘"]]) {
+      await ask(id, { tool_name: "Bash", tool_input: { command: "ls" } }); database.prepare("UPDATE approvals SET status = ?, decision = ? WHERE id = ?").run(status, decision, id); await service.tick();
+      expect(fake.calls.at(-1)).toMatchObject({ route: "/chat.update", body: { text: expect.stringContaining(text) } }); expect(fake.calls.at(-1)!.body.text).not.toContain("거부");
+    }
+    // 정리하기 전에 늦게 누르면 다른 곳에서 처리했다고 하지 않고, 받지 못한 이유를 그대로 알린다.
+    const press = async (id: string): Promise<string> => { const updates = (): any[] => fake.calls.filter((call) => call.route === "/chat.update"); const before = updates().length; click("UALLOW1", `wam:accept:${id}`); await until(() => updates().length > before); return updates().at(-1)!.body.text; };
+    await ask("approval-0007", { tool_name: "Bash", tool_input: { command: "ls" } }); database.prepare("UPDATE approvals SET status = 'expired', decision = 'expired' WHERE id = 'approval-0007'").run(); expect(await press("approval-0007")).toContain("제때 답이 없어");
+    await ask("approval-0008", { tool_name: "Bash", tool_input: { command: "ls" } }); decide.mockImplementationOnce(() => { throw new TextError("요청을 보낸 쪽과 연결이 끊겨 답을 전할 수 없습니다. 다시 물어 오면 그때 답해 주세요."); }); expect(await press("approval-0008")).toContain("연결이 끊겨");
   });
 
   it("허용에서 뺀 채널에 남은 버튼으로는 승인할 수 없고, 버튼도 지운다", async () => {
@@ -431,7 +576,7 @@ describe("Slack에서 일 시키기", () => {
       await service.notify(`approval:${id}`, "approval_requested", "", { push: { title: "", body: "", chatId } });
       return fake.sent().length > count;
     };
-    const finish = (messages: unknown[]): Promise<void> => { histories.set(`h${chatId}`, { messages, turnEndedAt: at(9) }); return service.notify("completed:9", "task_completed", "", { push: { title: "", body: "", chatId } }); };
+    const finish = (messages: unknown[]): Promise<void> => { histories.set(`h${chatId}`, { messages, turnEndedAt: at(9) }); return settled(() => service.notify("completed:9", "task_completed", "", { push: { title: "", body: "", chatId } })); };
 
     // 요청대로 일하는 동안에는 CLI가 끼워 넣은 기록이 있어도 올린다.
     histories.set(`h${chatId}`, { messages: [turn("user", "작은  일\n해줘", 0), turn("user", "백그라운드 끝", 1, "task_notification")] });
@@ -457,7 +602,7 @@ describe("Slack에서 일 시키기", () => {
 
     // 답한 뒤에 다른 일이 이어졌으면 자기 답만 올린다.
     await say("넷째 일");
-    await finish([turn("user", "넷째 일", 0), turn("assistant", "넷째 답", 1), turn("user", "관리자의 일", 2), turn("assistant", "관리자의 답", 3)]);
+    await finish([turn("user", "넷째 일", 0), turn("assistant", "넷째 답", 1, "turn_end"), turn("user", "관리자의 일", 2), turn("assistant", "관리자의 답", 3)]);
     expect(fake.sent().at(-1)!.body.text).toBe("넷째 답");
 
     // 기록보다 먼저, 화면에서 보낸 요청만 보고도 알아챈다.

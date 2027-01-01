@@ -1,0 +1,128 @@
+/* 채팅 옆 브라우저(#288) */
+.chat-layout.has-browser { grid-template-columns: var(--pane-list, 290px) minmax(360px, 1fr) var(--pane-side, minmax(420px, 1.25fr)); }
+@media (max-width: 1180px) { .chat-layout.has-browser.sidebar-collapsed { grid-template-columns: minmax(360px, 1fr) var(--pane-side, minmax(420px, 1.25fr)); } }
+.browser-panel { display: flex; min-width: 0; min-height: 0; flex-direction: column; border-left: 1px solid var(--side-line); background: var(--side); }
+.browser-panel.floating { position: fixed; inset: 0; z-index: 28; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); border: 0; }
+.browser-bar { display: flex; align-items: center; gap: 4px; padding: 8px; }
+.browser-bar > :is(button, .action-menu) { flex: none; }
+.browser-bar form { flex: 1; min-width: 0; }
+.browser-bar form { display: flex; align-items: center; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
+.browser-bar form:focus-within { border-color: var(--accent); }
+.browser-bar input { flex: 1; min-width: 0; min-height: 36px; padding: 0 0 0 12px; border: 0; outline: 0; background: transparent; font-size: 14px; text-overflow: ellipsis; }
+.browser-bar input:last-child { padding-right: 12px; }
+/* 단추는 모두 테두리 없는 같은 모양으로 둔다(#364). */
+.browser-panel :is(.browser-bar, .browser-row) .icon-button { width: 36px; height: 36px; min-height: 36px; border: 0; border-radius: 8px; background: transparent; color: var(--text); }
+.browser-panel :is(.browser-bar, .browser-row) .icon-button:hover:not(:disabled) { background: var(--surface-muted); }
+.browser-panel :is(.browser-bar, .browser-row) .icon-button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.browser-row { display: flex; align-items: center; gap: 6px; padding: 0 8px 6px; }
+.browser-tabs { display: flex; flex: 1; min-width: 0; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.browser-tabs span { display: flex; flex: none; align-items: center; border-radius: 8px; color: var(--muted); }
+.browser-tabs span.active { background: #fff; color: var(--text); }
+.browser-tabs button { min-height: 32px; padding: 0 9px; border: 0; background: transparent; color: inherit; font-size: 13px; }
+.browser-tabs span > button:first-child { overflow: hidden; max-width: 170px; text-overflow: ellipsis; white-space: nowrap; }
+.browser-tabs span > button + button { padding-left: 2px; }
+.browser-tabs .browser-new-tab { flex: none; color: var(--text); }
+.browser-status, .browser-error { margin: 0; padding: 6px 12px; color: var(--muted); font-size: 13px; }
+.browser-error { color: var(--danger); }
+/* 다른 컴퓨터에서 켠 브라우저(#396) */
+.browser-computer select { min-width: 0; max-width: 190px; text-overflow: ellipsis; }
+.browser-computer span { flex: none; }
+.browser-empty .browser-computer { max-width: 100%; }
+.browser-computer-note { max-width: 240px; margin: 0; padding: 8px 10px; color: var(--muted); font-size: 13px; }
+.browser-computer-name { display: flex; flex: none; max-width: min(130px, 34%); align-items: center; gap: 4px; padding: 4px 8px; border-radius: 8px; background: var(--surface-muted); color: var(--text); font-size: 13px; }
+.browser-computer-name svg { flex: none; }
+.browser-computer-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-body { position: relative; display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.browser-lost { position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; padding: 16px; background: rgb(255 255 255 / 72%); }
+.browser-lost > div { display: grid; max-width: 340px; justify-items: center; gap: 8px; padding: 18px 20px; border: 1px solid var(--border-strong); border-radius: 12px; background: #fff; text-align: center; word-break: keep-all; overflow-wrap: anywhere; }
+.browser-lost p { margin: 0; color: var(--muted); font-size: 14px; }
+.browser-lost button { min-height: 40px; margin-top: 4px; padding: 0 16px; }
+.browser-bar-waiting { justify-content: space-between; padding-left: 14px; }
+.browser-empty .browser-place-error { color: var(--text); word-break: keep-all; }
+.browser-empty > button { min-height: 40px; padding: 0 16px; }
+.browser-screen { position: relative; container-type: size; flex: 1; min-height: 0; overflow: hidden; background: #fff; touch-action: none; user-select: none; -webkit-user-select: none; }
+/* 받은 그림의 픽셀 수가 달라도 페이지 크기로 그려야 누른 자리가 맞는다. */
+.browser-frame { position: relative; margin: 0 auto; }
+.browser-screen canvas { display: block; width: 100%; height: auto; }
+/* 원격 페이지를 이 기기에서 직접 그린 것(#376). 스크롤과 글 고르기는 브라우저가 하게 둔다. */
+.browser-screen.direct { touch-action: auto; user-select: auto; -webkit-user-select: auto; }
+.browser-pages { position: absolute; inset: 0; visibility: hidden; }
+.browser-screen.direct .browser-pages { visibility: visible; }
+.browser-page { position: absolute; inset: 0 auto auto 0; width: 100%; height: 100%; border: 0; background: #fff; transform-origin: 0 0; }
+.browser-page.waiting { visibility: hidden; }
+.browser-frame.renewing .browser-pages { opacity: .45; pointer-events: none; transition: opacity .2s .4s; }
+/* 고른 크기에 맞는 페이지를 여는 동안. 글자와 누르기를 받지 않는다(#370). */
+.browser-frame.renewing canvas { opacity: .45; transition: opacity .2s .4s; }
+.browser-screen.picking { cursor: crosshair; outline: 2px solid var(--accent); outline-offset: -2px; }
+.browser-mark { position: absolute; border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); pointer-events: none; }
+.browser-tools { display: flex; flex: none; align-items: center; gap: 2px; }
+.browser-tools .browser-problem-count { display: inline-flex; min-height: 36px; align-items: center; gap: 4px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--danger); font-size: 13px; }
+.browser-tools .browser-problem-count:is(:hover, [aria-pressed="true"]) { background: #ffe2e2; }
+.browser-size { display: flex; min-height: 44px; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 10px; font-size: 14px; }
+.browser-size select { min-height: 36px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; font-size: 14px; }
+.browser-problems { display: grid; flex: none; max-height: 45%; grid-template-rows: minmax(0, 1fr) auto; gap: 8px; padding: 10px 12px; border-block: 1px solid var(--border); background: #fff; }
+.browser-problems ul { display: grid; min-height: 0; margin: 0; padding: 0; gap: 8px; overflow: auto; list-style: none; }
+.browser-problems li { display: grid; gap: 1px; font-size: 13px; }
+.browser-problems li b { color: var(--danger); font-size: 12px; }
+.browser-problems li span { overflow-wrap: anywhere; font: 12px/1.45 var(--font-code); white-space: pre-wrap; }
+.browser-problems > button { justify-self: end; min-height: 34px; padding: 0 14px; }
+.browser-pick { display: grid; flex: none; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); background: #fff; }
+.browser-pick p { display: grid; margin: 0; gap: 2px; font-size: 13px; }
+.browser-pick p > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-pick small { color: var(--muted); font: 12px var(--font-code); }
+.browser-pick textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 8px; font-size: 14px; resize: vertical; }
+.browser-pick div { display: flex; justify-content: flex-end; gap: 8px; }
+.browser-pick button { min-height: 36px; padding: 0 14px; }
+/* 새 페이지를 여는 동안 위에 차오르는 줄. 얼마나 남았는지는 알 수 없어 끝에 가까울수록 천천히 찬다. */
+.browser-progress { position: absolute; z-index: 3; top: 0; left: 0; width: 100%; height: 3px; background: var(--accent); transform-origin: left; animation: browser-progress 12s cubic-bezier(0, .7, .2, 1) both; pointer-events: none; }
+@keyframes browser-progress { from { transform: scaleX(.08); } to { transform: scaleX(.95); } }
+/* AI가 조작할 때마다 켜졌다 꺼진다. 자리를 차지하면 화면이 밀리고 원격 창의 크기까지 바뀌므로 화면 위에 띄운다(#369). */
+.browser-agent { position: absolute; z-index: 3; bottom: 12px; left: 50%; max-width: calc(100% - 24px); margin: 0; padding: 6px 12px; border-radius: 16px; transform: translateX(-50%); overflow: hidden; background: rgb(20 24 32 / .82); color: #fff; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+.browser-loading { padding: 24px; color: var(--muted); text-align: center; }
+.browser-keyboard { position: absolute; bottom: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; pointer-events: none; }
+.browser-empty { display: grid; flex: 1; align-content: center; justify-items: center; gap: 8px; padding: 24px; text-align: center; }
+.browser-screen > .browser-empty { box-sizing: border-box; height: 100%; background: var(--side); }
+.browser-empty svg, .browser-empty p { color: var(--muted); }
+.browser-empty p { max-width: 340px; margin: 0; font-size: 14px; }
+/* 전용 브라우저 받기(#355) */
+.browser-app progress { width: min(260px, 100%); accent-color: var(--accent); }
+.browser-app button { min-height: 36px; padding: 0 14px; }
+.browser-status.browser-app { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.browser-touch-keys { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; padding: 8px; }
+.browser-touch-keys input { min-width: 0; min-height: 44px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; font-size: 16px; }
+.browser-touch-keys button { min-height: 44px; padding: 0 12px; }
+.browser-touch-keys [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.browser-touch-keys div { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.browser-requests { display: grid; flex-shrink: 0; max-height: min(50dvh, 560px); overflow-y: auto; overscroll-behavior: contain; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: #fff7e6; }
+.browser-request { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.browser-request p { display: grid; flex: 1 1 240px; min-width: 0; gap: 2px; margin: 0; font-size: 14px; }
+.browser-request p > * { overflow-wrap: anywhere; }
+.browser-request small { color: var(--muted); font-size: 13px; }
+.browser-request em { font-style: normal; font-weight: 600; }
+.browser-request div { display: flex; gap: 8px; margin-left: auto; }
+.browser-request input { min-height: 36px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; }
+.browser-toggle { position: relative; }
+.browser-toggle.running::after { position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: #1a7f37; content: ""; }
+.browser-import ol { display: grid; margin: 0; padding-left: 20px; gap: 14px; }
+.browser-import ol p { margin: 0 0 6px; }
+.browser-import h3 { margin: 0 0 4px; font-size: 14px; }
+.browser-import ul { margin: 0; padding: 0; list-style: none; }
+.browser-import ul li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+.browser-import ul span { min-width: 0; overflow-wrap: anywhere; }
+.browser-import small { display: block; color: var(--muted); font-size: 12px; }
+.browser-import :is(button:not(.icon-button), a.button) { display: inline-flex; flex: none; align-items: center; gap: 6px; }
+.browser-import a.button { width: fit-content; min-height: 38px; padding: 0 14px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; color: inherit; text-decoration: none; }
+.browser-import .danger { margin-top: 10px; }
+.browser-import-code { display: flex; gap: 8px; }
+.browser-import-code input { font: 12px var(--font-code); }
+@media (max-width: 760px) {
+  .browser-bar { gap: 2px; padding: 6px; }
+  .browser-row { padding: 0 6px 6px; }
+  .browser-bar input { min-height: 40px; font-size: 16px; }
+  .browser-panel :is(.browser-bar, .browser-row) .icon-button, .browser-bar .action-menu-trigger, .browser-tools .browser-problem-count, .browser-tabs button { min-width: 40px; height: 40px; min-height: 40px; }
+  .browser-tabs span > button + button { min-width: 34px; }
+  .browser-request button, .browser-pick button, .browser-problems > button { min-height: 44px; }
+  .browser-size select, .browser-pick textarea { font-size: 16px; }
+  .browser-request div { width: 100%; }
+  .browser-request div button { flex: 1; }
+}

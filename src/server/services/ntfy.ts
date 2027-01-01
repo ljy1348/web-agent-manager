@@ -1,6 +1,7 @@
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
-import type { NotificationPresentation, Notifier } from "./notifier";
+import { isTemporaryStatus, neverArrived, SEND_TIMEOUT_MS, SendLater, type NotificationPresentation, type Notifier } from "./notifier";
+import { TextError } from "../core/text-error";
 
 interface NtfySettingsRow {
   topic: string | null;
@@ -11,7 +12,10 @@ interface NtfySettingsRow {
 // 공유하는 사람이 읽는 문장 그대로 쓰고, 여기서는 푸시 알림 UI에 필요한 메타데이터만 더한다.
 function presentationFor(eventType: string): { title: string; tags: string[]; priority: number } {
   if (eventType === "task_completed") return { title: "작업 완료", tags: ["white_check_mark"], priority: 3 };
+  if (eventType === "task_failed") return { title: "작업 오류", tags: ["warning"], priority: 4 };
   if (eventType === "approval_requested") return { title: "권한 요청", tags: ["warning"], priority: 4 };
+  if (eventType === "approval_reminder") return { title: "권한 요청 곧 마감", tags: ["hourglass"], priority: 4 };
+  if (eventType === "approval_unused") return { title: "허용했지만 실행하지 않음", tags: ["warning"], priority: 4 };
   if (eventType === "goal_done") return { title: "목표 달성", tags: ["dart"], priority: 3 };
   if (eventType === "goal_stopped") return { title: "목표 반복 멈춤", tags: ["hand"], priority: 4 };
   if (eventType === "assignment_question") return { title: "과제 확인 필요", tags: ["question"], priority: 4 };
@@ -32,6 +36,10 @@ function presentationFor(eventType: string): { title: string; tags: string[]; pr
   if (eventType === "claude_reset_credit_auto_redeem_failed") return { title: "Claude 초기화권 자동 사용", tags: ["warning"], priority: 4 };
   if (eventType === "usage_keepalive_exhausted") return { title: "세션 유지 실패", tags: ["warning"], priority: 4 };
   if (eventType === "terminal_exited") return { title: "터미널 종료", tags: ["octagonal_sign"], priority: 4 };
+  if (eventType === "computer_alert") return { title: "컴퓨터 이상", tags: ["warning"], priority: 4 };
+  if (eventType === "computer_recovered") return { title: "컴퓨터 회복", tags: ["large_green_circle"], priority: 3 };
+  if (eventType === "watch_alert") return { title: "감시 알림", tags: ["warning"], priority: 4 };
+  if (eventType === "watch_recovered") return { title: "감시 회복", tags: ["large_green_circle"], priority: 3 };
   if (eventType === "cli_auto_update") return { title: "CLI 업데이트 완료", tags: ["arrow_up"], priority: 3 };
   if (eventType === "cli_auto_update_failed") return { title: "CLI 업데이트 실패", tags: ["warning"], priority: 4 };
   if (eventType === "wam_update_available") return { title: "앱 업데이트", tags: ["arrow_up"], priority: 3 };
@@ -42,8 +50,8 @@ function presentationFor(eventType: string): { title: string; tags: string[]; pr
 // 저장할 서버 주소를 확인한다. 직접 띄운 서버를 쓸 수 있어야 하므로 내부망 주소는 막지 않는다.
 function assertNtfyServerUrl(value: string): void {
   const url = URL.canParse(value) ? new URL(value) : null;
-  if (!url || !["http:", "https:"].includes(url.protocol)) throw new Error("ntfy 서버 URL은 http 또는 https 주소로 적어 주세요.");
-  if (url.username || url.password) throw new Error("ntfy 서버 URL에는 사용자 이름이나 비밀번호를 넣을 수 없습니다.");
+  if (!url || !["http:", "https:"].includes(url.protocol)) throw new TextError("ntfy 서버 URL은 http 또는 https 주소로 적어 주세요.");
+  if (url.username || url.password) throw new TextError("ntfy 서버 URL에는 사용자 이름이나 비밀번호를 넣을 수 없습니다.");
 }
 
 // ntfy.sh(또는 자체 호스팅 서버)의 topic으로 중복 없는 운영 알림을 전송한다. Slack과 별도 채널이라
@@ -73,6 +81,7 @@ export class NtfyNotifier implements Notifier {
     `).run(eventId, eventType);
     const defaults = presentationFor(eventType);
     const title = presentation?.title ?? defaults.title;
+    let status = 0;
     try {
       // 메시지가 한글이라 헤더(X-Title 등)에 그대로 실으면 인코딩 문제가 생길 수 있어, ASCII만 쓰는
       // JSON 발행 API를 쓴다(https://docs.ntfy.sh/publish/#publish-as-json).
@@ -82,8 +91,9 @@ export class NtfyNotifier implements Notifier {
         body: JSON.stringify({ topic, message: text, title, tags: defaults.tags, priority: defaults.priority }),
         // 관리자가 적은 서버가 다른 주소로 알림 내용을 돌려보내지 못하게 한다.
         redirect: "manual",
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
       });
+      status = response.status;
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       this.database.prepare(`
         UPDATE ntfy_deliveries SET status = 'sent', last_error = NULL, updated_at = CURRENT_TIMESTAMP
@@ -94,6 +104,7 @@ export class NtfyNotifier implements Notifier {
         UPDATE ntfy_deliveries SET status = 'failed', last_error = ?, updated_at = CURRENT_TIMESTAMP
         WHERE event_id = ?
       `).run(error instanceof Error ? error.message : "ntfy 전송 실패", eventId);
+      if (status ? isTemporaryStatus(status) : neverArrived(error)) throw new SendLater("ntfy 전송 실패");
     }
   }
 

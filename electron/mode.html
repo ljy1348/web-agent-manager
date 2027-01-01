@@ -19,7 +19,7 @@
       button.secondary { background: #fff; color: #23644c; }
       button:disabled { opacity: .6; cursor: wait; }
       small { display: block; margin-top: 8px; color: #68746d; line-height: 1.5; }
-      #network-fields[hidden] { display: none; }
+      label[hidden], #network-fields[hidden] { display: none; }
       #status { min-height: 20px; color: #a7372f; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
     </style>
   </head>
@@ -45,6 +45,7 @@
       <section>
         <h2>다른 WAM에 접속</h2>
         <p>다른 컴퓨터(또는 WSL2)에서 실행 중인 WAM을 여는 창으로 씁니다.</p>
+        <label id="keep-server-field" class="check" hidden><input id="keep-server" type="checkbox" checked /> 이 PC의 서버는 계속 켜 둡니다</label>
         <button id="remote" class="secondary" type="button">접속할 서버 주소 입력</button>
       </section>
       <div id="status" role="alert"></div>
@@ -60,6 +61,7 @@
       // 이 PC의 Tailscale·사설망 주소 후보를 채운다. 없으면 외부 접속을 끈다.
       window.webAgentManagerDesktop.localDefaults().then((defaults) => {
         document.getElementById("port").value = defaults.port;
+        document.getElementById("keep-server-field").hidden = !defaults.running;
         for (const item of defaults.addresses) address.add(new Option(item.startsWith("100.") ? `${item} (Tailscale)` : item, item));
         if (!defaults.addresses.length) {
           allowNetwork.checked = false;
@@ -83,7 +85,7 @@
         }
       });
       document.getElementById("remote").addEventListener("click", async () => {
-        try { await window.webAgentManagerDesktop.chooseRemote(); } catch (error) { status.textContent = clean(error); }
+        try { await window.webAgentManagerDesktop.chooseRemote(document.getElementById("keep-server").checked); } catch (error) { status.textContent = clean(error); }
       });
     </script>
   </body>

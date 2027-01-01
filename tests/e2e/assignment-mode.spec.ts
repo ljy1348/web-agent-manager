@@ -52,6 +52,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await page.goto("/?chat=1");
     await expect(page.getByText("WAM 자동 메시지 · 과제 · 계획")).toBeVisible();
     if (viewport.name === "mobile") await page.getByRole("button", { name: /상세 정보 열기/ }).click();
+    await page.getByRole("tab", { name: "작업" }).click();
     const panel = page.getByLabel("상세 정보", { exact: true }).locator(".assignment-panel");
     await panel.getByRole("button", { name: "과제 시작하기" }).click();
     const dialog = page.getByRole("dialog", { name: "과제 시작" });
@@ -138,6 +139,7 @@ test("이 기능이 없는 이전 버전 컴퓨터에서는 과제 칸을 숨긴
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?chat=1");
   await expect(page.getByRole("heading", { name: "목표까지 반복" })).toHaveCount(0);
+  await page.getByRole("tab", { name: "설정" }).click();
   await expect(page.getByRole("heading", { name: "오케스트레이션" })).toBeVisible();
   await expect(page.locator(".assignment-panel")).toHaveCount(0);
 });

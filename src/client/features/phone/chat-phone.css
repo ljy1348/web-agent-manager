@@ -1,0 +1,7 @@
+/* 채팅 위의 휴대폰 표시와 채팅 설정의 휴대폰 목록(#372). 카드 모양은 브라우저 요청과 같다. */
+.phone-requests small svg { vertical-align: -2px; }
+.chat-phone-list { display: grid; margin: 6px 0 0; padding: 0; gap: 4px; font-size: 13px; list-style: none; }
+/* 쓰는 동안 내내 보이는 줄이라, 휴대폰에서도 단추를 옆에 두어 한 줄로 줄인다. */
+.phone-requests > .phone-in-use { flex-wrap: nowrap; }
+.phone-requests > .phone-in-use p { flex: 1 1 0; }
+.phone-requests > .phone-in-use div { width: auto; flex: none; }

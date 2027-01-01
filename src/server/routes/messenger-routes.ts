@@ -4,12 +4,13 @@ import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } f
 import type { AppDatabase } from "../core/database";
 import type { MessengerName } from "../services/messenger-connection";
 import type { MessengerService } from "../services/messenger";
+import { TextError } from "../core/text-error";
 
 // Slack·Discord에서 일을 시키는 연동의 설정 API(#166). 토큰은 저장만 하고 다시 내려보내지 않는다.
 export function createMessengerRouter(database: AppDatabase, messengers: MessengerService): Router {
   const router = Router();
   const nameOf = (value: unknown): MessengerName => {
-    if (value !== "slack" && value !== "discord") throw Object.assign(new Error("지원하지 않는 메신저입니다."), { statusCode: 404 });
+    if (value !== "slack" && value !== "discord") throw new TextError("지원하지 않는 메신저입니다.", {}, 404);
     return value;
   };
   router.get("/admin/messengers", requireAdmin, requireNonTemporarySession, (_request, response) => {

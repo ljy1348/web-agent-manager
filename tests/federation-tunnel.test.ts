@@ -14,7 +14,7 @@ import { openDatabase } from "../src/server/core/database";
 import { createNetworkCapability, DEFAULT_TRUSTED_NETWORKS } from "../src/server/core/network";
 import { createFederationPairRouter, restrictTunnelRequests } from "../src/server/routes/federation-routes";
 import { CredentialVault } from "../src/server/services/credential-vault";
-import { authenticateFederationAgent, FederationService } from "../src/server/services/federation";
+import { authenticateFederationAgent, createFederationAgentToken, FederationService, setFederationTokenAccess } from "../src/server/services/federation";
 import { FederationPairingService, FederationUplinkService } from "../src/server/services/federation-pairing";
 import { RealtimeHub } from "../src/server/services/realtime";
 import { deriveTunnelSecrets, createKeyPair, formatPairingLink, parsePairingLink, seal, unseal } from "../src/server/services/tunnel-crypto";
@@ -41,10 +41,14 @@ async function installation(waitMs = 1_000) {
   const pairing = new FederationPairingService(federation, "http://10.0.0.1:1");
   const uplinks = new FederationUplinkService(database, vault, url, server);
   const realtime = new RealtimeHub(server, database, url, undefined, 720, federation);
+  uplinks.onAccessReduced = () => realtime.sweepAuthorization();
   app.use(express.json()); app.use(createNetworkCapability(DEFAULT_TRUSTED_NETWORKS)); app.use(authenticateFederationAgent(database)); app.use(restrictTunnelRequests);
   app.get("/health", (_request, response) => response.json({ ok: true }));
   app.use("/api", createFederationPairRouter(database, pairing)); app.use("/api", requireAuth, requireCsrf);
   app.get("/api/projects", (request: AuthenticatedRequest, response) => response.json({ user: request.authUser!.username, trusted: request.trustedNetwork }));
+  app.get("/api/federation/ping", (_request, response) => response.json({ protocol: 1 }));
+  app.get("/api/system/summary", (_request, response) => response.json({ cpu: 1 }));
+  app.all("/api/system/services{/*path}", (_request, response) => response.json({ enabled: true }));
   app.get("/api/files/big", (_request, response) => response.type("application/octet-stream").send(Buffer.alloc(3_000_000, 7)));
   app.post("/api/files/upload", (request, response) => { const hash = crypto.createHash("sha256"); request.on("data", (chunk) => hash.update(chunk)).on("end", () => response.json({ hash: hash.digest("hex") })); });
   app.use((error: Error & { statusCode?: number }, _request: express.Request, response: express.Response, _next: express.NextFunction) => { response.status(error.statusCode ?? 500).json({ error: error.message }); });
@@ -55,7 +59,7 @@ async function installation(waitMs = 1_000) {
   });
   // 만든 링크의 주소를 실제로 떠 있는 시험 서버로 바꾼다.
   const link = (): string => formatPairingLink({ ...parsePairingLink(pairing.createLink(1).link), origin: url });
-  return { database, server, url, federation, pairing, uplinks, link };
+  return { database, server, url, federation, pairing, uplinks, realtime, link };
 }
 
 const json = (result: { body: Uint8Array }): Record<string, unknown> => JSON.parse(Buffer.from(result.body).toString());
@@ -112,6 +116,71 @@ describe("링크로 연결하는 통로 #167", () => {
     // 연결을 해제한 컴퓨터의 비밀은 메인에 남지 않는다.
     expect(main.federation.remove(first.id)).toBe(true);
     expect(main.database.prepare("SELECT 1 FROM credential_vault_entries").get()).toBeUndefined();
+  }, 20_000);
+
+  it("보기만 되는 연결은 상태 조회 말고는 연결된 컴퓨터가 모두 거절한다(#275)", async () => {
+    const pc = await installation();
+    const token = createFederationAgentToken(pc.database, 1, "view");
+    const call = (path: string, method = "GET"): Promise<Response> => fetch(`${pc.url}/api${path}`, { method, headers: { Authorization: `Bearer ${token}` } });
+    for (const path of ["/system/summary", "/system/summary?x=1", "/federation/ping", "/system/services", "/system/services/history", "/system/services/logs?kind=container&name=web"]) expect((await call(path)).status, path).toBe(200);
+    // 도커·서비스도 조회만 되고, 허용하거나 등록하는 것은 막힌다(#276).
+    for (const [method, path] of [["PUT", "/system/services/settings"], ["PUT", "/system/services/watched"], ["POST", "/system/services"], ["GET", "/system/services/available"], ["POST", "/system/services/logs"]]) expect((await call(path, method)).status, `${method} ${path}`).toBe(403);
+    // 메인의 검사를 거치지 않고 토큰으로 바로 물어도 막힌다. 있는 API인지도 알려 주지 않는다.
+    const refused = ["/projects", "/chats", "/chats/1/messages", "/approvals", "/usage", "/system", "/system/assist", "/system/security-check", "/runtime", "/files/big", "/files/upload", "/folders", "/logs/server",
+      "/admin/updates", "/admin/updates/install", "/federation/direct", "/federation/push-events", "/system/summary/", "/system/summary/x", "/system/summary%2f..", "/projects?/system/summary"];
+    for (const path of refused) for (const method of ["GET", "POST", "DELETE"]) expect((await call(path, method)).status, `${method} ${path}`).toBe(403);
+    for (const method of ["POST", "PUT", "DELETE"]) expect((await call("/system/summary", method)).status, method).toBe(403);
+    // 허용 목록 밖의 주소는 토큰이 있어도 로그인하지 않은 요청이다.
+    for (const path of ["/federation/agent-tokens", "/users", "/SYSTEM/summary"]) expect((await call(path)).status, path).toBe(401);
+    const socket = new WebSocket(`${pc.url.replace("http", "ws")}/ws/federation`, { headers: { Authorization: `Bearer ${token}` } });
+    await expect(new Promise((resolve, reject) => { socket.on("open", resolve); socket.on("error", reject); })).rejects.toThrow();
+  });
+
+  it("연결할 때 고른 권한을 메인이 알고, 나중에 바꾸면 열어 둔 화면까지 바로 따른다(#275)", async () => {
+    const [main, pc] = [await installation(), await installation()];
+    await pc.uplinks.connect(main.link(), "서버", 1, "view");
+    const node = (): ReturnType<typeof main.federation.list>[number] => main.federation.list()[0];
+    const [uplink] = pc.uplinks.list();
+    expect([node().access, uplink.access]).toEqual(["view", "view"]);
+    await expect.poll(() => pc.uplinks.list()[0].state).toBe("connected");
+    expect((await main.federation.request(node().id, "/system/summary")).status).toBe(200);
+    await expect(main.federation.request(node().id, "/projects")).rejects.toMatchObject({ statusCode: 403 });
+    await expect(main.federation.upload(node().id, "/files/upload", Readable.from(["x"]), {})).rejects.toMatchObject({ statusCode: 403 });
+
+    const front = http.createServer();
+    const { WebSocketServer } = await import("ws");
+    new WebSocketServer({ server: front }).on("connection", (socket) => { void main.federation.relaySocket(node().id, socket); });
+    await new Promise<void>((resolve) => front.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => { front.closeAllConnections(); front.close(); });
+    // 화면을 열고 답이 오는지와, 끊겼는지를 본다.
+    const open = (): { received: string[]; closed(): boolean } => {
+      const browser = new WebSocket(`ws://127.0.0.1:${(front.address() as AddressInfo).port}`); const received: string[] = [];
+      browser.on("message", (data) => received.push(String(data))); browser.on("open", () => browser.send(JSON.stringify({ type: "ping" })));
+      return { received, closed: () => browser.readyState === WebSocket.CLOSED };
+    };
+    const refused = open();
+    await expect.poll(refused.closed).toBe(true);
+    expect(refused.received).toEqual([]);
+
+    // 다시 관리하게 하면 다음 상태 조회에서 메인이 안다.
+    expect(setFederationTokenAccess(pc.database, uplink.token_id, "full")).toBe(true);
+    await main.federation.request(node().id, "/system/summary");
+    expect(node().access).toBe("full");
+    expect((await main.federation.request(node().id, "/projects")).status).toBe(200);
+    const working = open();
+    await expect.poll(() => working.received.length).toBeGreaterThan(0);
+
+    // 줄이면 메인이 아직 몰라도 막히고, 열려 있던 화면이 바로 끊긴다. 거절한 답으로 메인도 안다. 다른 메인과의 직접 연결은 건드리지 않는다.
+    const other = await installation(); await pc.uplinks.connect(other.link(), "서버", 1);
+    const closed: string[] = [];
+    for (const [id, tunnel] of (pc.uplinks as unknown as { uplinks: Map<string, { closeDirect(): void }> }).uplinks) tunnel.closeDirect = () => { closed.push(id); };
+    const sockets = (pc.realtime as unknown as { clients: Set<unknown> }).clients;
+    expect(sockets.size).toBe(1);
+    expect(pc.uplinks.setAccess(uplink.token_id, "view")).toBe(true);
+    expect([sockets.size, closed]).toEqual([0, [uplink.id]]);
+    // 이 답으로 처음 알았어도, 알고 난 뒤 보내지 않은 때와 같은 오류다.
+    for (let time = 0; time < 2; time += 1) { await expect(main.federation.request(node().id, "/projects")).rejects.toMatchObject({ statusCode: 403 }); expect(node().access).toBe("view"); }
+    await expect.poll(working.closed, { timeout: 4_000 }).toBe(true);
   }, 20_000);
 
   it("링크는 한 번만, 시간 안에만 쓸 수 있고 실패하면 토큰을 남기지 않는다", async () => {

@@ -1,13 +1,14 @@
 import { Router } from "express";
 import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import type { GoalLoopService } from "../services/goal-loop";
+import { TextError } from "../core/text-error";
 
 // 채팅의 목표 반복을 시작하고 멈추는 API(#164).
 export function createGoalRouter(goals: GoalLoopService): Router {
   const router = Router();
   const chatId = (value: unknown): number => {
     const id = Number(value);
-    if (!Number.isInteger(id) || id < 1) throw new Error("채팅 번호가 올바르지 않습니다.");
+    if (!Number.isInteger(id) || id < 1) throw new TextError("채팅 번호가 올바르지 않습니다.");
     return id;
   };
   router.get("/chats/:id/goal", (request, response, next) => {

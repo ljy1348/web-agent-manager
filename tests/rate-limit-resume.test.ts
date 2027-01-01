@@ -158,7 +158,8 @@ describe("주간 한도 대기(#172)", () => {
     let row = usage(60, 0); let waiting = true; const sent: number[] = [];
     const database = { prepare: (sql: string) => ({
       all: () => sql.includes("FROM usage_status") ? [{ provider: "claude", accountId: 2, ...row }] : waiting ? [{ chatId: 7, provider: "claude", resumeAfter: weeklyReset, accountId: 2 }] : [],
-      run: () => { if (sql.startsWith("DELETE")) waiting = false; },
+      run: () => { if (sql.startsWith("DELETE")) waiting = false; return { changes: 1 }; },
+      get: () => undefined,
     }) };
     const service = new RateLimitResumeService(database as never, { sendPromptIfRunning: async (id: number) => { sent.push(id); return true; } } as never, { notify: async () => undefined } as never, { broadcast: () => undefined } as never,
       [{ id: "claude", displayLabel: "Claude", usageWindowId: "session", usageResetWindowIds: ["session", "weekly_all"] }] as never);

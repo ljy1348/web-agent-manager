@@ -14,6 +14,7 @@ import { ChatPromptQueueService } from "../src/server/services/chat-prompt-queue
 import { ConversationBranchService } from "../src/server/services/conversation-branch";
 import { HistoryCache } from "../src/server/services/history-cache";
 import { projectProfileLaunch } from "../src/server/services/project-profile-launch";
+import { plainText } from "../src/shared/i18n";
 
 const tempDirs: string[] = [];
 afterEach(() => { while (tempDirs.length) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true }); });
@@ -98,7 +99,7 @@ describe("다른 계정·공급자로 이어하기 (#127)", () => {
     save({ sandbox: "workspace-write", disallowedTools: ["Bash"] });
     const count = (): unknown => database.prepare("SELECT COUNT(*) AS n FROM chats").get(); const before = count();
     expect(service.continuationProblem(chatId, "claude")).toBeNull();
-    expect(service.continuationProblem(chatId, "codex")).toContain("지킬 수 없어");
+    expect(plainText(service.continuationProblem(chatId, "codex")!)).toContain("지킬 수 없어");
     expect(() => service.continueChat(chatId, user, { provider: "codex" })).toThrow("지킬 수 없어");
     expect(count()).toEqual(before);
   });

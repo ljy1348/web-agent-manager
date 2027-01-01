@@ -1,0 +1,17 @@
+● 관련 시험을 돌립니다.
+
+✻ Puttering… (3m 12s · ↓ 26.7k tokens)
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on · 6 background tasks · esc to interrupt · ← 1 agent · ↓ to manage
+
+  ● main
+  ◯ general-purpose  화면 시험 결과 기다리는 중                                                                2m 46s · ↓ 64.7k tokens
+  ◯ general-purpose  설정 화면 번역 중                                                                     2m 46s · ↓ 64.7k tokens
+  ◯ general-purpose  Docker 설치 확인 중                                                                 2m 46s · ↓ 64.7k tokens
+  ◯ general-purpose  시작 시간 재는 중                                                                     2m 46s · ↓ 64.7k tokens
+  ◯ general-purpose  서버 상태 보기 만드는 중                                                                 2m 46s · ↓ 64.7k tokens
+  ◯ general-purpose  인증서 확인 만드는 중                                                                   2m 46s · ↓ 64.7k tokens
+

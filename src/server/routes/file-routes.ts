@@ -5,14 +5,18 @@ import { ZipArchive } from "archiver";
 import type { AppDatabase } from "../core/database";
 import { requestReauthentication, requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import { isAgentControlFile } from "../core/instruction-files";
+import { realTarget } from "../core/outside-paths";
 import { requireTrustedNetworkOrMfa } from "../core/network";
-import { safeBasename } from "../core/security";
+import { foldFileName, safeBasename } from "../core/security";
 import { writeAudit } from "../core/audit";
-import { assertNonSensitiveRelativePath, chatWorkspacePath, resolveNonSensitiveProjectPath, assertNoSymlinkPath, resolveProjectPath, writeFileAtomic, type FilePathAccess } from "./helpers";
+import { ATTACHMENTS_DIRNAME } from "../services/chat-prompt";
+import { assertNonSensitiveRelativePath, changedSinceOpened, chatWorkspacePath, fileModifiedAt, getProjectPath, resolveNonSensitiveProjectPath, assertNoSymlinkPath, resolveProjectPath, writeFileAtomic, type FilePathAccess } from "./helpers";
 import type { GitWorkspaceService } from "../services/git-workspaces";
 import { processMultipartFiles, streamToFile } from "../core/uploads";
 import { resolveSessionArtifactPath } from "../services/session-artifacts";
 import { resolveFileReference } from "../services/file-reference";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 // 재귀 압축의 민감 경로 필터링을 보강할 때까지 ZIP 다운로드를 차단한다.
 const archiveDownloadEnabled = false;
@@ -61,7 +65,7 @@ function inlineDisposition(filename: string): string {
 // 디렉터리 항목을 웹 파일 탐색기용 메타데이터로 변환한다.
 function listDirectory(root: string, relativePath: string, access: FilePathAccess): Array<Record<string, unknown>> {
   const directory = resolveNonSensitiveProjectPath(root, relativePath, true, access);
-  if (!fs.statSync(directory).isDirectory()) throw new Error("디렉터리가 아닙니다.");
+  if (!fs.statSync(directory).isDirectory()) throw new TextError("디렉터리가 아닙니다.");
   return fs.readdirSync(directory, { withFileTypes: true })
     .filter((entry) => {
       if (entry.isSymbolicLink()) return false;
@@ -169,8 +173,8 @@ function hasPreviewSignature(target: string, extension = path.extname(target).to
 
 // 브라우저에서 inline으로 렌더해도 스크립트가 실행되지 않는 이미지 형식만 허용한다.
 function assertInlinePreviewAllowed(target: string): void {
-  if (!INLINE_IMAGE_EXTENSIONS.has(path.extname(target).toLowerCase())) throw new Error("inline 미리보기를 허용하지 않는 파일 형식입니다.");
-  if (!hasPreviewSignature(target)) throw new Error("파일 내용이 이미지 형식과 일치하지 않습니다.");
+  if (!INLINE_IMAGE_EXTENSIONS.has(path.extname(target).toLowerCase())) throw new TextError("inline 미리보기를 허용하지 않는 파일 형식입니다.");
+  if (!hasPreviewSignature(target)) throw new TextError("파일 내용이 이미지 형식과 일치하지 않습니다.");
 }
 
 // 확장자와 앞부분 바이트를 기준으로 브라우저 텍스트 미리보기에 적합한 파일인지 확인한다.
@@ -208,8 +212,26 @@ function wildcardPath(value: unknown): string {
 function parseAttachmentPath(relativePath: string): { chatId: number; normalized: string } {
   const normalized = relativePath.replaceAll("\\", "/").replace(/^\/+/, "");
   const match = normalized.match(/^\.(?:web-agent-manager|myagent)-uploads\/([1-9]\d*)\/([^/]+)$/);
-  if (!match || safeBasename(match[2]) !== match[2]) throw new Error("유효하지 않은 첨부 경로입니다.");
+  if (!match || safeBasename(match[2]) !== match[2]) throw new TextError("유효하지 않은 첨부 경로입니다.");
   return { chatId: Number(match[1]), normalized };
+}
+
+const CONTROL_SCAN_LIMIT = 3_000;
+
+// 안에 지침이나 CLI 설정이 든 폴더인지 본다. 너무 커서 다 보지 못하면 들어 있는 것으로 친다(#303).
+function holdsControlFile(folder: string, configFolders: string[]): boolean {
+  const waiting = [folder];
+  let seen = 0;
+  for (let current = waiting.pop(); current; current = waiting.pop()) {
+    for (const entry of fs.statSync(current, { throwIfNoEntry: false })?.isDirectory() ? fs.readdirSync(current, { withFileTypes: true }) : []) {
+      // 설치한 패키지에 든 지침은 CLI가 읽지 않는다.
+      if (entry.name === "node_modules") continue;
+      const target = path.join(current, entry.name);
+      if ((seen += 1) > CONTROL_SCAN_LIMIT || isAgentControlFile(target, configFolders)) return true;
+      if (entry.isDirectory()) waiting.push(target);
+    }
+  }
+  return false;
 }
 
 // 프로젝트 파일 탐색·업로드·다운로드·ZIP API를 구성한다.
@@ -220,9 +242,25 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
   // 선택한 채팅이 전용 worktree를 쓰면 파일 탭도 그 폴더를 봐야 한다(요청의 chatId 기준).
   const rootFor = (request: AuthenticatedRequest, projectId: number): string =>
     chatWorkspacePath(database, workspaces, projectId, Number(request.query.chatId) || null);
+  // 읽을 파일을 찾는다. 채팅의 폴더를 옮기기 전에 붙인 첨부와 그림은 원래 프로젝트 폴더에 남아 있으므로 거기서도 찾는다(#284).
+  // 코드 파일까지 넓히면 다른 브랜치의 내용이 이 채팅의 것처럼 보이므로 하지 않는다.
+  const readTarget = (request: AuthenticatedRequest, projectId: number, relativePath: string): string => {
+    const root = rootFor(request, projectId);
+    const find = (folder: string): string => resolveNonSensitiveProjectPath(folder, relativePath, true, fileReadAccess(request));
+    try { return find(root); } catch (error) {
+      const movable = INLINE_IMAGE_EXTENSIONS.has(path.extname(relativePath).toLowerCase()) || relativePath.split(/[\\/]/)[0] === ATTACHMENTS_DIRNAME;
+      const original = movable && (error as NodeJS.ErrnoException).code === "ENOENT" ? getProjectPath(database, projectId) : root;
+      if (original === root) throw error;
+      return find(original);
+    }
+  };
   // 지침과 CLI 설정은 저장하면 이후 모든 채팅에 적용되므로, 지침 화면과 똑같이 최근 본인 확인을 요구한다.
-  const mayWrite = (request: AuthenticatedRequest, target: string): boolean => request.recentReauth === true
-    || !isAgentControlFile(target, (database.prepare("SELECT config_dir FROM agent_accounts WHERE config_dir IS NOT NULL").all() as Array<{ config_dir: string }>).map((row) => row.config_dir));
+  const configFolders = (): string[] => [...(database.prepare("SELECT config_dir FROM agent_accounts WHERE config_dir IS NOT NULL").all() as Array<{ config_dir: string }>).map((row) => row.config_dir),
+    ...["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"].flatMap((name) => process.env[name] ?? [])];
+  const mayWrite = (request: AuthenticatedRequest, target: string): boolean => request.recentReauth === true || !isAgentControlFile(target, configFolders());
+  // 폴더를 옮기면 그 안에 든 계정 설정 폴더도 함께 바뀌므로, 안쪽에 설정 폴더가 있는 경로도 본인 확인을 요구한다(#301).
+  const mayMoveFolder = (request: AuthenticatedRequest, target: string): boolean => request.recentReauth === true
+    || (mayWrite(request, target) && !configFolders().some((folder) => foldFileName(realTarget(path.resolve(folder))).startsWith(`${foldFileName(target)}${path.sep}`)) && !holdsControlFile(target, configFolders()));
   const router = Router();
   // 권한 정책: 파일 목록 조회는 로그인 사용자에게 허용하고, 파일 반출·업로드·압축은 관리자만 허용한다.
   router.get("/projects/:id/files", (request: AuthenticatedRequest, response, next) => {
@@ -280,7 +318,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
     try {
       const access = fileAccess(request);
       const destination = resolveNonSensitiveProjectPath(root, relativeDirectory, true, access);
-      if (!fs.statSync(destination).isDirectory()) throw new Error("업로드 대상이 디렉터리가 아닙니다.");
+      if (!fs.statSync(destination).isDirectory()) throw new TextError("업로드 대상이 디렉터리가 아닙니다.");
       const uploads: Array<{ name: string; size: number; hash: string }> = [];
       void processMultipartFiles(request, {
         destinationDir: destination,
@@ -310,8 +348,8 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
     try {
       const projectId = Number(request.params.id);
       const relativePath = String(request.query.path ?? "");
-      const target = resolveNonSensitiveProjectPath(rootFor(request, projectId), relativePath, true, fileReadAccess(request));
-      if (!fs.statSync(target).isFile()) throw new Error("다운로드 대상이 파일이 아닙니다.");
+      const target = readTarget(request, projectId, relativePath);
+      if (!fs.statSync(target).isFile()) throw new TextError("다운로드 대상이 파일이 아닙니다.");
       writeAudit(database, request.authUser!.id, "file.download", "project", projectId, { path: relativePath, size: fs.statSync(target).size });
       // res.download()은 항상 Content-Disposition: attachment를 보내 브라우저가 무조건 저장 창을
       // 띄운다 — 채팅에 첨부된 이미지를 탭해서 "크게 보기"로 쓰는 경우(inline=1)에는 그 자리에서
@@ -336,11 +374,11 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       const projectId = Number(request.params.id);
       const { chatId, normalized } = parseAttachmentPath(String(request.query.path ?? ""));
       const chat = database.prepare("SELECT id FROM chats WHERE id = ? AND project_id = ?").get(chatId, projectId);
-      if (!chat) throw new Error("이 프로젝트의 첨부파일이 아닙니다.");
+      if (!chat) throw new TextError("이 프로젝트의 첨부파일이 아닙니다.");
       const workspacePath = chatWorkspacePath(database, workspaces, projectId, chatId);
       assertNoSymlinkPath(workspacePath, normalized);
       const target = resolveProjectPath(workspacePath, normalized);
-      if (!fs.statSync(target).isFile()) throw new Error("첨부 대상이 파일이 아닙니다.");
+      if (!fs.statSync(target).isFile()) throw new TextError("첨부 대상이 파일이 아닙니다.");
       response.setHeader("X-Content-Type-Options", "nosniff");
       response.setHeader("Cache-Control", "private, no-store");
       if (request.query.download === "1") {
@@ -360,7 +398,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       const projectId = Number(request.params.id);
       const chatId = Number(request.params.chatId);
       if (!Number.isInteger(projectId) || projectId <= 0 || !Number.isInteger(chatId) || chatId <= 0) {
-        throw new Error("유효하지 않은 프로젝트 또는 채팅 ID입니다.");
+        throw new TextError("유효하지 않은 프로젝트 또는 채팅 ID입니다.");
       }
       const { target, relativePath } = resolveSessionArtifactPath(database, workspaces, projectId, chatId, String(request.query.path ?? ""));
       const forceDownload = request.query.download === "1";
@@ -385,10 +423,10 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
     try {
       const projectId = Number(request.params.id);
       const relativePath = wildcardPath(request.params.filePath);
-      const target = resolveNonSensitiveProjectPath(rootFor(request, projectId), relativePath, true, fileReadAccess(request));
-      if (!fs.statSync(target).isFile()) throw new Error("미리보기 대상이 파일이 아닙니다.");
+      const target = readTarget(request, projectId, relativePath);
+      if (!fs.statSync(target).isFile()) throw new TextError("미리보기 대상이 파일이 아닙니다.");
       const kind = previewKind(target);
-      if (!kind || kind === "archive") throw new Error("미리보기 콘텐츠를 제공하지 않는 파일 형식입니다.");
+      if (!kind || kind === "archive") throw new TextError("미리보기 콘텐츠를 제공하지 않는 파일 형식입니다.");
       const extension = path.extname(target).toLowerCase();
       response.setHeader("Content-Type", PREVIEW_CONTENT_TYPES[extension] ?? "text/plain; charset=utf-8");
       response.setHeader("Content-Disposition", "inline");
@@ -414,20 +452,26 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       const relativePath = String(request.query.path ?? "");
       let target: string;
       try {
-        target = resolveNonSensitiveProjectPath(rootFor(request, projectId), relativePath, true, fileReadAccess(request));
+        target = readTarget(request, projectId, relativePath);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error("파일이 없습니다. 지워졌거나 옮겨졌을 수 있습니다.");
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new TextError("파일이 없습니다. 지워졌거나 옮겨졌을 수 있습니다.");
         throw error;
       }
       const stat = fs.statSync(target);
-      if (!stat.isFile()) throw new Error("미리보기 대상이 파일이 아닙니다.");
+      if (!stat.isFile()) throw new TextError("미리보기 대상이 파일이 아닙니다.");
+      const modifiedAt = stat.mtime.toISOString();
+      // 열어 둔 화면이 바뀐 것이 있는지만 물을 때는 내용을 다시 보내지 않는다(#301).
+      if (request.query.known === modifiedAt) {
+        response.json({ unchanged: true, modifiedAt });
+        return;
+      }
       const kind = previewKind(target);
       if (!kind) {
-        response.json({ previewable: false, reason: "지원하거나 검증할 수 없는 파일 형식입니다.", size: stat.size });
+        response.json({ previewable: false, reason: phrase("지원하거나 검증할 수 없는 파일 형식입니다."), size: stat.size, modifiedAt });
         return;
       }
       if (!["markdown", "text"].includes(kind)) {
-        response.json({ previewable: true, kind, size: stat.size });
+        response.json({ previewable: true, kind, size: stat.size, modifiedAt });
         return;
       }
       const buffer = Buffer.alloc(Math.min(stat.size, TEXT_PREVIEW_LIMIT));
@@ -437,7 +481,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       } finally {
         fs.closeSync(fd);
       }
-      response.json({ previewable: true, kind, content: buffer.toString("utf8"), truncated: stat.size > TEXT_PREVIEW_LIMIT, size: stat.size });
+      response.json({ previewable: true, kind, content: buffer.toString("utf8"), truncated: stat.size > TEXT_PREVIEW_LIMIT, size: stat.size, modifiedAt });
     } catch (error) {
       next(error);
     }
@@ -448,20 +492,86 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
     try {
       const projectId = Number(request.params.id);
       const relativePath = String(request.body?.path ?? "");
-      if (typeof request.body?.content !== "string") throw new Error("저장할 내용이 필요합니다.");
+      if (typeof request.body?.content !== "string") throw new TextError("저장할 내용이 필요합니다.");
       const content = request.body.content as string;
       const size = Buffer.byteLength(content);
-      if (size > TEXT_PREVIEW_LIMIT) throw new Error(`텍스트 편집은 ${TEXT_PREVIEW_LIMIT / 1024}KiB를 초과할 수 없습니다.`);
+      if (size > TEXT_PREVIEW_LIMIT) throw new TextError("텍스트 편집은 {max}KiB를 초과할 수 없습니다.", { max: TEXT_PREVIEW_LIMIT / 1024 });
       const target = resolveNonSensitiveProjectPath(rootFor(request, projectId), relativePath, true, fileAccess(request));
       const stat = fs.statSync(target);
-      if (!stat.isFile()) throw new Error("편집 대상이 파일이 아닙니다.");
-      if (stat.size > TEXT_PREVIEW_LIMIT) throw new Error("미리보기에서 일부만 읽은 파일은 편집할 수 없습니다.");
+      if (!stat.isFile()) throw new TextError("편집 대상이 파일이 아닙니다.");
+      if (stat.size > TEXT_PREVIEW_LIMIT) throw new TextError("미리보기에서 일부만 읽은 파일은 편집할 수 없습니다.");
       const kind = previewKind(target);
-      if (kind !== "text" && kind !== "markdown") throw new Error("텍스트 형식이 아닌 파일은 편집할 수 없습니다.");
+      if (kind !== "text" && kind !== "markdown") throw new TextError("텍스트 형식이 아닌 파일은 편집할 수 없습니다.");
       if (!mayWrite(request, target)) return requestReauthentication(response);
+      // 편집하는 사이 에이전트가 같은 파일을 고쳤으면 그 내용을 말없이 지우지 않는다(#301).
+      if (changedSinceOpened(target, request.body?.modifiedAt)) {
+        response.status(409).json({ error: phrase("편집하는 사이 파일이 바뀌었습니다.") });
+        return;
+      }
       writeFileAtomic(target, content);
       writeAudit(database, request.authUser!.id, "file.write", "project", projectId, { path: relativePath, bytes: size });
-      response.json({ saved: true, size });
+      response.json({ saved: true, size, modifiedAt: fileModifiedAt(target) });
+    } catch (error) {
+      next(error);
+    }
+  });
+  // 새로 만들거나 옮겨 갈 자리를 찾는다. 폴더가 이미 있어야 하고, 링크를 거친 경로와 쓸 수 없는 이름은 거부한다(#301).
+  const newEntryTarget = (root: string, relativePath: string, access: FilePathAccess): string => {
+    safeBasename(relativePath.split("/").at(-1) ?? "");
+    assertNoSymlinkPath(root, relativePath);
+    const target = resolveNonSensitiveProjectPath(root, relativePath, false, access);
+    if (!fs.statSync(path.dirname(target), { throwIfNoEntry: false })?.isDirectory()) throw new TextError("넣을 폴더가 없습니다. 폴더를 먼저 만들어 주세요.");
+    return target;
+  };
+  // 빈 파일이나 폴더를 만든다. 같은 이름이 있으면 건드리지 않는다.
+  router.post("/projects/:id/files/entry", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+    try {
+      const projectId = Number(request.params.id);
+      const relativePath = String(request.body?.path ?? "").trim();
+      const directory = request.body?.directory === true;
+      const target = newEntryTarget(rootFor(request, projectId), relativePath, fileAccess(request));
+      if (!mayWrite(request, target)) return requestReauthentication(response);
+      try {
+        if (directory) fs.mkdirSync(target);
+        else fs.writeFileSync(target, "", { flag: "wx" });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new TextError("같은 이름이 이미 있습니다.");
+        throw error;
+      }
+      writeAudit(database, request.authUser!.id, "file.create", "project", projectId, { path: relativePath, directory });
+      response.status(201).json({ path: relativePath, directory });
+    } catch (error) {
+      next(error);
+    }
+  });
+  // 파일이나 폴더의 이름을 바꾸거나 프로젝트 안의 다른 폴더로 옮긴다. 이미 있는 것은 덮어쓰지 않는다.
+  router.post("/projects/:id/files/move", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+    try {
+      const projectId = Number(request.params.id);
+      const from = String(request.body?.from ?? "").trim();
+      const to = String(request.body?.to ?? "").trim();
+      if (!from) throw new TextError("이름을 바꿀 파일이 필요합니다.");
+      const root = rootFor(request, projectId);
+      assertNoSymlinkPath(root, from);
+      // 막힌 파일이 있는지 없는지도 알려 주지 않게 먼저 거른다.
+      resolveNonSensitiveProjectPath(root, from, false, fileAccess(request));
+      const directory = fs.lstatSync(resolveProjectPath(root, from)).isDirectory();
+      // 폴더는 안에 든 것까지 함께 움직이므로 삭제와 똑같이 .git 같은 숨김 폴더를 막는다.
+      const access = directory ? {} : fileAccess(request);
+      const source = resolveNonSensitiveProjectPath(root, from, true, access);
+      const target = newEntryTarget(root, to, access);
+      const sameCase = (value: string): string => process.platform === "linux" ? value : foldFileName(value);
+      if (directory && sameCase(target).startsWith(`${sameCase(source)}${path.sep}`)) throw new TextError("폴더를 자기 안으로 옮길 수 없습니다.");
+      const allowed = directory ? mayMoveFolder : mayWrite;
+      if (!allowed(request, source) || !allowed(request, target)) return requestReauthentication(response);
+      const existing = fs.lstatSync(target, { throwIfNoEntry: false });
+      const current = fs.lstatSync(source);
+      // 맥과 윈도우에서 대소문자만 바꿀 때는 같은 파일이 이미 있는 것으로 보인다.
+      const sameEntry = existing?.ino === current.ino && existing.dev === current.dev && foldFileName(source) === foldFileName(target);
+      if (existing && !sameEntry) throw new TextError("같은 이름이 이미 있습니다.");
+      fs.renameSync(source, target);
+      writeAudit(database, request.authUser!.id, "file.move", "project", projectId, { path: from, to, directory });
+      response.json({ path: to, directory });
     } catch (error) {
       next(error);
     }
@@ -473,7 +583,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
     try {
       const projectId = Number(request.params.id);
       const relativePath = String(request.query.path ?? "").trim();
-      if (!relativePath) throw new Error("삭제할 경로가 필요합니다.");
+      if (!relativePath) throw new TextError("삭제할 경로가 필요합니다.");
       const root = rootFor(request, projectId);
       assertNoSymlinkPath(root, relativePath);
       const target = resolveNonSensitiveProjectPath(root, relativePath, true, {});
@@ -487,14 +597,14 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
   });
   router.post("/projects/:id/files/archive", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     if (!archiveDownloadEnabled) {
-      response.status(503).json({ error: "ZIP 다운로드 기능은 현재 비활성화되어 있습니다." });
+      response.status(503).json({ error: phrase("ZIP 다운로드 기능은 현재 비활성화되어 있습니다.") });
       return;
     }
     try {
       const projectId = Number(request.params.id);
       const root = rootFor(request, projectId);
       const paths = Array.isArray(request.body?.paths) ? request.body.paths.filter((item: unknown) => typeof item === "string").slice(0, 100) as string[] : [];
-      if (!paths.length) throw new Error("압축할 파일을 선택해주세요.");
+      if (!paths.length) throw new TextError("압축할 파일을 선택해주세요.");
       response.attachment("project-files.zip");
       const archive = new ZipArchive({ zlib: { level: 6 } });
       archive.on("error", next);

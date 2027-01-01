@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Readable } from "node:stream";
 import Busboy, { type FileInfo } from "busboy";
+import { TextError } from "./text-error";
 
 const MAX_CONCURRENT_UPLOAD_REQUESTS = 4;
 const MIN_FREE_SPACE_BYTES = 64 * 1024 * 1024;
@@ -29,12 +30,12 @@ type MultipartFileHandler = (stream: Readable, info: FileInfo, accountBytes: (by
 function assertUploadCapacity(request: IncomingMessage, limits: MultipartUploadLimits): void {
   const contentLength = Number(request.headers["content-length"] || 0);
   if (Number.isFinite(contentLength) && contentLength > limits.maxTotalBytes + 2 * 1024 * 1024) {
-    throw new Error("업로드 요청 전체 크기가 제한을 초과했습니다.");
+    throw new TextError("업로드 요청 전체 크기가 제한을 초과했습니다.");
   }
   const expectedBytes = contentLength > 0 ? Math.min(contentLength, limits.maxTotalBytes) : limits.maxTotalBytes;
   const stat = fs.statfsSync(limits.destinationDir);
   const availableBytes = Number(stat.bavail) * Number(stat.bsize);
-  if (availableBytes < expectedBytes + MIN_FREE_SPACE_BYTES) throw new Error("업로드를 저장할 디스크 여유 공간이 부족합니다.");
+  if (availableBytes < expectedBytes + MIN_FREE_SPACE_BYTES) throw new TextError("업로드를 저장할 디스크 여유 공간이 부족합니다.");
 }
 
 // 여러 파일 multipart 요청의 총량·개수·시간·동시성을 제한하고 모든 파일 처리를 완료한다.
@@ -42,7 +43,7 @@ export async function processMultipartFiles(request: IncomingMessage, limits: Mu
   // 조기 거부 시 요청 바디를 그대로 두면 클라이언트가 계속 전송 중인 소켓이 정체되어 응답이 전달되지 않고 pending 상태로 남는다 — 즉시 소켓을 끊어 클라이언트가 실패를 바로 알 수 있게 한다.
   if (activeUploadRequests >= MAX_CONCURRENT_UPLOAD_REQUESTS) {
     request.destroy();
-    throw new Error("동시에 처리할 수 있는 업로드 요청 수를 초과했습니다.");
+    throw new TextError("동시에 처리할 수 있는 업로드 요청 수를 초과했습니다.");
   }
   try {
     assertUploadCapacity(request, limits);
@@ -58,7 +59,7 @@ export async function processMultipartFiles(request: IncomingMessage, limits: Mu
       let fileCount = 0;
       let settled = false;
       let parser: ReturnType<typeof Busboy>;
-      const timeout = setTimeout(() => fail(new Error("업로드 처리 시간을 초과했습니다.")), limits.timeoutMs ?? 120_000);
+      const timeout = setTimeout(() => fail(new TextError("업로드 처리 시간을 초과했습니다.")), limits.timeoutMs ?? 120_000);
       timeout.unref();
 
       // 파서 오류 뒤 남은 요청을 비우고 진행 중 파일 정리가 끝난 뒤 한 번만 실패시킨다.
@@ -75,7 +76,7 @@ export async function processMultipartFiles(request: IncomingMessage, limits: Mu
 
       // 클라이언트가 연결을 끊으면 임시 파일을 남기지 않고 전체 요청을 중단한다.
       function onAborted(): void {
-        fail(new Error("업로드 요청이 중단되었습니다."));
+        fail(new TextError("업로드 요청이 중단되었습니다."));
       }
 
       try {
@@ -108,7 +109,7 @@ export async function processMultipartFiles(request: IncomingMessage, limits: Mu
         fileCount += 1;
         const accountBytes = (bytes: number): void => {
           totalBytes += bytes;
-          if (totalBytes > limits.maxTotalBytes) throw new Error("업로드 요청 전체 크기가 제한을 초과했습니다.");
+          if (totalBytes > limits.maxTotalBytes) throw new TextError("업로드 요청 전체 크기가 제한을 초과했습니다.");
         };
         let task: Promise<void>;
         try {
@@ -121,14 +122,14 @@ export async function processMultipartFiles(request: IncomingMessage, limits: Mu
         pending.push(task);
         void task.catch(fail);
       });
-      parser.on("filesLimit", () => fail(new Error(`한 번에 ${limits.maxFiles}개까지만 업로드할 수 있습니다.`)));
-      parser.on("partsLimit", () => fail(new Error("업로드 요청의 multipart 항목 수가 제한을 초과했습니다.")));
-      parser.on("fieldsLimit", () => fail(new Error("업로드 요청에는 파일 외 필드를 포함할 수 없습니다.")));
+      parser.on("filesLimit", () => fail(new TextError("한 번에 {max}개까지만 업로드할 수 있습니다.", { max: limits.maxFiles })));
+      parser.on("partsLimit", () => fail(new TextError("업로드 요청의 multipart 항목 수가 제한을 초과했습니다.")));
+      parser.on("fieldsLimit", () => fail(new TextError("업로드 요청에는 파일 외 필드를 포함할 수 없습니다.")));
       parser.on("error", fail);
       parser.on("finish", () => {
         if (settled) return;
         if (!fileCount) {
-          fail(new Error("업로드할 파일이 없습니다."));
+          fail(new TextError("업로드할 파일이 없습니다."));
           return;
         }
         void Promise.all(pending).then(() => {
@@ -180,14 +181,14 @@ export function streamToFile(stream: Readable, destinationDir: string, targetNam
       try {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         size += buffer.length;
-        if (size > maxBytes) throw new Error(`${targetName} 파일이 업로드 제한을 초과했습니다.`);
+        if (size > maxBytes) throw new TextError("{name} 파일이 업로드 제한을 초과했습니다.", { name: targetName });
         options.accountBytes?.(buffer.length);
         hash.update(buffer);
       } catch (error) {
         fail(error);
       }
     });
-    stream.once("limit", () => fail(new Error(`${targetName} 파일이 업로드 제한을 초과했습니다.`)));
+    stream.once("limit", () => fail(new TextError("{name} 파일이 업로드 제한을 초과했습니다.", { name: targetName })));
     stream.once("error", fail);
     output.once("error", fail);
     output.once("finish", () => {
@@ -204,7 +205,7 @@ export function streamToFile(stream: Readable, destinationDir: string, targetNam
       } catch (error) {
         fs.rmSync(temporary, { force: true });
         const code = (error as NodeJS.ErrnoException).code;
-        reject(code === "EEXIST" ? new Error(`${targetName} 파일이 이미 존재합니다.`) : error);
+        reject(code === "EEXIST" ? new TextError("{name} 파일이 이미 존재합니다.", { name: targetName }) : error);
       }
     });
     stream.pipe(output);

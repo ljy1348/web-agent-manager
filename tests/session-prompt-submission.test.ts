@@ -476,6 +476,32 @@ describe("입력창에 남은 초안 덮어쓰기", () => {
     database.close();
   });
 
+  it("살아 있는 CLI에 글을 넣지 못해도 채팅은 하던 상태로 두고, 오류로 남아 있었으면 되돌린다 (#365)", async () => {
+    const { database, manager, chatId } = buildManager("menu", "claude", draftReader);
+    const state = (): unknown => database.prepare("SELECT status, last_error, busy FROM chats WHERE id = ?").get(chatId);
+    for (const status of ["running", "error"]) {
+      database.prepare("UPDATE chats SET status = ?, busy = ? WHERE id = ?").run(status, status === "running" ? 1 : 0, chatId);
+      const sending = manager.sendPrompt(chatId, "보내면 안 되는 입력", null).then(() => null, (error: Error) => error);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect((await sending)?.message).toContain("CLI가 입력 가능한 상태가 되지 않았습니다");
+      expect(state()).toEqual({ status: "running", last_error: null, busy: status === "running" ? 1 : 0 });
+    }
+    database.close();
+  });
+
+  it("고를 것 없이 남은 한도 안내는 전송을 막지 않고, 실제 메뉴는 막는다 (#362)", async () => {
+    const { database, manager, chatId, adapter, setScreen } = buildManager("ready", "codex", draftReader);
+    let requestType = "session_limit_notice"; adapter.detectApproval = () => ({ requestType, summary: "try again at 2:15 PM" });
+    tmuxMocks.pastePromptToTmux.mockImplementation(() => setScreen("draft")); tmuxMocks.sendTmuxEnter.mockImplementation(() => setScreen("busy"));
+    const sending = manager.sendPrompt(chatId, "이어서 해 줘", null); await vi.advanceTimersByTimeAsync(3_000); await sending;
+    expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledTimes(1);
+
+    requestType = "rate_limit_options"; setScreen("ready"); database.prepare("UPDATE chats SET busy = 0 WHERE id = ?").run(chatId);
+    const blocked = manager.sendPrompt(chatId, "막혀야 하는 글", null).then(() => null, (error: Error) => error); await vi.advanceTimersByTimeAsync(3_000);
+    expect((await blocked)?.message).toContain("승인 요청이 떠 있어"); expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledTimes(1);
+    database.close();
+  });
+
   it("CLI가 스스로 띄운 선택 창에는 글을 넣지 않고 바로 이유를 알리며 채팅을 오류로 두지 않는다(#205)", async () => {
     const { database, manager, chatId, adapter } = buildManager("menu", "claude", draftReader);
     adapter.isMenuOpen = (output: string) => output.trim() === "menu";
@@ -487,6 +513,27 @@ describe("입력창에 남은 초안 덮어쓰기", () => {
     expect(error?.message).toContain("선택 창을 띄우고 있어");
     expect(tmuxMocks.pastePromptToTmux).not.toHaveBeenCalled();
     expect(database.prepare("SELECT status, busy FROM chats WHERE id = ?").get(chatId)).toEqual({ status: "running", busy: 0 });
+    database.close();
+  });
+
+  it("CLI의 첫 실행 화면은 시간이 다 될 때까지 기다리지 않고 바로 이유를 알리며, 스치는 화면은 기다렸다 보낸다(#258)", async () => {
+    const { database, manager, chatId, adapter, setScreen } = buildManager("startup", "claude", draftReader);
+    adapter.readStartupBlocker = (output: string) => output.trim() === "startup" ? "setup" : null;
+
+    const sending = manager.sendPrompt(chatId, "보내면 안 되는 입력", null).then(() => null, (error: Error) => error);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect((await sending)?.message).toContain("첫 설정이 끝나지 않아");
+    expect(tmuxMocks.pastePromptToTmux).not.toHaveBeenCalled();
+    expect(database.prepare("SELECT status, busy FROM chats WHERE id = ?").get(chatId)).toEqual({ status: "running", busy: 0 });
+
+    tmuxMocks.pastePromptToTmux.mockImplementation(() => setScreen("draft"));
+    tmuxMocks.sendTmuxEnter.mockImplementation(() => setScreen("busy"));
+    const retry = manager.sendPrompt(chatId, "다시 보낸 입력", null);
+    await vi.advanceTimersByTimeAsync(800);
+    setScreen("ready");
+    await vi.advanceTimersByTimeAsync(3_000);
+    await retry;
+    expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledTimes(1);
     database.close();
   });
 });
@@ -619,6 +666,19 @@ describe("전송 확인 증거 확대(#98)", () => {
     await sending;
 
     expect(tmuxMocks.sendTmuxEnter).toHaveBeenCalledTimes(1);
+    database.close();
+  });
+
+  it("붙여넣은 글이 보이기를 기다리는 사이 멈추면 Enter를 누르지 않고 글을 지운다 (#274)", async () => {
+    const { database, manager, chatId, setScreen } = buildManager("ready", "codex", draftReader);
+    tmuxMocks.pastePromptToTmux.mockImplementation(() => { setTimeout(() => setScreen("draft"), 300); });
+    tmuxMocks.sendTmuxBackspace.mockImplementation(() => setScreen("ready"));
+    let allowed = true;
+    const sending = manager.deliverPromptIfRunning(chatId, "멈춘 작업", null, () => allowed);
+    await vi.advanceTimersByTimeAsync(150); expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledTimes(1); allowed = false;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(await sending).toBeNull();
+    expect(tmuxMocks.sendTmuxEnter).not.toHaveBeenCalled(); expect(tmuxMocks.sendTmuxBackspace).toHaveBeenCalled();
     database.close();
   });
 
@@ -771,6 +831,7 @@ describe("자동 승인 메뉴와 작업 중 입력 경합 방지", () => {
       : null;
     manager.setCliPromptAutomation({
       shouldAutoResolve: (requestType, executionPermission) => requestType === "tool_permission_prompt" && Boolean(executionPermission),
+      autoDecision: () => "accept",
       requestUpdate: () => false,
     });
 
@@ -832,6 +893,7 @@ describe("자동 승인 메뉴와 작업 중 입력 경합 방지", () => {
     adapter.resolveApprovalInput = () => "1";
     manager.setCliPromptAutomation({
       shouldAutoResolve: (requestType, executionPermission) => requestType === "tool_permission_prompt" && Boolean(executionPermission),
+      autoDecision: () => "accept",
       requestUpdate: () => false,
     });
 

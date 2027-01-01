@@ -1,10 +1,11 @@
 import type { AppDatabase } from "../core/database";
 import type { ProviderAdapter } from "../providers/provider";
-import type { Provider, UsageWindow } from "../../shared/types";
+import type { Provider, UsageRecord, UsageWindow } from "../../shared/types";
 import type { RealtimeHub } from "./realtime";
-import type { NotificationPresentation, Notifier } from "./notifier";
+import { sharedEventId, type NotificationPresentation, type Notifier } from "./notifier";
 import { todayResetTime } from "../providers/usage-utils";
 import { zonedTimeToUtc } from "./rate-limit-resume";
+import { plainResetText } from "../../shared/usage-reset";
 
 const SAME_RESET_TOLERANCE_MS = 15 * 60_000;
 const MONTHS: Record<string, number> = {
@@ -28,8 +29,9 @@ function nearestDate(candidates: Date[], now: Date): Date | null {
 }
 
 // 공급자 사용량 화면의 날짜·타임존 혼합 초기화 문구를 실제 발생 시각으로 변환한다.
-export function parseUsageResetMoment(resetAt: string | null | undefined, now: Date): Date | null {
-  if (!resetAt) return null;
+export function parseUsageResetMoment(value: string | null | undefined, now: Date): Date | null {
+  if (!value) return null;
+  const resetAt = plainResetText(value);
   // Direct API/RPC collectors normalize absolute reset timestamps to ISO 8601. These must not be
   // reduced to a clock-only value, otherwise a weekly reset can be mistaken for today's reset.
   if (/^\d{4}-\d{2}-\d{2}T/i.test(resetAt)) {
@@ -80,6 +82,20 @@ export function parseUsageResetMoment(resetAt: string | null | undefined, now: D
     today,
     new Date(today.getTime() + 24 * 60 * 60_000),
   ], now);
+}
+
+// CLI 화면에서 읽은 "3:09pm (America/New_York)" 같은 문구를 절대 시각으로 바꿔 보낸다(#298). 화면은 이 컴퓨터의
+// 시간대를 모르므로 여기서 풀고, 시각만 있는 문구는 값을 읽은 때를 기준으로 날짜를 정한다. 못 읽으면 원래 문구를 둔다.
+export function withAbsoluteResets(record: UsageRecord): UsageRecord {
+  const readAt = new Date(record.last_success_at ?? record.last_checked_at ?? Date.now());
+  const now = Number.isNaN(readAt.getTime()) ? new Date() : readAt;
+  const absolute = (value: string | null | undefined): string | null => (value ? parseUsageResetMoment(value, now)?.toISOString() ?? value : null);
+  let details = record.details_json;
+  try {
+    const parsed = JSON.parse(details ?? "") as { windows?: UsageWindow[] };
+    if (Array.isArray(parsed.windows)) details = JSON.stringify({ ...parsed, windows: parsed.windows.map((window) => ({ ...window, resetAt: absolute(window.resetAt) })) });
+  } catch { /* 상세가 없거나 깨진 옛 행은 그대로 보낸다 */ }
+  return { ...record, reset_at: absolute(record.reset_at), details_json: details };
 }
 
 // 알림 중복 차단 키에 쓸 리셋 시각을 같은 창 허용 오차 단위로 내림한다. CLI가 같은 창의 리셋
@@ -246,11 +262,16 @@ export class UsageResetNotifier {
   // DB 상태 전환을 먼저 선점한 호출만 외부 채널과 브라우저에 같은 제목·본문을 보낸다.
   private async notify(schedule: ResetScheduleRow, detectedEarly: boolean): Promise<void> {
     const adapter = this.adapters.get(schedule.provider);
-    const label = adapter?.displayLabel ?? schedule.provider;
+    // 같은 공급자의 계정이 여럿이면 어느 계정인지 밝힌다. 그러지 않으면 같은 알림이 되풀이된 것처럼 보인다(#393).
+    const accounts = this.database.prepare("SELECT id, label FROM agent_accounts WHERE provider = ?").all(schedule.provider) as Array<{ id: number; label: string }>;
+    const name = accounts.length > 1 ? accounts.find((account) => account.id === schedule.account_id)?.label : undefined;
+    const label = `${adapter?.displayLabel ?? schedule.provider}${name ? `(${name})` : ""}`;
     const windowLabel = usageWindowLabel(adapter, schedule.window_id);
     const { title, body } = usageResetMessage(label, windowLabel, schedule.scheduled_reset_at, detectedEarly);
     const eventId = `usage-reset:${schedule.provider}:${schedule.account_id}:${schedule.window_id}:${resetEventKey(schedule.scheduled_reset_at)}`;
-    const presentation: NotificationPresentation = { title };
+    // 컴퓨터마다 읽은 시각이 몇 초씩 달라, 정각 앞뒤로 갈리지 않게 가까운 15분으로 맞춘다.
+    const at = Math.round(new Date(schedule.scheduled_reset_at).getTime() / SAME_RESET_TOLERANCE_MS);
+    const presentation: NotificationPresentation = { title, shared: sharedEventId(this.database, schedule.provider, schedule.account_id, `reset:${schedule.window_id}:${at}`) };
     await this.notifications.notify(eventId, "usage_session_reset", body, presentation);
     this.realtime.broadcast("usage_session_reset", {
       provider: schedule.provider,

@@ -5,4 +5,7 @@
     <string name="settings">서버 설정</string>
     <string name="restore_settings">설정 버튼 다시 표시</string>
     <string name="refresh">새로고침</string>
+    <string name="phone_control">WAM 휴대폰 조작</string>
+    <string name="phone_control_summary">채팅의 AI가 이 휴대폰을 대신 조작합니다.</string>
+    <string name="phone_control_description">켜 두면 내 웹 에이전트 관리자(WAM)의 채팅에서 시킨 AI가 이 휴대폰의 화면을 읽고, 누르고, 글을 넣을 수 있습니다. 다른 앱도 다룹니다.\n\n조작하는 동안 화면 위에 표시가 뜨고, 멈추기를 누르면 바로 멈춥니다. 화면을 만지면 AI가 잠시 기다립니다. 읽은 화면은 이 앱이 연결한 WAM 서버로만 보내고, 비밀번호 칸의 값은 보내지 않습니다. 잠긴 화면은 풀지 않습니다.</string>
 </resources>

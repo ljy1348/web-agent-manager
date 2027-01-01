@@ -10,6 +10,8 @@ services:
       - "${WEB_AGENT_MANAGER_BIND:-127.0.0.1}:4317:4317"
     environment:
       WEB_AGENT_MANAGER_PUBLIC_URL: "${WEB_AGENT_MANAGER_PUBLIC_URL:-http://localhost:4317}"
+      # 0이면 처음 켤 때 Antigravity CLI를 내려받지 않는다.
+      WEB_AGENT_MANAGER_INSTALL_ANTIGRAVITY: "${WEB_AGENT_MANAGER_INSTALL_ANTIGRAVITY:-1}"
     volumes:
       - wam-data:/data
       - wam-projects:/workspace

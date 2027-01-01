@@ -37,6 +37,19 @@ export class TerminalScreen {
     return lines.join("\n");
   }
 
+  // 화면 폭 때문에 나뉜 줄을 이어 붙인 전체 글. 긴 비밀값이 두 줄로 갈라져 가림을 피하지 않게 한다(#313).
+  logicalText(): string {
+    const buffer = this.terminal.buffer.active;
+    const lines: string[] = [];
+    for (let index = 0; index < buffer.length; index += 1) {
+      const line = buffer.getLine(index);
+      const text = line?.translateToString(!buffer.getLine(index + 1)?.isWrapped) ?? "";
+      if (line?.isWrapped && lines.length) lines[lines.length - 1] += text;
+      else lines.push(text);
+    }
+    return lines.map((line) => line.trimEnd()).join("\n").trimEnd();
+  }
+
   // 빈 입력창에 CLI가 옅은 글씨로 미리 채워 둔 다음 말을 찾는다. 입력한 글이 아니라서 화면 글에서는 뺀다(#228).
   private ghostPrompt(): { first: number; last: number; text: string } | null {
     const buffer = this.terminal.buffer.active;
@@ -85,6 +98,28 @@ export class TerminalScreen {
     return lines.join("\n");
   }
 
+  // CLI가 켜 둔 마우스·붙여넣기·방향키 방식을 새 화면에도 켜는 문자열. tmux는 다시 그릴 때 이 값을 다시 보내지 않아,
+  // 빠지면 터미널을 다시 열었을 때 휠이 CLI로 가지 않는다(#286).
+  private modeSequence(): string {
+    const { mouseTrackingMode, bracketedPasteMode, applicationCursorKeysMode } = this.terminal.modes;
+    const mouse = { none: "", x10: "9", vt200: "1000", drag: "1002", any: "1003" }[mouseTrackingMode];
+    return `\u001b[?9;1000;1002;1003;1006l${mouse ? `\u001b[?1006h\u001b[?${mouse}h` : ""}\u001b[?2004${bracketedPasteMode ? "h" : "l"}\u001b[?1${applicationCursorKeysMode ? "h" : "l"}`;
+  }
+
+  // 전체 화면 프로그램이 떠 있으면, 그 뒤에 가려진 셸 화면을 그리고 전체 화면으로 들어가는 문자열을 준다.
+  beforeFullScreen(): string {
+    const { active, normal } = this.terminal.buffer;
+    if (active.type !== "alternate") return "";
+    let text = "";
+    for (let row = 0; row < normal.baseY + this.terminal.rows; row += 1) {
+      // 폭 때문에 나뉜 줄은 이어서 적어야 새 화면에서도 한 줄로 남는다.
+      const wrapped = normal.getLine(row)?.isWrapped;
+      const line = normal.getLine(row)?.translateToString(!normal.getLine(row + 1)?.isWrapped) ?? "";
+      text += `${row && !wrapped ? "\r\n" : ""}${line}`;
+    }
+    return `${text}\u001b[${normal.cursorY + 1};${normal.cursorX + 1}H\u001b[?1049h`;
+  }
+
   // 새 xterm 클라이언트가 같은 화면·커서에서 실시간 ANSI 스트림을 이어받도록 초기 프레임을 만든다.
   ansiSnapshot(): string {
     const buffer = this.terminal.buffer.active;
@@ -94,7 +129,7 @@ export class TerminalScreen {
     }
     const cursorRow = Math.min(this.terminal.rows, Math.max(1, buffer.cursorY + 1));
     const cursorColumn = Math.min(this.terminal.cols, Math.max(1, buffer.cursorX + 1));
-    return `\u001b[0m\u001b[2J\u001b[H${lines.join("\r\n")}\u001b[${cursorRow};${cursorColumn}H`;
+    return `${this.modeSequence()}\u001b[0m\u001b[2J\u001b[H${lines.join("\r\n")}\u001b[${cursorRow};${cursorColumn}H`;
   }
 
   // 이전 조회 화면과 스크롤백을 제거한다.

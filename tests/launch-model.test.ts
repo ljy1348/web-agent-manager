@@ -4,12 +4,12 @@ import { launchModelLabel, modelLaunchArgs, resolveLaunchModel } from "../src/se
 // 위임 자식 채팅을 지정 모델로 띄우는 CLI 인자와 검증(#169).
 describe("위임 채팅 실행 모델", () => {
   it("공급자별로 project profile과 같은 모델·추론 강도 플래그를 만든다", () => {
-    expect(modelLaunchArgs("codex", { model: "gpt-6.1-sol", effort: "high" })).toEqual(["--model", "gpt-6.1-sol", "--config", "model_reasoning_effort=\"high\""]);
+    expect(modelLaunchArgs("codex", { model: "gpt-6.1-sol", effort: "high" })).toEqual(["--model", "gpt-6.1-sol", "--config", "model_reasoning_effort='high'"]);
     expect(modelLaunchArgs("claude", { model: "claude-opus-5-5[1m]", effort: "max" })).toEqual(["--model", "claude-opus-5-5[1m]", "--effort", "max"]);
     expect(modelLaunchArgs("grok", { model: "grok-4.6", effort: null })).toEqual(["--model", "grok-4.6"]);
     expect(launchModelLabel({ model: "gpt-6.1-sol", effort: "high" })).toBe("gpt-6.1-sol high");
     // 모델 목록의 화면용 id(extra-high)는 Codex CLI 값(xhigh)으로 되돌린다.
-    expect(modelLaunchArgs("codex", { model: "gpt-6.1-sol", effort: "extra-high" })).toEqual(["--model", "gpt-6.1-sol", "--config", "model_reasoning_effort=\"xhigh\""]);
+    expect(modelLaunchArgs("codex", { model: "gpt-6.1-sol", effort: "extra-high" })).toEqual(["--model", "gpt-6.1-sol", "--config", "model_reasoning_effort='xhigh'"]);
   });
 
   it("CLI 인자로 위험한 값을 막고, 목록이 없으면 형식만 검사한다", () => {

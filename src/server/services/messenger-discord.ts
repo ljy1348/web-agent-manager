@@ -1,5 +1,6 @@
 import WebSocket from "ws";
 import { reconnectDelay, splitText, type IncomingMessage, type MessengerButton, type MessengerConnection, type MessengerHandlers, type MessengerTarget, type SecretReader } from "./messenger-connection";
+import { TextError } from "../core/text-error";
 
 // GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES. 봇을 부른 글과 DM은 내용 읽기 권한(MESSAGE_CONTENT) 없이도 온다.
 const INTENTS = 1 | 512 | 4096;
@@ -62,8 +63,8 @@ export class DiscordConnection implements MessengerConnection {
           await new Promise((resolve) => setTimeout(resolve, Math.min(30, data?.retry_after ?? 1) * 1_000));
           continue;
         }
-        if (response.status === 403) throw new Error("Discord 봇 권한이 부족합니다. 채널 보기, 메시지 보내기, 공개 스레드 만들기, 스레드에서 메시지 보내기를 허용해주세요.");
-        if (!response.ok) throw new Error(`Discord 오류: ${data?.message ?? `HTTP ${response.status}`}`);
+        if (response.status === 403) throw new TextError("Discord 봇 권한이 부족합니다. 채널 보기, 메시지 보내기, 공개 스레드 만들기, 스레드에서 메시지 보내기를 허용해주세요.");
+        if (!response.ok) throw new TextError("Discord 오류: {error}", { error: data?.message ?? `HTTP ${response.status}` });
         result = data;
         return;
       }

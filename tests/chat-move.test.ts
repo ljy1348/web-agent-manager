@@ -43,7 +43,7 @@ function world() {
     stop: vi.fn(async (id: number, _user: unknown, keepEmpty?: boolean) => { calls.push(`stop:${keepEmpty}`); database.prepare("UPDATE chats SET status = 'stopped' WHERE id = ?").run(id); }),
     start: vi.fn((id: number, resume?: boolean) => { calls.push(`start:${resume}:${(database.prepare("SELECT worktree_path AS p FROM chats WHERE id = ?").get(id) as any).p}`); database.prepare("UPDATE chats SET status = 'running' WHERE id = ?").run(id); }),
   };
-  const notifyAgent = vi.fn(); const approve = vi.fn(async () => true);
+  const notifyAgent = vi.fn(); const approve = vi.fn(async (): Promise<"allowed" | "declined" | "expired"> => "allowed");
   const moves = new ChatMoveService({ database, workspaces, sessions, hasBackgroundWork: () => state.background, realtime: { broadcast } as any, notifyAgent, approve, adapters: [new CodexAdapter([], {}), new GrokAdapter(), new AntigravityAdapter()] as any });
   cleanups.push(() => { database.close(); fs.rmSync(root, { recursive: true, force: true }); });
   return { root, repo, tree, outside, config, database, projectId, chats, approvals, workspaces, moves, calls, state, notifyAgent, approve, sessions };
@@ -91,10 +91,15 @@ describe("채팅 작업 폴더 옮기기(#267)", () => {
     expect(w.calls).toEqual(["stop:true", `start:true:${w.tree}`]);
     expect(w.notifyAgent).toHaveBeenCalledWith(id, expect.stringContaining(w.tree));
     // 거부하면 그대로 있고 요청도 사라진다.
-    w.calls.length = 0; w.approve.mockResolvedValueOnce(false);
+    w.calls.length = 0; w.approve.mockResolvedValueOnce("declined");
     await w.moves.request(id, w.repo, null); await w.moves.applyPending();
     await vi.waitFor(() => expect(w.notifyAgent).toHaveBeenLastCalledWith(id, expect.stringContaining("허용하지 않았습니다")));
     await w.moves.applyPending(); expect(w.calls).toEqual([]); expect(chatRow(w, id).worktree_path).toBe(w.tree);
+    // 제때 답하지 못한 것은 거부했다고 알리지 않는다(#432).
+    w.approve.mockResolvedValueOnce("expired");
+    await w.moves.request(id, w.repo, null); await w.moves.applyPending();
+    await vi.waitFor(() => expect(w.notifyAgent).toHaveBeenLastCalledWith(id, expect.stringContaining("거부한 것은 아닙니다")));
+    await w.moves.applyPending(); expect(w.calls).toEqual([]);
     await expect(w.moves.request(id, w.outside, null)).rejects.toThrow("worktree가 아닙니다");
   });
 
@@ -162,7 +167,7 @@ describe("작업 폴더 밖 접근 확인(#268)", () => {
       const asked = w.approvals.handleOutsideAccess(provider, w.chats[provider], { tool_name: "Bash", tool_input: { command: "x" }, outside: [path.join(w.outside, "a")] });
       await vi.waitFor(() => expect(pending(w)).toHaveLength(1));
       const [card] = pending(w);
-      expect(approvalActions(card).map((item) => item.decision)).toEqual(["accept", "acceptForSession", "decline"]);
+      expect(approvalActions(card).map((item) => item.decision)).toEqual(["accept", "acceptForSession", "acceptAllFolders", "decline"]);
       w.approvals.decide(card.id, provider === "codex" ? "decline" : "accept", admin);
       expect((await asked).decision).toBe(provider === "codex" ? "deny" : "allow");
     }
@@ -177,6 +182,26 @@ describe("작업 폴더 밖 접근 확인(#268)", () => {
     expect(await ask(w.chats.claude, path.join(w.outside, "c"))).toEqual({});
     void w.approvals.handleOutsideAccess("codex", w.chats.codex, { outside: [path.join(w.outside, "c")] });
     await vi.waitFor(() => expect(pending(w)).toHaveLength(1));
+  });
+
+  it("네 공급자 모두 모든 폴더 허용은 누른 채팅에만 적용되고, 기다리던 카드를 풀며, 끄면 다시 묻는다(#293)", async () => {
+    const w = world();
+    for (const provider of PROVIDER_IDS) {
+      const ask = (file: string) => w.approvals.handleOutsideAccess(provider, w.chats[provider], { tool_name: "Read", tool_input: { file_path: file }, outside: [file] });
+      const waiting = [ask(path.join(w.outside, "a")), ask("/etc/hosts")];
+      await vi.waitFor(() => expect(pending(w)).toHaveLength(2));
+      expect(() => w.approvals.acceptAllFolders(pending(w)[0].id, { ...admin, role: "user" } as typeof admin)).toThrow("관리자만");
+      w.approvals.acceptAllFolders(pending(w)[0].id, admin);
+      expect((await Promise.all(waiting)).map((item) => item.decision)).toEqual(["allow", "allow"]);
+      expect(await ask("/etc/passwd")).toEqual({});
+      const others = w.database.prepare("SELECT COUNT(*) AS count FROM chats WHERE allow_outside = 1 AND id <> ?").get(w.chats[provider]) as { count: number };
+      expect(others.count).toBe(0);
+      w.approvals.setAllowOutside(w.chats[provider], false, admin);
+      const again = ask("/etc/passwd");
+      await vi.waitFor(() => expect(pending(w)).toHaveLength(1));
+      w.approvals.decide(pending(w)[0].id, "decline", admin);
+      expect((await again).decision).toBe("deny");
+    }
   });
 
   it("다른 worktree면 허용하면서 채팅을 옮길 수 있다", async () => {
@@ -211,6 +236,9 @@ describe("작업 폴더 밖 접근 확인(#268)", () => {
     const leave = w.approvals.handleOutsideAccess("claude", id, { tool_name: "ExitWorktree", outside: [w.repo] });
     await vi.waitFor(() => expect(pending(w)).toHaveLength(1));
     expect(approvalActions(pending(w)[0]).map((item) => item.decision)).toEqual(["accept", "decline"]);
+    // 모든 폴더를 허용해도 채팅을 옮기는 요청은 그대로 남아 따로 답을 기다린다(#303).
+    expect(() => w.approvals.acceptAllFolders(pending(w)[0].id, admin)).toThrow("접근 요청이 아닙니다");
+    w.approvals.setAllowOutside(id, true, admin); expect(pending(w)).toHaveLength(1); w.approvals.setAllowOutside(id, false, admin);
     w.approvals.decide(pending(w)[0].id, "accept", admin); expect((await leave).decision).toBe("allow");
     expect(await w.approvals.handleOutsideAccess("claude", id, { tool_name: "Bash", outside: [w.repo] })).toEqual({});
     // 에이전트가 요청한 이동 카드는 턴이 끝나도 닫히지 않는다.
@@ -243,6 +271,12 @@ describe("작업 폴더 밖 접근 확인(#268)", () => {
     expect(await hook("claude", w.repo, "ExitWorktree", { action: "keep" })).toEqual([w.tree]);
     expect(await hook("claude", w.tree, "EnterWorktree", { path: w.repo })).toEqual([w.repo]);
     expect(await hook("claude", w.repo, "WebSearch", { query: "x" })).toBeNull();
+    // 프로젝트의 스킬 폴더에는 WAM 설치 폴더를 가리키는 링크가 있다. 읽을 때는 묻지 않고 고치려면 묻는다(#286).
+    const skill = path.join(w.tree, "SKILL.md");
+    const source = path.resolve("skills", "web-agent-manager-delegate", "SKILL.md");
+    fs.symlinkSync(source, skill);
+    expect(await hook("grok", w.tree, "read_file", { target_file: skill })).toBeNull();
+    expect(await hook("claude", w.tree, "Edit", { file_path: skill })).toEqual([source]);
   }, 60_000);
 
   it("루트나 홈처럼 넓은 폴더는 계속 허용할 수 없다", () => {

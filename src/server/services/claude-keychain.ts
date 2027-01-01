@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import type { AppDatabase } from "../core/database";
+import { TextError } from "../core/text-error";
 
 // macOS의 Claude CLI는 로그인 정보를 파일 대신 키체인에 둔다. 관리자가 켠 경우에만 조회할 때마다 읽고,
 // 읽은 값은 저장하거나 로그·오류 문구에 담지 않는다(#207).
@@ -47,7 +48,7 @@ export class ClaudeKeychain {
 
   // 허용 여부를 저장한다. 다시 켜면 앞서 거절된 상태도 풀어 한 번 더 묻는다.
   setEnabled(enabled: boolean): void {
-    if (this.platform !== "darwin") throw new Error("키체인 읽기는 macOS에서만 사용할 수 있습니다.");
+    if (this.platform !== "darwin") throw new TextError("키체인 읽기는 macOS에서만 사용할 수 있습니다.");
     this.blocked = false;
     this.database.prepare(`
       INSERT INTO claude_keychain_settings(id, enabled, updated_at) VALUES (1, ?, CURRENT_TIMESTAMP)

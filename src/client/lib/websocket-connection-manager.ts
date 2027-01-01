@@ -1,3 +1,9 @@
+// 이 안에 다시 부른 복구는 앞의 복구와 같은 일로 본다. 회선이 바뀌면 신호가 여러 개 잇달아 온다.
+const SAME_RECOVERY_MS = 3_000;
+
+// 무엇을 알고 복구하는지. 회선이 다른 것으로 바뀜 / 화면으로 돌아오거나 오래 조용함 / 다시 온라인이 됨
+export type RecoverySignal = "network-switched" | "returned" | "online";
+
 export type ManagedWebSocket = Pick<WebSocket, "readyState" | "close"> & {
   onopen: ((event: Event) => unknown) | null;
   onmessage: ((event: MessageEvent) => unknown) | null;
@@ -7,6 +13,7 @@ export type ManagedWebSocket = Pick<WebSocket, "readyState" | "close"> & {
 export type WebSocketConnectionManager = {
   connect: () => void;
   replace: () => void;
+  recover: (signal: RecoverySignal) => void;
   dispose: () => void;
   getSocket: () => ManagedWebSocket | null;
 };
@@ -17,6 +24,8 @@ export function createWebSocketConnectionManager(options: {
   createSocket: () => ManagedWebSocket;
   connectTimeoutMs: number;
   reconnectDelayMs: number;
+  // 열린 연결이 살아 있는지 묻는 방법과 답을 기다리는 시간. 없으면 recover가 묻지 않고 바꾼다.
+  probe?: { ask: (socket: ManagedWebSocket) => void; waitMs: number };
   onOpen: (socket: ManagedWebSocket) => void;
   onMessage: (socket: ManagedWebSocket, event: MessageEvent) => void;
   onSocketCleared: (socket: ManagedWebSocket) => void;
@@ -27,6 +36,8 @@ export function createWebSocketConnectionManager(options: {
   let current: ManagedWebSocket | null = null;
   let connectTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let probeTimer: ReturnType<typeof setTimeout> | null = null;
+  let startedAt = 0;
   const intentionalClosures = new WeakSet<object>();
 
   function clearConnectTimer(): void {
@@ -39,6 +50,20 @@ export function createWebSocketConnectionManager(options: {
     if (!reconnectTimer) return;
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
+  }
+
+  function clearProbeTimer(): void {
+    if (!probeTimer) return;
+    clearTimeout(probeTimer);
+    probeTimer = null;
+  }
+
+  // 열린 연결에 살아 있는지 묻고, 무엇이든 오기 전에 시간이 다 되면 새로 잇는다.
+  function probeCurrent(socket: ManagedWebSocket): void {
+    if (probeTimer) return;
+    if (!options.probe) return startConnection();
+    try { options.probe.ask(socket); } catch { return startConnection(); }
+    probeTimer = setTimeout(startConnection, options.probe.waitMs);
   }
 
   function isCurrent(socket: ManagedWebSocket, socketGeneration: number): boolean {
@@ -67,8 +92,10 @@ export function createWebSocketConnectionManager(options: {
     if (disposed) return;
     clearConnectTimer();
     clearReconnectTimer();
+    clearProbeTimer();
     retireCurrent();
     const socketGeneration = ++generation;
+    startedAt = Date.now();
     let socket: ManagedWebSocket;
     try {
       socket = options.createSocket();
@@ -87,12 +114,15 @@ export function createWebSocketConnectionManager(options: {
       options.onOpen(socket);
     };
     socket.onmessage = (event) => {
-      if (isCurrent(socket, socketGeneration)) options.onMessage(socket, event);
+      if (!isCurrent(socket, socketGeneration)) return;
+      clearProbeTimer();
+      options.onMessage(socket, event);
     };
     socket.onclose = () => {
       const intentional = intentionalClosures.delete(socket);
       if (!isCurrent(socket, socketGeneration)) return;
       clearConnectTimer();
+      clearProbeTimer();
       current = null;
       options.onSocketCleared(socket);
       if (intentional || disposed) return;
@@ -117,6 +147,16 @@ export function createWebSocketConnectionManager(options: {
     replace() {
       if (!disposed) startConnection();
     },
+    // 회선이나 화면이 돌아왔을 때 부르는 한 길. 회선이 바뀌었으면 잇는 중이든 열렸든 옛 회선의 것이므로 바로 새로 잇는다.
+    // 그 밖에는 방금 잇기 시작한 것은 두고, 끊겼거나 오래 잇지 못한 것은 새로 잇는다. 열린 연결은 화면으로 돌아왔고 방금 이은 것이 아니면 바꾸고, 아니면 답이 오는지 본다.
+    // 브라우저가 알려 주는 OPEN은 믿지 않는다. 휴대폰은 죽은 연결도 한참 열려 있다고 한다(#54, #378).
+    recover(signal) {
+      if (disposed) return;
+      const recent = signal !== "network-switched" && Date.now() - startedAt < SAME_RECOVERY_MS;
+      if (current?.readyState === WebSocket.CONNECTING && recent) return;
+      if (current?.readyState === WebSocket.OPEN && (recent || signal === "online")) return probeCurrent(current);
+      startConnection();
+    },
     getSocket: () => current,
     dispose() {
       if (disposed) return;
@@ -124,6 +164,7 @@ export function createWebSocketConnectionManager(options: {
       generation += 1;
       clearConnectTimer();
       clearReconnectTimer();
+      clearProbeTimer();
       retireCurrent();
     },
   };

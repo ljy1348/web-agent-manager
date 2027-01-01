@@ -1,9 +1,11 @@
 import type { AppDatabase } from "../core/database";
+import { writeAudit } from "../core/audit";
 import type { Provider, UsageWindow } from "../../shared/types";
 import type { ProviderAdapter } from "../providers/provider";
 import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { SessionManager } from "./session-manager";
+import { hasUnsettledTurns, lastLimitNotice, limitWaitOver, type TurnMessage } from "./turn-results";
 import { parseUsageResetMoment } from "./usage-reset-notifier";
 
 // 지정 순간이 timeZone에서 어떻게 보이는지를 기준으로, 그 순간과 UTC 사이의 오차(ms)를 구한다.
@@ -133,11 +135,15 @@ export function parseLimitResetTime(text: string, now: Date): Date | null {
   return (dated && parseUsageResetMoment(dated[0], now)) || parseResetTime(line, now);
 }
 
+// 한도가 풀리면 채팅에 보내는 글과, 보낸 것을 남기는 감사 기록의 이름. 메신저가 새로 시킨 일과 구분하는 데 쓴다(#400).
+export const RESUME_PROMPT = "계속";
+export const RESUME_AUDIT = "chat.limit_resume";
+
 // Claude는 한도에 닿으면 오류 대신 정리 답변을 하고 이 안내로 턴을 끝내기도 한다(#220). CLI가 직접 남긴 안내 줄만 보며,
 // 그 뒤에 새 말이 있거나 이어갈 시각이 이미 지났으면 대기로 보지 않는다.
-export function pendingLimitNotice(messages: Array<{ role: string; kind: string; content: string; createdAt: string }>, now: Date): string | null {
-  const last = [...messages].reverse().find((message) => message.role === "user" || message.kind === "informational" && /^Usage limit reached\b.*\bcontinue automatically\b/i.test(message.content));
-  if (!last || last.role === "user") return null;
+export function pendingLimitNotice(messages: Omit<TurnMessage, "id">[], now: Date): string | null {
+  const last = lastLimitNotice(messages);
+  if (!last) return null;
   const resetAt = parseLimitResetTime(last.content, new Date(last.createdAt));
   return resetAt && resetAt > now ? last.content : null;
 }
@@ -178,12 +184,31 @@ export function usageRecoveryWindow(row: UsageRecoveryRow, windowId: string | un
   }
 }
 
+// 한도로 끝낸 위임의 채팅인지 본다. 다른 모델이 이어받았거나 부모가 실패로 알았으므로, 사용자가 그 채팅을 직접 쓰기 전에는
+// 한도가 풀려도 다시 시작하지 않는다(#316).
+export function isResumeCancelled(database: AppDatabase, chatId: number): boolean {
+  return Boolean(database.prepare(`
+    SELECT 1 FROM delegations d JOIN chats c ON c.id = d.target_chat_id
+    WHERE d.rowid = (SELECT MAX(rowid) FROM delegations WHERE target_chat_id = ?) AND d.limited_until IS NOT NULL
+      AND (c.last_user_activity_at IS NULL OR c.last_user_activity_at <= d.updated_at)
+  `).get(chatId));
+}
+
+// 공급자 설정에서 계정 전체에 걸리는 창을 골라 한도가 풀렸는지 볼 창을 정한다. Antigravity는
+// 모델 묶음(gemini·3p)마다 한도가 따로라 대표 창과 같은 묶음만 본다.
+export function recoveryWindow(adapter: Pick<ProviderAdapter, "id" | "usageWindowId" | "usageResetWindowIds"> | undefined, usage: UsageRecoveryRow, resumeAfter: string | null, now: Date): UsageRecoveryRow {
+  const group = adapter?.id === "antigravity" ? adapter.usageWindowId?.split("-")[0] : undefined;
+  const ids = (adapter?.usageResetWindowIds ?? []).filter((id) => !group || id.startsWith(`${group}-`));
+  return usageRecoveryWindow(usage, adapter?.usageWindowId, ids, resumeAfter, now);
+}
+
 // rate_limit_options 화면에서 "재설정까지 대기"를 자동 선택해둔 채팅들을, 실제 사용량이 회복되면
 // "계속"을 보내 이어가게 한다. usage-monitor.ts가 60초마다 갱신하는 usage_status를 그대로 폴링
 // 기준으로 쓴다 — 별도의 예약 타이머를 두지 않아 서버가 재시작돼도 다음 폴링에서 그대로 이어서
 // 판단된다.
 export class RateLimitResumeService {
   private timer?: NodeJS.Timeout;
+  private ticking = false;
   private readonly adapters: Map<Provider, ProviderAdapter>;
 
   constructor(
@@ -192,6 +217,8 @@ export class RateLimitResumeService {
     private readonly notifications: Notifier,
     private readonly realtime: RealtimeHub,
     adapters: ProviderAdapter[],
+    // 이어서 하기 전에 그 채팅이 맡은 위임을 먼저 판정한다(#316). 멈춘 지점을 남기고, 끝났거나 실패로 끝낸 위임이면 대기를 지운다.
+    private readonly beforeResume?: (chatId: number) => Promise<void>,
   ) {
     this.adapters = new Map(adapters.map((adapter) => [adapter.id, adapter]));
   }
@@ -205,7 +232,15 @@ export class RateLimitResumeService {
     if (this.timer) clearInterval(this.timer);
   }
 
+  // 앞 차례가 아직 보내는 중이면 건너뛴다. 되돌려 놓은 대기를 겹쳐 보내지 않는다.
   private async tick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try { await this.resumeRecovered(); } finally { this.ticking = false; }
+  }
+
+  // 한도가 풀린 채팅을 찾아 이어 가게 한다.
+  private async resumeRecovered(): Promise<void> {
     // 한도는 계정마다 따로 차오르므로, 대기 중인 채팅이 실제로 쓰는 계정의 사용량과 맞춰봐야 한다.
     const waits = this.database.prepare(`
       SELECT w.chat_id AS chatId, w.provider, w.resume_after AS resumeAfter, w.created_at AS createdAt,
@@ -224,7 +259,7 @@ export class RateLimitResumeService {
       // "한도 해제됐다"고 알린 뒤 곧바로 다시 한도에 걸리는 일이 반복됐다. usage_status의 최신
       // reset_at으로 대기 시각을 다시 맞춰 다음 폴링(60초 뒤)에 재시도한다.
       const usage = usageByAccount.get(`${wait.provider}:${wait.accountId}`);
-      const recovery = usage ? this.recoveryWindow(wait.provider, usage, wait.resumeAfter, now) : null;
+      const recovery = usage ? recoveryWindow(this.adapters.get(wait.provider), usage, wait.resumeAfter, now) : null;
       if (recovery && !isRateLimitRecovered(recovery.resetAt, recovery.remainingPercent, now)) {
         const nextResumeAfter = parseResetTime(recovery.resetAt, now);
         if (nextResumeAfter && nextResumeAfter.toISOString() !== wait.resumeAfter) {
@@ -232,7 +267,7 @@ export class RateLimitResumeService {
         }
         continue;
       }
-      if (await this.resumeChat(wait.chatId)) void this.notifyReset(wait.provider, new Date(wait.resumeAfter));
+      if (await this.resumeChat(wait)) void this.notifyReset(wait.provider, new Date(wait.resumeAfter));
     }
     for (const usage of usageRows) {
       const affected = waits.filter((wait) => wait.provider === usage.provider && wait.accountId === usage.accountId && !(wait.resumeAfter && new Date(wait.resumeAfter) <= now));
@@ -241,34 +276,44 @@ export class RateLimitResumeService {
       let resumedAt: Date | null = null;
       for (const wait of affected) {
         if (!wait.resumeAfter && now.getTime() - Date.parse(`${wait.createdAt.replace(" ", "T")}Z`) < UNKNOWN_RESET_REST_MS) continue;
-        const recovery = this.recoveryWindow(usage.provider, usage, wait.resumeAfter, now);
+        const recovery = recoveryWindow(this.adapters.get(usage.provider), usage, wait.resumeAfter, now);
         if (!isRateLimitRecovered(recovery.resetAt, recovery.remainingPercent, now)) continue;
-        if (await this.resumeChat(wait.chatId)) resumedAt = parseResetTime(recovery.resetAt, now) ?? now;
+        if (await this.resumeChat(wait)) resumedAt = parseResetTime(recovery.resetAt, now) ?? now;
       }
       if (resumedAt) void this.notifyReset(usage.provider, resumedAt);
     }
   }
 
-  // 공급자 설정에서 계정 전체에 걸리는 창을 골라 이 대기가 풀렸는지 볼 창을 정한다. Antigravity는
-  // 모델 묶음(gemini·3p)마다 한도가 따로라 대표 창과 같은 묶음만 본다.
-  private recoveryWindow(provider: Provider, usage: UsageRecoveryRow, resumeAfter: string | null, now: Date): UsageRecoveryRow {
-    const adapter = this.adapters.get(provider);
-    const group = provider === "antigravity" ? adapter?.usageWindowId?.split("-")[0] : undefined;
-    const ids = (adapter?.usageResetWindowIds ?? []).filter((id) => !group || id.startsWith(`${group}-`));
-    return usageRecoveryWindow(usage, adapter?.usageWindowId, ids, resumeAfter, now);
-  }
-
   // 대기 목록을 정리하고, 종료·오류·busy 상태가 아닌 실제 실행 중 터미널에만 "계속"을 보낸다.
-  private async resumeChat(chatId: number): Promise<boolean> {
-    this.database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ?").run(chatId);
+  // 앞 채팅에 보내는 동안 취소되거나 새 대기로 바뀐 건은 건너뛴다.
+  private async resumeChat({ chatId, createdAt, provider, resumeAfter }: { chatId: number; createdAt: string; provider: Provider; resumeAfter: string | null }): Promise<boolean> {
+    let taken = false; let sent = false; let retry = false;
     try {
-      const sent = await this.sessions.sendPromptIfRunning(chatId, "계속", null);
-      if (!sent) console.info("[web-agent-manager:rate-limit]", "resume-skipped", { chatId });
-      return sent;
+      // 판정하지 못했으면 대기를 그대로 두고 다음 주기에 다시 한다.
+      await this.beforeResume?.(chatId);
+      if (hasUnsettledTurns(this.database, chatId)) return false;
+      taken = this.database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ? AND created_at = ? AND provider = ? AND resume_after IS ?")
+        .run(chatId, createdAt, provider, resumeAfter).changes > 0;
+      if (!taken) return false;
+      // 입력 순서를 기다리는 동안 취소되거나, 사용자가 이어서 끝냈거나, 새 턴의 확인이 시작됐을 수 있다.
+      sent = await this.sessions.sendPromptIfRunning(chatId, RESUME_PROMPT, null, () => {
+        if (isResumeCancelled(this.database, chatId) || limitWaitOver(this.database, chatId, createdAt)) return false;
+        retry = hasUnsettledTurns(this.database, chatId);
+        return !retry;
+      });
     } catch (error) {
+      retry = true;
       console.warn("[web-agent-manager:rate-limit]", "resume-failed", { chatId, error: error instanceof Error ? error.message : String(error) });
+    }
+    if (!sent) {
+      // 전송 실패나 확인 대기로 못 보냈을 때만 원래 대기를 되돌린다. 그사이 생긴 새 대기는 건드리지 않는다.
+      if (taken && retry) this.database.prepare("INSERT INTO rate_limit_waits(chat_id, provider, resume_after, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(chat_id) DO NOTHING").run(chatId, provider, resumeAfter, createdAt);
+      else if (!retry) console.info("[web-agent-manager:rate-limit]", "resume-skipped", { chatId });
       return false;
     }
+    try { writeAudit(this.database, null, RESUME_AUDIT, "chat", chatId); }
+    catch (error) { console.warn("[web-agent-manager:rate-limit]", "resume-audit-failed", { chatId, error: String(error) }); }
+    return true;
   }
 
   // 공급자당 한 번만(알림 채널들은 이벤트 ID로, 웹은 rate_limit_waits가 비면 다음 tick에 대상이 없어져

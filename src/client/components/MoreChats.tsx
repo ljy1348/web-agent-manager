@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { formatNumber, t } from "../lib/i18n";
 
 // 아직 불러오지 않은 채팅이 있으면 목록 끝에 보여준다. 화면에 들어오면 저절로 이어서 불러온다(#199).
 export function MoreChats({ remaining, load }: { remaining: number; load: () => Promise<void> }): React.ReactElement | null {
@@ -21,5 +22,5 @@ export function MoreChats({ remaining, load }: { remaining: number; load: () => 
     return () => observer.disconnect();
   }, [remaining]);
   if (!remaining) return null;
-  return <button type="button" ref={button} className="chat-group-more" disabled={loading} onClick={() => void more()}>{loading ? "불러오는 중…" : `이전 채팅 ${remaining.toLocaleString()}개 더 보기`}</button>;
+  return <button type="button" ref={button} className="chat-group-more" disabled={loading} onClick={() => void more()}>{loading ? t("불러오는 중…") : t("이전 채팅 {count}개 더 보기", { count: formatNumber(remaining) })}</button>;
 }

@@ -8,6 +8,7 @@ import type { AppDatabase } from "../core/database";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { readRollout } from "../providers/codex-rollout-file";
 import { findExecutable } from "./agent-integration";
+import { TextError } from "../core/text-error";
 
 const MIN_AGE_MS = 60 * 60_000;
 const MAX_RECORD_BYTES = 1024 * 1024;
@@ -129,7 +130,7 @@ export async function removeAutomaticSessions(database: AppDatabase, account: Re
     if (!candidate || linked.get(account.provider, candidate.id, candidate.file)) continue;
     await remove(account, candidate.id);
     // 삭제 명령이 없는 CLI 버전이면 남은 기록마다 되풀이하지 않는다.
-    if (fs.existsSync(candidate.file)) throw new Error(`${account.provider} 기록이 지워지지 않았습니다.`);
+    if (fs.existsSync(candidate.file)) throw new TextError("{provider} 기록이 지워지지 않았습니다.", { provider: account.provider });
     removed += 1;
   }
   return removed;

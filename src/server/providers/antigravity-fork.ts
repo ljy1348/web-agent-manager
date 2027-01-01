@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
+import { TextError } from "../core/text-error";
 
 // agy 대화를 분기한 위치. 원래 대화의 lastStep 단계까지가 새 대화에 이어진다.
 export interface AgyForkOrigin {
@@ -12,6 +13,11 @@ export interface AgyForkOrigin {
 const CONVERSATION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 // 분기 정보는 대화를 만들 때 한 번 적히고 바뀌지 않는다. 아직 못 읽은 결과(null)는 기억하지 않는다.
 const origins = new Map<string, AgyForkOrigin>();
+
+// 대화 기록 파일의 자리에서 agy의 데이터 폴더를 찾는다. <폴더>/brain/<ID>/.system_generated/logs/transcript.jsonl
+export function agyAppDataDir(transcriptFile: string): string {
+  return path.resolve(path.dirname(transcriptFile), "../../../..");
+}
 
 export function agyTranscriptFile(appDataDir: string, conversationId: string): string {
   return path.join(appDataDir, "brain", conversationId, ".system_generated", "logs", "transcript.jsonl");
@@ -152,7 +158,7 @@ export function replaceWorkspaceUri(data: Buffer, from: string, to: string, nest
 
 // agy는 대화 파일에 적힌 폴더에서 일한다(1.6.4 실측). 꺼진 대화의 폴더를 바꿔, 이어 켜면 새 폴더에서 일하게 한다(#267).
 export function relocateAgyWorkspace(appDataDir: string, conversationId: string, from: string, to: string): void {
-  if (!CONVERSATION_ID.test(conversationId)) throw new Error("agy 대화 ID가 올바르지 않습니다.");
+  if (!CONVERSATION_ID.test(conversationId)) throw new TextError("agy 대화 ID가 올바르지 않습니다.");
   const file = conversationDatabase(appDataDir, conversationId);
   // 한글이나 빈칸을 바꿔 적었는지는 저장된 모양을 따른다.
   const forms = [[pathToFileURL(from).href, pathToFileURL(to).href], [`file://${from}`, `file://${to}`]];
@@ -167,12 +173,33 @@ export function relocateAgyWorkspace(appDataDir: string, conversationId: string,
         database.prepare("UPDATE trajectory_metadata_blob SET data = ? WHERE id = ?").run(next, row.id);
         changed = true;
       }
-      if (!changed) throw new Error("agy 대화에서 작업 폴더를 찾지 못했습니다.");
+      if (!changed) throw new TextError("agy 대화에서 작업 폴더를 찾지 못했습니다.");
     })();
   } finally {
     database.close();
   }
   workspaces.delete(file);
+}
+
+// 이 대화에서 분기한 대화가 남아 있는지 본다. 분기한 대화는 앞부분을 이 대화에서 읽는다(#402). 폴더가 없을 때만 없다고 하고, 읽지 못하면 있다고 본다.
+export function hasAgyFork(appDataDir: string, sourceId: string): boolean {
+  let names: string[];
+  try { names = fs.readdirSync(path.join(appDataDir, "conversations")); } catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+  return names.some((name) => name.endsWith(".db") && name !== `${sourceId}.db` && mentionsAgySource(path.join(appDataDir, "conversations", name), sourceId));
+}
+
+// 분기 정보에 원래 대화 ID가 있는지 본다. 원본을 지울지 정하는 데 쓰므로, 형식을 몰라도 ID가 있거나 지금 읽을 수 없으면 있다고 본다.
+function mentionsAgySource(file: string, sourceId: string): boolean {
+  let database: Database.Database | null = null;
+  try {
+    database = new Database(file, { readonly: true, fileMustExist: true });
+    return (database.prepare("SELECT data FROM parent_references").all() as Array<{ data: unknown }>).some(({ data }) => Buffer.isBuffer(data) ? data.includes(sourceId) : String(data).includes(sourceId));
+  } catch (error) {
+    // 깨졌거나 분기를 모르는 옛 파일이면 분기한 대화가 아니다. 잠겼거나 열지 못한 것은 알 수 없다.
+    return !/^SQLITE_(?:ERROR|NOTADB|CORRUPT)/.test((error as { code?: string }).code ?? "");
+  } finally {
+    database?.close();
+  }
 }
 
 // `/fork`를 보낸 뒤 새로 생긴 대화를 찾는다. 같은 원본에서 갈라졌고 since 뒤에 만들어진 것만 인정한다.

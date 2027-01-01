@@ -38,6 +38,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await page.goto("/?chat=1");
     await expect(page.getByText("주문 중복을 막아줘")).toBeVisible();
     if (viewport.name === "mobile") await page.getByRole("button", { name: /상세 정보 열기/ }).click();
+    await page.getByRole("tab", { name: "설정" }).click();
     const panel = page.getByLabel("상세 정보", { exact: true }).locator("section").filter({ hasText: "한도에 걸리면" });
     const select = panel.getByRole("combobox", { name: "이어갈 곳" });
     // 지금 쓰는 계정은 고를 수 없다.

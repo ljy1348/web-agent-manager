@@ -113,6 +113,8 @@ function createHarness(reply: Reply, sendError?: (sent: Sent) => string | null):
     // 서버의 5초 주기 작업 한 번을 기다릴 수 있는 형태로 실행한다.
     tick: async () => {
       const internals = harness.bridge as unknown as { questions: DelegationQuestionService; discussions: DiscussionService };
+      // 주기 사이에 화면에서 한도를 확인할 시간이 지났다. Grok·agy는 그 뒤에야 무엇으로 끝났는지 정한다(#400).
+      database.prepare("UPDATE turn_results SET seen_at = '2000-01-01T00:00:00.000Z' WHERE state = 'checking'").run();
       await harness.bridge.settleOpenDelegations();
       await internals.questions.flush();
       await internals.discussions.advanceAll();
@@ -319,6 +321,7 @@ describe("에이전트 토론", () => {
     // 주제·의견은 파일로 두고 채팅에는 읽을 파일만 짧게 보낸다(#99).
     for (const message of harness.sent.slice(0, 2)) {
       expect(readFiles(harness, message.text)["topic.md"]).toContain("캐시를 둘까?");
+      expect(readFiles(harness, message.text)["topic.md"]).toContain("Write your opinion in English");
       expect(message.text).not.toContain("캐시를 둘까?");
       expect(message.text).not.toContain("web_agent_manager_ask_parent");
     }
@@ -558,6 +561,17 @@ describe("에이전트 토론", () => {
     expect(() => other.bridge.discussions.continueByUser(cancelled.discussion.id, { message: "계속" }, null)).toThrow("이어갈 수 없는");
   });
 
+  it("오류로 끝난 참가자의 진행 글이나 오류를 의견으로 쓰지 않고 이유와 함께 뺀다 (#400)", async () => {
+    const harness = createHarness(({ chatId }) => chatId === 2 ? null : "의견\n남은 쟁점: 0");
+    await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: [...two, { provider: "grok" }] }); await settle(harness, 3);
+    const createdAt = new Date().toISOString();
+    harness.append(2, { role: "assistant", content: "먼저 보겠습니다", createdAt }); harness.append(2, { role: "assistant", kind: "turn_error", content: "API Error: 500", createdAt });
+    harness.database.prepare("UPDATE chats SET busy = 0 WHERE id = 2").run(); await settle(harness);
+    const status = await harness.call("discussion.status", { sourceChatId: PARENT });
+    expect(status.discussion.status).toBe("completed"); expect(status.participants[0].droppedReason).toContain("API Error: 500"); expect(harness.stopped).toEqual([2]);
+    expect(harness.database.prepare("SELECT COUNT(*) AS count FROM discussion_turns WHERE content LIKE '%먼저 보겠습니다%' OR content LIKE '%API Error%'").get()).toEqual({ count: 0 });
+  });
+
   it("답하지 않는 참가자는 제한 시간 뒤 제외한다", async () => {
     const harness = createHarness(({ chatId }) => chatId === 2 ? null : "의견\n남은 쟁점: 0");
     await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: [...two, { provider: "grok" }] });
@@ -689,6 +703,9 @@ describe("에이전트 토론", () => {
     expect(parseOpenIssues("남은 쟁점: 2\n...\n**남은 쟁점: 0**")).toBe(0);
     expect(parseOpenIssues("**남은 쟁점**: 3")).toBe(3);
     expect(parseOpenIssues("남은 쟁점: 없음")).toBe(0);
+    expect(parseOpenIssues("Conclusion...\n**Open issues:** 2")).toBe(2);
+    expect(parseOpenIssues("Remaining issues: none")).toBe(0);
+    expect(parseOpenIssues("There are no open issues")).toBeNull();
     expect(parseOpenIssues("쟁점은 없습니다")).toBeNull();
   });
 });
@@ -710,14 +727,18 @@ describe("서버 사양 조회", () => {
       "/proc/meminfo": `MemTotal: 1 kB\nMemAvailable:   ${10 * 1024 * 1024} kB\n`,
     };
     const read = reader(files, clock, 100);
-    expect(read()).toEqual({ cpuCores: 2, availableMemory: 3 * GB, cpuUsage: null });
-    clock.now = 5_000;
-    files["/sys/fs/cgroup/cpu.stat"] = "usage_usec 6000000\n";
+    expect(read()).toEqual({ cpuCores: 2, availableMemory: 3 * GB, cpuUsage: null, memoryLimit: 8 * GB, cpuLimited: true });
+    // 잠깐 튄 값으로 바쁘다고 보지 않게 10초가 지나야 새로 잰다(#417).
+    clock.now = 2_000;
+    files["/sys/fs/cgroup/cpu.stat"] = "usage_usec 5000000\n";
+    expect(read().cpuUsage).toBeNull();
+    clock.now = 10_000;
+    files["/sys/fs/cgroup/cpu.stat"] = "usage_usec 11000000\n";
     expect(read().cpuUsage).toBeCloseTo(0.5);
   });
 
   it("할당량이 없으면 호스트 코어와 평균 부하를 쓴다", () => {
     const read = reader({ "/sys/fs/cgroup/cpu.max": "max 100000\n", "/sys/fs/cgroup/memory.max": "max\n" }, { now: 0 }, 4);
-    expect(read()).toEqual({ cpuCores: 8, availableMemory: 3 * GB, cpuUsage: 0.5 });
+    expect(read()).toEqual({ cpuCores: 8, availableMemory: 3 * GB, cpuUsage: 0.5, memoryLimit: null, cpuLimited: false });
   });
 });

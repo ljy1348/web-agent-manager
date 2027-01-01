@@ -5,6 +5,7 @@ import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import { writeAudit } from "../core/audit";
 import { type CliAuthProvider, CliAuthManager } from "../services/cli-auth";
 import { disabledProviders } from "../services/provider-preferences";
+import { TextError } from "../core/text-error";
 
 const PROVIDERS = new Set<CliAuthProvider>([...PROVIDER_IDS, "github"]);
 
@@ -26,7 +27,7 @@ export function createCliAuthRouter(database: AppDatabase, manager: CliAuthManag
   router.post("/cli-auth/:provider/start", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const provider = String(request.params.provider) as CliAuthProvider;
-      if (!PROVIDERS.has(provider)) throw new Error("지원하지 않는 인증 공급자입니다.");
+      if (!PROVIDERS.has(provider)) throw new TextError("지원하지 않는 인증 공급자입니다.");
       const accountId = readAccountId(request.body?.accountId);
       manager.start(provider, accountId);
       writeAudit(database, request.authUser!.id, "cli_auth.start", "provider", provider, { accountId });
@@ -38,7 +39,7 @@ export function createCliAuthRouter(database: AppDatabase, manager: CliAuthManag
   router.post("/cli-auth/:provider/stop", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const provider = String(request.params.provider) as CliAuthProvider;
-      if (!PROVIDERS.has(provider)) throw new Error("지원하지 않는 인증 공급자입니다.");
+      if (!PROVIDERS.has(provider)) throw new TextError("지원하지 않는 인증 공급자입니다.");
       const accountId = readAccountId(request.body?.accountId);
       manager.stop(provider, accountId);
       writeAudit(database, request.authUser!.id, "cli_auth.stop", "provider", provider, { accountId });

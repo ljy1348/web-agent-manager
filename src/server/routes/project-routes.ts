@@ -1,16 +1,17 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { safeBasename } from "../core/security";
 import { processMultipartFiles, streamToFile } from "../core/uploads";
 import { writeAudit } from "../core/audit";
+import { chatRecentAt } from "../core/chat-recency";
 import { isLimitedViewer, requireAdmin, requireNonTemporarySession, requireRegularAccount, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
 import { resolveProjectPath } from "./helpers";
-import type { AuthUser, Provider } from "../../shared/types";
+import type { AuthUser, ChatRecord, Provider } from "../../shared/types";
 import { CHAT_ATTACHMENT_MAX_FILES, CHAT_ATTACHMENT_MAX_FILE_BYTES, CHAT_ATTACHMENT_MAX_TOTAL_BYTES } from "../../shared/chat-attachments";
 import { EXTERNAL_DONE_VISIBLE_MS } from "../../shared/external-done";
 import type { SessionManager } from "../services/session-manager";
@@ -18,16 +19,20 @@ import type { ProviderAdapter } from "../providers/provider";
 import type { HistoryCache } from "../services/history-cache";
 import type { SessionBackupService } from "../services/session-backups";
 import { installProjectAgentSkills } from "../services/agent-skill-installer";
+import { createFolder, listFolders } from "../services/folder-browser";
 import { GithubProjectService } from "../services/github-projects";
 import { createUserChat } from "../services/chat-creation";
 import { assertProviderEnabled } from "../services/provider-preferences";
 import type { GitWorkspaceService } from "../services/git-workspaces";
 import type { AgentAccountService } from "../services/agent-accounts";
-import { TaskCommandService } from "../services/task-command-service";
+import { IdempotencyConflictError, TaskCommandService } from "../services/task-command-service";
 import { AgentPresetService } from "../services/agent-preset-service";
 import type { ChatPromptQueueService } from "../services/chat-prompt-queue";
-import type { ConversationBranchService } from "../services/conversation-branch";
+import type { ContinueChatOptions, ConversationBranchService } from "../services/conversation-branch";
+import { matchingProjects } from "../services/remote-delegation";
 import type { ChatDeletionService } from "../services/chat-deletion";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 // 채팅 첨부 파일을 저장할 프로젝트 내 전용 디렉터리 이름.
 const ATTACHMENTS_DIRNAME = ".web-agent-manager-uploads";
@@ -51,6 +56,15 @@ function logChatServer(event: string, details: Record<string, unknown>): void {
   console.debug("[web-agent-manager:chat:server]", event, { at: new Date().toISOString(), ...details });
 }
 
+// 요청의 Idempotency-Key를 읽고 검사한다. 없으면 이번 요청에만 쓰는 키를 만든다.
+function requestIdempotencyKey(request: Request): string {
+  const headerKey = request.get("Idempotency-Key")?.trim();
+  const bodyKey = typeof request.body?.idempotencyKey === "string" ? request.body.idempotencyKey.trim() : "";
+  const key = headerKey || bodyKey || crypto.randomUUID();
+  if (key.length < 8 || key.length > 200 || /[^\x21-\x7e]/.test(key)) throw new TextError("Idempotency-Key는 공백 없는 ASCII 8~200자여야 합니다.");
+  return key;
+}
+
 // 이미 등록된 내부 공급자 세션을 채팅 목록 응답에서 제외한다.
 function visibleChats(chats: Array<Record<string, unknown>>, adapterById: Map<Provider, ProviderAdapter>): Array<Record<string, unknown>> {
   return chats.filter((chat) => {
@@ -67,6 +81,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
   onInterrupted?: (chatId: number, user: AuthUser) => void,
   subagentCounts?: (chats: Array<Record<string, unknown>>) => Record<number, number>,
   onTerminalStopped?: () => void,
+  onProjectDeleted?: () => void,
 ): Router {
   const router = Router();
   // 목록에 보일 채팅만 남기고, 뒤에서 일하는 서브 에이전트 수를 함께 담는다(#229).
@@ -96,6 +111,23 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
       defaultPath: config.homeDir,
       defaultWorkspacePath: config.projectsDir ?? path.join(config.homeDir, "Projects"),
     });
+  });
+  // 프로젝트를 추가할 때 고를 폴더. 파일 이름은 알리지 않고 관리자만 본다(#326).
+  router.get("/folders", requireAdmin, async (request, response, next) => {
+    try {
+      response.json(await listFolders(database, config, typeof request.query.path === "string" ? request.query.path : "", request.query.hidden === "1"));
+    } catch (error) {
+      next(error);
+    }
+  });
+  router.post("/folders", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+    try {
+      const created = createFolder(config, String(request.body?.parent ?? ""), String(request.body?.name ?? ""));
+      writeAudit(database, request.authUser!.id, "folder.create", "folder", null, { path: created });
+      response.status(201).json({ path: created });
+    } catch (error) {
+      next(error);
+    }
   });
   router.post("/projects", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
@@ -134,7 +166,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
   router.get("/projects/:id/profiles", requireAdmin, (request, response, next) => {
     try {
       const projectId = Number(request.params.id);
-      if (!database.prepare("SELECT 1 FROM projects WHERE id = ? AND active = 1").get(projectId)) throw new Error("프로젝트를 찾을 수 없습니다.");
+      if (!database.prepare("SELECT 1 FROM projects WHERE id = ? AND active = 1").get(projectId)) throw new TextError("프로젝트를 찾을 수 없습니다.");
       response.json({ profiles: profiles.list(projectId) });
     } catch (error) { next(error); }
   });
@@ -145,7 +177,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
     try {
       const projectId = Number(request.params.id);
       const provider = request.body?.provider as Provider;
-      if (!adapterById.has(provider)) throw new Error("지원하는 공급자가 필요합니다.");
+      if (!adapterById.has(provider)) throw new TextError("지원하는 공급자가 필요합니다.");
       response.json({ draft: profiles.draft(projectId, provider, request.body?.taskKind) });
     } catch (error) { next(error); }
   });
@@ -211,9 +243,10 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
     try {
       const projectId = Number(request.params.id);
       const project = database.prepare("SELECT * FROM projects WHERE id = ? AND active = 1").get(projectId) as { id: number; path: string; projectless: number } | undefined;
-      if (!project) throw new Error("프로젝트를 찾을 수 없습니다.");
-      if (project.projectless) throw new Error("'프로젝트 없음'은 삭제할 수 없습니다. 필요 없는 채팅만 삭제하세요.");
+      if (!project) throw new TextError("프로젝트를 찾을 수 없습니다.");
+      if (project.projectless) throw new TextError("'프로젝트 없음'은 삭제할 수 없습니다. 필요 없는 채팅만 삭제하세요.");
       database.prepare("UPDATE projects SET active = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(projectId);
+      onProjectDeleted?.();
       writeAudit(database, request.authUser!.id, "project.delete", "project", projectId, { path: project.path });
       response.status(204).end();
     } catch (error) {
@@ -224,17 +257,20 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
     const projectId = Number(request.query.projectId);
     // 여러 프로젝트를 동시에 돌릴 때 프로젝트를 옮기지 않고 실행 중인 채팅을 한 번에 보여준다(#100).
     // 활성 프로젝트의 사용자 채팅 중 터미널이 살아 있거나 작업 중·리밋 대기인 것만, 프로젝트 이름과 함께 준다.
+    // 시작하지 못했거나 오류로 꺼진 채팅도 하루 동안 보여준다(#365).
     if (request.query.scope === "active") {
+      const recently = new Date(Date.now() - EXTERNAL_DONE_VISIBLE_MS).toISOString();
       const active = database.prepare(`
-        SELECT c.*, p.name AS project_name, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
+        SELECT c.*, ${chatRecentAt("c")} AS recent_at, p.name AS project_name, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
           CASE WHEN st.chat_id IS NOT NULL AND st.state <> 'fallback_tui' THEN 'app_server' ELSE 'tui' END AS interactive_transport,
           st.state AS transport_state, st.cohort AS transport_cohort
         FROM chats c JOIN projects p ON p.id = c.project_id LEFT JOIN rate_limit_waits r ON r.chat_id = c.id
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
         WHERE c.origin = 'user' AND p.active = 1 AND c.delete_requested_at IS NULL
-          AND (c.status IN ('starting', 'running', 'resuming', 'stopping') OR c.busy = 1 OR c.external_busy = 1 OR c.external_done_at >= ? OR r.chat_id IS NOT NULL)
-        ORDER BY c.updated_at DESC
-      `).all(new Date(Date.now() - EXTERNAL_DONE_VISIBLE_MS).toISOString()) as Array<Record<string, unknown>>;
+          AND (c.status IN ('starting', 'running', 'resuming', 'stopping') OR c.busy = 1 OR c.external_busy = 1 OR c.external_done_at >= ? OR r.chat_id IS NOT NULL
+            OR (c.status = 'error' AND ${chatRecentAt("c")} >= ?))
+        ORDER BY recent_at DESC
+      `).all(recently, recently) as Array<Record<string, unknown>>;
       response.json({ chats: listed(active) });
       return;
     }
@@ -245,7 +281,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
       const include = String(request.query.include ?? "").split(",").map(Number).filter((id) => Number.isInteger(id) && id > 0).slice(0, 10);
       const listedWhere = "project_id = ? AND origin = 'user' AND delete_requested_at IS NULL";
       const projectless = (database.prepare("SELECT projectless FROM projects WHERE id = ?").get(projectId) as { projectless: number } | undefined)?.projectless === 1;
-      const recent = database.prepare(`SELECT id FROM chats WHERE ${listedWhere} ${projectless ? "" : "AND worktree_path IS NULL"} ORDER BY updated_at DESC LIMIT ?`).all(projectId, limit) as Array<{ id: number }>;
+      const recent = database.prepare(`SELECT id FROM chats WHERE ${listedWhere} ${projectless ? "" : "AND worktree_path IS NULL"} ORDER BY ${chatRecentAt()} DESC LIMIT ?`).all(projectId, limit) as Array<{ id: number }>;
       const always = database.prepare(`
         SELECT id FROM chats WHERE ${listedWhere} AND (
           ${projectless ? "" : "worktree_path IS NOT NULL OR"} status NOT IN ('stopped', 'error') OR busy = 1
@@ -254,12 +290,12 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
         )
       `).all(projectId, JSON.stringify(include)) as Array<{ id: number }>;
       const rows = database.prepare(`
-        SELECT c.*, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
+        SELECT c.*, ${chatRecentAt("c")} AS recent_at, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
           CASE WHEN st.chat_id IS NOT NULL AND st.state <> 'fallback_tui' THEN 'app_server' ELSE 'tui' END AS interactive_transport,
           st.state AS transport_state, st.cohort AS transport_cohort
         FROM chats c LEFT JOIN rate_limit_waits r ON r.chat_id = c.id
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
-        WHERE c.id IN (SELECT value FROM json_each(?)) ORDER BY c.updated_at DESC
+        WHERE c.id IN (SELECT value FROM json_each(?)) ORDER BY recent_at DESC
       `).all(JSON.stringify([...recent, ...always].map((row) => row.id))) as Array<Record<string, unknown>>;
       const { total } = database.prepare(`SELECT COUNT(*) AS total FROM chats WHERE ${listedWhere}`).get(projectId) as { total: number };
       const visible = listed(rows);
@@ -269,20 +305,20 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
     // 위임으로 만든 자식 채팅은 목록에서만 빼고, 단건 조회는 origin을 보지 않는다.
     const chats = Number.isInteger(projectId) && projectId > 0
       ? database.prepare(`
-        SELECT c.*, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
+        SELECT c.*, ${chatRecentAt("c")} AS recent_at, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
           CASE WHEN st.chat_id IS NOT NULL AND st.state <> 'fallback_tui' THEN 'app_server' ELSE 'tui' END AS interactive_transport,
           st.state AS transport_state, st.cohort AS transport_cohort
         FROM chats c LEFT JOIN rate_limit_waits r ON r.chat_id = c.id
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
-        WHERE c.project_id = ? AND c.origin = 'user' AND c.delete_requested_at IS NULL ORDER BY c.updated_at DESC
+        WHERE c.project_id = ? AND c.origin = 'user' AND c.delete_requested_at IS NULL ORDER BY recent_at DESC
       `).all(projectId)
       : database.prepare(`
-        SELECT c.*, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
+        SELECT c.*, ${chatRecentAt("c")} AS recent_at, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
           CASE WHEN st.chat_id IS NOT NULL AND st.state <> 'fallback_tui' THEN 'app_server' ELSE 'tui' END AS interactive_transport,
           st.state AS transport_state, st.cohort AS transport_cohort
         FROM chats c LEFT JOIN rate_limit_waits r ON r.chat_id = c.id
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
-        WHERE c.origin = 'user' AND c.delete_requested_at IS NULL ORDER BY c.updated_at DESC LIMIT 300
+        WHERE c.origin = 'user' AND c.delete_requested_at IS NULL ORDER BY recent_at DESC LIMIT 300
       `).all();
     const visible = listed(chats as Array<Record<string, unknown>>);
     logChatServer("chats:list", {
@@ -305,9 +341,9 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
         WHERE c.id = ? AND c.delete_requested_at IS NULL
       `).get(chatId) as Record<string, unknown> | undefined;
-      if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
+      if (!chat) throw new TextError("채팅을 찾을 수 없습니다.");
       // 내부 모니터 세션만 단건 접근에서 막는다. 위임 채팅은 서브 에이전트 패널에서 열 수 있어야 한다.
-      if (!visibleChats([chat], adapterById).length || (isLimitedViewer(request) && chat.origin !== "user")) throw new Error("채팅을 찾을 수 없습니다.");
+      if (!visibleChats([chat], adapterById).length || (isLimitedViewer(request) && chat.origin !== "user")) throw new TextError("채팅을 찾을 수 없습니다.");
       response.json({ chat });
     } catch (error) {
       next(error);
@@ -317,7 +353,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
   router.post("/chats/:id/terminal-snapshots", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const chatId = Number(request.params.id);
-      if (!Number.isInteger(chatId) || chatId < 1) throw new Error("유효한 채팅 번호가 필요합니다.");
+      if (!Number.isInteger(chatId) || chatId < 1) throw new TextError("유효한 채팅 번호가 필요합니다.");
       const snapshot = sessions.captureTerminalDiagnostic(chatId);
       const directory = terminalSnapshotDirectory(config, chatId);
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -359,12 +395,12 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
     const filename = String(request.params.filename ?? "");
     if (!Number.isInteger(chatId) || chatId < 1 || filename !== safeBasename(filename)
       || !TERMINAL_SNAPSHOT_FILENAME_PATTERN.test(filename) || !filename.startsWith(`chat-${chatId}-`)) {
-      response.status(404).json({ error: "터미널 스냅샷을 찾을 수 없습니다." });
+      response.status(404).json({ error: phrase("터미널 스냅샷을 찾을 수 없습니다.") });
       return;
     }
     const filePath = path.join(terminalSnapshotDirectory(config, chatId), filename);
     if (!fs.existsSync(filePath)) {
-      response.status(404).json({ error: "터미널 스냅샷을 찾을 수 없습니다." });
+      response.status(404).json({ error: phrase("터미널 스냅샷을 찾을 수 없습니다.") });
       return;
     }
     response.download(filePath, filename, (error) => {
@@ -373,7 +409,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
   });
   router.get("/projects/:id/session-backups", requireRegularAccount, (request, response, next) => {
     try {
-      if (!backups) throw new Error("세션 백업 서비스가 준비되지 않았습니다.");
+      if (!backups) throw new TextError("세션 백업 서비스가 준비되지 않았습니다.");
       response.json({ backups: backups.listProjectBackups(Number(request.params.id)) });
     } catch (error) {
       next(error);
@@ -381,7 +417,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
   });
   router.post("/session-backups/:id/restore", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!backups) throw new Error("세션 백업 서비스가 준비되지 않았습니다.");
+      if (!backups) throw new TextError("세션 백업 서비스가 준비되지 않았습니다.");
       const result = backups.restoreBackup(String(request.params.id), request.authUser!.id);
       response.status(201).json(result);
     } catch (error) {
@@ -390,7 +426,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
   });
   router.delete("/session-backups/:id", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!backups) throw new Error("세션 백업 서비스가 준비되지 않았습니다.");
+      if (!backups) throw new TextError("세션 백업 서비스가 준비되지 않았습니다.");
       backups.deleteBackup(String(request.params.id), request.authUser!.id);
       response.status(204).end();
     } catch (error) {
@@ -409,7 +445,7 @@ function resolvePinnedPreset(
   const presetId = typeof body.presetId === "string" ? body.presetId.trim() : "";
   const taskKind = typeof body.taskKind === "string" ? body.taskKind.trim() : "";
   if (!presetVersionId && !presetId && !taskKind) return null;
-  if (taskKind && !["analysis", "implementation", "high_risk", "operations"].includes(taskKind)) throw new Error("유효한 작업 종류가 필요합니다.");
+  if (taskKind && !["analysis", "implementation", "high_risk", "operations"].includes(taskKind)) throw new TextError("유효한 작업 종류가 필요합니다.");
   const row = presetVersionId
     ? database.prepare(`
         SELECT v.id, v.config_snapshot_json AS config, p.project_id AS projectId
@@ -427,11 +463,11 @@ function resolvePinnedPreset(
         WHERE p.project_id = ? AND p.task_kind = ? AND p.status = 'active'
         ORDER BY p.updated_at DESC LIMIT 1
       `).get(projectId, taskKind) as { id: string; config: string; projectId: number } | undefined;
-  if (!row) throw new Error("선택한 Agent preset 버전을 찾을 수 없습니다.");
-  if (row.projectId !== projectId) throw new Error("다른 프로젝트의 Agent preset은 사용할 수 없습니다.");
+  if (!row) throw new TextError("선택한 Agent preset 버전을 찾을 수 없습니다.");
+  if (row.projectId !== projectId) throw new TextError("다른 프로젝트의 Agent preset은 사용할 수 없습니다.");
   const config = JSON.parse(row.config) as { runtime?: { provider?: string; model?: string | null } };
   if (config.runtime?.provider && config.runtime.provider !== provider) {
-    throw new Error(`이 preset은 ${config.runtime.provider} 전용이라 ${provider} 채팅에 쓸 수 없습니다.`);
+    throw new TextError("이 preset은 {only} 전용이라 {provider} 채팅에 쓸 수 없습니다.", { only: config.runtime.provider, provider });
   }
   return { versionId: row.id, config: row.config, model: config.runtime?.model ?? null };
 }
@@ -441,10 +477,10 @@ function resolvePinnedPreset(
       const projectId = Number(request.body?.projectId);
       const provider = request.body?.provider as Provider;
       const adapter = adapterById.get(provider);
-      if (!Number.isInteger(projectId) || !adapter) throw new Error("프로젝트와 공급자가 필요합니다.");
+      if (!Number.isInteger(projectId) || !adapter) throw new TextError("프로젝트와 공급자가 필요합니다.");
       assertProviderEnabled(database, provider, adapter.displayLabel);
       const project = database.prepare("SELECT path, projectless FROM projects WHERE id = ? AND active = 1").get(projectId) as { path: string; projectless: number } | undefined;
-      if (!project) throw new Error("프로젝트를 찾을 수 없습니다.");
+      if (!project) throw new TextError("프로젝트를 찾을 수 없습니다.");
       // 계정을 고르지 않았으면 그 공급자의 기본 계정(기존 ~/.claude·~/.codex 인증)으로 만든다.
       const account = accounts.requireForProvider(provider, request.body?.accountId != null ? Number(request.body.accountId) : null);
       const gitBranch = gitWorkspaces && !project.projectless ? await gitWorkspaces.projectBranch(projectId).catch(() => null) : null;
@@ -467,7 +503,7 @@ function resolvePinnedPreset(
   // 붙인 다음 마지막에 세션을 시작한다.
   router.post("/chats/worktree", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!gitWorkspaces) throw new Error("Git 작업공간 관리가 준비되지 않았습니다.");
+      if (!gitWorkspaces) throw new TextError("Git 작업공간 관리가 준비되지 않았습니다.");
       const projectId = Number(request.body?.projectId);
       const provider = request.body?.provider as Provider;
       const adapter = adapterById.get(provider);
@@ -476,11 +512,11 @@ function resolvePinnedPreset(
       // 이미 존재하는 worktree 폴더를 지정하면 새로 만들지 않고 그 폴더에 채팅을 붙인다.
       // 앱 밖에서 만든 외부 worktree는 앱 관리 경로에 없어 브랜치만으로는 연결할 수 없기 때문이다.
       const worktreePath = String(request.body?.worktreePath ?? "").trim();
-      if (!Number.isInteger(projectId) || !adapter) throw new Error("프로젝트와 공급자가 필요합니다.");
+      if (!Number.isInteger(projectId) || !adapter) throw new TextError("프로젝트와 공급자가 필요합니다.");
       assertProviderEnabled(database, provider, adapter.displayLabel);
-      if (!branch && !worktreePath) throw new Error("브랜치 이름이 필요합니다.");
+      if (!branch && !worktreePath) throw new TextError("브랜치 이름이 필요합니다.");
       const project = database.prepare("SELECT id FROM projects WHERE id = ? AND active = 1").get(projectId);
-      if (!project) throw new Error("프로젝트를 찾을 수 없습니다.");
+      if (!project) throw new TextError("프로젝트를 찾을 수 없습니다.");
       const title = typeof request.body?.title === "string" && request.body.title.trim()
         ? request.body.title.trim().slice(0, 120)
         : `${branch || path.basename(worktreePath)} 작업`;
@@ -515,6 +551,10 @@ function resolvePinnedPreset(
       next(error);
     }
   });
+  // 켜 둔 대화가 다른 앱이나 터미널에도 열려 있는지 알려 준다(#296).
+  router.get("/chats/:id/open-elsewhere", requireAdmin, (request, response, next) => {
+    try { response.json({ elsewhere: sessions.openElsewhere(Number(request.params.id)) }); } catch (error) { next(error); }
+  });
   // DB에 미러링하지 않고 매 요청 JSONL을 다시 읽어 응답한다(history-cache가 파일 변경 없으면 재파싱을 건너뜀).
   // before=<messageId>로 그 이전 구간을 커서 페이지네이션하여, 세션이 아무리 길어도 응답 크기를 제한한다.
   router.get("/chats/:id/messages", (request, response, next) => {
@@ -522,7 +562,7 @@ function resolvePinnedPreset(
       const chatId = Number(request.params.id);
       const chat = database.prepare("SELECT provider, history_file, origin FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(chatId) as { provider: Provider; history_file: string | null; origin: string } | undefined;
       // 손님은 목록에 나오는 채팅만 본다. 위임·검사 채팅은 정식 계정이 서브 에이전트 화면에서 연다.
-      if (!chat || (isLimitedViewer(request) && chat.origin !== "user")) throw new Error("채팅을 찾을 수 없습니다.");
+      if (!chat || (isLimitedViewer(request) && chat.origin !== "user")) throw new TextError("채팅을 찾을 수 없습니다.");
       const adapter = adapterById.get(chat.provider);
       const queuedPrompts = promptQueue ? promptQueue.list(chatId) : [];
       const cliQueue = sessions.cliQueue(chatId);
@@ -555,13 +595,8 @@ function resolvePinnedPreset(
     try {
       const chatId = Number(request.params.id);
       const text = typeof request.body?.text === "string" ? request.body.text.trim() : "";
-      if (!text || text.length > 100_000) throw new Error("메시지는 1자 이상 100,000자 이하여야 합니다.");
-      const headerKey = request.get("Idempotency-Key")?.trim();
-      const bodyKey = typeof request.body?.idempotencyKey === "string" ? request.body.idempotencyKey.trim() : "";
-      const idempotencyKey = headerKey || bodyKey || crypto.randomUUID();
-      if (idempotencyKey.length < 8 || idempotencyKey.length > 200 || /[^\x21-\x7e]/.test(idempotencyKey)) {
-        throw new Error("Idempotency-Key는 공백 없는 ASCII 8~200자여야 합니다.");
-      }
+      if (!text || text.length > 100_000) throw new TextError("메시지는 1자 이상 100,000자 이하여야 합니다.");
+      const idempotencyKey = requestIdempotencyKey(request);
       logChatServer("messages:send", { userId: request.authUser?.id ?? null, chatId, textLength: text.length });
       // 네트워크 유실로 같은 Idempotency-Key가 재전송된 경우, 즉시 전송·대기열 분기 전에 기존 접수를 먼저 돌려준다.
       if (taskLedgerEnabled) {
@@ -582,7 +617,7 @@ function resolvePinnedPreset(
       if (promptQueue && !text.startsWith("/") && request.body?.immediate !== true) {
         const chatRow = database.prepare("SELECT status, busy FROM chats WHERE id = ?").get(chatId) as { status: string; busy: number } | undefined;
         if (chatRow && chatRow.status === "running" && chatRow.busy === 1) {
-          const { item: queueItem, replayed } = promptQueue.enqueueIdempotent(chatId, text, request.authUser!, idempotencyKey);
+          const { item: queueItem, replayed } = promptQueue.enqueueIdempotent(chatId, text, request.authUser!, idempotencyKey, false, Date.now());
           if (!replayed) {
             writeAudit(database, request.authUser!.id, "chat.prompt_queue_add", "chat", chatId, { entryId: queueItem.id, length: text.length });
           }
@@ -591,8 +626,9 @@ function resolvePinnedPreset(
         }
         promptQueue.resumeAutoDrain(chatId);
       }
+      const writtenAt = Date.now();
       if (!taskLedgerEnabled) {
-        await sessions.sendPrompt(chatId, text, request.authUser!);
+        await sessions.sendPrompt(chatId, text, request.authUser!, { writtenAt });
         response.status(202).json({ accepted: true, ledgerEnabled: false });
         return;
       }
@@ -601,7 +637,7 @@ function resolvePinnedPreset(
         text,
         request.authUser!,
         idempotencyKey,
-        (commandId) => sessions.sendPrompt(chatId, text, request.authUser!, { trackedDelivery: true, commandId }),
+        (commandId) => sessions.sendPrompt(chatId, text, request.authUser!, { trackedDelivery: true, commandId, writtenAt }),
         () => sessions.deliveryContext(chatId),
       );
       response.status(202).json(receipt);
@@ -612,7 +648,7 @@ function resolvePinnedPreset(
   router.get("/tasks/:id", (request, response, next) => {
     try {
       const detail = taskCommands.getTask(String(request.params.id), Number(request.query.after) || 0);
-      if (isLimitedViewer(request) && !database.prepare("SELECT 1 FROM chats WHERE id = ? AND origin = 'user'").get((detail.task as { chat_id: number }).chat_id)) throw new Error("작업을 찾을 수 없습니다.");
+      if (isLimitedViewer(request) && !database.prepare("SELECT 1 FROM chats WHERE id = ? AND origin = 'user'").get((detail.task as { chat_id: number }).chat_id)) throw new TextError("작업을 찾을 수 없습니다.");
       response.json(detail);
     } catch (error) {
       next(error);
@@ -621,7 +657,7 @@ function resolvePinnedPreset(
   router.post("/prompt-commands/:id/reconcile", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
       const resolution = request.body?.resolution;
-      if (resolution !== "delivered" && resolution !== "failed") throw new Error("resolution은 delivered 또는 failed여야 합니다.");
+      if (resolution !== "delivered" && resolution !== "failed") throw new TextError("resolution은 delivered 또는 failed여야 합니다.");
       const idempotencyKey = request.get("Idempotency-Key")?.trim() || crypto.randomUUID();
       const commandId = String(request.params.id);
       const receipt = taskCommands.reconcile(commandId, resolution, idempotencyKey);
@@ -665,7 +701,7 @@ function resolvePinnedPreset(
       const chat = database.prepare(`
         SELECT c.project_id, p.path AS project_path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?
       `).get(chatId) as { project_id: number; project_path: string } | undefined;
-      if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
+      if (!chat) throw new TextError("채팅을 찾을 수 없습니다.");
       chatProjectId = chat.project_id;
       projectPath = fs.realpathSync(chat.project_path);
     } catch (error) {
@@ -713,7 +749,7 @@ function resolvePinnedPreset(
     try {
       const chatId = Number(request.params.id);
       const chat = database.prepare("SELECT provider_session_id FROM chats WHERE id = ?").get(chatId) as { provider_session_id: string | null } | undefined;
-      if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
+      if (!chat) throw new TextError("채팅을 찾을 수 없습니다.");
       sessions.start(chatId, !!chat.provider_session_id, true);
       writeAudit(database, request.authUser!.id, "chat.start", "chat", chatId);
       response.status(202).json({ accepted: true });
@@ -733,7 +769,7 @@ function resolvePinnedPreset(
   // 대기 중인 후속 요청의 내용을 수정한다.
   router.patch("/chats/:id/queue/:entryId", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
+      if (!promptQueue) throw new TextError("대기열 서비스가 준비되지 않았습니다.");
       const chatId = Number(request.params.id);
       const entryId = String(request.params.entryId ?? "").trim();
       const text = typeof request.body?.text === "string" ? request.body.text : "";
@@ -747,7 +783,7 @@ function resolvePinnedPreset(
   // 대기 중인 후속 요청을 취소한다.
   router.delete("/chats/:id/queue/:entryId", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
+      if (!promptQueue) throw new TextError("대기열 서비스가 준비되지 않았습니다.");
       const chatId = Number(request.params.id);
       const entryId = String(request.params.entryId ?? "").trim();
       promptQueue.cancel(chatId, entryId);
@@ -760,7 +796,7 @@ function resolvePinnedPreset(
   // 대기 중인 후속 요청을 이전 턴 종료를 기다리지 않고 즉시 전달한다.
   router.post("/chats/:id/queue/:entryId/send-now", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
+      if (!promptQueue) throw new TextError("대기열 서비스가 준비되지 않았습니다.");
       const chatId = Number(request.params.id);
       const entryId = String(request.params.entryId ?? "").trim();
       const dispatched = await promptQueue.sendNow(chatId, entryId, request.authUser!);
@@ -773,13 +809,13 @@ function resolvePinnedPreset(
   // 하던 작업을 멈추고 대기 요청 하나를 한 번에 보낸다(#157). 작업을 멈추므로 중단과 같은 권한이 필요하다.
   router.post("/chats/:id/queue/:entryId/interrupt-send", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
+      if (!promptQueue) throw new TextError("대기열 서비스가 준비되지 않았습니다.");
       const chatId = Number(request.params.id);
       const entryId = String(request.params.entryId ?? "").trim();
       // 이미 나갔거나 취소된 요청 때문에 방금 시작한 작업을 멈추지 않도록 먼저 확인한다.
       const entry = promptQueue.list(chatId).find((item) => item.id === entryId);
       if (!entry || entry.status === "sending") {
-        response.status(entry ? 409 : 404).json({ error: entry ? "이미 전송 중인 요청입니다." : "대기 중인 요청을 찾을 수 없습니다." });
+        response.status(entry ? 409 : 404).json({ error: entry ? phrase("이미 전송 중인 요청입니다.") : phrase("대기 중인 요청을 찾을 수 없습니다.") });
         return;
       }
       const busy = (database.prepare("SELECT busy FROM chats WHERE id = ?").get(chatId) as { busy: number } | undefined)?.busy === 1;
@@ -835,7 +871,7 @@ function resolvePinnedPreset(
   // 공급자 네이티브 분기(Codex thread/fork, Claude·Grok --fork-session, Antigravity /fork)로 새 채팅을 만든다.
   router.post("/chats/:id/fork", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!branches) throw new Error("대화 분기 서비스가 준비되지 않았습니다.");
+      if (!branches) throw new TextError("대화 분기 서비스가 준비되지 않았습니다.");
       const chatId = Number(request.params.id);
       const turnId = typeof request.body?.turnId === "string" && request.body.turnId.trim() ? request.body.turnId.trim() : undefined;
       const title = typeof request.body?.title === "string" && request.body.title.trim() ? request.body.title.trim() : undefined;
@@ -846,20 +882,73 @@ function resolvePinnedPreset(
       next(error);
     }
   });
-  // 지난 대화를 정리해 다른 계정·공급자의 새 채팅으로 이어받는다(#127). 첫 메시지는 대기열에 넣고 뒤에서 전달한다.
-  router.post("/chats/:id/continue", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+  // 이어받을 채팅의 공급자, 계정, 이어서 할 일을 읽는다.
+  const continueOptions = (request: Request): ContinueChatOptions => {
+    const instruction = typeof request.body?.instruction === "string" ? request.body.instruction : "";
+    if (instruction.length > 20_000) throw new TextError("이어서 할 일은 20,000자 이하여야 합니다.");
+    return { provider: request.body?.provider as Provider, accountId: request.body?.accountId != null ? Number(request.body.accountId) : null, instruction };
+  };
+  // 만드는 중인 이어하기. 다 만든 것은 첫 메시지와 함께 대기열에 남은 키로 찾는다.
+  const continuing = new Map<string, { key: string; chatId: Promise<number> }>();
+  // 같은 Idempotency-Key로 다시 온 이어하기에는 이미 만든 채팅을 돌려준다(#406). 키를 대기열에 남겨 서버를 다시 켠 뒤에도 알아본다.
+  const continueOnce = async (request: AuthenticatedRequest, response: Response, asked: unknown[], create: () => { chat: ChatRecord; prompt: string } | Promise<{ chat: ChatRecord; prompt: string }>): Promise<void> => {
+    const user = request.authUser!;
+    const digest = (value: string): string => crypto.createHash("sha256").update(value).digest("hex");
+    const prefix = `chat-continue:${digest(requestIdempotencyKey(request))}:`;
+    const key = prefix + digest(JSON.stringify([user.id, ...asked]));
+    const known = continuing.get(prefix)
+      ?? database.prepare("SELECT idempotency_key AS key, chat_id AS chatId FROM chat_prompt_queue WHERE idempotency_key LIKE ?").get(`${prefix}%`) as { key: string; chatId: number } | undefined;
+    if (known && known.key !== key) throw new IdempotencyConflictError();
+    // 이어받은 새 채팅의 첫 메시지는 대기열에 넣고 뒤에서 전달한다. 만들지 못하면 키가 남지 않아 다시 시도할 수 있다.
+    const start = (): Promise<number> => {
+      const chatId = Promise.resolve().then(create).then(({ chat, prompt }) => {
+        const { item } = promptQueue!.enqueueIdempotent(chat.id, prompt, user, key);
+        void promptQueue!.deliverFirst(chat.id, item.id).catch((error) => logChatServer("chats:continue-deliver-failed", { chatId: chat.id, error: String(error) }));
+        return chat.id;
+      }).finally(() => continuing.delete(prefix));
+      continuing.set(prefix, { key, chatId });
+      return chatId;
+    };
+    const chatId = await (known ? known.chatId : start());
+    response.status(known ? 200 : 201).json({ chat: database.prepare("SELECT * FROM chats WHERE id = ?").get(chatId) });
+  };
+  // 지난 대화를 정리해 다른 계정·공급자의 새 채팅으로 이어받는다(#127).
+  router.post("/chats/:id/continue", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!branches || !promptQueue) throw new Error("이어하기 서비스가 준비되지 않았습니다.");
-      const instruction = typeof request.body?.instruction === "string" ? request.body.instruction : "";
-      if (instruction.length > 20_000) throw new Error("이어서 할 일은 20,000자 이하여야 합니다.");
-      const { chat, prompt } = branches.continueChat(Number(request.params.id), request.authUser!, {
-        provider: request.body?.provider as Provider,
-        accountId: request.body?.accountId != null ? Number(request.body.accountId) : null,
-        instruction,
-      });
-      const item = promptQueue.enqueue(chat.id, prompt, request.authUser!);
-      void promptQueue.deliverFirst(chat.id, item.id).catch((error) => logChatServer("chats:continue-deliver-failed", { chatId: chat.id, error: String(error) }));
-      response.status(201).json({ chat });
+      if (!branches || !promptQueue) throw new TextError("이어하기 서비스가 준비되지 않았습니다.");
+      const chatId = Number(request.params.id);
+      const options = continueOptions(request);
+      await continueOnce(request, response, [chatId, options], () => branches.continueChat(chatId, request.authUser!, options));
+    } catch (error) {
+      next(error);
+    }
+  });
+  // 채팅을 다른 컴퓨터에서 이어간다(#406). 화면이 원래 컴퓨터에서 대화를 받아 고른 컴퓨터에 넘긴다.
+  // 읽기만 하는 요청도 POST로 둔다. 이 기능을 모르는 옛 버전은 모르는 GET에 화면을 돌려주지만 POST에는 404로 답해 구분할 수 있다.
+  router.post("/chats/:id/continuation", requireAdmin, async (request, response, next) => {
+    try {
+      if (!branches) throw new TextError("이어하기 서비스가 준비되지 않았습니다.");
+      const chatId = Number(request.params.id);
+      const continuation = request.body?.metaOnly === true ? await branches.exportChatMeta(chatId) : await branches.exportChat(chatId);
+      response.json({ continuation });
+    } catch (error) {
+      next(error);
+    }
+  });
+  router.post("/chats/continue/projects", requireAdmin, async (request, response, next) => {
+    try {
+      response.json({ projects: (await matchingProjects(database, request.body?.project)).map(({ id, name, path: folder }) => ({ id, name, path: folder })) });
+    } catch (error) {
+      next(error);
+    }
+  });
+  router.post("/chats/continue", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!branches || !promptQueue) throw new TextError("이어하기 서비스가 준비되지 않았습니다.");
+      const options = { ...continueOptions(request), projectId: Number(request.body?.projectId), computer: String(request.body?.computer ?? "") };
+      const continuation = request.body?.continuation;
+      // 다시 보낼 때 대화를 새로 받아 오므로 대화 내용은 견주지 않는다.
+      await continueOnce(request, response, [continuation?.chatId, options], () => branches.receiveChat(continuation, request.authUser!, options));
     } catch (error) {
       next(error);
     }
@@ -867,7 +956,7 @@ function resolvePinnedPreset(
   // 공급자 네이티브 되감기(Codex thread/revert 또는 Claude /rewind · Antigravity Esc×2 피커)를 실행한다.
   router.post("/chats/:id/rewind", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!branches) throw new Error("대화 되감기 서비스가 준비되지 않았습니다.");
+      if (!branches) throw new TextError("대화 되감기 서비스가 준비되지 않았습니다.");
       const chatId = Number(request.params.id);
       const beforeTurnId = typeof request.body?.beforeTurnId === "string" && request.body.beforeTurnId.trim() ? request.body.beforeTurnId.trim() : undefined;
       const mode = request.body?.mode === "tui" || request.body?.mode === "revert" ? request.body.mode : undefined;
@@ -879,7 +968,7 @@ function resolvePinnedPreset(
   });
   router.post("/chats/:id/backup", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!backups) throw new Error("세션 백업 서비스가 준비되지 않았습니다.");
+      if (!backups) throw new TextError("세션 백업 서비스가 준비되지 않았습니다.");
       const backup = backups.backupChat(Number(request.params.id), request.authUser!.id);
       response.status(201).json({ backup });
     } catch (error) {
@@ -887,20 +976,20 @@ function resolvePinnedPreset(
     }
   });
   // 삭제는 표시만 하고 바로 답한다. 백업과 정리는 ChatDeletionService가 뒤에서 마무리한다(#112).
-  const requestDeletion = (request: AuthenticatedRequest, chatIds: unknown, backup: boolean): number[] => {
-    if (!chatDeletion) throw new Error("채팅 삭제 서비스가 준비되지 않았습니다.");
-    return chatDeletion.request(chatIds, backup, request.authUser!);
+  const requestDeletion = (request: AuthenticatedRequest, chatIds: unknown, backup: boolean, requestId?: unknown): number[] => {
+    if (!chatDeletion) throw new TextError("채팅 삭제 서비스가 준비되지 않았습니다.");
+    return chatDeletion.request(chatIds, backup, request.authUser!, requestId);
   };
   router.post("/chats/delete", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
-      response.status(202).json({ deletedIds: requestDeletion(request, request.body?.chatIds, request.body?.backup !== false) });
+      response.status(202).json({ deletedIds: requestDeletion(request, request.body?.chatIds, request.body?.backup !== false, request.body?.requestId) });
     } catch (error) {
       next(error);
     }
   });
   router.delete("/chats/:id", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!requestDeletion(request, [Number(request.params.id)], request.query.backup !== "0").length) throw new Error("채팅을 찾을 수 없습니다.");
+      if (!requestDeletion(request, [Number(request.params.id)], request.query.backup !== "0").length) throw new TextError("채팅을 찾을 수 없습니다.");
       response.status(202).json({ deleted: true });
     } catch (error) {
       next(error);

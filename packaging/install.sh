@@ -17,11 +17,13 @@ APT_UPDATED=0
 can_apt_install() {
   [[ "$(uname -s)" == "Linux" ]] && [[ "$(id -u)" -eq 0 ]] && command -v apt-get >/dev/null 2>&1
 }
+apt_update_once() {
+  [[ "$APT_UPDATED" -eq 0 ]] || return 0
+  apt-get update -qq
+  APT_UPDATED=1
+}
 apt_install_once() {
-  if [[ "$APT_UPDATED" -eq 0 ]]; then
-    apt-get update -qq
-    APT_UPDATED=1
-  fi
+  apt_update_once
   apt-get install -y --no-install-recommends "$@" >/dev/null
 }
 
@@ -105,6 +107,31 @@ ensure_gh
 require_command python3 python3 "Debian/Ubuntu 사용 시: sudo apt install python3"
 require_command make build-essential "Debian/Ubuntu 사용 시: sudo apt install build-essential"
 require_command g++ build-essential "Debian/Ubuntu 사용 시: sudo apt install build-essential"
+
+# 화면 없는 리눅스 서버에는 AI 브라우저가 쓰는 라이브러리와 한글 글꼴이 없을 때가 많다. 브라우저를 쓰지 않으면 없어도 되므로 설치를 멈추지 않는다(#328).
+ensure_browser_libraries() {
+  [[ "$(uname -s)" == "Linux" ]] || return 0
+  local entry file package installed; local -a missing=()
+  installed="$({ ldconfig -p || /sbin/ldconfig -p; } 2>/dev/null || true)"
+  for entry in libnss3.so:libnss3 libasound.so.2:libasound2 libatk-1.0.so.0:libatk1.0-0 libatk-bridge-2.0.so.0:libatk-bridge2.0-0 libcups.so.2:libcups2 libgbm.so.1:libgbm1 \
+    libxkbcommon.so.0:libxkbcommon0 libpango-1.0.so.0:libpango-1.0-0 libcairo.so.2:libcairo2 libXcomposite.so.1:libxcomposite1 libXdamage.so.1:libxdamage1 libXfixes.so.3:libxfixes3 libXrandr.so.2:libxrandr2; do
+    file="${entry%%:*}"; package="${entry#*:}"
+    if grep -qF "$file " <<<"$installed"; then continue; fi
+    # 목록을 받아야 이 버전의 이름을 알 수 있다.
+    if can_apt_install; then apt_update_once || true; fi
+    # Ubuntu 24.04부터는 이름이 바뀌었고, 옛 이름으로는 설치되지 않는 것이 있다.
+    if apt-cache show "${package}t64" >/dev/null 2>&1; then package="${package}t64"; fi
+    missing+=("$package")
+  done
+  if ! command -v fc-list >/dev/null 2>&1 || [[ -z "$(fc-list :lang=ko 2>/dev/null)" ]]; then missing+=(fonts-noto-cjk); fi
+  [[ "${#missing[@]}" -gt 0 ]] || return 0
+  if can_apt_install; then
+    printf '%s\n' "AI 브라우저에 필요한 패키지를 apt로 설치합니다: ${missing[*]}"
+    if apt_install_once "${missing[@]}"; then return 0; fi
+  fi
+  printf '%s\n' "AI 브라우저를 쓰려면 다음 패키지가 필요합니다. 쓰지 않으면 없어도 됩니다." "Debian/Ubuntu 사용 시: sudo apt install ${missing[*]}" >&2
+}
+ensure_browser_libraries
 
 cd "$ROOT_DIR"
 PACKAGE_VERSION="$(node -p "require('./package.json').version")"

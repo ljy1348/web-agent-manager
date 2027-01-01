@@ -1,13 +1,14 @@
 import { Router } from "express";
 import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import type { AssignmentService } from "../services/assignment-runner";
+import { TextError } from "../core/text-error";
 
 // 채팅에서 제한시간이 있는 과제를 시작하고 이어 가고 멈추는 API(#211).
 export function createAssignmentRouter(assignments: AssignmentService): Router {
   const router = Router();
   const chatId = (value: unknown): number => {
     const id = Number(value);
-    if (!Number.isInteger(id) || id < 1) throw new Error("채팅 번호가 올바르지 않습니다.");
+    if (!Number.isInteger(id) || id < 1) throw new TextError("채팅 번호가 올바르지 않습니다.");
     return id;
   };
   router.get("/chats/:id/assignment", requireAdmin, (request, response, next) => {

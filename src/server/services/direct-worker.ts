@@ -5,16 +5,18 @@ import ndc, { type DataChannel, type PeerConnection } from "node-datachannel";
 // 여기로는 서버가 이미 암호화한 내용만 지나가며, 열쇠는 서버에만 있다.
 export type DirectCommand =
   | { type: "listen"; path: string; secret: string }
-  | { type: "start"; link: string; role: "main" | "pc"; stun: string[]; sdp?: string }
+  | { type: "start"; link: string; role: "main" | "pc"; stun: string[]; sdp?: string; window?: number }
   | { type: "remote"; link: string; sdp: string }
   | { type: "channel"; link: string }
   | { type: "close"; link: string };
 export type DirectEvent =
   | { type: "local"; link: string; sdp: string }
   | { type: "open"; link: string; via: string }
+  // 부탁받은 통로를 열지 못했다. 열면 대신 서버의 로컬 주소로 접속한다.
+  | { type: "refused"; link: string }
   | { type: "closed"; link: string; reason: string };
 
-interface Link { peer: PeerConnection; role: "main" | "pc"; channels: Set<DataChannel>; heartbeat?: NodeJS.Timeout; heardAt: number }
+interface Link { peer: PeerConnection; role: "main" | "pc"; channels: Set<DataChannel>; heartbeat?: NodeJS.Timeout; heardAt: number; window: number }
 
 const CHUNK_BYTES = 64 * 1024;
 // 상대가 처리했다고 알리지 않은 양이 이만큼 쌓이면 멈춘다. 받는 쪽이 느려도 메모리가 불어나지 않는다.
@@ -23,6 +25,9 @@ const MAX_CHANNELS = 64;
 const GATHER_MS = 4_000;
 const HEARTBEAT_MS = 10_000;
 const SILENCE_MS = 25_000;
+
+// 기본값은 한 번에 12KB쯤만 내보내, 30KB인 브라우저 장면 하나에 왕복이 서너 번 든다. 장면 하나가 한 번에 나가게 한다(#367).
+ndc.setSctpSettings({ initialCongestionWindow: 64, maxBurst: 64 });
 
 const links = new Map<string, Link>();
 let local = { path: "", secret: "" };
@@ -41,8 +46,13 @@ function drop(id: string, reason: string): void {
 }
 
 // 데이터 채널 하나를 서버의 로컬 연결 하나와 잇는다. 글자 메시지는 제어용이다: 숫자는 처리한 양, "E"는 보내기 끝.
-function bridge(id: string, link: Link, channel: DataChannel): void {
-  if (link.channels.size >= MAX_CHANNELS) { channel.close(); return; }
+// up은 PC가 메인 쪽으로 연 통로다(#334).
+function bridge(id: string, link: Link, channel: DataChannel, up: boolean): void {
+  if (link.channels.size >= MAX_CHANNELS) {
+    if (up === (link.role === "pc")) emit({ type: "refused", link: id });
+    channel.close();
+    return;
+  }
   link.channels.add(channel);
   const socket = net.connect({ path: local.path, allowHalfOpen: true });
   let sent = 0; let acknowledged = 0; let taken = 0; let ackQueued = false; let localEnded = false; let remoteEnded = false; let closed = false;
@@ -64,11 +74,11 @@ function bridge(id: string, link: Link, channel: DataChannel): void {
     ackQueued = true;
     setImmediate(() => { ackQueued = false; const bytes = taken; taken = 0; if (bytes) send(String(bytes)); finish(); });
   };
-  socket.write(`${local.secret} ${id}\n`);
+  socket.write(`${local.secret} ${id}${up ? " up" : ""}\n`);
   socket.on("data", (chunk: Buffer) => {
     for (let at = 0; at < chunk.length; at += CHUNK_BYTES) send(chunk.subarray(at, at + CHUNK_BYTES));
     sent += chunk.length;
-    if (sent - acknowledged >= WINDOW_BYTES) socket.pause();
+    if (sent - acknowledged >= link.window) socket.pause();
   });
   socket.on("drain", () => { acknowledge(); finish(); });
   socket.on("end", () => { localEnded = true; send("E"); finish(); });
@@ -82,7 +92,7 @@ function bridge(id: string, link: Link, channel: DataChannel): void {
       if (socket.writableLength > WINDOW_BYTES * 2) return close();
       socket.write(bytes); taken += bytes.length; acknowledge();
     } else if (message === "E") { remoteEnded = true; if (!localEnded) socket.end(); finish(); }
-    else if (/^\d{1,12}$/.test(message)) { acknowledged += Number(message); if (sent - acknowledged < WINDOW_BYTES) socket.resume(); finish(); }
+    else if (/^\d{1,12}$/.test(message)) { acknowledged += Number(message); if (sent - acknowledged < link.window) socket.resume(); finish(); }
   });
   channel.onClosed(close);
   channel.onError(close);
@@ -104,10 +114,13 @@ function watch(id: string, link: Link, channel: DataChannel): void {
   if (channel.isOpen()) opened(); else channel.onOpen(opened);
 }
 
+// 회선이 끊긴 것인지, 회선은 살아 있는데 상대가 닫은 것인지 본다(#378).
+function lineLost(peer: PeerConnection): boolean { try { return ["disconnected", "failed"].includes(peer.iceState()); } catch { return true; } }
+
 function start(command: Extract<DirectCommand, { type: "start" }>): void {
   const { link: id, role, stun, sdp } = command;
   const peer = new ndc.PeerConnection(role, { iceServers: stun, maxMessageSize: CHUNK_BYTES * 2 });
-  const link: Link = { peer, role, channels: new Set(), heardAt: 0 };
+  const link: Link = { peer, role, channels: new Set(), heardAt: 0, window: command.window ?? WINDOW_BYTES };
   links.set(id, link);
   let answered = false;
   // 주소를 모두 모은 뒤 한 번에 보낸다. 일부 서버가 답하지 않아도 모은 것까지로 진행한다.
@@ -120,10 +133,12 @@ function start(command: Extract<DirectCommand, { type: "start" }>): void {
   };
   peer.onGatheringStateChange((state) => { if (state === "complete") reply(); });
   setTimeout(reply, GATHER_MS);
-  peer.onStateChange((state) => { if (["disconnected", "failed", "closed"].includes(state)) drop(id, state === "failed" ? "직접 연결할 길을 찾지 못했습니다." : "연결이 끊겼습니다."); });
-  if (role === "main") watch(id, link, peer.createDataChannel("watch"));
-  else {
-    peer.onDataChannel((channel) => { if (channel.getLabel() === "watch") watch(id, link, channel); else bridge(id, link, channel); });
+  peer.onStateChange((state) => { if (["disconnected", "failed", "closed"].includes(state)) drop(id, state === "failed" ? "직접 연결할 길을 찾지 못했습니다." : lineLost(peer) ? "회선이 끊겼습니다." : "상대가 연결을 닫았습니다."); });
+  if (role === "main") {
+    watch(id, link, peer.createDataChannel("watch"));
+    peer.onDataChannel((channel) => { if (channel.getLabel() === "up") bridge(id, link, channel, true); else channel.close(); });
+  } else {
+    peer.onDataChannel((channel) => { if (channel.getLabel() === "watch") watch(id, link, channel); else bridge(id, link, channel, false); });
     peer.setRemoteDescription(sdp!, "offer");
   }
 }
@@ -136,7 +151,11 @@ function handle(command: DirectCommand): void {
     if (!link) return;
     if (command.type === "remote") link.peer.setRemoteDescription(command.sdp, "answer");
     else if (command.type === "close") drop(command.link, "연결을 닫았습니다.");
-    else { const channel = link.peer.createDataChannel("wam"); channel.onOpen(() => bridge(command.link, link, channel)); }
+    else {
+      const up = link.role === "pc"; const channel = link.peer.createDataChannel(up ? "up" : "wam"); let opened = false;
+      channel.onClosed(() => { if (!opened) emit({ type: "refused", link: command.link }); });
+      channel.onOpen(() => { opened = true; bridge(command.link, link, channel, up); });
+    }
   } catch (error) { drop(command.link, error instanceof Error ? error.message : String(error)); }
 }
 

@@ -1,6 +1,7 @@
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { CodexAppServerClient, type CodexAppServerProcess } from "../src/server/providers/codex-app-server";
+import { findExecutable } from "../src/server/services/agent-integration";
 import { codexTurnListParamsForTest } from "../src/server/services/codex-structured-shadow";
 
 interface FakeProcess {
@@ -133,7 +134,8 @@ describe("Codex app-server JSON-RPC client", () => {
     await expect(pending).rejects.toThrow("종료되었습니다");
   });
 
-  it("codex 명령이 없으면 설치 방법을 알려 준다 (#122)", async () => {
+  // 윈도우는 넘겨받은 PATH가 아니라 이 컴퓨터에 설치된 codex를 먼저 찾는다.
+  it.skipIf(process.platform === "win32" && findExecutable("codex"))("codex 명령이 없으면 설치 방법을 알려 준다 (#122)", async () => {
     await expect(CodexAppServerClient.connect({ clientVersion: "0.5.2", environment: { PATH: "/nonexistent" } })).rejects.toThrow("codex 명령을 찾지 못했습니다");
   });
 });

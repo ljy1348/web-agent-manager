@@ -25,6 +25,7 @@ function createHarness(trustedNetwork = true): { database: AppDatabase; repoPath
   git(["init", "-q"]);
   git(["config", "user.email", "test@example.com"]);
   git(["config", "user.name", "test"]);
+  git(["config", "core.autocrlf", "false"]); // 윈도우용 Git은 기본으로 줄바꿈을 바꿔 되돌린 내용이 달라진다.
   fs.mkdirSync(path.join(repoPath, "src"), { recursive: true });
   fs.writeFileSync(path.join(repoPath, "tracked.txt"), "원본 내용\n");
   fs.writeFileSync(path.join(repoPath, "src", "a.txt"), "a 원본\n");

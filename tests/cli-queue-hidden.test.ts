@@ -30,6 +30,11 @@ it("바로 보내는 동안 CLI 대기열을 숨기되, 실제로 비워졌는�
   expect(sendTmuxEscape).toHaveBeenCalledTimes(1);
   expect(items).toEqual([]);
 
+  // 누를 때 있던 글이 나갔으면, 그 뒤에 들어온 글이 남아 있어도 보낸 것이다(#294).
+  items = ["먼저 넣은 요청"];
+  sendTmuxEscape.mockImplementationOnce(() => { items = ["방금 다른 세션이 보낸 글"]; });
+  await manager.sendCliQueueNow(1, user);
+
   // 두 요청이 겹치면 둘 다 끝날 때까지 숨기고, 실패해도 숨김이 남지 않는다.
   items = ["남은 요청"];
   let finish = (): void => undefined;
@@ -40,6 +45,28 @@ it("바로 보내는 동안 CLI 대기열을 숨기되, 실제로 비워졌는�
   await slow;
   expect(seen).toEqual([0, 0]);
   expect(manager.cliQueue(1).items).toEqual(["남은 요청"]);
+  database.close();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+it("agy가 켤 때 한 번 알려 준 중복 열기를 그 터미널이 끝날 때까지 기억한다 (#296)", () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "open-elsewhere-"));
+  const database = openDatabase({ dataDir } as AppConfig);
+  database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'p', '/tmp/p')").run();
+  database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (1, 1, 'antigravity', 'open-elsewhere', 'running', 'ui')").run();
+  let screen = "중복";
+  const adapter = { id: "antigravity", openElsewhere: (context: { screen: string }) => context.screen === "중복" ? { where: "terminal", blocked: false } : null };
+  const manager = new SessionManager(database, [adapter] as never, { setTerminalHandlers: () => undefined, broadcast: () => undefined } as never,
+    { setTerminalDecisionHandler: () => undefined, setTerminalLiveCheckHandler: () => undefined } as never, { notify: async () => undefined }, {} as never);
+  const { terminals } = manager as unknown as { terminals: Map<number, unknown> };
+  vi.spyOn(manager as unknown as { captureSnapshot: () => string }, "captureSnapshot").mockImplementation(() => screen);
+  expect(manager.openElsewhere(1)).toBeNull();
+  terminals.set(1, { tmuxName: "open-elsewhere" });
+  expect(manager.openElsewhere(1)).toEqual({ where: "terminal", blocked: false });
+  screen = "다른 화면";
+  expect(manager.openElsewhere(1)).toEqual({ where: "terminal", blocked: false });
+  terminals.set(1, { tmuxName: "open-elsewhere" });
+  expect(manager.openElsewhere(1)).toBeNull();
   database.close();
   fs.rmSync(dataDir, { recursive: true, force: true });
 });

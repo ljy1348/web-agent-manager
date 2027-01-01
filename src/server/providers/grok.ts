@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO, QuestionStep } from "./provider";
+import { phrase } from "../../shared/i18n";
+import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, PastTurnEnd, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO, QuestionStep } from "./provider";
 import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { extractContent, fallbackId } from "./history-utils";
@@ -9,8 +10,12 @@ import { stripAnsi } from "../core/security";
 import { isExpiredResetTime } from "./usage-utils";
 import { collectGrokModelOptions, collectGrokUsage } from "./grok-usage-collector";
 import { readShellModeDraft } from "./shell-mode";
+import { readStartupBlocker, type StartupBlocker } from "./startup-screen";
 import { grokSendNowKey, readGrokCliQueue, type CliSendNowKey } from "./cli-queue";
+import type { OpenElsewhere } from "../../shared/cross-session";
+import { isSameProcessAlive } from "../core/process-alive";
 import { answerGrokPlan, answerGrokQuestion, grokQuestionHint, readGrokPlan, readGrokQuestion, readGrokRateLimit } from "./grok-question";
+import { TextError } from "../core/text-error";
 
 // Grok은 세션 하나를 파일이 아니라 디렉터리로 저장한다(`<기록루트>/<URL인코딩 cwd>/<세션UUID>/`).
 // 대화 본문은 chat_history.jsonl, 턴 종료는 events.jsonl, 턴 토큰은 updates.jsonl에 있으므로
@@ -72,42 +77,52 @@ function readSessionSummary(directory: string): Record<string, unknown> | null {
   }
 }
 
-// events.jsonl의 turn_started·turn_ended 횟수와 마지막 시각을 읽는다. Grok은 chat_history.jsonl에 stop_reason 같은
+interface GrokTurnEnd { at: string; interrupted: boolean; failed: boolean }
+
+// events.jsonl에서 턴의 끝을 모두, 시작은 마지막 것의 시각만 읽는다. Grok은 chat_history.jsonl에 stop_reason 같은
 // 턴 종료 표시를 남기지 않아, "응답이 실제로 끝났는지"를 알 수 있는 곳은 이 이벤트뿐이다.
-function readGrokTurnEvents(directory: string): { lastEndedAt: string | null; endedCount: number; lastStartedAt: string | null } {
+function readGrokTurnEvents(directory: string): { ends: GrokTurnEnd[]; lastStartedAt: string | null } {
   let raw: string;
   try {
     raw = fs.readFileSync(path.join(directory, EVENTS_FILE), "utf8");
   } catch {
-    return { lastEndedAt: null, endedCount: 0, lastStartedAt: null };
+    return { ends: [], lastStartedAt: null };
   }
-  let lastEndedAt: string | null = null;
+  const ends: GrokTurnEnd[] = [];
   let lastStartedAt: string | null = null;
-  let endedCount = 0;
   for (const line of raw.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed || !trimmed.includes("turn_")) continue;
     try {
       const record = JSON.parse(trimmed) as Record<string, unknown>;
       if (typeof record.ts !== "string") continue;
-      if (record.type === "turn_ended") { lastEndedAt = record.ts; endedCount += 1; }
+      if (record.type === "turn_ended") ends.push({ at: record.ts, interrupted: record.outcome === "cancelled" || record.outcome === "interrupted", failed: record.outcome === "error" });
       else if (record.type === "turn_started") lastStartedAt = record.ts;
     } catch {
       continue;
     }
   }
-  return { lastEndedAt, endedCount, lastStartedAt };
+  return { ends, lastStartedAt };
 }
 
 // 지금 턴이 끝났으면 마지막 종료 시각을, 진행 중이면 null을 돌려준다. turn_started가 있으면 마지막 시작이 마지막 종료보다
 // 뒤인지로 판정한다 — 대화 압축(compaction)으로 chat_history의 사람 발화가 요약에 흡수돼 줄어들면, 발화 수와 종료 수를
 // 비교하는 방식은 진행 중인 턴을 끝난 것으로 오판했다(실사용: 위임 중간 문장을 완료로 가져가고 Grok을 종료). 옛 기록처럼
 // turn_started가 없으면 사람 발화 수보다 종료가 적을 때 진행 중으로 보는 기존 방식을 쓴다.
-function currentGrokTurnEndedAt(directory: string, userCount: number): string | null {
-  const { lastEndedAt, endedCount, lastStartedAt } = readGrokTurnEvents(directory);
-  if (!lastEndedAt) return null;
-  if (lastStartedAt) return Date.parse(lastStartedAt) > Date.parse(lastEndedAt) ? null : lastEndedAt;
-  return userCount > endedCount ? null : lastEndedAt;
+function currentGrokTurn({ ends, lastStartedAt }: ReturnType<typeof readGrokTurnEvents>, userCount: number): { turnEndedAt: string | null; turnInterrupted: boolean; turnFailed: boolean } {
+  const last = ends.at(-1);
+  const running = !last || (lastStartedAt ? Date.parse(lastStartedAt) > Date.parse(last.at) : userCount > ends.length);
+  return { turnEndedAt: running ? null : last.at, turnInterrupted: !running && last.interrupted, turnFailed: !running && last.failed };
+}
+
+// 다음 질문이 이어진 턴의 끝을 질문한 시각으로 찾는다(#400). 시각을 모르는 옛 기록에서는 짝지을 수 없어 비워 둔다.
+function pastGrokTurnEnds(ends: GrokTurnEnd[], messages: HistoryMessage[]): PastTurnEnd[] {
+  const questions = messages.filter((message) => message.role === "user");
+  return questions.slice(0, -1).flatMap((question, index) => {
+    const from = Date.parse(question.createdAt); const until = Date.parse(questions[index + 1].createdAt);
+    const end = ends.filter(({ at }) => Date.parse(at) >= from && Date.parse(at) < until).at(-1);
+    return end ? [{ questionId: question.id, turnEndedAt: end.at, turnInterrupted: end.interrupted, turnFailed: end.failed }] : [];
+  });
 }
 
 // Grok 숫자 필드가 유한한 0 이상일 때만 채팅 공통 usage로 가져온다.
@@ -142,16 +157,59 @@ function grokTokenEvent(usage: HistoryTokenUsage, update: Record<string, unknown
   return { ...usage, key: `grok:${update.prompt_id}`, occurredAt: new Date(millis).toISOString() };
 }
 
-// updates.jsonl의 turn_completed를 기록된 순서대로 읽는다. 대화 본문에는 usage가 없다.
-function readGrokTurnUsages(directory: string): Array<{ usage: HistoryTokenUsage; event: HistoryTokenEvent | null }> {
-  let raw: string;
+function readGrokUpdates(directory: string): string[] {
   try {
-    raw = fs.readFileSync(path.join(directory, UPDATES_FILE), "utf8");
+    return fs.readFileSync(path.join(directory, UPDATES_FILE), "utf8").split("\n");
   } catch {
     return [];
   }
+}
+
+// 질문마다 실제로 보낸 때를 보낸 순서대로 읽는다. 대화 본문에는 시각이 없다. 턴 중에 끼어든 글에는 번호가 없다.
+function readGrokPromptTimes(updates: string[]): Array<{ index: number | null; at: number }> {
+  const times: Array<{ index: number | null; at: number }> = [];
+  for (const line of updates) {
+    if (!line.includes("user_message_chunk")) continue;
+    try {
+      const { timestamp, params } = JSON.parse(line) as { timestamp?: number; params?: { update?: { sessionUpdate?: string; _meta?: { promptIndex?: unknown } }; _meta?: { agentTimestampMs?: number } } };
+      const index = params?.update?._meta?.promptIndex;
+      const at = Number(params?._meta?.agentTimestampMs) || Number(timestamp) * 1_000;
+      if (params?.update?.sessionUpdate === "user_message_chunk" && at > 0) times.push({ index: Number.isInteger(index) ? index as number : null, at });
+    } catch {
+      continue;
+    }
+  }
+  return times;
+}
+
+// 질문에는 보낸 때를, 답과 도구 결과에는 앞선 질문의 때를 적는다. 읽은 때를 적으면 옛 글도 방금 온 글로 보인다(#359).
+function attachGrokTimes(messages: HistoryMessage[], times: Array<{ index: number | null; at: number }>, startedAt: string): void {
+  if (!times.length) return;
+  const indexOf = (message: HistoryMessage): number | null => { const index = /^prompt-(\d+)$/.exec(message.id)?.[1]; return index === undefined ? null : Number(index); };
+  // 되감은 뒤 같은 번호로 다시 물으면 뒤의 것이 지금 대화의 시각이다.
+  const indexes = times.map((time) => time.index);
+  const latest = indexes.reduce<number>((most, index) => Math.max(most, index ?? -1), -1);
+  const last = indexes.reduce<number>((previous, index) => index ?? previous, -1);
+  let at = Date.parse(startedAt) || times[0].at;
+  let place = -1;
+  messages.forEach((message, order) => {
+    if (message.role === "user") {
+      let index = indexOf(message);
+      // 턴 중에 대화가 압축되면 그 질문이 번호 없이 맨 앞에 남는다. 다음 질문의 바로 앞 번호다.
+      if (index === null && place < 0) index = (messages.slice(order + 1).filter((item) => item.role === "user").map(indexOf).find((item) => item !== null) ?? last + 1) - 1;
+      const found = index === null ? (times[place + 1]?.index === null ? place + 1 : -1) : indexes.lastIndexOf(index);
+      if (found >= 0) { place = found; at = times[found].at; }
+      // 방금 보내 아직 시각이 적히지 않은 질문은 지금으로 본다.
+      else if (index !== null && index > latest) at = Date.now();
+    }
+    message.createdAt = new Date(at).toISOString();
+  });
+}
+
+// updates.jsonl의 turn_completed를 기록된 순서대로 읽는다. 대화 본문에는 usage가 없다.
+function readGrokTurnUsages(updates: string[]): Array<{ usage: HistoryTokenUsage; event: HistoryTokenEvent | null }> {
   const usages: Array<{ usage: HistoryTokenUsage; event: HistoryTokenEvent | null }> = [];
-  for (const line of raw.split("\n")) {
+  for (const line of updates) {
     // updates.jsonl에는 턴 중 도구 진행·사고 조각이 계속 쌓여(실측 410줄 중 turn_completed는 4줄)
     // 모든 줄을 JSON으로 풀면 파싱 비용이 대부분 버려진다. 필요한 줄만 먼저 걸러낸다.
     if (!line.includes("turn_completed")) continue;
@@ -169,15 +227,9 @@ function readGrokTurnUsages(directory: string): Array<{ usage: HistoryTokenUsage
 }
 
 // updates.jsonl에서 뒤에서 도는 서브 에이전트와 명령의 시작과 종료를 짝지어 남은 것을 추린다(#108).
-function readGrokBackgroundWork(directory: string): BackgroundTaskState {
+function readGrokBackgroundWork(updates: string[]): BackgroundTaskState {
   const state: BackgroundTaskState = { backgroundTasks: [], backgroundEndedAt: null, backgroundCommands: [] };
-  let raw: string;
-  try {
-    raw = fs.readFileSync(path.join(directory, UPDATES_FILE), "utf8");
-  } catch {
-    return state;
-  }
-  for (const line of raw.split("\n")) {
+  for (const line of updates) {
     if (!/"sessionUpdate":\s*"(?:subagent_spawned|subagent_finished|task_backgrounded|task_completed|background_tasks)"/.test(line)) continue;
     try {
       const record = JSON.parse(line) as { timestamp?: number; params?: { update?: Record<string, unknown> } };
@@ -300,12 +352,16 @@ function parseGrokHistory(directory: string): HistorySession | null {
     const message = parseGrokMessage(record, line, index);
     if (message) messages.push(message);
   }
-  const turnUsages = readGrokTurnUsages(directory);
+  const updates = readGrokUpdates(directory);
+  const turnUsages = readGrokTurnUsages(updates);
   attachGrokTurnUsages(messages, turnUsages.map((item) => item.usage));
   const tokenEvents: HistoryTokenEvent[] = [];
   for (const item of turnUsages) if (item.event) upsertTokenEvent(tokenEvents, item.event);
   const createdAt = typeof summary?.created_at === "string" ? summary.created_at : new Date().toISOString();
   const updatedAt = typeof summary?.updated_at === "string" ? summary.updated_at : createdAt;
+  const promptTimes = readGrokPromptTimes(updates);
+  attachGrokTimes(messages, promptTimes, createdAt);
+  const turnEvents = readGrokTurnEvents(directory);
   const firstUser = messages.find((message) => message.role === "user");
   const generatedTitle = typeof summary?.generated_title === "string" ? summary.generated_title.trim() : "";
   const sessionSummary = typeof summary?.session_summary === "string" ? summary.session_summary.trim() : "";
@@ -319,8 +375,10 @@ function parseGrokHistory(directory: string): HistorySession | null {
     updatedAt,
     messages,
     model: typeof summary?.current_model_id === "string" ? summary.current_model_id : null,
-    turnEndedAt: currentGrokTurnEndedAt(directory, messages.filter((message) => message.role === "user").length),
-    ...readGrokBackgroundWork(directory),
+    ...currentGrokTurn(turnEvents, messages.filter((message) => message.role === "user").length),
+    pastTurnEnds: promptTimes.length ? pastGrokTurnEnds(turnEvents.ends, messages) : [],
+    askedTimesUnknown: !promptTimes.length,
+    ...readGrokBackgroundWork(updates),
     tokenEvents,
     displayTitle: generatedTitle || sessionSummary || null,
   };
@@ -382,8 +440,9 @@ function grokTrustPromptIndex(lines: string[]): number {
 }
 
 // 업데이트 질문 줄("Update now? [Y/n/d]")이 화면 마지막 줄에 떠 있으면 그 줄 번호를 돌려준다(#173).
-// TODO(#173): 실행 파일 문자열로만 확인한 문구다. 기본 설정은 백그라운드 자동 업데이트라 실제 화면을 재현하지 못했다.
-// 실측 화면을 얻으면 위아래 줄 구성과 응답 키(n+Enter)를 확인해 테스트 자료로 고정하고 이 TODO를 지운다.
+// 1.0.3 실행 파일에만 있는 문구이고 1.0.92와 1.0.116에는 없다. 지금 버전은 뒤에서 받아 두고 시작 화면에 ctrl+u를 안내할 뿐 막지 않는다(#179).
+// TODO(#179): 1.0.3을 기본 설치·npm·GitHub 릴리스와 자동 업데이트 켬·끔으로 켜 봐도 질문이 뜨지 않아 응답 키(n+Enter)는 확인하지 못했다.
+// 이 문구가 있는 옛 버전을 더 지원하지 않게 되면 이 판정을 지운다.
 function grokUpdatePromptIndex(lines: string[]): number {
   for (let index = lines.length - 1; index >= Math.max(0, lines.length - 6); index -= 1) {
     if (!lines[index].trim()) continue;
@@ -482,7 +541,7 @@ export class GrokAdapter implements ProviderAdapter {
   readonly collectModelOptions = collectGrokModelOptions;
   // /usage show가 보여주는 한도는 플랜 주간 창 하나뿐이다(예: "Weekly limit (SuperGrok)").
   readonly usageWindowId = "weekly";
-  readonly usageWindowLabels = { weekly: "주간" };
+  readonly usageWindowLabels = { weekly: phrase("주간") };
   readonly cliVersionCommand = { command: "grok", args: ["--version"] };
   readonly cliUpdateCommand = { command: "grok", args: ["update"] };
   readonly historyRoot = path.join(os.homedir(), ".grok", "sessions");
@@ -525,7 +584,7 @@ export class GrokAdapter implements ProviderAdapter {
   createLaunch(_cwd: string, resumeSessionId?: string, newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch {
     const args: string[] = [];
     if (profile) {
-      if (profile.additionalWritePaths.length) throw new Error("Grok TUI는 추가 쓰기 경로 project profile을 지원하지 않습니다.");
+      if (profile.additionalWritePaths.length) throw new TextError("Grok TUI는 추가 쓰기 경로 project profile을 지원하지 않습니다.");
       args.push("--sandbox", profile.sandbox === "danger-full-access" ? "off" : profile.sandbox === "workspace-write" ? "workspace" : "read-only");
       args.push("--permission-mode", profile.sandbox === "read-only" ? "plan" : profile.approvalMode === "never" ? "dontAsk" : "default");
       if (profile.model) args.push("--model", profile.model);
@@ -543,12 +602,12 @@ export class GrokAdapter implements ProviderAdapter {
     const folder = path.dirname(session.historyFile);
     const root = path.dirname(path.dirname(folder));
     if (!fs.existsSync(folder)) return null;
-    if (path.basename(folder) !== session.sessionId) throw new Error("Grok 대화 기록의 위치를 확인할 수 없습니다.");
+    if (path.basename(folder) !== session.sessionId) throw new TextError("Grok 대화 기록의 위치를 확인할 수 없습니다.");
     const target = path.join(root, encodeURIComponent(to), session.sessionId);
-    if (fs.existsSync(target)) throw new Error("새 폴더에 같은 Grok 대화 기록이 이미 있습니다.");
+    if (fs.existsSync(target)) throw new TextError("새 폴더에 같은 Grok 대화 기록이 이미 있습니다.");
     const summary = path.join(folder, "summary.json");
     const data = JSON.parse(fs.readFileSync(summary, "utf8")) as Record<string, any>;
-    if (path.resolve(String(data.info?.cwd ?? "")) !== path.resolve(from)) throw new Error("Grok 대화의 작업 폴더가 채팅과 다릅니다.");
+    if (path.resolve(String(data.info?.cwd ?? "")) !== path.resolve(from)) throw new TextError("Grok 대화의 작업 폴더가 채팅과 다릅니다.");
     data.info.cwd = to;
     if (typeof data.git_root_dir === "string") data.git_root_dir = `${to}${path.sep}`;
     const temporary = `${summary}.${process.pid}.tmp`;
@@ -621,9 +680,15 @@ export class GrokAdapter implements ProviderAdapter {
     return { markBusy: markBusy && !context.isTurnEnd, clearBusy: context.isTurnEnd, notifyCompletion: context.isTurnEnd };
   }
 
+  // 첫 실행 화면에는 채팅 입력을 넣지 않고 승인 카드로도 만들지 않는다(#258).
+  readStartupBlocker(output: string): StartupBlocker | null {
+    return readStartupBlocker("grok", output);
+  }
+
   // Grok TUI가 입력 가능한 상태인지 판정한다. 승인 화면에는 입력창이 없고, 응답 생성 중에는 상태줄에
   // 취소 안내(Esc:cancel)가 함께 뜬다.
   isReady(output: string): boolean {
+    if (this.readStartupBlocker(output)) return false;
     const lines = grokScreenLines(output);
     if (readApprovalScreen(lines) || readGrokQuestion(lines) || readGrokPlan(lines)) return false;
     const tail = lines.slice(-4).join("\n");
@@ -651,6 +716,7 @@ export class GrokAdapter implements ProviderAdapter {
 
   // 입력창에 남은 미전송 텍스트를 읽는다. 승인 화면처럼 입력창 자체가 없는 화면이면 null.
   readPromptDraft(output: string): string | null {
+    if (this.readStartupBlocker(output)) return null;
     const lines = grokScreenLines(output);
     if (readApprovalScreen(lines) || readGrokQuestion(lines) || readGrokPlan(lines)) return null;
     const shellDraft = readShellModeDraft(output);
@@ -682,13 +748,14 @@ export class GrokAdapter implements ProviderAdapter {
   // 도구 실행 승인 화면을 감지한다. 제목("Allow Edit to ...?")과 선택지 문구는 도구마다 달라지므로,
   // 화면 맨 아래 푸터("1/4:select")와 라디오 선택지가 함께 있는 경우만 실제 승인 요청으로 본다.
   detectApproval(output: string): ApprovalHint | null {
+    if (this.readStartupBlocker(output)) return null;
     const lines = grokScreenLines(output);
     const trustIndex = grokTrustPromptIndex(lines);
     if (trustIndex >= 0) return { requestType: "trust_directory", summary: lines.slice(Math.max(0, trustIndex - 8), trustIndex + 1).join("\n").trim() };
     const updateIndex = grokUpdatePromptIndex(lines);
     if (updateIndex >= 0) return { requestType: "cli_update", summary: lines.slice(Math.max(0, updateIndex - 6), updateIndex + 1).join("\n").trim() };
     const plan = readGrokPlan(lines);
-    if (plan) return { requestType: "plan_sidebar_review", summary: "Grok이 만든 계획", plan: plan.plan, planSidebarFocused: plan.promptFocused };
+    if (plan) return { requestType: "plan_sidebar_review", summary: phrase("Grok이 만든 계획"), plan: plan.plan, planSidebarFocused: plan.promptFocused };
     const question = readGrokQuestion(lines);
     if (question) return grokQuestionHint(question);
     const screen = readApprovalScreen(lines);
@@ -764,6 +831,15 @@ export class GrokAdapter implements ProviderAdapter {
     return readGrokCliQueue(stripAnsi(screen));
   }
 
+  // 켜 둔 Grok은 모두 active_sessions.json에 적힌다. 꺼진 뒤 남은 줄은 세지 않는다(#296).
+  openElsewhere({ historyFile, sessionId }: { screen: string; historyFile: string | null; sessionId: string | null }): OpenElsewhere | null {
+    if (!historyFile || !sessionId) return null;
+    try {
+      const rows = JSON.parse(fs.readFileSync(path.resolve(historyFile, "../../../../active_sessions.json"), "utf8")) as Array<{ session_id?: string; pid?: number; pid_start?: number }>;
+      return rows.filter((row) => row.session_id === sessionId && isSameProcessAlive(row.pid, row.pid_start)).length > 1 ? { where: "terminal", blocked: false } : null;
+    } catch { return null; }
+  }
+
   cliSendNowKey(screen: string): CliSendNowKey | null {
     return grokSendNowKey(stripAnsi(screen));
   }
@@ -814,7 +890,7 @@ export class GrokAdapter implements ProviderAdapter {
 // grok CLI가 제공하는 모델. `grok models`가 돌려주는 값과 같은 ID를 쓴다.
 const GROK_MODELS: Array<{ id: string; label: string; description: string }> = [
   { id: "grok-4.6", label: "Grok 4.6", description: "SpaceXAI's latest frontier model" },
-  { id: "grok-4.5", label: "Grok 4.5", description: "이전 세대 모델" },
+  { id: "grok-4.5", label: "Grok 4.5", description: phrase("이전 세대 모델") },
 ];
 
 // `--reasoning-effort`가 받는 값(grok 1.0.5 문서 기준).

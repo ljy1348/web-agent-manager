@@ -13,7 +13,8 @@ import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { HistoryCache } from "./history-cache";
 import { readWorktree } from "./git-workspaces";
-import { managedProjectlessWorkspace, mergeProjectlessProjects, projectlessProject, projectlessWorkspace } from "./projectless";
+import { lastRecordedAt } from "./idle-chat-reaper";
+import { isTemporaryFolder, managedProjectlessWorkspace, mergeProjectlessProjects, projectlessProject, projectlessWorkspace } from "./projectless";
 import type { ApprovalService } from "./approval";
 import type { AgentAccountService } from "./agent-accounts";
 import { setChatBusy, shouldHealStuckBusy } from "../core/chat-busy";
@@ -22,7 +23,13 @@ import type { HookObserver } from "./agent-hook-events";
 import type { TaskCommandService } from "./task-command-service";
 import { canonicalPath, isInsideRoot, stripWindowsVerbatimPrefix } from "../core/security";
 import { PROVIDER_LABELS } from "../core/provider-labels";
-import { normalizePrompt } from "../core/prompt-match";
+import { normalizePrompt, promptsMatch } from "../core/prompt-match";
+import { restMs } from "../core/startup-progress";
+import { runningLoop, RUNNING_LOOPS } from "./chat-loops";
+import { INTERRUPTED_BY_USER, isUserTurn, matchesQuestion, recordTurnEnds, resumeTurnResults, settleTurns, type TurnResult } from "./turn-results";
+
+// 새 대화를 이어 붙일 빈 채팅의 조건. 공급자와 계정을 차례로 넣는다. 다른 계정에서 생긴 대화를 붙이면 채팅의 계정이 뒤바뀐다(#435).
+const BLANK_CHAT = "c.provider = ? AND c.provider_session_id IS NULL AND (c.account_id = ? OR c.account_id IS NULL)";
 
 // 세션 저장소 아래의 JSONL 파일을 재귀적으로 찾는다. Task 도구로 뜬 서브에이전트 기록
 // (`<세션ID>/subagents/agent-*.jsonl`)은 내부 레코드에 자기 고유 ID 없이 부모 세션의 sessionId를
@@ -33,7 +40,10 @@ function findJsonlFiles(root: string): string[] {
   if (!fs.existsSync(root)) return [];
   const output: string[] = [];
   const walk = (directory: string): void => {
-    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    let entries: fs.Dirent[];
+    // 훑는 사이 CLI나 자동 정리가 지운 폴더는 건너뛴다. 여기서 던지면 서버 전체가 꺼진다(#286).
+    try { entries = fs.readdirSync(directory, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
       if (entry.isDirectory() && entry.name === "subagents") continue;
       const target = path.join(directory, entry.name);
       if (entry.isDirectory()) walk(target);
@@ -99,16 +109,10 @@ function delegationBelongsToTurn(createdAt: string, turnAt: string | undefined):
   return created <= ended + 60_000;
 }
 
-interface HeldCompletion {
-  chatId: number;
-  eventId: string;
-  provider: string;
-  title: string;
-  cwd: string;
+// 완료 알림을 미루는 까닭. 표(turn_results.held_for)에 적어 서버가 다시 켜져도 이어서 기다린다.
+interface HeldFor {
   delegationIds: string[];
-  // 앱 푸시 본문에 보여줄 마지막 응답 앞부분.
-  excerpt: string;
-  // 뒤에서 도는 작업 때문에 미룬 알림인지. 한도를 넘겨 보낼 때 아직 도는 작업이 있다고 알린다.
+  // 뒤에서 도는 작업 때문에 미뤘는지. 한도를 넘겨 보낼 때 아직 도는 작업이 있다고 알린다.
   background: boolean;
 }
 
@@ -126,25 +130,28 @@ const EMPTY_SETTLED_MS = 10 * 60_000;
 const BUSY_QUIET_MS = 30_000;
 // 서버를 켠 뒤 남은 기록을 읽을 때, 한 번에 이만큼만 읽고 다른 요청에 차례를 넘긴다.
 const STARTUP_SLICE_MS = 40;
-const STARTUP_PAUSE_MS = 15;
 // 다른 앱에서 이 시간 안에 쓴 대화는 2초마다 확인한다.
 const EXTERNAL_WATCH_MS = 60 * 60_000;
-const INTERRUPTED_BY_USER = /^\s*\[Request interrupted by user/;
 
 const PUSH_EXCERPT_LENGTH = 120;
 // 응답 본문이 아닌 중간 기록(도구 호출·결과, 진행 설명 등)은 알림 미리보기에서 뺀다.
-const NON_REPLY_KINDS = new Set(["tool_call", "tool_result", "progress_update", "task_notification", "local_command", "compact_summary", "skill_instructions", "cli_note"]);
+const NON_REPLY_KINDS = new Set(["tool_call", "tool_result", "progress_update", "task_notification", "local_command", "compact_summary", "skill_instructions", "cli_note", "peer_message"]);
 
 // 마지막 assistant 본문을 한 줄로 정리해 알림에 넣을 길이로 자른다.
 export function completionExcerpt(messages: HistorySession["messages"]): string {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
     if (message.role !== "assistant" || NON_REPLY_KINDS.has(message.kind)) continue;
-    const text = message.content.replace(/\s+/g, " ").trim();
-    if (!text) continue;
-    return text.length > PUSH_EXCERPT_LENGTH ? `${text.slice(0, PUSH_EXCERPT_LENGTH).trimEnd()}…` : text;
+    const text = shorten(message.content);
+    if (text) return text;
   }
   return "";
+}
+
+// 푸시 본문에 넣을 한 줄로 줄인다.
+function shorten(content: string): string {
+  const text = content.replace(/\s+/g, " ").trim();
+  return text.length > PUSH_EXCERPT_LENGTH ? `${text.slice(0, PUSH_EXCERPT_LENGTH).trimEnd()}…` : text;
 }
 
 // 발견 세션의 작업 경로가 허용된 루트 내부인지 확인한다.
@@ -194,9 +201,9 @@ function firstHistoryCwd(file: string): string | null {
   }
 }
 
-// 기록이 그사이 바뀌었는지 견줄 값을 만든다.
-function fileStamp(stat: fs.Stats): string {
-  return `${stat.mtimeMs}:${stat.size}`;
+// 기록이 그사이 바뀌었는지 견줄 값을 만든다. 턴의 끝을 기록 밖에 적는 공급자(Antigravity)는 그 값도 함께 본다(#400).
+function fileStamp(stat: fs.Stats, adapter: ProviderAdapter, file: string): string {
+  return `${stat.mtimeMs}:${stat.size}:${adapter.turnState?.(file) ?? ""}`;
 }
 
 // 공급자 전역 세션 기록을 프로젝트·채팅 테이블에 동기화한다.
@@ -211,12 +218,12 @@ export class HistorySynchronizer {
   // 채팅별로 마지막에 본 기록의 폴더. 폴더가 바뀐 순간을 알아내는 데 쓴다(#267).
   private readonly sessionFolders = new Map<number, string>();
   private readonly lastSeenTurnEnd = new Map<number, string>();
-  // 부모 턴은 끝났지만 위임이 남아 아직 보내지 않은 완료 알림.
-  private readonly heldCompletions = new Map<number, HeldCompletion>();
-  // 채팅별로 뒤에서 도는 작업과 마지막 종료 시각(#108).
+  // 켤 때 지난번에 읽은 자리를 이어받았고 아직 다시 읽지 않은 채팅
+  private readonly resumedChats = new Set<number>();
+  // 채팅별로 뒤에서 도는 작업과 마지막 종료 시각(#108·#108).
   private readonly backgroundByChat = new Map<number, { adapter: ProviderAdapter; file: string; tasks: HistoryBackgroundTask[]; endedAt: string | null; commands: HistoryBackgroundCommand[]; sessionId: string }>();
-  // 본문 파일별로 마지막에 확인한 "토큰이 붙은 메시지 수". 사이드카 갱신이 실제 토큰 추가인지 가린다.
-  private readonly lastTokenUsageCount = new Map<string, number>();
+  // 본문 파일별로 마지막에 확인한 "토큰이 붙은 메시지 수"와 턴의 끝. 사이드카 갱신이 화면에 보일 변화인지 가린다.
+  private readonly lastSidecarState = new Map<string, string>();
   // 꺼진 채팅 가운데 마지막 질문의 답변이 끝나지 않은 기록(#151).
   private readonly openTurns = new Map<number, { adapter: ProviderAdapter; file: string; sessionId: string }>();
   // WAM이 그 채팅을 마지막으로 켜 두고 있던 시각.
@@ -258,8 +265,10 @@ export class HistorySynchronizer {
   // 수백 개의 과거 JSONL을 전부 재귀 열거·stat해 4 vCPU 서버 기준 약 3~4% CPU를 상시 사용했다.
   start(activeIntervalMs = 2_000, discoveryIntervalMs = 30_000): void {
     this.database.prepare("UPDATE chats SET external_busy = 0 WHERE external_busy = 1").run();
+    resumeTurnResults(this.database);
     this.releaseAbsorbedChats();
     this.revealExternalChats();
+    this.fillConversationTimes();
     mergeProjectlessProjects(this.database, this.config);
     try {
       // 채팅이 없어도 골라서 새 채팅을 시작할 수 있게 미리 만들어 둔다(#104).
@@ -291,11 +300,17 @@ export class HistorySynchronizer {
         OR id IN (SELECT chat_id FROM prompt_commands WHERE state IN ('dispatching', 'delivered', 'queued', 'delivery_unknown'))
         OR id IN (SELECT target_chat_id FROM delegations WHERE completed_at IS NULL AND status <> 'failed')
         OR id IN (SELECT source_chat_id FROM delegations WHERE completed_at IS NULL AND status <> 'failed')
-        OR id IN (SELECT chat_id FROM rate_limit_waits) OR id IN (SELECT chat_id FROM goal_runs WHERE status = 'running')
-        OR id IN (SELECT chat_id FROM assignment_runs WHERE status = 'running')
+        OR id IN (SELECT chat_id FROM turn_results WHERE state = 'checking')
+        OR id IN (SELECT chat_id FROM rate_limit_waits) OR id IN (SELECT chat_id FROM (${RUNNING_LOOPS}))
     `).all() as Array<{ id: number; historyFile: string | null; createdAt: string }>;
     const chatIds = new Set(attention.map((chat) => chat.id));
     const files = new Set(attention.map((chat) => chat.historyFile));
+    // 꺼져 있는 사이 끝난 턴을 알리도록, 열려 있던 채팅은 지난번에 읽은 자리부터 본다(#400).
+    for (const { chatId, lastMessageId, turnEndedAt } of this.fileStates.positions()) {
+      if (!chatIds.has(chatId)) continue;
+      this.lastSeenMessageId.set(chatId, lastMessageId); this.resumedChats.add(chatId);
+      if (turnEndedAt) this.lastSeenTurnEnd.set(chatId, turnEndedAt); else this.lastSeenTurnEnd.delete(chatId);
+    }
     // 아직 기록이 연결되지 않은 채팅이 있으면 그 뒤에 쓴 기록에서 바로 찾는다.
     const unboundSince = Math.min(...attention.filter((chat) => !chat.historyFile)
       .map((chat) => Date.parse(chat.createdAt.includes("T") ? chat.createdAt : `${chat.createdAt.replace(" ", "T")}Z`)));
@@ -309,7 +324,7 @@ export class HistorySynchronizer {
     });
     // 열려 있는 채팅은 방금 읽었으므로 굳은 표시를 찾느라 다시 읽지 않는다.
     this.finishSyncCycle(false, false);
-    this.startupTimer = setTimeout(() => this.continueStartup(), STARTUP_PAUSE_MS);
+    this.startupTimer = setTimeout(() => this.continueStartup(), restMs(0));
     this.startupTimer.unref();
   }
 
@@ -333,7 +348,7 @@ export class HistorySynchronizer {
       this.rememberSource(historyFile, file);
       adapter.rememberVisibleHistoryFile?.(file);
     }
-    this.seenFiles.set(file, fileStamp(stat));
+    this.seenFiles.set(file, fileStamp(stat, adapter, file));
     return true;
   }
 
@@ -346,7 +361,7 @@ export class HistorySynchronizer {
       if (Date.now() >= until || performance.now() - startedAt >= STARTUP_SLICE_MS) break;
     }
     if (this.startupFiles.size) {
-      this.startupTimer = setTimeout(() => this.continueStartup(), STARTUP_PAUSE_MS);
+      this.startupTimer = setTimeout(() => this.continueStartup(), restMs(performance.now() - startedAt));
       this.startupTimer.unref();
       return;
     }
@@ -395,7 +410,7 @@ export class HistorySynchronizer {
       return;
     }
     const mtime = stat.mtimeMs;
-    const stamp = fileStamp(stat);
+    const stamp = fileStamp(stat, adapter, file);
     if (this.seenFiles.get(file) === stamp) return;
     const blocked = this.blockedFiles.get(file);
     if (blocked?.mtimeMs === mtime && !isAllowedProject(blocked.cwd, this.config.allowedRoots)) return;
@@ -421,11 +436,13 @@ export class HistorySynchronizer {
     this.rememberSource(session.historyFile, file);
     // 한 세션이 본문 파일과 사이드카 파일(턴 종료·턴 토큰)로 나뉘는 공급자(Grok)에서는, 사이드카만
     // 바뀌어도 채팅 API가 읽는 본문 파일 캐시에는 새 토큰이 반영되지 않는다. 다만 사이드카는 턴
-    // 중에도 계속 쌓이므로 실제 토큰 추가일 때만 본문 캐시를 버린다.
+    // 중에도 계속 쌓이므로 토큰이 늘었거나 턴이 끝났을 때만 본문 캐시를 버린다.
     if (session.historyFile !== file) {
       const usageCount = session.messages.reduce((count, message) => count + (message.tokenUsage ? 1 : 0), 0);
-      if (this.lastTokenUsageCount.get(session.historyFile) !== usageCount) {
-        this.lastTokenUsageCount.set(session.historyFile, usageCount);
+      // 답 없이 오류로 끝난 턴은 토큰이 늘지 않으므로 턴의 끝도 함께 본다(#400).
+      const sidecar = JSON.stringify([usageCount, session.turnEndedAt, session.turnFailed, session.turnInterrupted]);
+      if (this.lastSidecarState.get(session.historyFile) !== sidecar) {
+        this.lastSidecarState.set(session.historyFile, sidecar);
         this.historyCache.invalidate(session.historyFile);
       }
     }
@@ -491,7 +508,8 @@ export class HistorySynchronizer {
     // 다시 읽으므로 시작·30초 발견 주기에만 실행한다 — 큰 진행 중 JSONL을 2초마다 재파싱하면 전체
     // 디렉터리 탐색을 줄여도 같은 CPU 스파이크가 남는다.
     if (recoverStuckBusy) this.recoverStuckBusyChats();
-    if (notifyCompletion) this.flushHeldCompletions();
+    settleTurns(this.database);
+    if (notifyCompletion) this.sendCompletions();
   }
 
   // 모든 공급자의 변경된 JSONL 파일을 발견·동기화한다. 계정마다 설정 디렉터리가 갈라지므로 등록된
@@ -523,19 +541,28 @@ export class HistorySynchronizer {
       WHERE history_file IS NOT NULL AND (status IN ('starting', 'running', 'resuming', 'stopping') OR external_busy = 1 OR updated_at >= ?)
     `).all(new Date(Date.now() - EXTERNAL_WATCH_MS).toISOString()) as Array<{ provider: string; accountId: number | null; historyFile: string }>;
     const checked = new Set<string>();
-    for (const row of rows) {
-      const adapter = this.adapters.find((item) => item.id === row.provider);
-      if (!adapter) continue;
-      const accountId = row.accountId ?? this.accounts.defaultAccount(adapter.id).id;
-      const sources = this.sourceFilesByHistoryFile.get(row.historyFile) ?? new Set([row.historyFile]);
-      for (const file of sources) {
-        const key = `${adapter.id}\u0000${accountId}\u0000${file}`;
-        if (checked.has(key)) continue;
-        checked.add(key);
-        this.syncFile(adapter, accountId, file, notifyCompletion);
-      }
-    }
+    for (const row of rows) this.syncSources(row, notifyCompletion, checked);
     this.finishSyncCycle(notifyCompletion, false);
+  }
+
+  // 채팅 하나의 기록을 지금 읽는다. 새 글을 넣기 직전에 불러 앞 턴의 끝을 놓치지 않게 한다(#400).
+  syncChat(chatId: number): void {
+    const row = this.database.prepare("SELECT provider, account_id AS accountId, history_file AS historyFile FROM chats WHERE id = ? AND history_file IS NOT NULL").get(chatId) as { provider: string; accountId: number | null; historyFile: string } | undefined;
+    if (row) this.syncSources(row, true);
+  }
+
+  // 채팅의 기록이 여러 파일로 나뉘어 있으면 모두 확인한다. checked에 있는 파일은 건너뛴다.
+  private syncSources(row: { provider: string; accountId: number | null; historyFile: string }, notifyCompletion: boolean, checked = new Set<string>()): void {
+    const adapter = this.adapters.find((item) => item.id === row.provider);
+    if (!adapter) return;
+    const accountId = row.accountId ?? this.accounts.defaultAccount(adapter.id).id;
+    const sources = this.sourceFilesByHistoryFile.get(row.historyFile) ?? new Set([row.historyFile]);
+    for (const file of sources) {
+      const key = `${adapter.id}\u0000${accountId}\u0000${file}`;
+      if (checked.has(key)) continue;
+      checked.add(key);
+      this.syncFile(adapter, accountId, file, notifyCompletion);
+    }
   }
 
   // 파일이 더 안 바뀌어 persist가 건너뛰어져도, 종료가 확인된 채팅의 busy 고착은 다음 전체 주기에 푼다.
@@ -597,6 +624,16 @@ export class HistorySynchronizer {
     `).run(`web_agent_manager_${"[0-9a-f]".repeat(16)}`);
   }
 
+  // 대화 시각을 저장하지 않던 버전의 채팅은 기록 끝에서 한 번만 읽어 채운다(#329).
+  private fillConversationTimes(): void {
+    const chats = this.database.prepare("SELECT id, history_file AS file FROM chats WHERE origin = 'user' AND conversation_at IS NULL AND history_file IS NOT NULL").all() as Array<{ id: number; file: string }>;
+    const fill = this.database.prepare("UPDATE chats SET conversation_at = ? WHERE id = ?");
+    for (const chat of chats) {
+      const at = lastRecordedAt(chat.file);
+      if (Number.isFinite(at)) fill.run(new Date(at).toISOString(), chat.id);
+    }
+  }
+
   // 예전 버전이 홈 폴더 프로젝트에 묶은 채팅을 원래 폴더의 프로젝트로 옮긴다(#122). 그대로 두면 이어서 작업할 때 홈에서 실행된다.
   // 기록의 마지막 cwd는 작업 중 cd로 바뀌므로 대화를 시작한 첫 cwd만 믿는다. 사용자가 정리한 프로젝트의 채팅은 다시 드러나지 않게 둔다.
   private releaseAbsorbedChats(): void {
@@ -653,7 +690,7 @@ export class HistorySynchronizer {
   private projectlessTarget(session: Pick<HistorySession, "provider" | "historyFile">, normalizedPath: string): { project: { id: number }; workspace: string } | null {
     const managed = managedProjectlessWorkspace(this.database, normalizedPath);
     if (managed) return { project: projectlessProject(this.database, this.config), workspace: managed };
-    const workspace = projectlessWorkspace(session.provider, normalizedPath, session.historyFile);
+    const workspace = projectlessWorkspace(session.provider, normalizedPath, session.historyFile) ?? (isTemporaryFolder(this.config, normalizedPath) ? normalizedPath : null);
     if (!workspace) return null;
     const manual = this.database.prepare("SELECT path FROM projects WHERE source = 'manual' AND active = 1").all() as Array<{ path: string }>;
     if (manual.some((project) => isInsideRoot(normalizedPath, project.path))) return null;
@@ -704,10 +741,13 @@ export class HistorySynchronizer {
           "SELECT 1 FROM retained_deleted_sessions WHERE provider = ? AND provider_session_id = ?",
         ).get(session.provider, session.sessionId);
         if (retainedDeleted) return null;
+        // 계정을 바꾼 채팅이 되돌아올 때 이을 대화다. 다른 채팅으로 등록하면 이을 수 없다(#435).
+        if (this.database.prepare("SELECT 1 FROM chat_conversations WHERE provider = ? AND provider_session_id = ?").get(session.provider, session.sessionId)) return null;
       }
       // worktree 채팅은 프로젝트 경로가 아니라 worktree 경로로 찾아야 아래 경로 매칭에서 놓치지 않는다.
+      // 밖에서 만든 대화가 같은 폴더에 먼저 등록됐을 수 있어, 그 폴더의 마지막 채팅이 아니라 비어 있는 채팅을 찾는다.
       if (!chat && worktreeOwner) {
-        chat = this.database.prepare("SELECT id FROM chats WHERE id = ? AND provider_session_id IS NULL").get(worktreeOwner.id) as { id: number } | undefined;
+        chat = this.database.prepare(`SELECT c.id FROM chats c WHERE ${BLANK_CHAT} AND c.worktree_path = ? ORDER BY c.id DESC LIMIT 1`).get(session.provider, accountId, normalizedPath) as { id: number } | undefined;
       }
       if (!chat) {
         // 일반 웹 채팅도 실제로 전달한 첫 프롬프트를 짧게 영속 보존한다. Codex처럼 새 session ID를
@@ -722,13 +762,13 @@ export class HistorySynchronizer {
             FROM chat_history_claims h
             JOIN chats c ON c.id = h.chat_id
             JOIN projects p ON p.id = c.project_id
-            WHERE c.provider = ? AND c.provider_session_id IS NULL AND p.path = ?
-              AND c.worktree_path IS NULL AND (c.account_id = ? OR c.account_id IS NULL)
+            WHERE ${BLANK_CHAT} AND p.path = ?
+              AND c.worktree_path IS NULL
               AND c.status IN ('starting', 'running', 'resuming', 'stopped')
-          `).all(session.provider, normalizedPath, accountId) as Array<{ id: number; createdAt: string; prompt: string }>;
+          `).all(session.provider, accountId, normalizedPath) as Array<{ id: number; createdAt: string; prompt: string }>;
           const firstUserAt = Date.parse(firstUserMessage.createdAt);
           const matched = claims
-            .filter((candidate) => normalizePrompt(candidate.prompt) === firstUserPrompt)
+            .filter((candidate) => promptsMatch(firstUserMessage.content, candidate.prompt))
             .map((candidate) => ({ ...candidate, distance: Math.abs(Date.parse(candidate.createdAt) - firstUserAt) }))
             .filter((candidate) => Number.isFinite(candidate.distance) && candidate.distance <= 60 * 60 * 1_000)
             .sort((left, right) => left.distance - right.distance || left.id - right.id)[0];
@@ -747,11 +787,12 @@ export class HistorySynchronizer {
             FROM delegations d
             JOIN chats c ON c.id = d.target_chat_id
             JOIN projects p ON p.id = c.project_id
-            WHERE c.provider = ? AND c.provider_session_id IS NULL AND p.path = ?
+            WHERE ${BLANK_CHAT} AND p.path = ?
               AND c.worktree_path IS NULL AND d.status IN ('pending', 'sent')
             ORDER BY d.created_at DESC, d.rowid DESC
-          `).all(session.provider, normalizedPath) as Array<{ id: number; deliveredPrompt: string }>;
-          const matched = candidates.find((candidate) => normalizePrompt(candidate.deliveredPrompt) === firstUserPrompt);
+          `).all(session.provider, accountId, normalizedPath) as Array<{ id: number; deliveredPrompt: string }>;
+          const firstUserRaw = session.messages.find((message) => message.role === "user")?.content ?? "";
+          const matched = candidates.find((candidate) => promptsMatch(firstUserRaw, candidate.deliveredPrompt));
           if (matched) chat = { id: matched.id };
         }
       }
@@ -766,18 +807,22 @@ export class HistorySynchronizer {
         // 상태끼리는 기존 FIFO를 유지해 동시에 시작된 세션을 오래된 순서로 스캔해도 회전하지 않게 한다.
         chat = this.database.prepare(`
           SELECT c.id FROM chats c JOIN projects p ON p.id = c.project_id
-          WHERE c.provider = ? AND c.provider_session_id IS NULL AND p.path = ? AND c.worktree_path IS NULL
+          WHERE ${BLANK_CHAT} AND p.path = ? AND c.worktree_path IS NULL
           ORDER BY
             CASE WHEN c.status IN ('starting', 'resuming', 'running') THEN 0 ELSE 1 END,
             c.busy DESC,
             c.created_at ASC,
             c.id ASC
           LIMIT 1
-        `).get(session.provider, normalizedPath) as { id: number } | undefined;
+        `).get(session.provider, accountId, normalizedPath) as { id: number } | undefined;
       }
       // 공급자가 주는 더 나은 표시 제목(displayTitle: Claude는 claude --resume 화면과 같은 CLI 표시
       // 이름, 없으면 aiTitle)이 있으면 그걸, 없으면 원래대로 첫 메시지 기반 제목을 쓴다.
       const preferredTitle = session.displayTitle?.trim() || session.title;
+      // 파일 수정 시각(Claude·Codex의 updatedAt)은 CLI가 켜져 있기만 해도 늦어진다. 둘 중 이른 쪽이 실제로 대화한 시각에 가깝다(#329).
+      // Grok의 답에는 질문한 때가 들어 있어 턴이 끝난 때도 함께 본다(#359).
+      const lastMessageAt = [session.messages.at(-1)?.createdAt, session.turnEndedAt].filter((at): at is string => Boolean(at)).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1);
+      const conversationAt = lastMessageAt && Date.parse(lastMessageAt) < Date.parse(session.updatedAt) ? lastMessageAt : session.updatedAt;
       if (chat) {
         // worktree 세션이 별도 프로젝트에 붙어 원본 화면에서 답변이 보이지 않던 문제 때문에 기존 채팅도
         // 올바른 프로젝트로 되돌린다. 되돌리는 건 worktree 소유자가 확인된 경우뿐이다 — 일반 채팅까지
@@ -817,9 +862,9 @@ export class HistorySynchronizer {
         this.database.prepare(`
           UPDATE chats SET provider_session_id = ?, history_file = ?, account_id = ?,
             title = CASE WHEN title_source = 'manual' THEN title ELSE ? END,
-            updated_at = ?, status = CASE WHEN status = 'starting' THEN 'running' ELSE status END
+            updated_at = ?, conversation_at = ?, status = CASE WHEN status = 'starting' THEN 'running' ELSE status END
           WHERE id = ?
-        `).run(session.sessionId, session.historyFile, accountId, preferredTitle, session.updatedAt, chat.id);
+        `).run(session.sessionId, session.historyFile, accountId, preferredTitle, session.updatedAt, conversationAt, chat.id);
         this.database.prepare("DELETE FROM chat_history_claims WHERE chat_id = ?").run(chat.id);
       } else {
         // 사용자가 정리한(active=0) 프로젝트의 세션은 다시 채팅으로 만들지 않는다. 이게 없으면 채팅을
@@ -838,10 +883,10 @@ export class HistorySynchronizer {
         // 예외: Windows와 macOS는 그 PC의 Claude 앱·Codex 앱 대화를 관리하는 게 목적이라 일반 목록에 보인다(#142, #145).
         const origin = this.config.showExternalChats ? "user" : "delegation";
         const result = this.database.prepare(`
-          INSERT INTO chats(project_id, provider, account_id, provider_session_id, tmux_name, status, title, history_file, worktree_path, git_branch, created_at, updated_at, origin)
-          VALUES (?, ?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO chats(project_id, provider, account_id, provider_session_id, tmux_name, status, title, history_file, worktree_path, git_branch, created_at, updated_at, conversation_at, origin)
+          VALUES (?, ?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(project.id, session.provider, accountId, session.sessionId, `web_agent_manager_${tmuxSuffix}`, preferredTitle, session.historyFile,
-          worktreeOwner ? normalizedPath : projectless?.workspace ?? null, worktreeOwner?.branch ?? null, session.createdAt, session.updatedAt, origin);
+          worktreeOwner ? normalizedPath : projectless?.workspace ?? null, worktreeOwner?.branch ?? null, session.createdAt, session.updatedAt, conversationAt, origin);
         chat = { id: Number(result.lastInsertRowid) };
       }
       return { chatId: chat.id };
@@ -874,12 +919,14 @@ export class HistorySynchronizer {
     const previousIndex = previousLastMessageId !== undefined ? session.messages.findIndex((message) => message.id === previousLastMessageId) : -1;
     const newMessages = previousIndex >= 0 ? session.messages.slice(previousIndex + 1) : last ? [last] : [];
     if (last) this.lastSeenMessageId.set(chatId, last.id);
+    const resumed = this.resumedChats.delete(chatId) && previousIndex >= 0;
     // 사용량 한도 등으로 assistant 메시지 없이 턴이 끝날 수도 있어, 새 메시지 유무와 별개로
     // 턴 종료 자체도 감지해야 "응답 생성 중" 표시가 영영 안 풀리는 문제를 막을 수 있다.
     // isTurnEnd는 "지금 턴이 끝나 있는가"(수준)다. 같은 종료 시각을 사이드카가 한 번 더 persist해도
-    // 도구 결과로 busy를 다시 올리지 않는다. 완료 알림만 엣지(처음 본 종료 시각)로 보낸다.
+    // 도구 결과로 busy를 다시 올리지 않는다. 같은 시각에 끝난 새 턴도 있으므로 알릴지는 결과 줄마다 정한다.
     const currentTurnComplete = !!session.turnEndedAt;
-    const isTurnEndEdge = currentTurnComplete && this.lastSeenTurnEnd.get(chatId) !== session.turnEndedAt;
+    const seenEnd = this.lastSeenTurnEnd.get(chatId) ?? null;
+    const isTurnEndEdge = currentTurnComplete && seenEnd !== session.turnEndedAt;
     if (session.turnEndedAt) this.lastSeenTurnEnd.set(chatId, session.turnEndedAt);
     const limitNotice = adapter.id === "claude" ? newMessages.length ? pendingLimitNotice(newMessages, new Date()) : null
       : isTurnEndEdge && session.limitNotice && isLimitStillPending(session.limitNotice, session.turnEndedAt!, new Date()) ? session.limitNotice : null;
@@ -903,26 +950,30 @@ export class HistorySynchronizer {
       else this.openTurns.delete(chatId);
     } else {
       if (decision.markBusy) setChatBusy(this.database, this.realtime, chatId, true);
-      if (decision.clearBusy) setChatBusy(this.database, this.realtime, chatId, false);
+      // 켤 때는 여러 턴을 한꺼번에 읽으므로, 앞 턴이 끝났다고 지금 하는 일까지 쉬는 것으로 보지 않는다.
+      if (decision.clearBusy && (settled || !resumed)) setChatBusy(this.database, this.realtime, chatId, false);
     }
     // Claude가 턴을 끝냈다면 훅 요청에도 더 이상 응답을 기다리지 않으므로 유실된 HTTP 대기를 정리한다.
     if (adapter.id === "claude" && decision.notifyCompletion) {
       this.approvals.closeCompletedClaudeApprovals(chatId, "Claude 응답이 완료되어 자동으로 정리되었습니다.");
     }
     this.backgroundByChat.set(chatId, { adapter, file: session.historyFile, tasks: session.backgroundTasks ?? [], endedAt: session.backgroundEndedAt ?? null, commands: session.backgroundCommands ?? [], sessionId: session.sessionId });
-    const completionEdge = decision.notifyCompletion && (!session.turnEndedAt || isTurnEndEdge);
-    // WAM이 켜지 않은 대화의 답변이 방금 끝났으면 '앱 완료'로 보여준다(#197). WAM이 막 끈 채팅과 사용자가 멈춘 답변은 뺀다.
-    if (completionEdge && notifyCompletion && chatState?.status === "stopped" && last && !INTERRUPTED_BY_USER.test(last.content)
+    // 새로 읽은 기록에서 끝난 턴을 모두 적고, 방금 끝난 것마다 알릴지 정한다(#400). 그사이 다음 턴이 시작됐어도 앞 턴의 끝을 잃지 않는다.
+    const ends = recordTurnEnds(this.database, { id: chatId, provider: adapter.id }, session, previousIndex >= 0 ? previousIndex + 1 : Math.max(0, session.messages.length - 1), previousIndex >= 0 ? seenEnd : undefined);
+    const latest = ends.find((end) => end.next_asked_at === null);
+    // 세션에 남은 끝이 이미 본 것이면 지난 턴의 것이다. 같은 시각에 끝난 새 턴은 새로 읽은 글이 있다.
+    const turnEdge = decision.notifyCompletion && latest?.notice === null && (!session.turnEndedAt || isTurnEndEdge || newMessages.length > 0);
+    // 다음 질문이 이어진 턴은 지난번에 읽은 뒤에 끝난 것만 들어 있다. 켤 때는 지난번에 읽은 자리를 찾은 채팅만 알린다.
+    for (const end of ends) if (end !== latest || turnEdge) this.decideNotice(chatId, session, end, notifyCompletion || resumed, chatState?.origin ?? "user");
+    // WAM이 켜지 않은 대화의 답변이 방금 끝났으면 '앱 완료'로 보여준다(#197). WAM이 막 끈 채팅은 뺀다.
+    if (turnEdge && latest?.outcome === "answer" && notifyCompletion && chatState?.status === "stopped" && last
       && Date.now() > (this.lastManagedAt.get(chatId) ?? 0) + EXTERNAL_STOP_GRACE_MS) {
       const doneAt = new Date().toISOString();
       this.database.prepare("UPDATE chats SET external_busy = 0, external_done_at = ? WHERE id = ?").run(doneAt, chatId);
       this.realtime.broadcast("chat_external_busy", { chatId, busy: false, doneAt });
     }
-    if (completionEdge) {
-      this.considerCompletionNotification(chatId, session, last, notifyCompletion, chatState?.origin ?? "user");
-      // 시작 스캔의 과거 턴과 종료된 외부 채팅은 훅 대조 대상이 아니므로 실시간 주기의 실행 중 채팅만 센다.
-      if (notifyCompletion && chatState && chatState.status !== "stopped") this.hookObserver?.recordPollingTurnEnd(adapter.id, chatId);
-    }
+    // 시작 스캔의 과거 턴과 종료된 외부 채팅은 훅 대조 대상이 아니므로 실시간 주기의 실행 중 채팅만 센다.
+    if (turnEdge && notifyCompletion && chatState && chatState.status !== "stopped") this.hookObserver?.recordPollingTurnEnd(adapter.id, chatId);
     return { chatId, unfinished };
   }
 
@@ -961,62 +1012,55 @@ export class HistorySynchronizer {
     return background.tasks.filter((task) => Date.now() - Date.parse(task.startedAt) < BACKGROUND_HOLD_MS);
   }
 
-  // 위임 채팅은 알림을 생략하고, 부모는 미완료 위임이나 뒤에서 도는 작업이 있으면 완료 알림을 보류한다.
-  private considerCompletionNotification(
-    chatId: number,
-    session: HistorySession,
-    last: HistorySession["messages"][number] | undefined,
-    notifyCompletion: boolean,
-    origin: string,
-  ): void {
-    if (origin === "delegation") return;
-    // 목표를 반복하거나 과제를 진행하는 동안에는 단계마다 알리지 않고 답이 필요하거나 끝났을 때 알린다(#164, #211).
-    if (this.database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running' UNION ALL SELECT 1 FROM assignment_runs WHERE chat_id = ? AND status = 'running'").get(chatId, chatId)) return;
-    const completionKey = session.turnEndedAt ?? last?.id ?? session.updatedAt;
-    const held: HeldCompletion = {
-      chatId,
-      eventId: `completed:${session.provider}:${session.sessionId}:${completionKey}`,
-      provider: session.provider,
-      title: session.title,
-      cwd: session.cwd,
-      delegationIds: [],
-      excerpt: completionExcerpt(session.messages),
-      background: this.activeBackgroundTasks(chatId).length > 0,
-    };
-    const open = listOpenSourceDelegations(this.database, chatId);
-    const turnAt = session.turnEndedAt ?? last?.createdAt ?? session.updatedAt;
-    const relevant = notifyCompletion ? open : open.filter((row) => delegationBelongsToTurn(row.created_at, turnAt));
-    if (relevant.length || held.background) {
-      held.delegationIds = relevant.map((row) => row.id);
-      this.heldCompletions.set(chatId, held);
-      return;
+  // 끝난 턴의 완료를 알릴지 정해 표에 적는다. 위임 채팅은 알리지 않고, 부모는 미완료 위임이나 뒤에서 도는 작업이 있으면 미룬다.
+  // 목표 반복, 과제, 취약점 고치기를 하는 동안에는 단계마다 알리지 않고 답이 필요하거나 끝났을 때 알린다(#164, #211, #403).
+  private decideNotice(chatId: number, session: HistorySession, end: TurnResult, notifyCompletion: boolean, origin: string): void {
+    if (end.notice !== null) return;
+    let held: HeldFor | null = null; let wanted = false;
+    // 사용자가 멈춘 턴은 끝난 일이 아니고, 한도로 멈춘 턴은 한도 알림이 따로 간다.
+    if (origin !== "delegation" && (end.outcome === "answer" || end.outcome === "error") && !runningLoop(this.database, chatId)) {
+      const open = listOpenSourceDelegations(this.database, chatId);
+      const relevant = notifyCompletion ? open : open.filter((row) => delegationBelongsToTurn(row.created_at, end.ended_at));
+      const background = this.activeBackgroundTasks(chatId).length > 0;
+      if (relevant.length || background) held = { delegationIds: relevant.map((row) => row.id), background };
+      // 자식 채팅의 질문에 에이전트가 답하고 끝난 턴은 사용자가 할 일이 없다. 답하지 않은 질문이 남았으면 알린다(#257).
+      wanted = held !== null || (notifyCompletion && !this.answeredChildQuestion(session, end));
     }
-    if (!notifyCompletion) return;
-    // 자식 채팅의 질문에 에이전트가 답하고 끝난 턴은 사용자가 할 일이 없다. 답하지 않은 질문이 남았으면 알린다(#257).
-    if (this.answeredChildQuestion(session)) return;
-    this.heldCompletions.delete(chatId);
-    this.emitCompletion(held);
+    this.database.prepare("UPDATE turn_results SET notice = ?, held_for = ? WHERE chat_id = ? AND ended_at = ? AND notice IS NULL").run(wanted ? "wanted" : "none", held && JSON.stringify(held), chatId, end.ended_at);
   }
 
-  // 마지막으로 받은 말이 자식 채팅의 질문이고 이미 답했으면 true다.
-  private answeredChildQuestion(session: HistorySession): boolean {
-    const asked = [...session.messages].reverse().find((message) => message.role === "user")?.content.trim() ?? "";
+  // 그 턴에서 받은 말이 자식 채팅의 질문이고 이미 답했으면 true다.
+  private answeredChildQuestion(session: HistorySession, end: TurnResult): boolean {
+    const asked = session.messages.find((message) => matchesQuestion(message, end))?.content.trim() ?? "";
     const id = /^\[WAM 위임\] .*자식 채팅 #\d+.*질문하고 답을 기다립니다/.test(asked) ? asked.match(/questionId: ([0-9a-f-]{36})/)?.[1] : undefined;
     return Boolean(id) && !this.database.prepare("SELECT 1 FROM delegation_questions WHERE id = ? AND status = 'open' UNION ALL SELECT 1 FROM remote_delegations WHERE question_id = ?").get(id, id);
   }
 
-  // 보류해 둔 부모 완료 알림을, 위임과 뒤에서 돌던 작업이 모두 끝나고 부모도 한가할 때 한 번 보낸다.
-  private flushHeldCompletions(): void {
-    for (const [chatId, held] of [...this.heldCompletions]) {
-      if (listOpenSourceDelegations(this.database, chatId).length) continue;
-      const parent = this.database.prepare("SELECT busy FROM chats WHERE id = ?").get(chatId) as { busy: number } | undefined;
-      if (parent?.busy === 1) continue;
-      if (this.activeBackgroundTasks(chatId).length) continue;
-      const background = this.backgroundByChat.get(chatId);
-      if (held.background && background?.endedAt && Date.now() - Date.parse(background.endedAt) < BACKGROUND_FOLLOW_UP_MS) continue;
-      this.heldCompletions.delete(chatId);
-      this.emitCompletion(held, this.failureSummary(held.delegationIds));
+  // 무엇으로 끝났는지 확정된 턴의 완료를 턴마다 한 번 알린다. 미뤄 둔 것은 위임과 뒤에서 돌던 작업이 모두 끝나고 부모도 한가할 때 보낸다.
+  private sendCompletions(): void {
+    const rows = this.database.prepare("SELECT * FROM turn_results WHERE notice = 'wanted' AND state <> 'checking' ORDER BY ended_at").all() as TurnResult[];
+    for (const row of rows) {
+      const held = row.held_for ? JSON.parse(row.held_for) as HeldFor : null;
+      let notice: "sent" | "none" = row.state === "answer" || row.state === "error" ? "sent" : "none";
+      if (held && notice === "sent") {
+        // 미루는 사이 다음 턴이 끝났으면 그 턴이 대신 알리고, 다음 턴이 멈췄으면 보내지 않는다.
+        const newer = this.database.prepare("SELECT state, notice FROM turn_results WHERE chat_id = ? AND ended_at > ? ORDER BY ended_at DESC LIMIT 1").get(row.chat_id, row.ended_at) as Pick<TurnResult, "state" | "notice"> | undefined;
+        if (newer?.state === "limit" || newer?.state === "stopped" || newer?.notice === "sent" || (newer?.notice === "wanted" && newer.state !== "checking")) notice = "none";
+        else if (newer?.state === "checking" || this.stillWorking(row.chat_id, held)) continue;
+      }
+      // 보내는 사이 서버가 꺼져도 두 번 알리지 않게 먼저 적는다.
+      if (!this.database.prepare("UPDATE turn_results SET notice = ? WHERE chat_id = ? AND ended_at = ? AND notice = 'wanted'").run(notice, row.chat_id, row.ended_at).changes) continue;
+      if (notice === "sent") this.emitCompletion(row, held);
     }
+  }
+
+  // 미뤄 둔 완료 알림을 아직 보내면 안 되는지 본다.
+  private stillWorking(chatId: number, held: HeldFor): boolean {
+    if (listOpenSourceDelegations(this.database, chatId).length) return true;
+    if ((this.database.prepare("SELECT busy FROM chats WHERE id = ?").get(chatId) as { busy: number }).busy === 1) return true;
+    if (this.activeBackgroundTasks(chatId).length) return true;
+    const endedAt = this.backgroundByChat.get(chatId)?.endedAt;
+    return Boolean(held.background && endedAt && Date.now() - Date.parse(endedAt) < BACKGROUND_FOLLOW_UP_MS);
   }
 
   // 보류했던 위임 ID 가운데 실패로 끝난 건수를 센다.
@@ -1030,31 +1074,44 @@ export class HistorySynchronizer {
     return { total: row.total, failed: row.failed ?? 0 };
   }
 
-  // 푸시·ntfy와 브라우저용 task_completed 이벤트를 함께 보낸다.
-  private emitCompletion(held: HeldCompletion, summary?: { total: number; failed: number }): void {
+  // 푸시·ntfy와 브라우저용 task_completed 이벤트를 함께 보낸다. 오류로 끝난 턴이면 답 대신 그 이유를 넣는다(#400).
+  private emitCompletion(end: TurnResult, held: HeldFor | null): void {
+    const chatId = end.chat_id; const failed = end.state === "error";
+    // 사용자가 바꾼 채팅 제목이 있으면 그것을 쓴다.
+    const chat = this.database.prepare("SELECT c.provider, c.provider_session_id AS sessionId, c.title, c.history_file AS historyFile, COALESCE(c.worktree_path, p.path) AS cwd FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?")
+      .get(chatId) as { provider: Provider; sessionId: string | null; title: string | null; historyFile: string | null; cwd: string };
+    const excerpt = failed ? shorten(end.detail ?? "") : completionExcerpt(this.turnMessages(chat, end));
     const lines = [
-      "AI 작업이 완료되었습니다.",
-      `공급자: ${held.provider}`,
-      `프로젝트: ${path.basename(held.cwd)}`,
+      failed ? `AI 작업이 오류로 끝났습니다. ${excerpt}` : "AI 작업이 완료되었습니다.",
+      `공급자: ${chat.provider}`,
+      `프로젝트: ${path.basename(chat.cwd)}`,
     ];
-    if (summary && summary.failed > 0) {
+    const summary = this.failureSummary(held?.delegationIds ?? []);
+    if (summary.failed > 0) {
       lines.push(`위임 작업 ${summary.total}건 중 ${summary.failed}건이 실패했습니다.`);
     }
-    const running = held.background ? this.backgroundByChat.get(held.chatId)?.tasks.length ?? 0 : 0;
+    const running = held?.background ? this.backgroundByChat.get(chatId)?.tasks.length ?? 0 : 0;
     if (running) lines.push(`뒤에서 ${running}개 작업이 계속 돌고 있습니다.`);
-    lines.push(`${this.config.publicUrl}/?chat=${held.chatId}`);
-    // 사용자가 바꾼 채팅 제목이 있으면 그것을 쓴다.
-    const chatTitle = (this.database.prepare("SELECT title FROM chats WHERE id = ?").get(held.chatId) as { title: string | null } | undefined)?.title || held.title;
-    const provider = PROVIDER_LABELS[held.provider] ?? held.provider;
-    const failed = summary && summary.failed > 0 ? ` · 위임 ${summary.failed}건 실패` : "";
+    lines.push(`${this.config.publicUrl}/?chat=${chatId}`);
+    const provider = PROVIDER_LABELS[chat.provider] ?? chat.provider;
     const push = {
-      title: `#${held.chatId} · ${chatTitle || "제목 없음"}`,
-      body: `${provider}${failed} · ${held.excerpt || "작업이 완료되었습니다."}`,
-      chatId: held.chatId,
+      title: `#${chatId} · ${chat.title || "제목 없음"}`,
+      body: `${provider}${summary.failed > 0 ? ` · 위임 ${summary.failed}건 실패` : ""} · ${failed ? "오류로 끝남: " : ""}${excerpt || "작업이 완료되었습니다."}`,
+      chatId,
     };
-    void this.notifications.notify(held.eventId, "task_completed", lines.join("\n"), { push });
+    void this.notifications.notify(`completed:${chat.provider}:${chat.sessionId}:${end.ended_at}`, failed ? "task_failed" : "task_completed", lines.join("\n"), { push });
     // chat_busy:false는 도구 호출 사이 턴 종료 등 완료가 아닌 경우에도 뜨므로, 브라우저 알림은 실제
     // 완료(decision.notifyCompletion)에만 반응하도록 별도 이벤트로 분리해 보낸다.
-    this.realtime.broadcast("task_completed", { chatId: held.chatId, provider: held.provider, title: held.title });
+    this.realtime.broadcast(failed ? "task_failed" : "task_completed", { chatId, provider: chat.provider, title: chat.title });
+  }
+
+  // 되감기로 사라진 질문에는 다른 턴의 답을 붙이지 않는다.
+  private turnMessages(chat: { provider: Provider; historyFile: string | null }, end: TurnResult): HistorySession["messages"] {
+    const adapter = this.adapters.find((item) => item.id === chat.provider);
+    const messages = adapter && chat.historyFile ? this.historyCache.get(adapter, chat.historyFile)?.messages ?? [] : [];
+    const asked = messages.findIndex((message) => matchesQuestion(message, end));
+    if (asked < 0 && end.question_id !== null) return [];
+    const next = messages.findIndex((message, index) => index > asked && isUserTurn(message));
+    return asked < 0 ? messages : messages.slice(asked + 1, next < 0 ? undefined : next);
   }
 }

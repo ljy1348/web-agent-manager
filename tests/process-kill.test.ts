@@ -9,6 +9,7 @@ import type { SystemMetricsService } from "../src/server/services/system-metrics
 import type { SlackNotifier } from "../src/server/services/slack";
 import type { NtfyNotifier } from "../src/server/services/ntfy";
 import { createOperationsRouter } from "../src/server/routes/operations-routes";
+import { CliUpdateService } from "../src/server/services/cli-updates";
 import { CodexAdapter } from "../src/server/providers/codex";
 import { ClaudeAdapter } from "../src/server/providers/claude";
 import type { ProviderAdapter } from "../src/server/providers/provider";
@@ -50,7 +51,7 @@ function buildApp(
     adapters,
     { settings: () => ({ enabled: true, timeoutHours: 24 }) } as unknown as IdleChatReaper,
     readVersion,
-    runCliUpdate,
+    new CliUpdateService(adapters, usageMonitor, readVersion, runCliUpdate),
     codexShadow as never,
   ));
   // 실제 서버(index.ts)와 같은 오류 처리 규약: 던져진 Error 메시지를 400으로 변환한다.
@@ -67,6 +68,16 @@ async function listen(app: express.Express): Promise<number> {
   return (server.address() as AddressInfo).port;
 }
 
+describe("모든 폴더 허용의 본인 확인 (#303)", () => {
+  it("승인 카드에서 눌러도 최근 본인 확인이 없으면 다시 확인하게 한다", async () => {
+    const port = await listen(buildApp("admin"));
+    const decide = async (decision: string) => { const response = await fetch(`http://127.0.0.1:${port}/approvals/a/decision`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision }) }); return [response.status, (await response.json()).reauthRequired]; };
+    expect(await decide("acceptAllFolders")).toEqual([403, true]);
+    // 한 번만 허용하는 것은 막지 않고 승인 처리까지 간다(시험용 처리기가 비어 있어 400).
+    expect(await decide("accept")).toEqual([400, undefined]);
+  });
+});
+
 describe("초기화권 사용 API 안전장치", () => {
   it("관리자는 Codex 초기화권 사용 결과를 받는다", async () => {
     const calls: string[] = [];
@@ -81,12 +92,28 @@ describe("초기화권 사용 API 안전장치", () => {
     const response = await fetch(`http://127.0.0.1:${port}/usage/codex/reset-credit/redeem`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accountId: 7 }),
+      body: JSON.stringify({ accountId: 7, confirmed: { expiresAt: null } }),
     });
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ outcome: "reset", credits: { availableCount: 0, expiresAt: null } });
     expect(calls).toEqual(["codex:7"]);
+  });
+
+  it("고른 초기화권 종류를 그대로 넘기고 잘못된 값은 거부한다(#352)", async () => {
+    const calls: unknown[] = [];
+    const used = { id: "fable", label: "Fable reset", count: 1, expiresAt: null };
+    const usage = { list: () => [], redeemResetCredit: async (...args: unknown[]) => { calls.push(args); return { outcome: "reset", before: { availableCount: 1, expiresAt: null }, after: { availableCount: 0, expiresAt: null }, used }; } } as unknown as UsageMonitor;
+    const port = await listen(buildApp("admin", undefined, undefined, true, usage));
+    const seen = { label: "Fable reset", expiresAt: null };
+    const redeem = (kind: unknown, confirmed: unknown = seen) => fetch(`http://127.0.0.1:${port}/usage/codex/reset-credit/redeem`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountId: 7, kind, confirmed }) });
+    expect(await (await redeem("fable")).json()).toMatchObject({ outcome: "reset", used });
+    expect((await redeem("")).status).toBe(400);
+    expect((await redeem({ id: "fable" })).status).toBe(400);
+    // 무엇을 확인했는지 보내지 않는 옛 화면의 요청으로는 쓰지 않는다.
+    const old = await redeem("fable", null); expect(old.status).toBe(400); expect((await old.json()).error).toContain("쓴 초기화권은 없습니다");
+    expect((await redeem("fable", { label: 1, expiresAt: null })).status).toBe(400); expect((await redeem("fable", { label: null })).status).toBe(400);
+    expect(calls).toEqual([["codex", 7, { kind: "fable", confirmed: seen }]]);
   });
 
   it("일반 사용자는 초기화권 사용을 거부한다", async () => {
@@ -95,7 +122,7 @@ describe("초기화권 사용 API 안전장치", () => {
     const response = await fetch(`http://127.0.0.1:${port}/usage/codex/reset-credit/redeem`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accountId: 7 }),
+      body: JSON.stringify({ accountId: 7, confirmed: { expiresAt: null } }),
     });
 
     expect(response.status).toBe(403);
@@ -107,7 +134,7 @@ describe("초기화권 사용 API 안전장치", () => {
     const response = await fetch(`http://127.0.0.1:${port}/usage/codex/reset-credit/redeem`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accountId: 7 }),
+      body: JSON.stringify({ accountId: 7, confirmed: { expiresAt: null } }),
     });
 
     expect(response.status).toBe(400);
@@ -162,7 +189,7 @@ describe("초기화권 사용 API 안전장치", () => {
     const response = await fetch(`http://127.0.0.1:${port}/usage/claude/reset-credit/redeem`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accountId: 2 }),
+      body: JSON.stringify({ accountId: 2, confirmed: { expiresAt: null } }),
     });
 
     expect(response.status).toBe(200);
@@ -255,7 +282,8 @@ describe("프로세스 종료 API 안전장치", () => {
     await expect(response.json()).resolves.toEqual({
       status: "completed", provider: "codex", previousVersion: "codex-cli 1.0.0", currentVersion: "codex-cli 2.0.0", restartedMonitorCount: 2, warnings: [],
     });
-    expect(updateCalls.map(({ command, args }) => ({ command, args }))).toEqual([{ command: "codex", args: ["update"] }]);
+    // 윈도우에서 Volta로 설치한 codex는 Volta로 업데이트한다.
+    expect([{ command: "codex", args: ["update"] }, ...(process.platform === "win32" ? [{ command: "volta", args: ["install", "@openai/codex@latest"] }] : [])]).toContainEqual({ command: updateCalls[0].command, args: updateCalls[0].args }); expect(updateCalls).toHaveLength(1);
     expect(usageRestarts).toEqual(["codex"]);
 
     const runtime = await fetch(`http://127.0.0.1:${port}/runtime`);

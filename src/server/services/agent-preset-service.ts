@@ -6,6 +6,8 @@ import type { AppDatabase } from "../core/database";
 import type { Provider } from "../../shared/types";
 import { registeredProjectProfileRecommendation } from "./project-profile-recommendations";
 import { projectProfileLaunch } from "./project-profile-launch";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 export type ProjectTaskKind = "analysis" | "implementation" | "high_risk" | "operations";
 const PROJECT_TASK_KINDS: ProjectTaskKind[] = ["analysis", "implementation", "high_risk", "operations"];
@@ -43,10 +45,10 @@ interface AgentPresetVersionRow {
 function textValue(value: unknown, maximum: number, label: string, required: boolean): string | null {
   if (typeof value !== "string") {
     if (!required && (value === null || value === undefined)) return null;
-    throw new Error(`${label}은 문자열이어야 합니다.`);
+    throw new TextError("{label}은 문자열이어야 합니다.", { label: { text: label } });
   }
   const normalized = value.trim();
-  if ((!normalized && required) || normalized.length > maximum) throw new Error(`${label} 길이가 올바르지 않습니다.`);
+  if ((!normalized && required) || normalized.length > maximum) throw new TextError("{label} 길이가 올바르지 않습니다.", { label: { text: label } });
   return normalized || null;
 }
 
@@ -100,13 +102,13 @@ export class AgentPresetService {
 
   // 실험 없이 사용자가 검토한 일반 project profile의 첫 불변 version을 만든다.
   createManual(input: { projectId: number; userId: number; name: unknown; taskKind: unknown; configSnapshot: unknown; note?: unknown }): AgentPresetRecord {
-    const name = textValue(input.name, 200, "프로필 이름", true)!;
+    const name = textValue(input.name, 200, phrase("프로필 이름"), true)!;
     const taskKind = this.taskKind(input.taskKind);
     const project = this.database.prepare("SELECT id, path FROM projects WHERE id = ? AND active = 1").get(input.projectId) as { id: number; path: string } | undefined;
-    if (!project) throw new Error("프로젝트를 찾을 수 없습니다.");
+    if (!project) throw new TextError("프로젝트를 찾을 수 없습니다.");
     const config = this.profileConfig(input.configSnapshot, taskKind);
     projectProfileLaunch(JSON.stringify(config), project.path);
-    const note = textValue(input.note, 20_000, "프로필 메모", false);
+    const note = textValue(input.note, 20_000, phrase("프로필 메모"), false);
     const id = crypto.randomUUID();
     const versionId = crypto.randomUUID();
     this.database.transaction(() => {
@@ -116,7 +118,7 @@ export class AgentPresetService {
       this.database.prepare(`
         INSERT INTO agent_preset_versions(id, preset_id, version, config_snapshot_json, compatibility_json, note, created_by)
         VALUES (?, ?, 1, ?, ?, ?, ?)
-      `).run(versionId, id, JSON.stringify(config), JSON.stringify({ status: "unvalidated", warnings: ["사용자 검토 후 활성화가 필요합니다."] }), note, input.userId);
+      `).run(versionId, id, JSON.stringify(config), JSON.stringify({ status: "unvalidated", warnings: [phrase("사용자 검토 후 활성화가 필요합니다.")] }), note, input.userId);
     })();
     return this.list(input.projectId).find((preset) => preset.id === id)!;
   }
@@ -127,16 +129,16 @@ export class AgentPresetService {
       FROM agent_presets ap JOIN projects p ON p.id=ap.project_id
       WHERE ap.id = ? AND ap.project_id = ? AND ap.status <> 'archived' AND p.active=1`)
       .get(input.presetId, input.projectId) as { id: string; task_kind: ProjectTaskKind; project_path: string } | undefined;
-    if (!preset) throw new Error("프로필을 찾을 수 없습니다.");
+    if (!preset) throw new TextError("프로필을 찾을 수 없습니다.");
     const config = this.profileConfig(input.configSnapshot, preset.task_kind);
     projectProfileLaunch(JSON.stringify(config), preset.project_path);
-    const note = textValue(input.note, 20_000, "프로필 메모", false);
+    const note = textValue(input.note, 20_000, phrase("프로필 메모"), false);
     this.database.transaction(() => {
       const latest = this.database.prepare("SELECT COALESCE(MAX(version), 0) AS version FROM agent_preset_versions WHERE preset_id = ?").get(preset.id) as { version: number };
       this.database.prepare(`
         INSERT INTO agent_preset_versions(id, preset_id, version, config_snapshot_json, compatibility_json, note, created_by)
         VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(crypto.randomUUID(), preset.id, latest.version + 1, JSON.stringify(config), JSON.stringify({ status: "unvalidated", warnings: ["사용자 검토 후 활성화가 필요합니다."] }), note, input.userId);
+      `).run(crypto.randomUUID(), preset.id, latest.version + 1, JSON.stringify(config), JSON.stringify({ status: "unvalidated", warnings: [phrase("사용자 검토 후 활성화가 필요합니다.")] }), note, input.userId);
       this.database.prepare("UPDATE agent_presets SET updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(preset.id);
     })();
     return this.list(input.projectId).find((entry) => entry.id === preset.id)!;
@@ -150,7 +152,7 @@ export class AgentPresetService {
       JOIN projects project ON project.id=p.project_id
       WHERE p.id = ? AND p.project_id = ? AND v.id = ? AND p.status <> 'archived' AND project.active=1
     `).get(input.presetId, input.projectId, input.versionId) as { version: number; config_snapshot_json: string; project_path: string } | undefined;
-    if (!version) throw new Error("활성화할 프로젝트 프로필 version을 찾을 수 없습니다.");
+    if (!version) throw new TextError("활성화할 프로젝트 프로필 version을 찾을 수 없습니다.");
     projectProfileLaunch(version.config_snapshot_json, version.project_path);
     this.database.transaction(() => {
       this.database.prepare(`
@@ -167,7 +169,7 @@ export class AgentPresetService {
   draft(projectId: number, provider: Provider, taskKindValue: unknown): Record<string, unknown> {
     const taskKind = this.taskKind(taskKindValue);
     const project = this.database.prepare("SELECT name, path FROM projects WHERE id = ? AND active = 1").get(projectId) as { name: string; path: string } | undefined;
-    if (!project) throw new Error("프로젝트를 찾을 수 없습니다.");
+    if (!project) throw new TextError("프로젝트를 찾을 수 없습니다.");
     const instructions = ["AGENTS.md", "CLAUDE.md"].map((name) => ({ name, present: fs.existsSync(path.join(project.path, name)) }));
     const claudeFile = path.join(project.path, "CLAUDE.md");
     const claudeImportsAgents = instructions.every((entry) => !entry.present) || !instructions.find((entry) => entry.name === "AGENTS.md")?.present
@@ -207,26 +209,26 @@ export class AgentPresetService {
       },
       warnings: [
         ...instructions.filter((entry) => !entry.present).map((entry) => `${entry.name} 없음`),
-        ...(provider === "claude" && !claudeImportsAgents ? ["CLAUDE.md import 불일치"] : []),
-        ...(recipe.length ? [] : ["검증 명령 없음"]),
+        ...(provider === "claude" && !claudeImportsAgents ? [phrase("CLAUDE.md import 불일치")] : []),
+        ...(recipe.length ? [] : [phrase("검증 명령 없음")]),
         ...(recommendation?.warnings ?? []),
       ],
     };
   }
 
   private taskKind(value: unknown): ProjectTaskKind {
-    if (typeof value !== "string" || !PROJECT_TASK_KINDS.includes(value as ProjectTaskKind)) throw new Error("유효한 작업 종류가 필요합니다.");
+    if (typeof value !== "string" || !PROJECT_TASK_KINDS.includes(value as ProjectTaskKind)) throw new TextError("유효한 작업 종류가 필요합니다.");
     return value as ProjectTaskKind;
   }
 
   private profileConfig(value: unknown, taskKind: ProjectTaskKind): Record<string, unknown> {
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("프로필 설정 snapshot이 필요합니다.");
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new TextError("프로필 설정 snapshot이 필요합니다.");
     const config = structuredClone(value as Record<string, unknown>);
     const runtime = config.runtime;
     if (!runtime || typeof runtime !== "object" || !isProvider((runtime as Record<string, unknown>).provider)) {
-      throw new Error("프로필 runtime provider가 올바르지 않습니다.");
+      throw new TextError("프로필 runtime provider가 올바르지 않습니다.");
     }
-    if (config.taskKind !== undefined && config.taskKind !== taskKind) throw new Error("프로필 설정의 작업 종류가 일치하지 않습니다.");
+    if (config.taskKind !== undefined && config.taskKind !== taskKind) throw new TextError("프로필 설정의 작업 종류가 일치하지 않습니다.");
     config.taskKind = taskKind;
     return config;
   }

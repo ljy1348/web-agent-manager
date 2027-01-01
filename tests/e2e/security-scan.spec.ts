@@ -51,6 +51,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await page.clock.install(); await page.setViewportSize(viewport); await page.goto("/?chat=1");
     await expect(page.getByText("WAM 자동 메시지 · 취약점 검사 · 고치기")).toBeVisible();
     if (viewport.name === "mobile") await page.getByRole("button", { name: /상세 정보 열기/ }).click();
+    await page.getByRole("tab", { name: "작업" }).click();
     const panel = page.getByLabel("상세 정보", { exact: true }).locator(".security-panel");
     await panel.getByRole("button", { name: "검사 시작하기" }).click();
     const dialog = page.getByRole("dialog", { name: "취약점 검사" });
@@ -141,5 +142,6 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
 test("이 기능이 없는 이전 버전 컴퓨터에서는 취약점 검사 칸을 숨긴다", async ({ page }) => {
   const state = await mockApi(page); state.missing = true;
   await page.setViewportSize({ width: 1440, height: 900 }); await page.goto("/?chat=1");
+  await page.getByRole("tab", { name: "설정" }).click();
   await expect(page.getByRole("heading", { name: "오케스트레이션" })).toBeVisible(); await expect(page.locator(".security-panel")).toHaveCount(0);
 });

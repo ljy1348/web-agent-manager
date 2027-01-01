@@ -1,22 +1,28 @@
 import fs from "node:fs";
-import { codexSendNowKey, readCodexCliQueue, type CliSendNowKey } from "./cli-queue";
+import { codexSendNowKey, codexOpenElsewhere, readCodexCliQueue, type CliSendNowKey } from "./cli-queue";
+import type { OpenElsewhere } from "../../shared/cross-session";
+import { phrase } from "../../shared/i18n";
 import { answerCodexQuestion, readCodexQuestion } from "./codex-question";
 import { questionHint } from "./screen-question";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
-import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO, QuestionStep } from "./provider";
+import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, PastTurnEnd, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO, QuestionStep } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { currentRolloutFile, isCompressedRollout, readRollout, rolloutSize } from "./codex-rollout-file";
 import { attachTurnTokenUsage, extractContent, fallbackId, fileChangeDiff } from "./history-utils";
 import { endBackgroundTask, startBackgroundTask, upsertTokenEvent } from "./provider";
 import { canonicalPath, isInsideRoot, stripAnsi, stripWindowsVerbatimPrefix } from "../core/security";
+import { tomlArg } from "../core/windows-command";
 import { isExpiredResetTime } from "./usage-utils";
 import { isCodexResetCreditsScreenReady, parseCodexResetCreditsScreen } from "./codex-rate-limits";
 import { isCodexUsageKeepalivePrompt } from "../../shared/usage-keepalive";
 import { collectCodexModelOptions, collectCodexUsage } from "./codex-usage-collector";
 import { findExecutable } from "../services/agent-integration";
+import { isUserTurn } from "../services/turn-results";
 import { readShellModeDraft } from "./shell-mode";
+import { readStartupBlocker, type StartupBlocker } from "./startup-screen";
+import { TextError } from "../core/text-error";
 
 // Codex가 세션 시작 시 AGENTS.md 등 프로젝트 지침을 첫 user 턴으로 자동 주입할 때 붙이는 고정 헤더.
 const PROJECT_INSTRUCTIONS_MARKER = /^#\s+[\w.-]+\.md instructions\b/i;
@@ -176,7 +182,8 @@ interface CodexHistoryState extends BackgroundTaskState {
   createdAt: string;
   model: string | null;
   turnEndedAt: string | null;
-  limitNotice?: string | null;
+  turnInterrupted?: boolean;
+  pastTurnEnds: PastTurnEnd[];
   currentTurnId: string | null;
   messages: HistoryMessage[];
   tokenEvents: HistoryTokenEvent[];
@@ -217,6 +224,41 @@ function codexAsyncQuestions(questions: unknown[]): string {
     const labels = Array.isArray(options) ? options.map((option) => typeof option === "string" ? option : String((option as { label?: unknown } | null)?.label ?? "")).filter(Boolean) : [];
     return [[`**질문: ${title.trim()}**`, ...labels.map((label) => `- ${label}`)].join("\n")];
   }).join("\n\n");
+}
+
+// Codex 오류 필드(객체·문자열)에서 사람이 읽을 오류 문구를 꺼낸다(#339).
+function codexErrorReason(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (!value || typeof value !== "object") return "";
+  const record = value as Record<string, unknown>;
+  if (typeof record.message === "string" && record.message.trim()) return record.message.trim();
+  if (record.error) return codexErrorReason(record.error);
+  return "";
+}
+
+// 오류와 종료 기록 중 한쪽에만 한도 표시가 있어도 같은 오류 한 줄에 남긴다.
+function pushCodexError(state: CodexHistoryState, id: string, reason: string, createdAt: string, info: unknown): void {
+  const usageLimit = info === "usage_limit_exceeded" && !/workspace|spend cap/i.test(reason);
+  const last = state.messages.at(-1);
+  if (last?.role === "system" && last.kind === "error" && last.content === reason) {
+    if (usageLimit && !last.usageLimit) state.messages[state.messages.length - 1] = { ...last, usageLimit };
+    return;
+  }
+  state.messages.push({ id, role: "system", kind: "error", content: reason, createdAt, ...(usageLimit ? { usageLimit } : {}) });
+}
+
+// 현재 턴의 한도 안내도 기록에 남긴 오류에서 읽는다.
+function codexLimitNotice(state: CodexHistoryState): string | null {
+  const last = state.messages.at(-1);
+  return state.turnEndedAt && last?.usageLimit ? last.content : null;
+}
+
+// 다음 질문이 시작되기 전에 앞 질문의 끝을 따로 남긴다. 두 기록을 한꺼번에 읽어도 앞 턴의 결과를 잃지 않는다(#400).
+function keepPastTurnEnd(state: CodexHistoryState): void {
+  if (!state.turnEndedAt) return;
+  let question = state.messages.length - 1;
+  while (question >= 0 && !isUserTurn(state.messages[question])) question -= 1;
+  if (question >= 0) state.pastTurnEnds.push({ questionId: state.messages[question].id, turnEndedAt: state.turnEndedAt, limitNotice: codexLimitNotice(state), turnInterrupted: state.turnInterrupted });
 }
 
 // Codex JSONL 레코드 하나를 누적 세션 상태에 반영한다.
@@ -260,21 +302,32 @@ function applyCodexHistoryRecord(
       if (content) state.messages.push({ id: `${String(item.id ?? fallbackId(line))}:diff`, role: "tool", kind: "file_change", content,
         createdAt: String(record.timestamp ?? new Date().toISOString()), ...(state.currentTurnId ? { turnId: state.currentTurnId } : {}) });
     }
+    // API 400 등 치명적 오류가 task_complete 없이 event_msg: error로 남는 경우를 턴 종료·오류로 반영한다(#339).
+    if (payloadType === "error" && payload.will_retry !== true) {
+      const reason = codexErrorReason(payload);
+      if (reason) {
+        state.turnEndedAt = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
+        state.turnInterrupted = false;
+        pushCodexError(state, `${String(payload.turn_id ?? fallbackId(line))}:error`, reason, state.turnEndedAt, payload.codex_error_info);
+      }
+    }
     if (payloadType === "task_complete" || payloadType === "turn_aborted") {
       state.turnEndedAt = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
-      // 한도·모델 오류로 끝난 턴은 답 대신 오류만 남긴다. 채팅에 보이고, 한도면 풀릴 때까지 기다리게 한다(#227).
+      // 한도·모델 오류로 끝난 턴은 답 대신 오류만 남긴다. 채팅에 보이고, 한도면 풀릴 때까지 기다리게 한다(#227, #339).
       const failure = payload.error && typeof payload.error === "object" ? payload.error as Record<string, unknown> : null;
-      const reason = typeof failure?.message === "string" ? failure.message.trim() : "";
-      state.limitNotice = reason && failure?.codex_error_info === "usage_limit_exceeded" && !/workspace|spend cap/i.test(reason) ? reason : null;
-      if (reason) state.messages.push({ id: `${String(payload.turn_id ?? fallbackId(line))}:error`, role: "system", kind: "error", content: reason, createdAt: state.turnEndedAt });
+      const abortedReason = payloadType === "turn_aborted" && typeof payload.reason === "string" && payload.reason.trim() && payload.reason.trim() !== "interrupted" ? payload.reason.trim() : "";
+      const reason = codexErrorReason(payload.error) || abortedReason;
+      state.turnInterrupted = payloadType === "turn_aborted" && !reason;
+      if (reason) pushCodexError(state, `${String(payload.turn_id ?? fallbackId(line))}:error`, reason, state.turnEndedAt, failure?.codex_error_info);
     }
   }
   const message = parseCodexMessage(record, line);
   if (message) {
     if (state.currentTurnId && message.role !== "system") message.turnId = state.currentTurnId;
+    if (message.role === "user") keepPastTurnEnd(state);
     state.messages.push(message);
     // 새 사용자 턴이 시작되면 이전 task_complete는 현재 턴의 종료가 아니다.
-    if (message.role === "user") state.turnEndedAt = null;
+    if (message.role === "user") Object.assign(state, { turnEndedAt: null, turnInterrupted: false });
   }
   const tokenUsage = parseCodexTokenUsage(record);
   if (!tokenUsage) return;
@@ -593,6 +646,7 @@ function parseCodexHistory(file: string, endByteOffset?: number): HistorySession
     createdAt: stat.birthtime.toISOString(),
     model: null,
     turnEndedAt: null,
+    pastTurnEnds: [],
     currentTurnId: null,
     messages: [],
     tokenEvents: [],
@@ -624,7 +678,9 @@ function parseCodexHistory(file: string, endByteOffset?: number): HistorySession
     messages: state.messages,
     model: state.model,
     turnEndedAt: state.turnEndedAt,
-    limitNotice: state.turnEndedAt ? state.limitNotice ?? null : null,
+    limitNotice: codexLimitNotice(state),
+    turnInterrupted: Boolean(state.turnEndedAt && state.turnInterrupted),
+    pastTurnEnds: state.pastTurnEnds,
     currentTurnId: state.currentTurnId,
     lastCumulativeTokens: state.lastCumulativeTokens,
     tokenEvents: state.tokenEvents,
@@ -643,7 +699,8 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     createdAt: previous.createdAt,
     model: previous.model ?? null,
     turnEndedAt: previous.turnEndedAt ?? null,
-    limitNotice: previous.limitNotice ?? null,
+    turnInterrupted: previous.turnInterrupted,
+    pastTurnEnds: [...(previous.pastTurnEnds ?? [])],
     currentTurnId: previous.currentTurnId ?? [...previous.messages].reverse().find((item) => item.turnId)?.turnId ?? null,
     messages: [...previous.messages],
     tokenEvents: [...(previous.tokenEvents ?? [])],
@@ -667,7 +724,9 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     messages: state.messages,
     model: state.model,
     turnEndedAt: state.turnEndedAt,
-    limitNotice: state.turnEndedAt ? state.limitNotice ?? null : null,
+    limitNotice: codexLimitNotice(state),
+    turnInterrupted: Boolean(state.turnEndedAt && state.turnInterrupted),
+    pastTurnEnds: state.pastTurnEnds,
     currentTurnId: state.currentTurnId,
     lastCumulativeTokens: state.lastCumulativeTokens,
     tokenEvents: state.tokenEvents,
@@ -717,23 +776,24 @@ const TRY_AGAIN_TIME_PATTERN = /\btry again at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?
 const TRY_AGAIN_DATE_PATTERN = /\btry again at\s+[A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\s+\d{1,2}:\d{2}\s*(?:am|pm)\b/i;
 
 // Codex가 실제 한도 화면으로 찍은 최신 "try again at" 오류인지 판정한다.
+// 안내 뒤에 사용자가 글을 보냈으면 지난 안내다(#362).
 function detectCodexUsageLimit(tailLines: string[]): string | null {
-  let limitIndex = -1;
+  let limitIndex = -1; let limitEnd = tailLines.length;
   for (let index = tailLines.length - 1; index >= 0; index -= 1) {
     if (!/^\s*■?\s*you['’]ve hit your usage limit\b/i.test(tailLines[index])) continue;
     // 긴 안내는 여러 줄로 접힌다. 다음 빈 줄까지를 한 문장으로 본다(#227).
     const end = tailLines.findIndex((line, at) => at > index && !line.trim());
     const notice = tailLines.slice(index, end < 0 ? undefined : end).map((line) => line.trim()).join(" ");
-    if (TRY_AGAIN_TIME_PATTERN.test(notice) || TRY_AGAIN_DATE_PATTERN.test(notice) || /\btry again later\b/i.test(notice)) limitIndex = index;
+    if (TRY_AGAIN_TIME_PATTERN.test(notice) || TRY_AGAIN_DATE_PATTERN.test(notice) || /\btry again later\b/i.test(notice)) { limitIndex = index; if (end >= 0) limitEnd = end; }
     break;
   }
   if (limitIndex < 0) return null;
   const afterLimit = tailLines.slice(limitIndex + 1);
   const promptIndex = afterLimit.findIndex((line) => /^\s*›\s+\S/.test(line));
-  if (promptIndex < 0) return null;
+  if (promptIndex < 0 || afterLimit.slice(promptIndex + 1).some((line) => /^\s*›\s+\S/.test(line))) return null;
   const latest = afterLimit.slice(promptIndex).join("\n");
   if (/(?:esc|ctrl-c).*(?:interrupt|cancel|stop)|working\s*\(|thinking|generating|running command|executing|applying patch/i.test(latest)) return null;
-  return tailLines.slice(limitIndex).join("\n").trim();
+  return tailLines.slice(limitIndex, limitEnd).join("\n").trim();
 }
 
 interface CodexChoiceOption {
@@ -885,6 +945,32 @@ export function codexUpdateEnvironment(
   return { CODEX_HOME: home };
 }
 
+// 설치 방식(Volta · npm 글로벌 · standalone)에 맞는 Codex CLI 업데이트 명령을 고른다(#198, #340).
+// Volta/npm 설치본은 `codex update`가 실제 업그레이드 없이 안내만 출력하고 종료되므로 패키지 관리자 명령을 쓴다.
+export function codexUpdateCommand(
+  binary: string | null = findExecutable("codex"),
+  env: NodeJS.ProcessEnv = process.env,
+  defaultHome = path.join(os.homedir(), ".codex"),
+  find: (name: string) => string | null = findExecutable,
+): ProviderLaunch {
+  if (binary) {
+    const raw = binary.replace(/\\/g, "/");
+    let resolved = raw;
+    try { resolved = fs.realpathSync(binary).replace(/\\/g, "/"); } catch { /* 깨진 링크면 원본 경로로 판단 */ }
+    if (!codexStandaloneHome(resolved)) {
+      const isVolta = /(?:^|\/)\.?volta\/(?:bin\/codex(?:\.cmd|\.exe|\.ps1)?$|tools\/image\/(?:packages\/@openai\/codex|node\/[^/]+\/codex))/i;
+      if ((isVolta.test(raw) || isVolta.test(resolved)) && find("volta")) {
+        return { command: "volta", args: ["install", "@openai/codex@latest"] };
+      }
+      if (/\/node_modules\/@openai\/codex(?:\/|$)/i.test(resolved) && find("npm")) {
+        return { command: "npm", args: ["install", "-g", "@openai/codex@latest"] };
+      }
+    }
+  }
+  const updateEnv = codexUpdateEnvironment(binary, env, defaultHome);
+  return updateEnv ? { command: "codex", args: ["update"], env: updateEnv } : { command: "codex", args: ["update"] };
+}
+
 export class CodexAdapter implements ProviderAdapter {
   readonly id = "codex" as const;
   readonly displayLabel = "Codex";
@@ -894,12 +980,11 @@ export class CodexAdapter implements ProviderAdapter {
   // 주간이 아니라 이 창을 써야 한다. 주간 창은 상세 카드와 별도 초기화 알림 대상으로 남긴다.
   readonly usageWindowId = "five_hour";
   readonly usageResetWindowIds = ["five_hour", "weekly"];
-  readonly usageWindowLabels = { five_hour: "5시간", weekly: "주간" };
+  readonly usageWindowLabels = { five_hour: phrase("5시간"), weekly: phrase("주간") };
   readonly cliVersionCommand = { command: "codex", args: ["--version"] };
-  // 업데이트할 때마다 PATH의 codex가 속한 standalone 설치 폴더를 다시 확인해 CODEX_HOME으로 넘긴다(#198).
+  // 업데이트할 때마다 설치 방식(Volta · npm · standalone)을 다시 확인해 알맞은 명령을 돌려준다(#198, #340).
   get cliUpdateCommand(): ProviderLaunch {
-    const env = codexUpdateEnvironment();
-    return env ? { command: "codex", args: ["update"], env } : { command: "codex", args: ["update"] };
+    return codexUpdateCommand();
   }
   readonly historyRoot = path.join(os.homedir(), ".codex", "sessions");
 
@@ -961,13 +1046,13 @@ export class CodexAdapter implements ProviderAdapter {
   // 훅을 뺀 공통 Codex 실행 인자를 만든다.
   private baseLaunch(resumeSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch {
     if (profile?.allowedTools.length || profile?.disallowedTools.length) {
-      throw new Error("Codex TUI는 project profile 도구 allow/deny를 안전하게 적용할 수 없습니다.");
+      throw new TextError("Codex TUI는 project profile 도구 allow/deny를 안전하게 적용할 수 없습니다.");
     }
     const sandboxArgs = ["--sandbox", profile?.sandbox ?? "danger-full-access"];
     if (profile) {
       sandboxArgs.push("--ask-for-approval", profile.approvalMode);
       if (profile.model) sandboxArgs.push("--model", profile.model);
-      if (profile.reasoningEffort) sandboxArgs.push("--config", `model_reasoning_effort=${JSON.stringify(profile.reasoningEffort)}`);
+      if (profile.reasoningEffort) sandboxArgs.push("--config", `model_reasoning_effort=${tomlArg(profile.reasoningEffort)}`);
       for (const directory of profile.additionalWritePaths) sandboxArgs.push("--add-dir", directory);
     }
     return resumeSessionId
@@ -989,12 +1074,19 @@ export class CodexAdapter implements ProviderAdapter {
   evaluateHistorySync(context: HistorySyncContext): HistorySyncDecision {
     const markBusy = context.newMessages.some((message) => message.role === "user" && message.kind !== "tool_result")
       || context.newMessages.some((message) => message.role === "assistant" && message.kind === "tool_call");
-    const notifyCompletion = context.isTurnEnd && context.last?.role === "assistant" && context.last.kind !== "tool_call";
+    const { last } = context;
+    const notifyCompletion = context.isTurnEnd && (last?.role === "assistant" ? last.kind !== "tool_call" : last?.role === "system" && last.kind === "error");
     return { markBusy, clearBusy: context.isTurnEnd, notifyCompletion };
+  }
+
+  // 첫 실행 화면에는 채팅 입력을 넣지 않고 승인 카드로도 만들지 않는다(#258).
+  readStartupBlocker(output: string): StartupBlocker | null {
+    return readStartupBlocker("codex", output);
   }
 
   // Codex TUI가 입력 가능한 상태인지 판정한다.
   isReady(output: string): boolean {
+    if (this.readStartupBlocker(output)) return false;
     return isCodexReady(output);
   }
 
@@ -1013,12 +1105,18 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   // Codex가 "멈추고 바로 보내기"를 안내할 때만 Esc를 쓴다(#133).
+  // 두 번째로 연 화면은 읽기만 된다(#296).
+  openElsewhere({ screen }: { screen: string }): OpenElsewhere | null {
+    return codexOpenElsewhere(screen) ? { where: "unknown", blocked: true } : null;
+  }
+
   cliSendNowKey(screen: string): CliSendNowKey | null {
     return codexSendNowKey(screen);
   }
 
   // Codex도 Claude·Grok과 같은 미전송 초안 덮어쓰기 계약을 제공한다.
   readPromptDraft(output: string): string | null {
+    if (this.readStartupBlocker(output)) return null;
     return readCodexPromptDraft(output);
   }
 
@@ -1086,9 +1184,13 @@ export class CodexAdapter implements ProviderAdapter {
   // 빈 줄이 남아있으면 그 빈 줄들이 그대로 "마지막 N줄"이 되어 실제 내용을 통째로 놓친다 — 줄로
   // 자르기 전에 끝의 빈 줄부터 먼저 제거해야 한다.
   detectApproval(output: string): ApprovalHint | null {
+    if (this.readStartupBlocker(output)) return null;
     const tailLines = stripAnsi(output).slice(-5000).replace(/\s+$/, "").split("\n").slice(-15);
+    const limitMenu = parseCodexChoiceMenu(output);
+    if (limitMenu && /^\s*■?\s*you['’]ve hit your usage limit\b/im.test(limitMenu.summary) && limitMenu.options.some((option) => /\bwait\b|try again/i.test(option.label))) return { requestType: "rate_limit_options", summary: limitMenu.summary };
+    // 번호를 고르는 화면이 아니면 입력창은 그대로 쓸 수 있다. 막지 않고 한도 대기로만 올린다(#362).
     const usageLimitSummary = detectCodexUsageLimit(tailLines);
-    if (usageLimitSummary) return { requestType: "rate_limit_options", summary: usageLimitSummary };
+    if (usageLimitSummary) return { requestType: "session_limit_notice", summary: usageLimitSummary };
     if (/approaching rate limits/i.test(tailLines.join("\n"))) {
       const switchMenu = parseCodexChoiceMenu(output, CODEX_SELECT_FOOTER);
       if (switchMenu && /approaching rate limits/i.test(switchMenu.summary)) return { requestType: "model_switch_prompt", summary: switchMenu.summary.trim() };
@@ -1235,7 +1337,7 @@ export class CodexAdapter implements ProviderAdapter {
   private async waitForModelListMenu(io: TmuxIO): Promise<void> {
     if (!await io.waitForModelMenu("models", 1_500)) {
       io.sendEnter();
-      if (!await io.waitForModelMenu("models", 2_000)) throw new Error("Codex 모델 선택 화면을 찾지 못했습니다.");
+      if (!await io.waitForModelMenu("models", 2_000)) throw new TextError("Codex 모델 선택 화면을 찾지 못했습니다.");
     }
   }
 
@@ -1260,11 +1362,11 @@ export class CodexAdapter implements ProviderAdapter {
     const visible = codexMenu(io.snapshot())?.rows.find(wanted);
     if (visible?.index && visible.index < 10) io.sendText(String(visible.index));
     else if (await this.moveMenuCursor(io, wanted)) io.sendEnter();
-    else throw new Error("Codex 모델 선택 항목을 찾지 못했습니다.");
-    if (!await io.waitForModelMenu("efforts", 2_000)) throw new Error("Codex 추론 강도 선택 화면을 찾지 못했습니다.");
+    else throw new TextError("Codex 모델 선택 항목을 찾지 못했습니다.");
+    if (!await io.waitForModelMenu("efforts", 2_000)) throw new TextError("Codex 추론 강도 선택 화면을 찾지 못했습니다.");
     const menu = codexMenu(io.snapshot())!;
     const effort = effortId ? menu.rows.find((row) => codexEffortId(row.label) === effortId) : menu.rows.find((row) => row.cursor) ?? menu.rows[0];
-    if (!effort) throw new Error("이 Codex 모델은 고른 추론 강도를 지원하지 않습니다.");
+    if (!effort) throw new TextError("이 Codex 모델은 고른 추론 강도를 지원하지 않습니다.");
     // Enter나 번호로 고르면 전체 기본 모델까지 바뀐다. 이 채팅에만 적용하는 키가 있으면 그것을 쓴다.
     if (menu.session && await this.moveMenuCursor(io, (row) => row.id === effort.id)) io.sendText("s");
     else io.sendText(String(effort.index));

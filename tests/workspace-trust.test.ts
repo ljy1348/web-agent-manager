@@ -5,6 +5,9 @@ import { ClaudeAdapter } from "../src/server/providers/claude";
 import { CodexAdapter } from "../src/server/providers/codex";
 import { GrokAdapter } from "../src/server/providers/grok";
 
+// git 저장소로 만든 새 프로젝트에서 처음 띄울 때 실제로 캡처한 화면(WAM과 같은 256x36, 경로만 예시로 교체).
+const fixture = (name: string): string => fs.readFileSync(path.resolve("tests/fixtures/trust", name), "utf8");
+
 // Claude 2.1.289 실측 화면. 번호 없는 2지선다이고 기본 커서가 "No, exit"라, 모르고 Enter를 보내면 Claude가 종료됐다.
 const TRUST_SCREEN = [
   "────────────────────────────────────────────────────────────",
@@ -50,10 +53,16 @@ describe("Claude 작업 폴더 신뢰 확인", () => {
     const quoted = "⏺ 화면에 'Yes, I trust this folder'와 'Enter to confirm · Esc to cancel'이 보이면 신뢰를 고르세요.\n\n❯ ";
     expect(adapter.detectApproval(quoted)).toBeNull();
   });
-});
 
-// git 저장소로 만든 새 프로젝트에서 처음 띄울 때 실제로 캡처한 화면(WAM과 같은 256x36, 경로만 예시로 교체).
-const fixture = (name: string): string => fs.readFileSync(path.resolve("tests/fixtures/trust", name), "utf8");
+  it.each(["claude-2.1.352-hooks.txt", "claude-2.1.352-hooks-narrow.txt"])("훅이 든 저장소를 통째로 신뢰할지 묻는 화면도 감지하고, 카드에 폴더와 저장소를 모두 보인다 (%s)", (name) => {
+    const screen = fixture(name); const asked = adapter.detectApproval(screen);
+    expect(asked?.requestType).toBe("trust_directory");
+    expect(asked?.summary).toMatch(/^Accessing workspace:[^]*sample-task[^]*configures hooks[^]*Projects\/sample/);
+    expect(adapter.isReady(screen)).toBe(false);
+    expect(adapter.resolveApprovalInput("accept", "trust_directory", screen)).toBe("\u001b[B\r");
+    expect(adapter.resolveApprovalInput("decline", "trust_directory", screen)).toBe("\u001b");
+  });
+});
 
 describe("Codex·Grok 작업 폴더 신뢰 확인", () => {
   it("Codex 0.160.0의 새 신뢰 메뉴(Trust and continue / enter continue)를 감지하고 번호로 답한다", () => {

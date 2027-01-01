@@ -2,6 +2,7 @@ package com.webagentmanager.android;
 
 import android.content.Context;
 import android.webkit.CookieManager;
+import android.webkit.WebSettings;
 
 import org.json.JSONObject;
 
@@ -21,6 +22,16 @@ import java.util.Map;
 final class AuthenticatedApiClient {
     private AuthenticatedApiClient() {}
 
+    // 로그인하지 않은 상태. 연결 실패와 달리 다시 물어도 같으므로 로그인이 바뀔 때까지 기다린다(#379).
+    static final class SignedOutException extends IllegalStateException {
+        SignedOutException() { super("앱 로그인이 필요합니다."); }
+    }
+
+    // 로그인했지만 서버가 허락하지 않은 것. 다시 물어도 같으므로 로그인이 바뀔 때까지 기다린다(#379).
+    static final class RefusedException extends IllegalStateException {
+        RefusedException(String message) { super(message); }
+    }
+
     // 현재 WebView 로그인 세션의 서버 주소·쿠키·CSRF 값을 확인한다.
     static Session current(Context context) throws Exception {
         return current(context, ServerConfig.getBaseUrl(context));
@@ -29,18 +40,25 @@ final class AuthenticatedApiClient {
     // 서버 변경 전 등록했던 푸시 토큰은 옛 서버의 쿠키로 해제해야 한다.
     static Session current(Context context, String baseUrl) throws Exception {
         String cookies = CookieManager.getInstance().getCookie(baseUrl);
-        if (baseUrl.isEmpty() || cookies == null || cookies.isEmpty()) throw new IllegalStateException("앱 로그인이 필요합니다.");
-        HttpURLConnection connection = open(baseUrl + "/api/auth/me", cookies, "GET");
+        if (baseUrl.isEmpty() || cookies == null || cookies.isEmpty()) throw new SignedOutException();
+        HttpURLConnection connection = open(context, baseUrl + "/api/auth/me", cookies, "GET");
         Response response = response(connection);
-        if (response.status != 200) throw new IllegalStateException("앱 로그인이 필요합니다.");
+        if (response.status == 401) throw new SignedOutException();
+        if (response.status != 200) throw new IllegalStateException("서버에서 로그인 상태를 확인하지 못했습니다.");
         String csrfToken = response.json().optString("csrfToken", "");
         if (csrfToken.isEmpty()) throw new IllegalStateException("로그인 세션을 확인하지 못했습니다.");
-        return new Session(baseUrl, cookies, csrfToken);
+        return new Session(context.getApplicationContext(), baseUrl, cookies, csrfToken);
     }
 
     // 인증 세션으로 JSON API를 호출하고 상태 코드와 본문을 반환한다.
     static Response request(Session session, String path, String method, JSONObject body) throws Exception {
-        HttpURLConnection connection = open(session.baseUrl + path, session.cookies, method);
+        return request(session, path, method, body, 10_000);
+    }
+
+    // 서버가 할 일이 생길 때까지 붙들고 있는 API는 더 오래 기다린다(#372).
+    static Response request(Session session, String path, String method, JSONObject body, int readTimeoutMs) throws Exception {
+        HttpURLConnection connection = open(session.context, session.baseUrl + path, session.cookies, method);
+        connection.setReadTimeout(readTimeoutMs);
         connection.setRequestProperty("x-csrf-token", session.csrfToken);
         return send(connection, body);
     }
@@ -49,7 +67,7 @@ final class AuthenticatedApiClient {
     static Response anonymous(Context context, String path, JSONObject body) throws Exception {
         String baseUrl = ServerConfig.getBaseUrl(context);
         if (baseUrl.isEmpty()) throw new IllegalStateException("앱에서 서버 설정이 필요합니다.");
-        return send(open(baseUrl + path, "", "POST"), body);
+        return send(open(context, baseUrl + path, "", "POST"), body);
     }
 
     // 선택적 JSON 본문을 전송하고 응답을 공통 형식으로 읽는다.
@@ -64,8 +82,8 @@ final class AuthenticatedApiClient {
         return response(connection);
     }
 
-    // 쿠키와 보수적인 타임아웃을 적용한 서버 연결을 만든다.
-    private static HttpURLConnection open(String url, String cookies, String method) throws Exception {
+    // 쿠키와 보수적인 타임아웃을 적용한 서버 연결을 만든다. 서버가 화면과 다른 기기로 보지 않게 WebView와 같은 식별 문구를 쓴다(#371).
+    static HttpURLConnection open(Context context, String url, String cookies, String method) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
         connection.setRequestMethod(method);
         connection.setConnectTimeout(10_000);
@@ -73,6 +91,7 @@ final class AuthenticatedApiClient {
         connection.setInstanceFollowRedirects(false);
         if (cookies != null && !cookies.isEmpty()) connection.setRequestProperty("Cookie", cookies);
         connection.setRequestProperty("Accept", "application/json");
+        connection.setRequestProperty("User-Agent", WebSettings.getDefaultUserAgent(context));
         return connection;
     }
 
@@ -99,16 +118,21 @@ final class AuthenticatedApiClient {
 
     // 한 번 확인한 로그인 쿠키·CSRF 문맥을 연속 API 요청에서 재사용한다.
     static final class Session {
+        final Context context;
         final String baseUrl;
         final String cookies;
         final String csrfToken;
 
         // 확인된 인증 문맥의 불변 값을 묶는다.
-        Session(String baseUrl, String cookies, String csrfToken) {
+        Session(Context context, String baseUrl, String cookies, String csrfToken) {
+            this.context = context;
             this.baseUrl = baseUrl;
             this.cookies = cookies;
             this.csrfToken = csrfToken;
         }
+
+        // 앱이 지금 쓰는 서버와 로그인인지. 다시 로그인하거나 서버를 바꾸면 아니다.
+        boolean isCurrent() { return baseUrl.equals(ServerConfig.getBaseUrl(context)) && cookies.equals(CookieManager.getInstance().getCookie(baseUrl)); }
     }
 
     // HTTP 상태와 JSON 문자열을 함께 보존한다.

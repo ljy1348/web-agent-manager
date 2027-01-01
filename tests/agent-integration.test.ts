@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { AGENT_SKILL_NAMES } from "../src/server/services/agent-skill-installer";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AGENT_SKILL_NAMES, installGlobalAgentSkills } from "../src/server/services/agent-skill-installer";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import {
@@ -186,6 +186,45 @@ describe("에이전트 전역 연동 관리", () => {
     );
   });
 
+  it("예전 WAM 폴더가 없어져 끊어진 스킬 링크는 다시 잇고, 사용자가 둔 폴더는 덮어쓰지 않는다 (#309)", () => {
+    const { config } = createFixture();
+    const [first, second, ...rest] = AGENT_SKILL_NAMES;
+    const skills = path.join(config.homeDir!, ".codex", "skills");
+    fs.mkdirSync(path.join(skills, second), { recursive: true });
+    const old = path.join(config.rootDir, "old-wam");
+    fs.mkdirSync(old);
+    fs.symlinkSync(old, path.join(skills, first), process.platform === "win32" ? "junction" : "dir");
+    fs.rmdirSync(old);
+    const result = installGlobalAgentSkills("codex", config.homeDir!, config.rootDir);
+    expect(result.installed).toEqual([first, ...rest].map((name) => path.join(skills, name)));
+    expect(fs.readFileSync(path.join(skills, first, "SKILL.md"), "utf8")).toBe(first);
+    expect(result.errors).toEqual([expect.stringContaining("덮어쓰지 않았습니다")]);
+  });
+
+  it("대상을 잠시 읽지 못하는 링크는 지우지 않고, 새로 잇지 못하면 있던 링크를 되돌린다 (#308)", () => {
+    const { config } = createFixture();
+    const [first] = AGENT_SKILL_NAMES;
+    const skills = path.join(config.homeDir!, ".codex", "skills");
+    const link = path.join(skills, first);
+    const old = path.join(config.rootDir, "old-wam");
+    fs.mkdirSync(skills, { recursive: true });
+    fs.symlinkSync(old, link, process.platform === "win32" ? "junction" : "dir");
+    const stat = vi.spyOn(fs, "statSync").mockImplementationOnce(() => { throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }); });
+    expect(installGlobalAgentSkills("codex", config.homeDir!, config.rootDir).errors).toEqual([expect.stringContaining("EACCES")]);
+    stat.mockRestore();
+    expect(path.resolve(fs.readlinkSync(link))).toBe(old);
+    fs.writeFileSync(`${link}.wam-old`, "사용자 파일");
+    const symlink = vi.spyOn(fs, "symlinkSync").mockImplementationOnce(() => { throw new Error("EPERM: not permitted"); });
+    expect(installGlobalAgentSkills("codex", config.homeDir!, config.rootDir).errors).toEqual([expect.stringContaining("EPERM")]);
+    symlink.mockRestore();
+    expect(path.resolve(fs.readlinkSync(link))).toBe(old);
+    expect(fs.readdirSync(skills).filter((name) => name.startsWith(".wam-old-"))).toEqual([]);
+    // 임시로 옮겨 두는 이름과 같은 파일이 있어도 건드리지 않는다.
+    expect(installGlobalAgentSkills("codex", config.homeDir!, config.rootDir).errors).toEqual([]);
+    expect(fs.realpathSync(link)).toBe(fs.realpathSync(path.join(config.rootDir, "skills", first)));
+    expect(fs.readFileSync(`${link}.wam-old`, "utf8")).toBe("사용자 파일");
+  });
+
   it("Claude는 사용자 범위 MCP와 Claude 전역 스킬 경로를 사용한다", async () => {
     const fixture = createFixture();
     const runtime = fakeRuntime(new Set(["claude"]), fixture.installedMcp, fixture.calls);
@@ -287,6 +326,15 @@ describe("에이전트 전역 연동 관리", () => {
     await expect(manager.install("codex")).rejects.toThrow("codex CLI가 설치되어 있지 않습니다.");
     expect(fixture.calls).toHaveLength(0);
     expect(fs.existsSync(path.join(fixture.config.homeDir, ".codex"))).toBe(false);
+  });
+
+  it("켤 때 없던 CLI가 나중에 설치되면 다음 조회에서 알아본다 (#285)", async () => {
+    const fixture = createFixture(); const installed = new Set<string>();
+    const manager = new AgentIntegrationManager(fixture.config, fixture.database, fakeRuntime(installed, fixture.installedMcp, fixture.calls), fixture.config.homeDir);
+    const agy = async () => (await manager.status()).integrations.find((item) => item.provider === "antigravity")!;
+    expect((await agy()).cliInstalled).toBe(false);
+    installed.add("agy"); expect((await agy()).cliInstalled).toBe(true);
+    const { length } = fixture.calls; await agy(); expect(fixture.calls).toHaveLength(length);
   });
 
   it("시작 시 실패한 연동 상태를 API 조회마다 다시 실행하지 않는다", async () => {

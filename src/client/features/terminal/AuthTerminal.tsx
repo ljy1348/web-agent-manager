@@ -3,6 +3,7 @@ import { Copy, ExternalLink, Send } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import { requestReauthentication } from "../../api";
 import { copyText } from "../../lib/clipboard";
+import { t } from "../../lib/i18n";
 
 const URL_PATTERN = /https?:\/\/[^\s\x1b]+/g;
 // ANSI 이스케이프(색상·커서 이동 등)를 제거한다. 원본 PTY 바이트를 그대로 정규식에 넣으면 코드
@@ -55,7 +56,7 @@ export function AuthTerminal({ provider, socket }: { provider: string; socket: W
     const receive = (event: MessageEvent): void => {
       try {
         const message = JSON.parse(event.data);
-        if (message.type === "auth_terminal_reauth" && message.payload.provider === provider) void requestReauthentication("본인 확인 뒤 방금 입력한 내용을 다시 입력해 주세요.");
+        if (message.type === "auth_terminal_reauth" && message.payload.provider === provider) void requestReauthentication(t("본인 확인 뒤 방금 입력한 내용을 다시 입력해 주세요."));
         if (message.type !== "auth_terminal_output" || message.payload.provider !== provider) return;
         const data = String(message.payload.data || "");
         terminal.current?.write(data);
@@ -80,6 +81,7 @@ export function AuthTerminal({ provider, socket }: { provider: string; socket: W
     setDeviceCode("");
     setPasteValue("");
     socket.send(JSON.stringify({ type: "subscribe_auth_terminal", provider }));
+    return () => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "unsubscribe_auth_terminal", provider })); };
   }, [provider, socket]);
 
   // 별도 입력창에서 받은 텍스트를 터미널에 직접 타이핑한 것과 동일하게 전달한다. xterm 터미널에
@@ -92,10 +94,10 @@ export function AuthTerminal({ provider, socket }: { provider: string; socket: W
   }
 
   return <div className="auth-terminal-wrap">
-    {loginUrl && <a className="auth-login-link" href={loginUrl} target="_blank" rel="noreferrer"><ExternalLink size={15} />인증 페이지 열기</a>}
+    {loginUrl && <a className="auth-login-link" href={loginUrl} target="_blank" rel="noreferrer"><ExternalLink size={15} />{t("인증 페이지 열기")}</a>}
     {deviceCode && (
-      <button type="button" className="auth-device-code" onClick={() => copyText(deviceCode)} title="기기 코드 복사">
-        <Copy size={14} />{deviceCode} 복사
+      <button type="button" className="auth-device-code" onClick={() => copyText(deviceCode)} title={t("기기 코드 복사")}>
+        <Copy size={14} />{t("{code} 복사", { code: deviceCode })}
       </button>
     )}
     <div className="auth-terminal" ref={host} />
@@ -107,11 +109,11 @@ export function AuthTerminal({ provider, socket }: { provider: string; socket: W
         <input
           type="text"
           className="auth-paste-input"
-          placeholder="브라우저에서 받은 코드를 여기에 붙여넣고 전송하세요"
+          placeholder={t("브라우저에서 받은 코드를 여기에 붙여넣고 전송하세요")}
           value={pasteValue}
           onChange={(event) => setPasteValue(event.target.value)}
         />
-        <button type="submit" disabled={!pasteValue.trim()}><Send size={14} />전송</button>
+        <button type="submit" disabled={!pasteValue.trim()}><Send size={14} />{t("전송")}</button>
       </form>
     )}
   </div>;

@@ -1,5 +1,7 @@
+import { canManage } from "../../shared/computer-status";
 import { isSameUsageAccount, type UsageAccountRow } from "../../shared/usage-account";
 import type { FederationService } from "./federation";
+import { TextError } from "../core/text-error";
 
 const ANNOUNCE_INTERVAL_MS = 30_000;
 const LEASE_MS = 5 * 60_000;
@@ -27,9 +29,9 @@ export class KeepaliveOwner {
 
   // 메인이 맡겠다고 알린 계정 목록을 받아 둔다. 새 목록이 오면 이전 목록을 대신한다.
   accept(input: unknown): void {
-    if (!Array.isArray(input) || input.length > 100) throw new Error("세션 유지 계정 목록이 올바르지 않습니다.");
+    if (!Array.isArray(input) || input.length > 100) throw new TextError("세션 유지 계정 목록이 올바르지 않습니다.");
     const rows = input.map((item): UsageAccountRow => {
-      if (!item || typeof item !== "object" || typeof item.provider !== "string") throw new Error("세션 유지 계정 형식이 올바르지 않습니다.");
+      if (!item || typeof item !== "object" || typeof item.provider !== "string") throw new TextError("세션 유지 계정 형식이 올바르지 않습니다.");
       return {
         provider: item.provider,
         account_key: typeof item.account_key === "string" ? item.account_key : null,
@@ -51,7 +53,7 @@ export class KeepaliveOwner {
     if (this.busy) return;
     this.busy = true;
     try {
-      const nodes = this.federation.list();
+      const nodes = this.federation.list().filter(canManage);
       if (!nodes.length) return;
       const rows = this.usage()
         .filter((row) => row.data_status === "fresh" && this.now() - Date.parse(row.last_success_at ?? "") < FRESH_MS && !this.covers(row))

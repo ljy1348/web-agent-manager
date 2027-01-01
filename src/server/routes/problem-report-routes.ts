@@ -4,8 +4,9 @@ import { buildReport, issueUrl } from "../../../electron/problem-report.cjs";
 import { requireAdmin, requireNonTemporarySession } from "../core/auth";
 import type { AppDatabase } from "../core/database";
 import { readRecentLogs, type LogKind } from "../core/logger";
+import { phrase } from "../../shared/i18n";
 
-const LOG_TITLES: Partial<Record<LogKind, string>> = { app: "앱 기록", server: "서버 기록", client: "화면 기록" };
+const LOG_TITLES: Partial<Record<LogKind, string>> = { app: phrase("앱 기록"), server: phrase("서버 기록"), client: phrase("화면 기록") };
 
 // 형식만으로는 알아볼 수 없는 이름(사용자, 컴퓨터, 프로젝트, 채팅 제목)을 모아 신고 내용에서 가린다.
 function privateNames(database: AppDatabase): string[] {
@@ -28,7 +29,7 @@ export function createProblemReportRouter(database: AppDatabase, app: { version:
   // 사용자가 고친 내용으로 채워진 GitHub 신고 화면 주소를 만든다.
   router.post("/admin/problem-report/issue-url", requireAdmin, requireNonTemporarySession, (request, response) => {
     const report = request.body?.report;
-    if (typeof report !== "string" || !report.trim() || report.length > 200_000) return response.status(400).json({ error: "신고 내용을 확인해 주세요." });
+    if (typeof report !== "string" || !report.trim() || report.length > 200_000) return response.status(400).json({ error: phrase("신고 내용을 확인해 주세요.") });
     response.json({ url: issueUrl(report) });
   });
   return router;

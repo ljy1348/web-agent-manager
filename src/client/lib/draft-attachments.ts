@@ -21,6 +21,13 @@ export function joinDraft({ body, attachments }: DraftParts): string {
   return [...(body ? [body] : []), ...attachments.map((path) => `[첨부: ${path}]`)].join("\n");
 }
 
+// 보내지 못한 글을 되돌린다. 그 사이 새로 쓴 글과 파일이 있으면 지우지 않고 뒤에 이어 둔다(#308).
+export function prependDraft(failed: string, current: string): string {
+  if (!current.trim()) return failed;
+  const [first, second] = [splitDraft(failed), splitDraft(current)];
+  return joinDraft({ body: [first.body.trimEnd(), second.body].filter((text) => text.trim()).join("\n\n"), attachments: [...new Set([...first.attachments, ...second.attachments])] });
+}
+
 // 저장할 때 붙은 `시각_난수_`를 뺀 원래 파일 이름을 돌려준다(#103).
 export function attachmentName(path: string): string {
   return (path.replaceAll("\\", "/").split("/").pop() ?? path).replace(/^\d{13}_[0-9a-f]{8}_(?=.)/, "");

@@ -1,9 +1,13 @@
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { KeyedQueue } from "./keyed-queue";
+import { TextError } from "./text-error";
+import { killProcessTree } from "./windows-command";
 
 const execute = promisify(execFile);
+const writes = new KeyedQueue();
 
 // 저장소 파일을 바꾸는 명령. 사용자가 정한 변환(git-crypt 등)이 빠지면 잘못된 내용이 커밋되므로 변환 설정을 그대로 둔다.
 const WRITE_COMMANDS = new Set(["add", "apply", "checkout", "clean", "commit", "fetch", "merge", "push", "restore", "switch", "worktree"]);
@@ -54,7 +58,7 @@ export async function blockedFilters(cwd: string): Promise<Set<string>> {
 // latin1로 읽은 설정 이름을 환경 변수로 넘길 글자로 바꾼다. UTF-8이 아니면 덮어쓸 수 없으므로 멈춘다.
 function settingName(key: string): string {
   const name = Buffer.from(key, "latin1").toString("utf8");
-  if (Buffer.from(name, "utf8").toString("latin1") !== key) throw new Error("저장소의 .git/config에 글자가 깨진 이름으로 실행할 명령이 적혀 있어 Git을 실행하지 않았습니다. 받은 폴더라면 믿을 수 있는지 확인하고 그 설정을 지워 주세요.");
+  if (Buffer.from(name, "utf8").toString("latin1") !== key) throw new TextError("저장소의 .git/config에 글자가 깨진 이름으로 실행할 명령이 적혀 있어 Git을 실행하지 않았습니다. 받은 폴더라면 믿을 수 있는지 확인하고 그 설정을 지워 주세요.");
   return name;
 }
 
@@ -141,14 +145,63 @@ export async function hasPlainWorktreeRecords(cwd: string): Promise<boolean> {
   return !kind || kind.isDirectory() && fs.readdirSync(records, { withFileTypes: true }).every((entry) => !entry.isSymbolicLink());
 }
 
+// 원격 주소에 적힌 계정·토큰을 뺀다. 조회 화면은 일반 회원도 본다.
+export function withoutUrlSecrets(text: string): string {
+  return text.replace(/(\w:\/\/)[^/\s]*@/g, "$1").replace(/(\w:\/\/[^\s?#]*)[?#]\S*/g, "$1");
+}
+
+// 실패한 명령의 오류에서 원격 주소의 계정·토큰을 뺀다. 화면에는 message와 출력이, 서버 기록에는 stack까지 나간다(#431).
+export function withoutFailureSecrets(error: unknown, keys = ["message", "stack", "cmd", "stderr", "stdout"]): unknown {
+  const failure = error as Record<string, unknown>;
+  if (error instanceof Error) for (const key of keys) if (typeof failure[key] === "string") failure[key] = withoutUrlSecrets(failure[key]);
+  return error;
+}
+
+// 시간이나 출력이 한도를 넘어 Git을 끊을 때 하위 프로세스까지 끝낸다. 윈도우의 git.exe는 진짜 Git을 따로 띄우는 껍데기라,
+// 껍데기만 끝내면 훅을 기다리던 Git이 실패로 알린 뒤에도 커밋을 만든다. 그때는 임시 색인을 이미 지워 모든 파일을 지우는 커밋이 된다.
+export function killWholeGit(child: ChildProcess): void {
+  if (process.platform !== "win32") return;
+  const kill = child.kill.bind(child);
+  child.kill = (signal) => { killProcessTree(child.pid, () => kill(signal)); return true; };
+}
+
 // WAM의 모든 Git 실행이 거치는 함수
 export async function runGitCommand(cwd: string, args: string[], options: GitOptions = {}): Promise<{ stdout: string; stderr: string }> {
-  const call = await gitInvocation(cwd, args, options);
-  const running = execute("git", call.args, { cwd, env: call.env, timeout: options.timeout ?? 30_000, maxBuffer: options.maxBuffer ?? 5 * 1024 * 1024, encoding: options.encoding ?? "utf8" });
-  if (options.input !== undefined) {
-    // 다 읽기 전에 Git이 끝나면 쓰기 오류가 난다. 실패한 이유는 Git의 종료 결과로 알린다.
-    running.child.stdin?.on("error", () => undefined);
-    running.child.stdin?.end(options.input);
+  try {
+    const call = await gitInvocation(cwd, args, options);
+    const running = execute("git", call.args, { cwd, env: call.env, timeout: options.timeout ?? 30_000, maxBuffer: options.maxBuffer ?? 5 * 1024 * 1024, encoding: options.encoding ?? "utf8" });
+    killWholeGit(running.child);
+    if (options.input !== undefined) {
+      // 다 읽기 전에 Git이 끝나면 쓰기 오류가 난다. 실패한 이유는 Git의 종료 결과로 알린다.
+      running.child.stdin?.on("error", () => undefined);
+      running.child.stdin?.end(options.input);
+    }
+    return await running;
+  } catch (error) {
+    // `diff --no-index`는 차이가 있으면 실패로 끝나고 출력이 곧 파일 내용이라 고치지 않는다.
+    throw withoutFailureSecrets(error, args[commandIndex(args)] === "diff" ? ["message", "stack", "cmd", "stderr"] : undefined);
   }
-  return running;
+}
+
+// 같은 작업 폴더의 파일과 색인을 바꾸는 일을 온 차례대로 하나씩 한다. 하위 폴더나 링크로 열어도 같은 저장소면 함께 기다린다(#431).
+export async function inRepositoryTurn<T>(cwd: string, task: () => Promise<T>): Promise<T> {
+  const gitDir = (await runGitCommand(cwd, ["rev-parse", "--absolute-git-dir"])).stdout.replace(/\r?\n$/, "");
+  return writes.run(fs.realpathSync.native(gitDir), task);
+}
+
+// 폴더나 그 위에 .git이 있는지 본다. Git의 안내 글은 서버 언어에 따라 달라져 글로만 판단하지 않는다.
+function hasGitMarker(folder: string): boolean {
+  for (let current = path.resolve(folder); ; current = path.dirname(current)) {
+    if (fs.existsSync(path.join(current, ".git"))) return true;
+    if (current === path.dirname(current)) return false;
+  }
+}
+
+// Git 조회를 하되, 저장소가 아닌 폴더라서 실패했으면 null을 돌려준다. 다른 실패는 그대로 알린다(#160).
+export async function unlessOutsideRepository<T>(cwd: string, read: () => Promise<T>): Promise<T | null> {
+  try { return await read(); } catch (error) {
+    const { message = "", stderr = "" } = error as { message?: string; stderr?: string };
+    if (/not a git repository \(or any/i.test(`${message}\n${stderr}`) || fs.existsSync(cwd) && !hasGitMarker(cwd)) return null;
+    throw error;
+  }
 }

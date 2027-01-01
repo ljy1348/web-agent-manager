@@ -2,8 +2,10 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
-import { isWindowsScript, resolveCommand, resolvePtyCommand } from "../src/server/core/windows-command";
+import { describe, expect, it, vi } from "vitest";
+import type { AppConfig } from "../src/server/core/config";
+import { bridgeCommand } from "../src/server/services/runtime-files";
+import { isWindowsScript, resolveCommand, resolvePtyCommand, tomlArg } from "../src/server/core/windows-command";
 
 describe("Windows 스크립트형 CLI 실행 (#143)", () => {
   it("Linux·macOS와 Windows .exe는 그대로 실행한다", () => {
@@ -26,11 +28,44 @@ describe("Windows 스크립트형 CLI 실행 (#143)", () => {
   });
 
   // Codex 훅 설정처럼 따옴표가 든 인자가 깨져 Windows에서 CLI가 켜지자마자 꺼졌다(#246).
-  const tricky = [String.raw`hooks.Stop=[{hooks=[{type="command",command="& 'C:\\Program Files\\node.exe' \"a b\""}]}]`, "100% & <끝> | ^", String.raw`C:\폴더 이름\ `.trimEnd(), "", "(괄호) 'x'"];
+  const tricky = ["hooks.Stop=[{hooks=[{type='command',command='''& 'C:\\Program Files\\node.exe' 'a b''''}]}]", String.raw`hooks.Stop=[{hooks=[{type="command",command="& 'C:\\Program Files\\node.exe' \"a b\""}]}]`, "100% & <끝> | ^", String.raw`C:\폴더 이름\ `.trimEnd(), "", "(괄호) 'x'"];
 
   it("따옴표와 특수 문자는 두 번 막아 넘긴다", () => {
     const { args } = resolveCommand("C:\\npm\\codex.cmd", ["-c", 'a="b c"'], "win32", "cmd.exe");
     expect(args.at(-1)).toBe(String.raw`""C:\npm\codex.cmd" -c ^^^"a=\^^^"b^^^ c\^^^"^^^""`);
+  });
+
+  // cmd가 명령줄을 한 번 읽을 때 하는 일. 따옴표 밖의 ^는 다음 글자를 살리고, &는 명령을 끊는다.
+  const cmdPass = (line: string): string => {
+    let quoted = false; let out = "";
+    for (let index = 0; index < line.length; index += 1) {
+      const char = line[index];
+      if (char === '"') quoted = !quoted;
+      else if (!quoted && char === "^") { index += 1; out += line[index] ?? ""; continue; }
+      else if (!quoted && /[&|<>]/.test(char)) return out;
+      out += char;
+    }
+    return out;
+  };
+
+  // npm의 codex.cmd를 다른 도구가 한 번 더 감싸면 훅 설정의 &에서 잘려 Codex가 켜지자마자 꺼졌다(#314).
+  it("Codex 설정은 cmd를 몇 번 거쳐도 잘리지 않는다", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const command = bridgeCommand({ rootDir: "C:\\Program Files\\R&D (O'Brien)" } as AppConfig, "hook-event-bridge", ["http://127.0.0.1:1/x"], "powershell");
+    vi.unstubAllEnvs();
+    expect(command).toMatch(/^& '.*O''Brien/);
+    for (const value of [`hooks.Stop=[{hooks=[{type='command',command=${tomlArg(command)},timeout=10}]}]`, `model_reasoning_effort=${tomlArg("high")}`]) {
+      const { args } = resolveCommand("C:\\npm\\codex.cmd", ["-c", value], "win32", "cmd.exe");
+      let line = args.at(-1)!.slice(1, -1);
+      for (let depth = 1; depth <= 4; depth += 1) {
+        line = cmdPass(line);
+        expect(line).toBe(`"C:\\npm\\codex.cmd" -c "${value}"`);
+      }
+    }
+  });
+
+  it("작은따옴표로 적을 수 없는 값만 큰따옴표를 쓴다", () => {
+    expect(["high", "it's", "a\nb"].map(tomlArg)).toEqual(["'high'", `'''it's'''`, JSON.stringify("a\nb")]);
   });
 
   it.runIf(process.platform === "win32")("Windows에서 .cmd를 거쳐도 인자가 그대로 도착한다", () => {

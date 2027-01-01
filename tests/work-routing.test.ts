@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { pickGpu } from "../src/server/services/work-router";
 import {
   accountIdentity, chooseRoute, DEFAULT_ROUTING_SETTINGS, indexBenchmarks, latestModels, normalizeModel, rateModel,
   type BenchmarkRow, type MachineCapacity, type RoutingComputer, type RoutingInput, type RoutingProvider,
@@ -100,5 +101,21 @@ describe("작업에 맞는 컴퓨터·모델·계정 고르기(#169)", () => {
     expect(blocked.choice).toBeNull();
     expect(blocked.problems).toEqual(["이 컴퓨터: 프로젝트가 없습니다", "작은 PC: 남은 메모리가 부족합니다"]);
     expect(route({ benchmarks: indexBenchmarks(null) }).choice).toMatchObject({ model: null, effort: null, accountId: 1 });
+  });
+});
+
+describe("컴퓨터의 GPU 고르기(#312)", () => {
+  const nvidia = { vendor: "NVIDIA", model: "NVIDIA GeForce RTX 5070 Ti", vram: 16303 };
+  const builtIn = { vendor: "Advanced Micro Devices, Inc.", model: "AMD Radeon(TM) Graphics", vram: 512 };
+  const radeon = { vendor: "Advanced Micro Devices, Inc.", model: "AMD Radeon RX 9070 XT", vram: 4095 };
+
+  it("내장 그래픽이 먼저 나와도 외장 GPU를 고르고, 하나뿐이면 그것을 쓴다", () => {
+    expect(pickGpu([builtIn, nvidia])).toBe(nvidia.model);
+    expect(pickGpu([nvidia, builtIn])).toBe(nvidia.model);
+    // 내장 그래픽이 메모리를 더 많이 빌려 써도 외장을 앞세운다.
+    expect(pickGpu([{ ...builtIn, model: "AMD Radeon 780M Graphics", vram: 16384 }, radeon])).toBe(radeon.model);
+    expect(pickGpu([builtIn])).toBe(builtIn.model);
+    expect(pickGpu([{ vendor: "Apple", model: "Apple M4", vram: null }])).toBe("Apple M4");
+    expect(pickGpu([{ vendor: "Microsoft", model: "Microsoft Basic Display Adapter" }])).toBeNull();
   });
 });

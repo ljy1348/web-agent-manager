@@ -9,10 +9,14 @@ import * as tar from "tar-stream";
 import type { FederationService } from "./federation";
 import { TarArchive } from "archiver";
 import type { AppConfig } from "../core/config";
+import { childEnvironment } from "../core/child-environment";
 import { hasPlainWorktreeRecords } from "../core/git-command";
 import { isInsideRoot, prepareNewPath } from "../core/security";
-import { resolveExecutableCommand } from "../core/windows-command";
+import { createLogger } from "../core/logger";
+import { killProcessTree, resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
+import { TextError, replyReason } from "../core/text-error";
+import { joinTexts, phrase, plainText, type LocalizedText, type Message } from "../../shared/i18n";
 
 // 복사하지 않고 대상 컴퓨터에서 다시 만드는 실행 환경. 복사한 node_modules의 네이티브 모듈·venv의 절대경로
 // 인터프리터는 다른 컴퓨터에서 깨지므로 lockfile 기준으로 새로 설치한다.
@@ -39,10 +43,11 @@ export interface ProjectScan {
   fileCount: number;
   bytes: number;
   warnings: string[];
+  warningTexts: LocalizedText[];
 }
 
 type StepStatus = "pending" | "running" | "succeeded" | "failed" | "skipped";
-export interface TransferJobStep { label: string; command: string; status: StepStatus; output: string }
+export interface TransferJobStep { label: string; labelText?: LocalizedText; command: string; status: StepStatus; output: string }
 export interface TransferJob {
   id: string;
   projectId: number;
@@ -58,10 +63,20 @@ const SKIPPED_DIRS = new Set(["node_modules", "__pycache__"]);
 const INSTALL_FILES = ["package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock", ".yarnrc", ".yarnrc.yml", ".npmrc", "bun.lock", "bun.lockb", "bunfig.toml", "node_modules", "requirements.txt", "uv.lock", "uv.toml", "pyproject.toml"];
 const OUTPUT_TAIL = 6000;
 const STEP_TIMEOUT_MS = 30 * 60_000;
+// 시간이 지나 멈추라고 한 설치가 스스로 끝나기를 기다리는 시간
+const KILL_GRACE_MS = 5_000;
+// 이만큼 지나도 끝나지 않은 이동은 끝난 것으로 본다.
+const TRANSFER_LIMIT_MS = 24 * 60 * 60_000;
+// 받는 중인 압축 파일의 이름. 이 모양이 아닌 것은 지우지 않는다.
+const UPLOAD_FILE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tar\.gz$/;
 export const CHUNK_BYTES = 16 * 1024 * 1024;
 const MAX_CHUNK_BYTES = 32 * 1024 * 1024;
 
 interface UploadState { plan: TransferPlan; destination: string; file: string; nextIndex: number; bytes: number; createdAt: number; busy: boolean }
+
+const log = createLogger("project-transfer");
+// 시작한 지 너무 오래돼 끝난 것으로 볼 이동인지
+const isAbandoned = (createdAt: number): boolean => Date.now() - createdAt > TRANSFER_LIMIT_MS;
 
 function toPosix(relative: string): string {
   return relative.split(path.sep).join("/");
@@ -72,7 +87,7 @@ export function scanProject(root: string): ProjectScan {
   const entries: string[] = [];
   const nodeDirs: string[] = [];
   const steps: EnvironmentStep[] = [];
-  const warnings: string[] = [];
+  const warningTexts: LocalizedText[] = [];
   let bytes = 0;
   let fileCount = 0;
   const walk = (relative: string): void => {
@@ -96,7 +111,7 @@ export function scanProject(root: string): ProjectScan {
       } else if (entry.isSymbolicLink()) {
         const target = fs.readlinkSync(absolute);
         const resolved = path.resolve(path.dirname(absolute), target);
-        if (path.isAbsolute(target) || path.relative(root, resolved).startsWith("..")) warnings.push(`${child} → ${target} (프로젝트 밖을 가리키는 링크라 대상에서 깨질 수 있음)`);
+        if (path.isAbsolute(target) || path.relative(root, resolved).startsWith("..")) warningTexts.push(phrase("{file} → {target} (프로젝트 밖을 가리키는 링크라 대상에서 깨질 수 있음)", { file: child, target }));
         entries.push(child);
       } else if (entry.isFile()) {
         bytes += fs.statSync(absolute).size;
@@ -112,7 +127,7 @@ export function scanProject(root: string): ProjectScan {
     if (nested && !nodeInstallCommand(path.join(root, dir)).lockfile) continue;
     steps.push({ kind: "node", dir });
   }
-  return { entries, steps: steps.sort((a, b) => a.dir.localeCompare(b.dir)), fileCount, bytes, warnings };
+  return { entries, steps: steps.sort((a, b) => a.dir.localeCompare(b.dir)), fileCount, bytes, warnings: warningTexts.map(plainText), warningTexts };
 }
 
 // 스캔 결과대로 tar.gz 스트림을 만든다. 권한·symlink는 archiver가 lstat 기준으로 담는다.
@@ -133,13 +148,13 @@ export async function extractTarGz(archiveFile: string, directory: string): Prom
   for await (const entry of reader) {
     const { name, type, mode, mtime, linkname } = entry.header;
     const target = path.resolve(root, name);
-    if (target !== root && !target.startsWith(root + path.sep)) throw new Error(`압축에 폴더 밖을 가리키는 파일이 있습니다: ${name}`);
+    if (target !== root && !target.startsWith(root + path.sep)) throw new TextError("압축에 폴더 밖을 가리키는 파일이 있습니다: {name}", { name });
     const parent = type === "directory" ? target : path.dirname(target);
     // 앞에서 푼 심볼릭 링크를 지나 폴더 밖에 쓰지 않는다.
     let existing = parent;
     while (!fs.existsSync(existing)) existing = path.dirname(existing);
     const real = fs.realpathSync(existing);
-    if (real !== root && !real.startsWith(root + path.sep)) throw new Error(`압축에 폴더 밖을 가리키는 파일이 있습니다: ${name}`);
+    if (real !== root && !real.startsWith(root + path.sep)) throw new TextError("압축에 폴더 밖을 가리키는 파일이 있습니다: {name}", { name });
     fs.mkdirSync(parent, { recursive: true });
     // Git은 .git 안의 링크를 따라가 다른 폴더를 지우거나 고칠 수 있다. 밖을 가리키는 것은 만들지 않는다.
     // 이름은 .git 밖이어도 앞에서 푼 링크를 지나 .git 안에 놓일 수 있어 실제 위치로 본다.
@@ -209,14 +224,13 @@ function nodeInstallCommand(dir: string): { command: string; args: string[]; loc
 
 function assertPlan(value: unknown): TransferPlan {
   const plan = value as TransferPlan;
-  const bad = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
-  if (!plan || typeof plan.name !== "string" || !plan.name.trim() || plan.name.length > 120 || typeof plan.sourcePath !== "string" || !Array.isArray(plan.steps) || plan.steps.length > 200) throw bad("이전 계획 형식이 올바르지 않습니다.");
-  if (plan.destinationPath !== undefined && (typeof plan.destinationPath !== "string" || !path.isAbsolute(plan.destinationPath))) throw bad("대상 경로는 절대 경로여야 합니다.");
+  if (!plan || typeof plan.name !== "string" || !plan.name.trim() || plan.name.length > 120 || typeof plan.sourcePath !== "string" || !Array.isArray(plan.steps) || plan.steps.length > 200) throw new TextError("이전 계획 형식이 올바르지 않습니다.");
+  if (plan.destinationPath !== undefined && (typeof plan.destinationPath !== "string" || !path.isAbsolute(plan.destinationPath))) throw new TextError("대상 경로는 절대 경로여야 합니다.");
   for (const step of plan.steps) {
     const dirOk = typeof step?.dir === "string" && (step.dir === "" || (path.posix.normalize(step.dir) === step.dir && !step.dir.startsWith("/") && !step.dir.split("/").includes("..")));
-    if (!dirOk || !["node", "python"].includes(step.kind)) throw bad("환경 재구성 단계 형식이 올바르지 않습니다.");
-    if (step.kind === "python" && (typeof step.venvName !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(step.venvName) || step.venvName.startsWith(".."))) throw bad("가상환경 이름이 올바르지 않습니다.");
-    if (step.pythonVersion !== undefined && !/^\d+\.\d+$/.test(step.pythonVersion)) throw bad("Python 버전 형식이 올바르지 않습니다.");
+    if (!dirOk || !["node", "python"].includes(step.kind)) throw new TextError("환경 재구성 단계 형식이 올바르지 않습니다.");
+    if (step.kind === "python" && (typeof step.venvName !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(step.venvName) || step.venvName.startsWith(".."))) throw new TextError("가상환경 이름이 올바르지 않습니다.");
+    if (step.pythonVersion !== undefined && !/^\d+\.\d+$/.test(step.pythonVersion)) throw new TextError("Python 버전 형식이 올바르지 않습니다.");
   }
   return plan;
 }
@@ -227,20 +241,38 @@ export class ProjectTransferReceiver {
   private readonly uploads = new Map<string, UploadState>();
   private readonly jobDir: string;
   private readonly uploadDir: string;
+  // 압축을 풀어 등록하거나 실행 환경을 다시 만드는 중인 수
+  private working = 0;
 
-  constructor(private readonly config: AppConfig, private readonly register: (projectPath: string, name: string) => Promise<{ id: number; path: string }>) {
+  constructor(private readonly config: AppConfig, private readonly register: (projectPath: string, name: string) => Promise<{ id: number; path: string }>, private readonly stepLimitMs = STEP_TIMEOUT_MS) {
     this.jobDir = path.join(config.dataDir, "project-transfers");
     this.uploadDir = path.join(this.jobDir, "uploads");
+    this.removeLeftovers();
+  }
+
+  // 받거나 푸는 중인지, 실행 환경을 다시 만드는 중인지. 자동 업데이트가 도중에 끊지 않게 한다. 오래 멈춘 업로드는 끝난 것으로 본다.
+  busy(): boolean { return this.working > 0 || [...this.uploads.values()].some((upload) => !isAbandoned(upload.createdAt)); }
+
+  // 받는 중에 서버가 꺼져 남은 압축 파일을 치운다. 받는 중인 목록은 메모리에만 있어, 켤 때 있는 것은 모두 이어 받을 수 없다.
+  // WAM이 만든 이름의 일반 파일만 지우며, 폴더와 링크는 건드리지 않는다. 지우지 못해도 서버는 켜져야 한다.
+  private removeLeftovers(): void {
+    try {
+      if (!fs.lstatSync(this.uploadDir, { throwIfNoEntry: false })?.isDirectory()) return;
+      for (const entry of fs.readdirSync(this.uploadDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !UPLOAD_FILE.test(entry.name)) continue;
+        try { fs.rmSync(path.join(this.uploadDir, entry.name), { force: true }); } catch (error) { log.warn("받다 만 프로젝트 파일을 지우지 못했습니다", { error }); }
+      }
+    } catch (error) { log.warn("받다 만 프로젝트 파일을 확인하지 못했습니다", { error }); }
   }
 
   // 대상 경로를 정한다. 지정하지 않으면 프로젝트 폴더/이름이며, 이미 있으면 덮어쓰지 않는다.
   resolveDestination(plan: TransferPlan): string {
-    if (plan.destinationPath !== undefined && !path.isAbsolute(plan.destinationPath)) throw Object.assign(new Error("대상 경로는 절대 경로여야 합니다."), { statusCode: 400 });
+    if (plan.destinationPath !== undefined && !path.isAbsolute(plan.destinationPath)) throw new TextError("대상 경로는 절대 경로여야 합니다.");
     const root = this.config.projectsDir ?? path.join(this.config.homeDir, "Projects");
     const safeName = plan.name.trim().replace(/[^A-Za-z0-9가-힣._-]+/g, "-").replace(/^[.-]+/, "") || "project";
     const destination = path.resolve(plan.destinationPath ?? path.join(root, safeName));
     prepareNewPath(destination, this.config.allowedRoots);
-    if (fs.existsSync(destination)) throw Object.assign(new Error(`대상 경로가 이미 있습니다: ${destination}`), { statusCode: 409 });
+    if (fs.existsSync(destination)) throw new TextError("대상 경로가 이미 있습니다: {path}", { path: destination }, 409);
     return destination;
   }
 
@@ -259,18 +291,18 @@ export class ProjectTransferReceiver {
 
   private upload(id: string): UploadState {
     const upload = /^[0-9a-f-]{36}$/.test(id) ? this.uploads.get(id) : undefined;
-    if (!upload) throw Object.assign(new Error("업로드를 찾을 수 없습니다. 처음부터 다시 보내세요."), { statusCode: 404 });
+    if (!upload) throw new TextError("업로드를 찾을 수 없습니다. 처음부터 다시 보내세요.", {}, 404);
     return upload;
   }
 
   // 조각을 순서대로 이어 붙인다. 조각 하나가 서버의 요청 수신 제한(기본 5분) 안에 끝나도록 크기를 제한한다.
   async appendChunk(id: string, index: number, body: Readable): Promise<{ bytes: number }> {
     const upload = this.upload(id);
-    if (upload.busy) throw Object.assign(new Error("다른 조각을 받는 중입니다."), { statusCode: 409 });
+    if (upload.busy) throw new TextError("다른 조각을 받는 중입니다.", {}, 409);
     if (index !== upload.nextIndex) {
       // 순서가 어긋나면 이어 붙인 압축이 깨지므로 업로드를 버리고 처음부터 다시 보내게 한다.
       this.abortUpload(id);
-      throw Object.assign(new Error(`조각 순서가 맞지 않습니다(기대 ${upload.nextIndex}, 받음 ${index}). 처음부터 다시 보내세요.`), { statusCode: 409 });
+      throw new TextError("조각 순서가 맞지 않습니다(기대 {expected}, 받음 {index}). 처음부터 다시 보내세요.", { expected: upload.nextIndex, index }, 409);
     }
     upload.busy = true;
     try {
@@ -279,7 +311,7 @@ export class ProjectTransferReceiver {
         const out = fs.createWriteStream(upload.file, { flags: "a" });
         body.on("data", (chunk: Buffer) => {
           size += chunk.length;
-          if (size > MAX_CHUNK_BYTES) body.destroy(Object.assign(new Error("조각이 너무 큽니다."), { statusCode: 413 }));
+          if (size > MAX_CHUNK_BYTES) body.destroy(new TextError("조각이 너무 큽니다.", {}, 413));
         });
         body.on("error", (error) => { out.destroy(); reject(error); });
         out.on("error", reject);
@@ -305,19 +337,25 @@ export class ProjectTransferReceiver {
 
   // 하루 넘게 끝나지 않은 업로드 파일을 정리한다.
   private cleanupStaleUploads(): void {
-    for (const [id, upload] of this.uploads) if (Date.now() - upload.createdAt > 24 * 60 * 60_000) this.abortUpload(id);
+    for (const [id, upload] of this.uploads) if (isAbandoned(upload.createdAt)) this.abortUpload(id);
   }
 
   // 받은 압축을 풀어 프로젝트로 등록하고, 빠진 실행 환경을 백그라운드로 다시 만든다.
   async completeUpload(id: string): Promise<TransferJob> {
+    this.working += 1;
+    try { return await this.unpack(id); } finally { this.working -= 1; }
+  }
+
+  // 압축을 풀고 등록한 뒤 실행 환경 재구성을 시작한다. 재구성은 기다리지 않는다.
+  private async unpack(id: string): Promise<TransferJob> {
     const upload = this.upload(id);
-    if (upload.busy) throw Object.assign(new Error("조각을 받는 중입니다."), { statusCode: 409 });
+    if (upload.busy) throw new TextError("조각을 받는 중입니다.", {}, 409);
     upload.busy = true;
     const { plan, destination } = upload;
     // 같은 부모 폴더의 임시 폴더에 풀고 rename해, 도중 실패로 반쯤 풀린 프로젝트가 등록되지 않게 한다.
     const staging = `${destination}.wam-transfer-${crypto.randomUUID().slice(0, 8)}`;
     try {
-      if (fs.existsSync(destination)) throw Object.assign(new Error(`대상 경로가 이미 있습니다: ${destination}`), { statusCode: 409 });
+      if (fs.existsSync(destination)) throw new TextError("대상 경로가 이미 있습니다: {path}", { path: destination }, 409);
       fs.mkdirSync(staging, { mode: 0o755 });
       await extractTarGz(upload.file, staging);
       fs.renameSync(staging, destination);
@@ -330,35 +368,36 @@ export class ProjectTransferReceiver {
     const project = await this.register(destination, plan.name.trim());
     const job: TransferJob = { id: crypto.randomUUID(), projectId: project.id, projectPath: project.path, status: "running", createdAt: new Date().toISOString(), steps: [] };
     const tasks = this.buildTasks(project.path, plan.steps, plan.install === true, await hasPlainWorktreeRecords(project.path).catch(() => false));
-    job.steps = tasks.map((task) => ({ label: task.label, command: task.display, status: task.skip ? "skipped" : "pending", output: task.skip ?? "" }));
+    job.steps = tasks.map((task) => ({ label: plainText(task.label), ...(typeof task.label === "string" ? {} : { labelText: task.label }), command: task.display, status: task.skip ? "skipped" : "pending", output: task.skip ?? "" }));
     this.save(job);
-    void this.run(job, tasks);
+    this.working += 1;
+    void this.run(job, tasks).finally(() => { this.working -= 1; });
     return job;
   }
 
   // 다시 만들 환경의 작업 목록. skip이 있으면 실행하지 않고 그 이유를 보여 준다.
-  private buildTasks(root: string, steps: EnvironmentStep[], install: boolean, plainWorktrees: boolean): Array<{ label: string; display: string; cwd: string; commands: Array<{ command: string; args: string[]; env?: Record<string, string> }>; note?: string; skip?: string }> {
+  private buildTasks(root: string, steps: EnvironmentStep[], install: boolean, plainWorktrees: boolean): Array<{ label: Message; display: string; cwd: string; commands: Array<{ command: string; args: string[]; env?: Record<string, string> }>; note?: string; skip?: string }> {
     const tasks: ReturnType<ProjectTransferReceiver["buildTasks"]> = [];
     // 채팅 전용 worktree는 원래 컴퓨터의 WAM 데이터 폴더에 있어 복사된 .git에는 없는 경로 기록만 남는다.
-    if (fs.lstatSync(path.join(root, ".git"), { throwIfNoEntry: false })?.isDirectory()) tasks.push({ label: "Git worktree 기록 정리", display: "git worktree prune", cwd: root, commands: [{ command: "git", args: ["worktree", "prune"] }], ...(plainWorktrees ? {} : { skip: ".git이 다른 저장소를 가리키거나 worktree 기록에 링크가 있어 정리하지 않았습니다." }) });
+    if (fs.lstatSync(path.join(root, ".git"), { throwIfNoEntry: false })?.isDirectory()) tasks.push({ label: phrase("Git worktree 기록 정리"), display: "git worktree prune", cwd: root, commands: [{ command: "git", args: ["worktree", "prune"] }], ...(plainWorktrees ? {} : { skip: phrase(".git이 다른 저장소를 가리키거나 worktree 기록에 링크가 있어 정리하지 않았습니다.") }) });
     const hasUv = Boolean(findExecutable("uv") ?? undefined);
     for (const step of steps) {
       const cwd = path.join(root, ...step.dir.split("/").filter(Boolean));
-      const where = step.dir || "루트";
+      const where = step.dir || { text: phrase("루트") };
       // 받은 프로젝트의 링크를 지나 다른 폴더에서 설치하거나 다른 폴더의 목록을 읽지 않는다.
       if (!stepStaysInside(root, cwd, step.venvName)) {
-        tasks.push({ label: `${step.kind === "node" ? "Node 의존성 설치" : "Python 환경 재구성"} (${where})`, display: "", cwd: root, commands: [], skip: "프로젝트 밖을 가리키는 링크가 있어 설치하지 않았습니다." });
+        tasks.push({ label: step.kind === "node" ? phrase("Node 의존성 설치 ({folder})", { folder: where }) : phrase("Python 환경 재구성 ({folder})", { folder: where }), display: "", cwd: root, commands: [], skip: phrase("프로젝트 밖을 가리키는 링크가 있어 설치하지 않았습니다.") });
         continue;
       }
       if (step.kind === "node") {
         const install = nodeInstallCommand(cwd);
-        tasks.push({ label: `Node 의존성 설치 (${where})`, display: `${install.command} ${install.args.join(" ")}`, cwd, commands: [install], ...(install.lockfile ? {} : { note: "lockfile이 없어 npm install로 설치했습니다. 원래 컴퓨터와 버전이 다를 수 있습니다." }) });
+        tasks.push({ label: phrase("Node 의존성 설치 ({folder})", { folder: where }), display: `${install.command} ${install.args.join(" ")}`, cwd, commands: [install], ...(install.lockfile ? {} : { note: "lockfile이 없어 npm install로 설치했습니다. 원래 컴퓨터와 버전이 다를 수 있습니다." }) });
         continue;
       }
       const venv = step.venvName!;
       const versionArgs = step.pythonVersion ? ["--python", step.pythonVersion] : [];
       if (fs.existsSync(path.join(cwd, "uv.lock"))) {
-        tasks.push({ label: `Python 환경 재구성 (${where}/${venv})`, display: "uv sync --locked", cwd, commands: [{ command: "uv", args: ["sync", "--locked", ...versionArgs], env: venv === ".venv" ? {} : { UV_PROJECT_ENVIRONMENT: venv } }] });
+        tasks.push({ label: phrase("Python 환경 재구성 ({folder})", { folder: joinTexts([where, venv], "/") }), display: "uv sync --locked", cwd, commands: [{ command: "uv", args: ["sync", "--locked", ...versionArgs], env: venv === ".venv" ? {} : { UV_PROJECT_ENVIRONMENT: venv } }] });
       } else {
         const requirements = fs.existsSync(path.join(cwd, "requirements.txt"));
         const python = pythonVenvExecutable(venv);
@@ -367,18 +406,19 @@ export class ProjectTransferReceiver {
           ? [{ command: "uv", args: ["venv", venv, ...versionArgs] }, ...(requirements ? [{ command: "uv", args: ["pip", "install", "-r", "requirements.txt", "--python", python] }] : [])]
           : [{ command: sysPython, args: ["-m", "venv", venv] }, ...(requirements ? [{ command: python, args: ["-m", "pip", "install", "-r", "requirements.txt"] }] : [])];
         tasks.push({
-          label: `Python 가상환경 재구성 (${where}/${venv})`, display: commands.map((item) => `${item.command} ${item.args.join(" ")}`).join(" && "), cwd, commands,
+          label: phrase("Python 가상환경 재구성 ({folder})", { folder: joinTexts([where, venv], "/") }), display: commands.map((item) => `${item.command} ${item.args.join(" ")}`).join(" && "), cwd, commands,
           ...(requirements ? {} : { note: "requirements.txt·uv.lock이 없어 빈 가상환경만 만들었습니다. 패키지는 직접 설치하세요." }),
         });
       }
     }
     return install ? tasks : tasks.map((task, index) => index === 0 && task.commands[0]?.command === "git" ? task
-      : { ...task, skip: task.skip ?? "설치하지 않도록 골라 건너뛰었습니다. 프로젝트 폴더에서 위 명령을 직접 실행하세요." });
+      : { ...task, skip: task.skip ?? phrase("설치하지 않도록 골라 건너뛰었습니다. 프로젝트 폴더에서 위 명령을 직접 실행하세요.") });
   }
 
+  // 작업 목록을 차례로 실행하고 결과를 남긴다.
   private async run(job: TransferJob, tasks: ReturnType<ProjectTransferReceiver["buildTasks"]>): Promise<void> {
-    // WAM 자체 비밀 환경변수는 프로젝트 설치 스크립트에 넘기지 않는다. CI=1은 pnpm 등의 대화형 확인을 막는다.
-    const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("WEB_AGENT_MANAGER_"))) as Record<string, string>;
+    // WAM 서버용 환경변수는 프로젝트 설치 스크립트에 넘기지 않는다. CI=1은 pnpm 등의 대화형 확인을 막는다.
+    const baseEnv = childEnvironment({ CI: "1" });
     for (const [index, task] of tasks.entries()) {
       const step = job.steps[index];
       if (task.skip) continue;
@@ -388,17 +428,24 @@ export class ProjectTransferReceiver {
         for (const item of task.commands) {
           const isPathCommand = path.isAbsolute(item.command) || /[\\/]/.test(item.command);
           const executable = isPathCommand ? path.resolve(task.cwd, item.command) : findExecutable(item.command) ?? undefined;
-          if (!executable) throw new Error(`대상 컴퓨터에 ${item.command}이(가) 설치되어 있지 않습니다. 설치 후 프로젝트 폴더에서 '${task.display}'를 실행하세요.`);
+          if (!executable) throw new TextError("대상 컴퓨터에 {command}이(가) 설치되어 있지 않습니다. 설치 후 프로젝트 폴더에서 '{display}'를 실행하세요.", { command: item.command, display: task.display });
           const resolved = resolveExecutableCommand(executable, item.args, findExecutable);
           step.output = (step.output + `$ ${item.command} ${item.args.join(" ")}\n`).slice(-OUTPUT_TAIL);
           await new Promise<void>((resolve, reject) => {
-            const child = spawn(resolved.command, resolved.args, { cwd: task.cwd, env: { ...baseEnv, CI: "1", ...item.env }, stdio: ["ignore", "pipe", "pipe"], windowsVerbatimArguments: resolved.verbatim, windowsHide: true });
-            const timer = setTimeout(() => child.kill("SIGTERM"), STEP_TIMEOUT_MS);
+            const child = spawn(resolved.command, resolved.args, { cwd: task.cwd, env: { ...baseEnv, ...item.env }, stdio: ["ignore", "pipe", "pipe"], windowsVerbatimArguments: resolved.verbatim, windowsHide: true });
+            // 설치가 남긴 프로그램이 출력을 쥐고 있으면 close가 오지 않는다. 시간이 지나면 기다리지 않고 실패로 끝낸다.
+            let timer = setTimeout(() => {
+              killProcessTree(child.pid, () => child.kill("SIGTERM"));
+              timer = setTimeout(() => {
+                child.kill("SIGKILL"); child.stdout.destroy(); child.stderr.destroy();
+                reject(new TextError("시간 초과 또는 중단({signal})", { signal: "SIGKILL" }));
+              }, KILL_GRACE_MS);
+            }, this.stepLimitMs);
             const append = (chunk: Buffer) => { step.output = (step.output + chunk.toString()).slice(-OUTPUT_TAIL); };
             child.stdout.on("data", append);
             child.stderr.on("data", append);
             child.on("error", (error) => { clearTimeout(timer); reject(error); });
-            child.on("close", (code, signal) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(signal ? `시간 초과 또는 중단(${signal})` : `종료 코드 ${code}`)); });
+            child.on("close", (code, signal) => { clearTimeout(timer); code === 0 ? resolve() : reject((signal ? new TextError("시간 초과 또는 중단({signal})", { signal }) : new TextError("종료 코드 {code}", { code: String(code) }))); });
           });
         }
         step.status = "succeeded";
@@ -445,6 +492,7 @@ export interface OutgoingTransfer {
   // 압축 후 보낸 바이트. 원본 크기(sourceBytes)와 단위가 달라 진행률(%)로 쓰지 않는다.
   sentBytes: number;
   sourceBytes: number;
+  createdAt: number;
   error?: string;
   remoteJob?: TransferJob;
 }
@@ -465,9 +513,9 @@ export class ProjectTransferSender {
   async start(nodeId: string, projectId: number, root: string, scan: ProjectScan, plan: TransferPlan): Promise<OutgoingTransfer> {
     const opened = await this.federation.request(nodeId, "/project-transfer/uploads", "POST", { plan });
     const body = parseReply(opened);
-    if (opened.status === 404 && !body?.error) throw Object.assign(new Error("대상 WAM이 프로젝트 이동을 지원하지 않는 버전입니다. 대상도 최신 버전으로 업데이트하세요."), { statusCode: 502 });
-    if (opened.status >= 400) throw Object.assign(new Error(`대상 WAM이 받을 수 없습니다: ${body?.error ?? opened.status}`), { statusCode: opened.status === 409 || opened.status === 400 ? opened.status : 502 });
-    const transfer: OutgoingTransfer = { id: crypto.randomUUID(), nodeId, projectId, state: "uploading", destination: body.destination, sentBytes: 0, sourceBytes: scan.bytes };
+    if (opened.status === 404 && !body?.error) throw new TextError("대상 WAM이 프로젝트 이동을 지원하지 않는 버전입니다. 대상도 최신 버전으로 업데이트하세요.", {}, 502);
+    if (opened.status >= 400) throw new TextError("대상 WAM이 받을 수 없습니다: {error}", { error: replyReason(body, opened.status) }, opened.status === 409 || opened.status === 400 ? opened.status : 502);
+    const transfer: OutgoingTransfer = { id: crypto.randomUUID(), nodeId, projectId, state: "uploading", destination: body.destination, sentBytes: 0, sourceBytes: scan.bytes, createdAt: Date.now() };
     this.transfers.set(transfer.id, transfer);
     void this.send(transfer, body.uploadId, root, scan.entries);
     return transfer;
@@ -484,7 +532,7 @@ export class ProjectTransferSender {
         const chunk = Buffer.concat(pending);
         pending = []; pendingBytes = 0;
         const reply = await this.federation.upload(transfer.nodeId, `${base}/chunks/${index}`, Readable.from([chunk]), { "Content-Type": "application/octet-stream" }, 10 * 60_000);
-        if (reply.status >= 400) throw new Error(`조각 ${index} 전송 실패: ${parseReply(reply)?.error ?? reply.status}`);
+        if (reply.status >= 400) throw new TextError("조각 {index} 전송 실패: {error}", { index, error: replyReason(parseReply(reply), reply.status) });
         index += 1;
         transfer.sentBytes += chunk.length;
       };
@@ -497,7 +545,7 @@ export class ProjectTransferSender {
       transfer.state = "extracting";
       const done = await this.federation.request(transfer.nodeId, `${base}/complete`, "POST", {}, 60 * 60_000);
       const body = parseReply(done);
-      if (done.status >= 400) throw new Error(`대상 WAM이 압축을 풀지 못했습니다: ${body?.error ?? done.status}`);
+      if (done.status >= 400) throw new TextError("대상 WAM이 압축을 풀지 못했습니다: {error}", { error: replyReason(body, done.status) });
       transfer.remoteJob = body.job;
       transfer.state = "done";
     } catch (error) {
@@ -507,6 +555,9 @@ export class ProjectTransferSender {
       await this.federation.request(transfer.nodeId, base, "DELETE").catch(() => undefined);
     }
   }
+
+  // 보내는 중이거나 대상이 압축을 푸는 중인지. 자동 업데이트가 도중에 끊지 않게 한다. 받는 쪽과 같은 시간이 지나면 끝난 것으로 본다.
+  busy(): boolean { return [...this.transfers.values()].some((transfer) => (transfer.state === "uploading" || transfer.state === "extracting") && !isAbandoned(transfer.createdAt)); }
 
   get(id: string): OutgoingTransfer | undefined {
     return this.transfers.get(id);

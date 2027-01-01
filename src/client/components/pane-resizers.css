@@ -1,0 +1,13 @@
+/* 칸 사이의 경계선(#392). 격자의 자리만 빌리고 칸은 차지하지 않는다. 평소에는 칸의 얇은 테두리만 보인다. */
+.pane-resizer { position: absolute; z-index: 5; top: 0; bottom: 0; width: 9px; outline: 0; cursor: col-resize; touch-action: none; user-select: none; -webkit-user-select: none; }
+.pane-resizer.list { right: -5px; grid-column: 1 / 2; }
+.pane-resizer.side { left: -3px; grid-column: -2 / -1; }
+.pane-resizer::before { position: absolute; inset: 0 auto 0 2px; width: 3px; background: var(--accent); content: ""; opacity: 0; transition: opacity .12s; }
+.pane-resizer:is(:hover, :focus-visible, .moving)::before { opacity: 1; }
+/* 손가락으로 잡을 수 있게 넓힌다. */
+@media (pointer: coarse) {
+  .pane-resizer { width: 19px; }
+  .pane-resizer.list { right: -10px; }
+  .pane-resizer.side { left: -8px; }
+  .pane-resizer::before { left: 7px; }
+}

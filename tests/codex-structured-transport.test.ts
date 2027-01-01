@@ -67,7 +67,8 @@ function service(input: ReturnType<typeof fixture>, connector: CodexStructuredCo
     onEvent: (event) => { events.push(event); },
     onHistorySignal: () => { historySignals += 1; },
   };
-  const approvals = { awaitCodexAppServerDecision: async () => "decline" as const, closeChatApprovals: () => undefined };
+  const closed: unknown[][] = [];
+  const approvals = { awaitCodexAppServerDecision: async () => "decline" as const, closeChatApprovals: (...args: unknown[]) => { closed.push(args); } };
   const transport = new CodexStructuredTransportService(input.database, input.accounts, approvals, undefined, callbacks, {
     enabled: options?.enabled ?? true,
     cohort: options?.cohort ?? "cohort-a",
@@ -77,7 +78,7 @@ function service(input: ReturnType<typeof fixture>, connector: CodexStructuredCo
     now: () => new Date("2026-09-13T01:02:03.000Z"),
     appServerOnly: options?.appServerOnly,
   });
-  return { transport, events, busy, historySignals: () => historySignals };
+  return { transport, events, busy, closed, historySignals: () => historySignals };
 }
 
 describe("Codex app-server 전용 모드 (#143, Windows 노드)", () => {
@@ -190,6 +191,8 @@ describe("app-server 턴 실패 안내 (#143)", () => {
     await only.transport.send(chatId, "c-2", "again");
     fake.notify({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });
     expect(input.database.prepare("SELECT status, last_error AS error FROM chats WHERE id=?").get(chatId)).toEqual({ status: "running", error: null });
+    // 턴이 끝나면 app-server가 거둔 요청의 카드만 닫는다(#432).
+    expect(only.closed.filter((call) => call[2] === "app_server_")).toEqual(Array(2).fill([chatId, expect.any(String), "app_server_"]));
   });
 });
 

@@ -1,3 +1,4 @@
+import { askParentFooter } from "../src/server/services/delegation-questions";
 import { describe, expect, it } from "vitest";
 import { automaticMessage, splitMessageContent, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, appendDispatchedOptimisticMessage, hasMessageGap, replaceWithLatestMessages, summarizeToolSteps, toolStepTitle, withoutToolDetails, withToolStepRows } from "../src/client/message-display";
 
@@ -30,6 +31,7 @@ describe("WAM 자동 메시지", () => {
 
   it("나눠 맡긴 작업의 안내와 결과를 접어 보여 준다 #170", () => {
     expect(read("[WAM 오케스트레이션] 사용자가 이 채팅의 오케스트레이션을 켰습니다. 앞으로…")).toMatchObject({ label: "오케스트레이션 켜짐" });
+    expect(read("[WAM 오케스트레이션] 사용자가 이 채팅의 오케스트레이션을 껐습니다. 앞서…")).toMatchObject({ label: "오케스트레이션 꺼짐" });
     expect(read(`[WAM 오케스트레이션 결과] 주문 기능 — 완료 3개 (orchestrationId: ${id})\n\n작업별 결과`)).toMatchObject({ label: "나눠 맡긴 작업 결과", summary: "주문 기능 — 완료 3개" });
     expect(read(`[WAM 오케스트레이션] "주문 기능"이 나아가지 못하고 있습니다(orchestrationId: ${id}).`)).toMatchObject({ label: "나눠 맡긴 작업이 멈춤", summary: "주문 기능" });
     const footer = `\n\n---\n[WAM 위임 안내] 부모 채팅은 #7입니다. 결과가 달라질 만큼 (delegationId: ${id}).`;
@@ -48,6 +50,8 @@ describe("WAM 자동 메시지", () => {
 
   it("위임받은 요청은 안내 문구만 빼고 내용을 펼쳐 둔다", () => {
     expect(read("테스트를 보강하세요.\n\n---\n[WAM 위임 안내] 부모 채팅은 #12입니다. 애매하면 질문하세요.")).toEqual({ label: "채팅 #12에서 맡긴 작업", summary: null, body: "테스트를 보강하세요." });
+    // 영어로 쓰라는 안내까지 붙은 실제 글도 모두 감춘다(#413).
+    expect(read("테스트를 보강하세요." + askParentFooter("d1", "#12"))).toMatchObject({ body: "테스트를 보강하세요." });
   });
 
   it("사용자가 비슷한 말을 직접 쓴 메시지와 응답은 건드리지 않는다", () => {

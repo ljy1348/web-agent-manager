@@ -1,7 +1,10 @@
+import { awaitsDeviceTests } from "./device-tests";
 import fs from "node:fs";
 import path from "node:path";
 import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
+import { TextError } from "../core/text-error";
+import { RUNNING_LOOPS } from "./chat-loops";
 
 const CHECK_INTERVAL_MS = 10 * 60_000;
 // 위임으로 만든 서브에이전트 채팅은 사람이 쓰는 채팅과 달리 다시 볼 일이 드물어 24시간을 기다리지 않는다.
@@ -46,7 +49,7 @@ export function parseTimestamp(value: string | null): number {
 
 // 기록 파일 끝부분 각 줄의 timestamp(Claude·Codex)·ts(Grok events)·created_at(Antigravity transcript) 중 가장 최근 시각을 읽는다.
 // 전체를 읽으면 수십 MB라 끝 일부만 본다. Grok chat_history.jsonl에는 시각이 없어 같은 폴더 events.jsonl로 대체한다.
-function lastRecordedAt(historyFile: string): number {
+export function lastRecordedAt(historyFile: string): number {
   const own = latestTimestampInTail(historyFile);
   if (!Number.isNaN(own) || path.basename(historyFile) !== "chat_history.jsonl") return own;
   return latestTimestampInTail(path.join(path.dirname(historyFile), "events.jsonl"));
@@ -85,7 +88,7 @@ function latestTimestampInTail(file: string): number {
 }
 
 // 나눠 맡긴 작업(#170)의 결과를 기다리는 부모 채팅은 닫지 않는다. 닫히면 결과를 받지 못한다.
-// 목표를 반복하거나(#164) 과제를 진행하는(#211) 채팅도 평가를 기다리는 중이라 닫지 않는다.
+// 목표 반복(#164), 과제(#211), 취약점 고치기(#403)를 하는 채팅도 결과를 기다리는 중이라 닫지 않는다.
 // 막혔다고 이미 알렸거나, 오케스트레이션이 꺼져 시작할 작업만 남은 묶음은 끝없이 열어 두지 않도록 제외한다.
 const NOT_AWAITING_ORCHESTRATION = `NOT EXISTS (
           SELECT 1 FROM orchestrations o WHERE o.source_chat_id = c.id AND (
@@ -96,8 +99,7 @@ const NOT_AWAITING_ORCHESTRATION = `NOT EXISTS (
             ))
           )
         )
-        AND NOT EXISTS (SELECT 1 FROM goal_runs g WHERE g.chat_id = c.id AND g.status = 'running')
-        AND NOT EXISTS (SELECT 1 FROM assignment_runs a WHERE a.chat_id = c.id AND a.status = 'running')`;
+        AND c.id NOT IN (SELECT chat_id FROM (${RUNNING_LOOPS}))`;
 
 // 하루 넘게 아무 활동이 없는 채팅 터미널을 주기적으로 종료한다.
 // 되돌릴 수 없는 동작이라 "정말 노는 중"이라는 근거가 뚜렷한 채팅만 고른다 — 작업 중이거나 리밋 재개를
@@ -138,7 +140,7 @@ export class IdleChatReaper {
   updateSettings(enabled: boolean, timeoutHours: number): IdleChatSettings {
     const hours = Math.round(Number(timeoutHours));
     if (!Number.isFinite(hours) || hours < MIN_TIMEOUT_HOURS || hours > MAX_TIMEOUT_HOURS) {
-      throw new Error(`자동 종료 기준 시간은 ${MIN_TIMEOUT_HOURS}~${MAX_TIMEOUT_HOURS}시간 사이여야 합니다.`);
+      throw new TextError("자동 종료 기준 시간은 {min}~{max}시간 사이여야 합니다.", { min: MIN_TIMEOUT_HOURS, max: MAX_TIMEOUT_HOURS });
     }
     this.database.prepare(`
       INSERT INTO idle_chat_settings(id, enabled, timeout_hours, updated_at) VALUES (1, ?, ?, CURRENT_TIMESTAMP)
@@ -161,8 +163,9 @@ export class IdleChatReaper {
 
   // 입력 준비 시간 초과 등으로 error가 된 채팅도 CLI가 살아 있으면 계속 자원을 쓰므로 대상에 넣는다(#172).
   // 터미널이 이미 없는 error 채팅은 종료할 것이 없어 건너뛴다(잘못된 자동 종료 기록 방지).
+  // 다른 컴퓨터의 시험 결과를 기다리는 채팅(#306)은 닫으면 결과를 받지 못해 남겨 둔다.
   private aliveRow(row: IdleCandidate): boolean {
-    return row.status !== "error" || this.isTerminalAlive(row.id);
+    return (row.status !== "error" || this.isTerminalAlive(row.id)) && !awaitsDeviceTests(this.database, row.id, null, this.now());
   }
 
   private currentCandidate(chatId: number): IdleCandidate | undefined {

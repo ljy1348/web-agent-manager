@@ -1,5 +1,6 @@
 import type { QuestionStep } from "./provider";
 import { moveCursor, readHeading, readNumberedOptions, type ScreenQuestion } from "./screen-question";
+import { phrase } from "../../shared/i18n";
 
 type CodexQuestionKind = "user_input" | "async" | "elicitation" | "menu";
 
@@ -62,7 +63,7 @@ function readBlock(lines: string[], footer: number, kind: CodexQuestionKind): Co
   if (kind === "menu" && /^How was this\?$/m.test(heading)) return null;
   if (kind === "menu" && !LINK_FOOTER.test(lines[footer]) && !/\?\s*$/m.test(heading) && !/\? /.test(heading) && !WAITING_TITLES.test(heading)) return null;
   const options = found.question.options.map((option) => kind === "user_input" && /^None of the above/i.test(option.label)
-    ? { ...option, label: "Other (직접 입력)", description: "선택지에 없는 답을 아래에 적습니다" } : option);
+    ? { ...option, label: phrase("Other (직접 입력)"), description: phrase("선택지에 없는 답을 아래에 적습니다") } : option);
   const toolApproval = kind === "elicitation" && options.some((option) => option.label === "Allow" && /^Run the tool\b/.test(option.description ?? ""));
   return { ...found.question, options, question: heading, kind, toolApproval };
 }

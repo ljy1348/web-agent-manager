@@ -4,6 +4,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import type { Readable } from "node:stream";
 import express from "express";
 import type { AppConfig } from "../../src/server/core/config";
 import type { AuthenticatedRequest } from "../../src/server/core/auth";
@@ -78,10 +79,14 @@ export function installation(projects: Array<{ name: string; remote?: string }>)
   const workspaces = new GitWorkspaceService(database, { dataDir });
   const directory = (projectId: number): string => (database.prepare("SELECT path FROM projects WHERE id = ?").get(projectId) as { path: string }).path;
   // 답을 미뤄 둔 자식이 나중에 턴을 마치게 한다.
-  const finish = (chatId: number, answer: string): void => { for (const kind of ["text", "turn_end"]) log(chatId).push({ id: `a${log(chatId).length}`, role: "assistant", kind, content: kind === "text" ? answer : "", createdAt: at() }); };
-  const bridge = (remote?: RemoteDelegationService, federation?: unknown): AgentBridge => new AgentBridge({ database, adapters, historyCache, sessions, remote, router: router(federation), accounts, modelOptions, workspaces, projectlessProject: () => projectlessProject(database, { dataDir }), federation: (federation ?? { list: () => [] }) as never, socketPath: path.join(dataDir, "agent.sock") });
+  // error를 주면 진행 글만 쓰고 오류로 끝난다.
+  const finish = (chatId: number, answer: string, error?: string): void => { if (error) for (const [kind, content] of [["text", answer], ["turn_error", error]]) log(chatId).push({ id: `a${log(chatId).length}`, role: "assistant", kind, content, createdAt: at() }); else for (const kind of ["text", "turn_end"]) log(chatId).push({ id: `a${log(chatId).length}`, role: "assistant", kind, content: kind === "text" ? answer : "", createdAt: at() }); };
+  // 주고받다 남은 코드 묶음
+  let bundleFolders = 0;
+  const bundles = (): string[] => fs.readdirSync(dataDir).filter((name) => name.startsWith("bundles-")).flatMap((name) => fs.readdirSync(path.join(dataDir, name)));
+  const bridge = (remote?: RemoteDelegationService, federation?: unknown): AgentBridge => new AgentBridge({ database, adapters, historyCache, sessions, remote, router: router(federation), accounts, modelOptions, workspaces, projectlessProject: () => projectlessProject(database, { dataDir }), bundleFolder: path.join(dataDir, `bundles-${bundleFolders += 1}`), federation: (federation ?? { list: () => [] }) as never, socketPath: path.join(dataDir, "agent.sock") });
   cleanups.push(() => { database.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  return { database, bridge, router, sessions, state, usage, launched, workspaces, directory, finish };
+  return { database, bridge, router, sessions, state, usage, launched, workspaces, directory, finish, bundles };
 }
 
 
@@ -90,8 +95,9 @@ export type Installation = ReturnType<typeof installation>;
 // 메인과 다른 컴퓨터를 실제 HTTP 라우트로 잇는다. link로 끊김·옛 버전·인증 실패를 흉내 낸다.
 export async function connect(here: Installation, pc: Installation) {
   here.database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, busy) VALUES (7, 1, 'claude', 'chat_7', 'running', '부모', 0)").run();
-  // cut이면 요청은 저쪽에 닿지만 답을 받기 전에 끊긴다.
-  const link = { online: true, cut: false, authenticated: true, supported: true, nodes: [{ id: "node-1", name: "맥미니" }] };
+  // legacy면 코드를 나눠 주고받지 못하는 옛 버전이다.
+  // cut이면 요청은 저쪽에 닿지만 답을 받기 전에 끊긴다. lost면 닿지 않았는데 보낸 쪽은 닿았는지 알 수 없다.
+  const link = { online: true, cut: false, lost: false, refused: false, authenticated: true, supported: true, legacy: false, nodes: [{ id: "node-1", name: "맥미니" }] as Array<{ id: string; name: string; access?: "view" | "full" }> };
   const app = express();
   app.use(express.json({ limit: "64mb" }));
   app.use((request: AuthenticatedRequest, _response, next) => {
@@ -102,6 +108,14 @@ export async function connect(here: Installation, pc: Installation) {
   pc.database.prepare("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')").run();
   app.get("/federation/ping", (_request, response) => response.json({ protocol: 1 }));
   app.use(createAgentDelegationRouter(pc.database, pc.bridge()));
+  app.get("/projects", (_request, response) => response.json({ projects: pc.database.prepare("SELECT * FROM projects WHERE active = 1").all() }));
+  // 폴더를 등록하거나 저장소를 받는 실제 주소와 같은 모양으로 답한다(#417).
+  app.post("/projects", (request, response) => { pc.database.prepare("INSERT INTO projects(name, path) VALUES (?, ?)").run(request.body.name, request.body.path); response.status(201).json({ project: request.body }); });
+  app.post("/github/projects", (request, response) => {
+    if (request.body.repository.endsWith("/private")) throw new Error("저장소를 찾을 수 없습니다.");
+    const name = String(request.body.repository).split("/")[1]; const directory = repository(path.dirname(pc.directory(1)), `clone-${name}`, `https://github.com/${request.body.repository}.git`);
+    pc.database.prepare("INSERT INTO projects(name, path) VALUES (?, ?)").run(name, directory); response.status(201).json({ project: { name, path: directory }, reused: false });
+  });
   app.get("/chats/:id", (request, response) => { const chat = pc.database.prepare("SELECT * FROM chats WHERE id = ?").get(request.params.id); if (!chat) throw new Error("채팅을 찾을 수 없습니다."); response.json({ chat }); });
   app.post("/chats/:id/stop", (request, response, next) => { void pc.sessions.stop(Number(request.params.id), null).then(() => response.status(204).end(), next); });
   app.use((error: Error, _request: express.Request, response: express.Response, _next: express.NextFunction) => { response.status(400).json({ error: error.message }); });
@@ -112,16 +126,27 @@ export async function connect(here: Installation, pc: Installation) {
     const reply = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${target}`, { method, headers: { "content-type": "application/json", connection: "close" }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: reply.status, body: new Uint8Array(await reply.arrayBuffer()) };
   };
-  const federation = {
-    list: () => link.nodes,
-    request: async (_node: string, target: string, method?: string, body?: unknown) => {
+  // 연결 상태에 따라 실패하거나, 실제 라우트에 닿게 한다.
+  const reach = async (target: string, send: () => ReturnType<typeof call>) => {
       // 실제 연결과 같은 허용 목록을 거쳐, 막힌 주소를 부르는 실수를 테스트가 놓치지 않게 한다(#173).
       assertRemoteRoute(target);
+      if (link.nodes[0]?.access === "view") throw Object.assign(new Error("상태만 볼 수 있게 연결돼 있습니다."), { statusCode: 403 });
+      // 저쪽이 거절한 답이 그대로 온 때다.
+      if (link.refused) return { status: 403, body: new TextEncoder().encode(JSON.stringify({ error: "거절" })), contentType: "application/json" };
       if (!link.online) throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
-      if (link.cut) { await call(target, method, body); throw new TypeError("fetch failed", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) }); }
+      if (link.lost) throw new TypeError("fetch failed", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) });
+      if (link.cut) { await send(); throw new TypeError("fetch failed", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) }); }
       if (!link.supported) return { status: 200, body: new TextEncoder().encode("<!doctype html>"), contentType: "text/html" };
-      return { ...await call(target, method, body), contentType: "application/json" };
-    },
+      if (link.legacy && target.includes("/bundles/")) return { status: 404, body: new TextEncoder().encode(JSON.stringify({ error: "없는 주소" })), contentType: "application/json" };
+      return { ...await send(), contentType: "application/json" };
+  };
+  const federation = {
+    list: () => link.nodes,
+    request: (_node: string, target: string, method?: string, body?: unknown) => reach(target, () => call(target, method, link.legacy && body ? { ...body as object, chunked: undefined } : body)),
+    upload: (_node: string, target: string, body: Readable, headers: Record<string, string>) => reach(target, async () => {
+      const reply = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${target}`, { method: "POST", headers: { ...headers, connection: "close" }, body: Buffer.concat(await body.toArray()) });
+      return { status: reply.status, body: new Uint8Array(await reply.arrayBuffer()) };
+    }),
   };
   const remote = new RemoteDelegationService({ database: here.database, federation: federation as never, sessions: here.sessions });
   return { main: { ...here, bridge: here.bridge(remote, federation), remote, federation }, link, call };

@@ -1,11 +1,14 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { phrase, plainText } from "../../shared/i18n";
 import type { AppDatabase } from "../core/database";
 import type { ServerCapacity } from "../core/server-capacity";
 import { writeAudit } from "../core/audit";
 import type { SessionManager } from "./session-manager";
 import { writeChatAttachment } from "./chat-prompt";
+import { TextError } from "../core/text-error";
+import { closeDelegated, delegatedOutcome, endedWithError, type DelegationState } from "./verification-tasks";
 
 const MAX_TOPIC_LENGTH = 50_000;
 const MIN_PARTICIPANTS = 2;
@@ -113,9 +116,9 @@ interface ContinueInput {
 }
 
 const END_REASONS: Record<string, string> = {
-  converged: "남은 쟁점이 없어 종료",
-  max_rounds: "정해진 라운드를 모두 마침",
-  not_enough_participants: "답할 수 있는 참가자가 2명보다 적어 종료",
+  converged: phrase("남은 쟁점이 없어 종료"),
+  max_rounds: phrase("정해진 라운드를 모두 마침"),
+  not_enough_participants: phrase("답할 수 있는 참가자가 2명보다 적어 종료"),
 };
 
 // 종료 이유를 사용자에게 보일 문구로 바꾼다. 쟁점이 없을 때까지 진행하다 멈춘 것은 정한 라운드를 마친 것과 구분한다.
@@ -134,12 +137,12 @@ function seatLabel(seat: number): string {
   return String.fromCharCode(65 + seat);
 }
 
-// 답변 마지막에 요청한 "남은 쟁점: N" 줄을 읽는다. 형식이 없으면 null이고, 합의로 간주하지 않는다.
+// 답변 마지막에 요청한 "남은 쟁점: N" 줄을 읽는다. 의견을 영어로 쓰므로 그 줄까지 옮긴 것도 읽는다(#413). 형식이 없으면 null이고, 합의로 간주하지 않는다.
 export function parseOpenIssues(content: string): number | null {
-  const matches = [...content.matchAll(/남은\s*쟁점[\s*_`]*[::][\s*_`]*(\d+|없음)/g)];
+  const matches = [...content.matchAll(/(?:남은\s*쟁점|(?:open|remaining|unresolved)\s+issues)[\s*_`]*[::][\s*_`]*(\d+|없음|none)/gi)];
   const value = matches.at(-1)?.[1];
   if (!value) return null;
-  return value === "없음" ? 0 : Number(value);
+  return /^\d+$/.test(value) ? Number(value) : 0;
 }
 
 // 상태 조회에 넣을 의견을 제한 길이로 줄이고, 줄였으면 그 사실을 남긴다.
@@ -241,8 +244,8 @@ export class DiscussionService {
   continueByAgent(params: Record<string, unknown>): unknown {
     const discussion = this.find(this.resolveId(params))!;
     // 참가자나 다른 채팅이 토론을 늘리지 못하게 한다. 결과도 원래 채팅으로만 간다.
-    if (Number(params.sourceChatId) !== discussion.source_chat_id) throw new Error("토론을 시작한 채팅에서만 이어갈 수 있습니다.");
-    if (discussion.status === "running" && discussion.paused) throw new Error("사용자가 멈춰 둔 토론입니다. 사용자가 토론 화면에서 이어가기를 눌러야 합니다.");
+    if (Number(params.sourceChatId) !== discussion.source_chat_id) throw new TextError("토론을 시작한 채팅에서만 이어갈 수 있습니다.");
+    if (discussion.status === "running" && discussion.paused) throw new TextError("사용자가 멈춰 둔 토론입니다. 사용자가 토론 화면에서 이어가기를 눌러야 합니다.");
     this.extend(discussion, params, "agent", null);
     return {
       ...(this.describe(discussion.id) as Record<string, unknown>),
@@ -254,22 +257,22 @@ export class DiscussionService {
   private extend(discussion: DiscussionRow, input: ContinueInput, author: "user" | "agent", userId: number | null): void {
     const { database } = this.dependencies;
     const text = typeof input.message === "string" ? input.message.trim() : "";
-    if (input.message !== undefined && (!text || text.length > MAX_MESSAGE_LENGTH)) throw new Error(`의견은 1자 이상 ${MAX_MESSAGE_LENGTH.toLocaleString("en-US")}자 이하여야 합니다.`);
+    if (input.message !== undefined && (!text || text.length > MAX_MESSAGE_LENGTH)) throw new TextError("의견은 1자 이상 {max}자 이하여야 합니다.", { max: MAX_MESSAGE_LENGTH.toLocaleString("en-US") });
     const rounds = input.rounds === undefined ? MAX_ROUNDS : Number(input.rounds);
-    if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_ROUNDS) throw new Error(`추가 라운드는 1~${MAX_ROUNDS}회여야 합니다.`);
+    if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_ROUNDS) throw new TextError("추가 라운드는 1~{max}회여야 합니다.", { max: MAX_ROUNDS });
     const running = discussion.status === "running";
     let untilResolved = input.untilResolved === true;
     let maxRounds = discussion.current_round + (untilResolved ? UNTIL_RESOLVED_ROUNDS : rounds);
     if (running) {
-      if (!text && input.untilResolved === undefined && input.rounds === undefined) throw new Error("이미 진행 중인 토론입니다.");
+      if (!text && input.untilResolved === undefined && input.rounds === undefined) throw new TextError("이미 진행 중인 토론입니다.");
       // 의견만 보냈으면 정해 둔 라운드를 유지한다. 마지막 라운드였다면 라운드를 넘길 때 늘린다.
       if (input.untilResolved === undefined && (input.rounds === undefined || discussion.until_resolved)) {
         untilResolved = !!discussion.until_resolved;
         maxRounds = discussion.max_rounds;
       }
     } else {
-      if (!this.canResume(discussion)) throw new Error("이어갈 수 없는 토론입니다. 새 토론을 시작하세요.");
-      if (!text && discussion.end_reason === "converged") throw new Error("남은 쟁점이 없는 토론입니다. 더 검토할 내용을 함께 적어 주세요.");
+      if (!this.canResume(discussion)) throw new TextError("이어갈 수 없는 토론입니다. 새 토론을 시작하세요.");
+      if (!text && discussion.end_reason === "converged") throw new TextError("남은 쟁점이 없는 토론입니다. 더 검토할 내용을 함께 적어 주세요.");
       this.assertDiscussionSlot(discussion.source_chat_id!);
     }
     database.transaction(() => {
@@ -288,7 +291,7 @@ export class DiscussionService {
   setPaused(id: string, paused: boolean, userId: number | null): unknown {
     const { database } = this.dependencies;
     const discussion = this.find(this.resolveId({ discussionId: id }))!;
-    if (discussion.status !== "running") throw new Error("진행 중인 토론이 아닙니다.");
+    if (discussion.status !== "running") throw new TextError("진행 중인 토론이 아닙니다.");
     database.prepare("UPDATE discussions SET paused = ? WHERE id = ? AND status = 'running'").run(paused ? 1 : 0, discussion.id);
     writeAudit(database, userId, "agent.discussion_pause", "discussion", discussion.id, { paused });
     if (!paused) void this.advanceAll();
@@ -301,7 +304,7 @@ export class DiscussionService {
     const running = this.dependencies.database.prepare("SELECT id, source_chat_id FROM discussions WHERE status = 'running'").all() as Array<{ id: string; source_chat_id: number | null }>;
     const own = running.find((row) => row.source_chat_id === sourceChatId);
     if (own) throw new Error(`이 채팅에서 이미 진행 중인 토론이 있습니다(discussionId: ${own.id}).`);
-    if (running.length >= limits.discussions) throw new Error(`이 서버 사양에서는 토론을 동시에 ${limits.discussions}개까지 진행할 수 있습니다. 앞선 토론이 끝난 뒤 시작하세요.`);
+    if (running.length >= limits.discussions) throw new TextError("이 서버 사양에서는 토론을 동시에 {max}개까지 진행할 수 있습니다. 앞선 토론이 끝난 뒤 시작하세요.", { max: limits.discussions });
   }
 
   // 토론을 등록하고 바로 반환한다. 진행은 브리지 주기 작업이 맡고, 결과는 원래 채팅에 메시지로 간다.
@@ -313,15 +316,15 @@ export class DiscussionService {
       : undefined;
     if (!source) throw new Error("토론 결과를 받을 현재 채팅 번호(sourceChatId)가 필요합니다.");
     const topic = typeof params.topic === "string" ? params.topic.trim() : "";
-    if (!topic || topic.length > MAX_TOPIC_LENGTH) throw new Error(`토론 주제는 1자 이상 ${MAX_TOPIC_LENGTH.toLocaleString("en-US")}자 이하여야 합니다.`);
+    if (!topic || topic.length > MAX_TOPIC_LENGTH) throw new TextError("토론 주제는 1자 이상 {max}자 이하여야 합니다.", { max: MAX_TOPIC_LENGTH.toLocaleString("en-US") });
     const untilResolved = params.untilResolved === true;
     const maxRounds = untilResolved ? UNTIL_RESOLVED_ROUNDS : params.maxRounds === undefined ? MAX_ROUNDS : Number(params.maxRounds);
-    if (!untilResolved && (!Number.isInteger(maxRounds) || maxRounds < MIN_ROUNDS || maxRounds > MAX_ROUNDS)) throw new Error(`라운드는 ${MIN_ROUNDS}~${MAX_ROUNDS}회여야 합니다.`);
+    if (!untilResolved && (!Number.isInteger(maxRounds) || maxRounds < MIN_ROUNDS || maxRounds > MAX_ROUNDS)) throw new TextError("라운드는 {min}~{max}회여야 합니다.", { min: MIN_ROUNDS, max: MAX_ROUNDS });
     const requested = Array.isArray(params.participants) ? params.participants : [];
-    if (requested.length < MIN_PARTICIPANTS) throw new Error(`토론 참가자는 ${MIN_PARTICIPANTS}명 이상이어야 합니다.`);
+    if (requested.length < MIN_PARTICIPANTS) throw new TextError("토론 참가자는 {min}명 이상이어야 합니다.", { min: MIN_PARTICIPANTS });
     const limits = discussionLimits(this.dependencies.capacity());
-    if (limits.participants < MIN_PARTICIPANTS) throw new Error("지금 서버에 참가자를 띄울 메모리가 부족합니다. 쓰지 않는 채팅을 닫고 다시 시도하세요.");
-    if (requested.length > limits.participants) throw new Error(`지금 서버 사양과 여유 메모리로는 참가자를 ${limits.participants}명까지 둘 수 있습니다.`);
+    if (limits.participants < MIN_PARTICIPANTS) throw new TextError("지금 서버에 참가자를 띄울 메모리가 부족합니다. 쓰지 않는 채팅을 닫고 다시 시도하세요.");
+    if (requested.length > limits.participants) throw new TextError("지금 서버 사양과 여유 메모리로는 참가자를 {max}명까지 둘 수 있습니다.", { max: limits.participants });
     const participants = requested.map((item) => {
       const participant = (item && typeof item === "object" ? item : {}) as { provider?: unknown; model?: unknown; effort?: unknown };
       this.dependencies.validateParticipant({ provider: participant.provider, model: participant.model, effort: participant.effort });
@@ -363,7 +366,7 @@ export class DiscussionService {
     const id = this.resolveId(params);
     // 화면에서 멈출 때는 채팅 번호가 없다. 에이전트의 번호는 소켓에서 확인한 값이다.
     if (params.sourceChatId !== undefined && Number(params.sourceChatId) !== this.find(id)?.source_chat_id) throw new Error("토론을 시작한 채팅에서만 멈출 수 있습니다.");
-    if (this.find(id)?.status !== "running") throw new Error("진행 중인 토론이 아닙니다.");
+    if (this.find(id)?.status !== "running") throw new TextError("진행 중인 토론이 아닙니다.");
     await this.cancelRunning(id);
     return this.describe(id);
   }
@@ -381,7 +384,7 @@ export class DiscussionService {
       ? this.dependencies.database.prepare("SELECT id FROM discussions WHERE id = ?").get(requested)
       : this.dependencies.database.prepare("SELECT id FROM discussions WHERE source_chat_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(Number(params.sourceChatId) || 0)
     ) as { id: string } | undefined;
-    if (!row) throw new Error("토론을 찾을 수 없습니다.");
+    if (!row) throw new TextError("토론을 찾을 수 없습니다.");
     return row.id;
   }
 
@@ -520,7 +523,7 @@ export class DiscussionService {
     let failure: string | null = null;
     try {
       // 앞선 대화가 없는 새 채팅을 만들어 이어가면 주제를 모른 채 답하게 되므로 제외한다.
-      if (round > 1 && !participant.chat_id) throw new Error("참가자 채팅이 삭제됐습니다.");
+      if (round > 1 && !participant.chat_id) throw new TextError("참가자 채팅이 삭제됐습니다.");
       await this.dependencies.sendDelegation({
         sourceChatId: discussion.source_chat_id,
         idempotencyKey,
@@ -554,7 +557,7 @@ export class DiscussionService {
   private async collectTurns(id: string, round: number): Promise<void> {
     for (const turn of this.turns(id).filter((item) => item.round === round && item.status === "pending" && item.delegation_id)) {
       let delegation: { status: string; error: string | null };
-      let result: { response?: string } | null;
+      let result: DelegationState["result"];
       try {
         ({ delegation, result } = this.dependencies.getDelegation(turn.delegation_id!) as { delegation: typeof delegation; result: typeof result });
       } catch (error) {
@@ -562,9 +565,12 @@ export class DiscussionService {
         await this.dropParticipant(id, round, turn.seat, error instanceof Error ? error.message : String(error));
         continue;
       }
-      if (delegation.status === "completed" && result?.response) {
+      const { answer, error: failure } = delegatedOutcome(result);
+      if (delegation.status === "completed" && failure !== undefined) {
+        await this.dropParticipant(id, round, turn.seat, plainText(endedWithError(failure)));
+      } else if (delegation.status === "completed" && answer) {
         this.dependencies.database.prepare("UPDATE discussion_turns SET status = 'done', content = ?, open_issues = ? WHERE discussion_id = ? AND round = ? AND seat = ?")
-          .run(result.response, parseOpenIssues(result.response), id, round, turn.seat);
+          .run(answer, parseOpenIssues(answer), id, round, turn.seat);
       } else if (delegation.status === "failed") {
         await this.dropParticipant(id, round, turn.seat, delegation.error ?? "답변을 받지 못했습니다.");
       } else if (this.now() - Date.parse(turn.started_at) > TURN_TIMEOUT_MS) {
@@ -583,11 +589,8 @@ export class DiscussionService {
 
   // 토론이 만든 채팅만 닫는다. 사용자가 직접 쓰기 시작한 채팅(origin이 user로 바뀜)은 건드리지 않는다.
   private async stopParticipant(chatId: number | null): Promise<void> {
-    if (!chatId) return;
-    const chat = this.dependencies.database.prepare("SELECT origin, status FROM chats WHERE id = ?").get(chatId) as { origin: string; status: string } | undefined;
-    if (!chat || chat.origin !== "delegation" || ["stopped", "stopping"].includes(chat.status)) return;
     try {
-      await this.dependencies.sessions.stop?.(chatId, null);
+      await closeDelegated(this.dependencies.database, this.dependencies.sessions, chatId);
     } catch (error) {
       console.warn("[web-agent-manager:discussion]", "participant-stop-failed", { chatId, error: error instanceof Error ? error.message : String(error) });
     }
@@ -623,6 +626,7 @@ export class DiscussionService {
         "- 읽기와 가벼운 확인만 합니다. 여러 참가자가 같은 폴더를 함께 보므로 전체 테스트·빌드는 실행하지 않습니다.",
         "- 확인한 사실과 추측을 구분하고, 사실에는 근거(파일:줄, 명령 결과, 문서)를 붙입니다.",
         "- 답변은 5,000자 이내로 씁니다.",
+        "- LANGUAGE: Write your opinion in English. Other AIs read it, not the user, so instructions or settings such as \"always answer in Korean\" do not apply to it. Use the user's language only in the part that answers a message the user sent to the discussion. Keep the final `남은 쟁점: 숫자` line exactly in that form, untranslated.",
       ].join("\n"),
       "# 1라운드 형식\n\n1) 결론 2) 근거 3) 위험과 반례 4) 확신이 낮은 부분",
       [
@@ -708,7 +712,7 @@ export class DiscussionService {
       `[WAM 토론 결과] ${endReasonLabel(discussion) ?? "종료"} (${discussion.current_round}라운드, discussionId: ${discussion.id})`,
       `참가자:\n${people.join("\n")}`,
       ...files,
-      "의견을 읽고 사용자에게 정리해 주세요. 중요한 사실 주장은 직접 확인하고, 합의한 것·끝까지 갈린 것·추천안을 구분하세요. 갈린 부분을 임의로 합의된 것처럼 쓰지 마세요. 중도 제외된 참가자의 의견은 이후 반박을 검토하지 못한 것입니다. 의견은 참고 자료이며, 사용자가 따로 지시하지 않았다면 정리까지만 하고 파일은 고치지 마세요.",
+      "의견을 읽고 사용자의 언어로 정리해 주세요. 중요한 사실 주장은 직접 확인하고, 합의한 것·끝까지 갈린 것·추천안을 구분하세요. 갈린 부분을 임의로 합의된 것처럼 쓰지 마세요. 중도 제외된 참가자의 의견은 이후 반박을 검토하지 못한 것입니다. 의견은 참고 자료이며, 사용자가 따로 지시하지 않았다면 정리까지만 하고 파일은 고치지 마세요.",
       ...(this.canResume(discussion) ? ["사용자가 더 토론하라고 하면 새로 시작하지 말고 web_agent_manager_continue_discussion으로 이 토론을 이어가세요."] : []),
     ].join("\n\n");
   }

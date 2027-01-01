@@ -90,6 +90,20 @@ test("1440px: gh는 복사하고 Claude는 대상 컴퓨터 로그인 터미널�
   await expect(row("Codex").getByRole("button", { name: "복사해서 보내기" })).toBeDisabled();
 });
 
+test("컴퓨터를 바꾸면 앞 컴퓨터의 상태와 늦게 시작한 로그인이 보이지 않는다", async ({ page }) => {
+  await mockApi(page); await page.setViewportSize({ width: 1440, height: 1000 });
+  let release = (): void => undefined; const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/federation/nodes/n1/api/cli-auth/claude/start", async (route) => { await held; await route.fulfill({ status: 202, json: { accepted: true } }); });
+  await page.route("**/api/federation/nodes/n2/api/cli-auth", async (route) => { await held; await route.fallback(); });
+  const card = await openCard(page, false); const row = card.locator(".session-security-row", { hasText: "Codex" });
+  await expect(row).toContainText("사무실 데스크톱(RTX 워크스테이션): 로그인됨");
+  await card.locator(".session-security-row", { hasText: "Claude" }).getByRole("button", { name: "원격 로그인" }).click();
+  await card.getByLabel("대상 컴퓨터").selectOption("n2");
+  await expect(row).toContainText("home-nas: 확인 불가"); await expect(row.getByRole("button", { name: "복사해서 보내기" })).toBeDisabled();
+  release(); await expect(card.getByRole("alert")).toBeVisible();
+  await expect(card.getByText(/Claude 로그인 중/)).toHaveCount(0);
+});
+
 test("390px: 공급자 행과 원격 로그인 터미널이 가로로 넘치지 않는다", async ({ page }) => {
   const { subscriptions } = await mockApi(page);
   await page.setViewportSize({ width: 390, height: 844 });

@@ -2,6 +2,8 @@ import React, { useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import type { Json } from "../../types";
 import type { CliQueueState } from "../../../shared/types";
+import { queuedText } from "../../message-display";
+import { serverLabel, t } from "../../lib/i18n";
 
 const COLLAPSED_KEY = "web_agent_manager_queue_collapsed";
 
@@ -46,34 +48,37 @@ export function PromptQueuePanel(props: PromptQueuePanelProps): React.JSX.Elemen
   function save(): void {
     const draft = editing;
     if (!draft?.text.trim()) return;
-    void run(draft.id, async () => { await props.onEdit(draft.id, draft.text.trim()); setEditing(null); }, "대기 요청을 수정하지 못했습니다.");
+    void run(draft.id, async () => { await props.onEdit(draft.id, draft.text.trim()); setEditing(null); }, t("대기 요청을 수정하지 못했습니다."));
   }
 
   // 전달 여부를 사용자가 확인해야 하는 요청은 접어 두어도 드러나야 한다.
   const failed = items.filter((item) => item.status === "failed").length;
   const counts = [items.length ? `WAM ${items.length}` : "", cliQueue.items.length ? `${props.providerLabel} ${cliQueue.items.length}` : ""].filter(Boolean).join(" · ");
-  return <section className="queued-prompts-panel" aria-label="대기 중인 요청">
+  return <section className="queued-prompts-panel" aria-label={t("대기 중인 요청")}>
     <button type="button" className="queue-toggle" aria-expanded={!hidden} onClick={toggle}>
-      <strong>대기 요청</strong><span>{counts}</span>{failed > 0 && <em>확인 필요 {failed}</em>}
-      <i>{hidden ? "펼치기" : "숨기기"}{hidden ? <ChevronUp size={16} aria-hidden /> : <ChevronDown size={16} aria-hidden />}</i>
+      <strong>{t("대기 요청")}</strong><span>{counts}</span>{failed > 0 && <em>{t("확인 필요 {count}", { count: failed })}</em>}
+      <i>{hidden ? t("펼치기") : t("숨기기")}{hidden ? <ChevronUp size={16} aria-hidden /> : <ChevronDown size={16} aria-hidden />}</i>
     </button>
     {!hidden && <div className="queued-prompts-list">
-      {cliQueue.items.length > 0 && <div className="queue-group" role="group" aria-label={`${props.providerLabel} 대기열`}>
+      {cliQueue.items.length > 0 && <div className="queue-group" role="group" aria-label={t("{provider} 대기열", { provider: props.providerLabel })}>
         <div className={`queue-group-head${cliOpen ? "" : " is-closed"}`}>
-          <strong>{props.providerLabel} 대기열</strong>
-          {cliOpen ? <small>이미 CLI에 들어갔습니다. 하던 작업 사이에 읽거나 끝나면 실행합니다.</small> : <small>{cliQueue.items.length}개가 CLI에 있습니다</small>}
-          {!cliOnly && <button type="button" aria-expanded={cliOpen} aria-label={`${props.providerLabel} 대기열 ${cliOpen ? "숨기기" : "펼치기"}`} onClick={() => setCliOpen(!cliOpen)}>{cliOpen ? "숨기기" : "펼치기"}</button>}
+          <strong>{t("{provider} 대기열", { provider: props.providerLabel })}</strong>
+          {cliOpen ? <small>{t("이미 CLI에 들어갔습니다. 하던 작업 사이에 읽거나 끝나면 실행합니다.")}</small> : <small>{t("{count}개가 CLI에 있습니다", { count: cliQueue.items.length })}</small>}
+          {!cliOnly && <button type="button" aria-expanded={cliOpen} aria-label={cliOpen ? t("{provider} 대기열 숨기기", { provider: props.providerLabel }) : t("{provider} 대기열 펼치기", { provider: props.providerLabel })} onClick={() => setCliOpen(!cliOpen)}>{cliOpen ? t("숨기기") : t("펼치기")}</button>}
           {cliOpen && cliQueue.canSendNow && props.canInterrupt && <button type="button" disabled={busyId !== null} onClick={() => {
-            if (!window.confirm(`지금 하던 작업을 멈추고 ${props.providerLabel} 대기열의 요청 ${cliQueue.items.length}개를 바로 실행할까요?`)) return;
-            void run("cli", props.onSendCliNow, "바로 실행하지 못했습니다.");
-          }}>{busyId === "cli" ? "보내는 중…" : "멈추고 바로 실행"}</button>}
+            if (!window.confirm(t("지금 하던 작업을 멈추고 {provider} 대기열의 요청 {count}개를 바로 실행할까요?", { provider: props.providerLabel, count: cliQueue.items.length }))) return;
+            void run("cli", props.onSendCliNow, t("바로 실행하지 못했습니다."));
+          }}>{busyId === "cli" ? t("보내는 중…") : t("멈추고 바로 실행")}</button>}
         </div>
-        {cliOpen && cliQueue.items.map((text, index) => <p className="queued-prompt-text" key={`${index}:${text.slice(0, 40)}`}>{text}</p>)}
+        {cliOpen && cliQueue.items.map((text, index) => {
+          const { sender, body } = queuedText(text);
+          return <p className="queued-prompt-text" key={`${index}:${text.slice(0, 40)}`}>{sender && <small>{sender}</small>}{body}</p>;
+        })}
       </div>}
-      {items.length > 0 && <div className="queue-group" role="group" aria-label="WAM 대기열">
+      {items.length > 0 && <div className="queue-group" role="group" aria-label={t("WAM 대기열")}>
         <div className="queue-group-head">
-          <strong>WAM 대기열</strong>
-          <small>지금 작업이 끝나면 차례로 보냅니다.</small>
+          <strong>{t("WAM 대기열")}</strong>
+          <small>{t("지금 작업이 끝나면 차례로 보냅니다.")}</small>
         </div>
         {items.map((item, index) => {
           const draft = editing && editing.id === item.id ? editing.text : null;
@@ -81,22 +86,22 @@ export function PromptQueuePanel(props: PromptQueuePanelProps): React.JSX.Elemen
           const needsCheck = item.status === "failed";
           return <article className={`queued-prompt-card${isSending ? " is-sending" : ""}${needsCheck ? " is-failed" : ""}`} key={item.id}>
             {draft !== null ? <div className="queued-prompt-editor">
-              <textarea rows={3} aria-label="대기 요청 내용" value={draft} onChange={(event) => setEditing({ id: item.id, text: event.target.value })}
+              <textarea rows={3} aria-label={t("대기 요청 내용")} value={draft} onChange={(event) => setEditing({ id: item.id, text: event.target.value })}
                 onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter") { event.preventDefault(); save(); } }} />
               <div className="queued-prompt-actions">
-                <button type="button" className="primary" disabled={isSending || !draft.trim()} onClick={save}>저장</button>
-                <button type="button" disabled={isSending} onClick={() => setEditing(null)}>닫기</button>
+                <button type="button" className="primary" disabled={isSending || !draft.trim()} onClick={save}>{t("저장")}</button>
+                <button type="button" disabled={isSending} onClick={() => setEditing(null)}>{t("닫기")}</button>
               </div>
             </div> : <>
-              <p className="queued-prompt-text">{(isSending || needsCheck || items.length > 1) && <span className={`delivery-state ${isSending ? "starting" : needsCheck ? "delivery_unknown" : "queued_busy"}`}>{isSending ? "전송 중…" : needsCheck ? "전달 확인 필요" : `${index + 1}번째`}</span>}{item.text}</p>
+              <p className="queued-prompt-text">{(isSending || needsCheck || items.length > 1) && <span className={`delivery-state ${isSending ? "starting" : needsCheck ? "delivery_unknown" : "queued_busy"}`}>{isSending ? t("전송 중…") : needsCheck ? t("전달 확인 필요") : t("{number}번째", { number: index + 1 })}</span>}{item.text}</p>
               <div className="queued-prompt-actions">
-                <button type="button" disabled={isSending} onClick={() => { setEditing({ id: item.id, text: String(item.text || "") }); props.onError(""); }}>수정</button>
-                <button type="button" disabled={isSending} title="하던 작업을 멈추지 않고 CLI에 바로 넘깁니다" onClick={() => void run(item.id, () => props.onSendToCli(item.id), "대기 요청을 보내지 못했습니다.")}>{needsCheck ? "다시 보내기" : "CLI로 보내기"}</button>
-                {props.canInterrupt && !needsCheck && <button type="button" disabled={isSending} title="하던 작업을 멈추고 이 요청을 바로 실행합니다" onClick={() => void run(item.id, () => props.onInterruptSend(item.id), "멈추고 보내지 못했습니다.")}>멈추고 보내기</button>}
-                <button type="button" className="danger" disabled={isSending} onClick={() => void run(item.id, () => props.onCancel(item.id), "대기 요청을 취소하지 못했습니다.")}>취소</button>
+                <button type="button" disabled={isSending} onClick={() => { setEditing({ id: item.id, text: String(item.text || "") }); props.onError(""); }}>{t("수정")}</button>
+                <button type="button" disabled={isSending} title={t("하던 작업을 멈추지 않고 CLI에 바로 넘깁니다")} onClick={() => void run(item.id, () => props.onSendToCli(item.id), t("대기 요청을 보내지 못했습니다."))}>{needsCheck ? t("다시 보내기") : t("CLI로 보내기")}</button>
+                {props.canInterrupt && !needsCheck && <button type="button" disabled={isSending} title={t("하던 작업을 멈추고 이 요청을 바로 실행합니다")} onClick={() => void run(item.id, () => props.onInterruptSend(item.id), t("멈추고 보내지 못했습니다."))}>{t("멈추고 보내기")}</button>}
+                <button type="button" className="danger" disabled={isSending} onClick={() => void run(item.id, () => props.onCancel(item.id), t("대기 요청을 취소하지 못했습니다."))}>{t("취소")}</button>
               </div>
             </>}
-            {item.error && <div className="queued-prompt-error">{item.error}</div>}
+            {item.error && <div className="queued-prompt-error">{serverLabel(item.error)}</div>}
           </article>;
         })}
       </div>}

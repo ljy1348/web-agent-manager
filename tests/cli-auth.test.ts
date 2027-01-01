@@ -73,6 +73,25 @@ describe("CLI 인증 상태 캐시", () => {
     expect(calls.sort()).toEqual(["agy", "claude", "codex", "gh", "grok"]);
   });
 
+  // 다른 컴퓨터의 로그인을 가져온 뒤다. 전에는 계정 번호가 없는 GitHub만 다시 확인했다.
+  it.each(["claude", "codex", "grok", "antigravity", "github"] as const)("%s의 기본 계정을 다시 확인해 화면에 알린다", async (provider) => {
+    let signedIn = false;
+    const events: Array<{ type: string; payload: any }> = [];
+    const manager = new CliAuthManager(config(), realtime(events), accounts(), {
+      findExecutable: (command) => `/usr/local/bin/${command}`,
+      commandSucceeds: async () => signedIn,
+      commandOutput: async () => signedIn ? 'You are logged in with grok.com. {"loggedIn": true, "status": "SUCCESS"}' : "You are not authenticated.",
+      spawn: () => { throw new Error("호출되면 안 됩니다."); },
+    });
+    const status = async () => (await manager.status()).providers.find((item) => item.provider === provider)!;
+    expect((await status()).authenticated).toBe(false);
+    signedIn = true;
+    events.length = 0;
+    await manager.refreshDefault(provider);
+    expect((await status()).authenticated).toBe(true);
+    expect(events).toEqual([{ type: "cli_auth_changed", payload: expect.objectContaining({ provider }) }]);
+  });
+
   // grok은 로그인하지 않아도 상태 명령이 정상 종료하고 본문에만 미인증 문구를 찍는다. 종료 코드만
   // 보면 항상 "로그인됨"으로 잘못 표시되므로 출력으로 판정해야 한다.
   it("grok은 종료 코드가 아니라 상태 명령 출력으로 로그인 여부를 판정한다", async () => {
@@ -160,6 +179,53 @@ describe("CLI 인증 상태 캐시", () => {
     });
     expect(calls.filter((command) => command === "claude")).toHaveLength(2);
     expect(events).toContainEqual({ type: "cli_auth_changed", payload: { provider: "claude", accountId: 1, exitCode: 0 } });
+  });
+
+  it("답이 없는 CLI가 있어도 먼저 확인한 계정부터 알리고, 모르는 계정은 로그인 안 됨으로 답하지 않는다 (#205)", async () => {
+    let finish = (): void => undefined; const known: string[] = [];
+    const runtime: CliAuthRuntime = {
+      findExecutable: (command) => `/usr/local/bin/${command}`,
+      commandSucceeds: async (command) => path.basename(command) === "codex",
+      commandOutput: async (command) => path.basename(command) === "claude" ? new Promise((resolve) => { finish = () => resolve('{"loggedIn": true}'); }) : "not authenticated",
+      spawn: () => terminal(() => undefined),
+    };
+    const manager = new CliAuthManager(config(), realtime([]), accounts(), runtime, (provider) => known.push(provider));
+    const ready = manager.initialize(); await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(manager.isAuthenticatedCached("codex", 2)).toBe(true);
+    expect(manager.isAuthenticatedCached("claude", 1)).toBeUndefined();
+    expect(known).toContain("codex"); expect(known).not.toContain("claude");
+    finish(); await ready;
+    expect(manager.isAuthenticatedCached("claude", 1)).toBe(true); expect(known).toContain("claude");
+    // 확인을 마친 뒤 모르는 계정은 로그인하지 않은 것이다.
+    expect(manager.isAuthenticatedCached("claude", 99)).toBe(false);
+    manager.close();
+  });
+
+  it("먼저 시작한 확인이 늦게 끝나도 나중에 시작한 확인의 결과를 덮지 않는다", async () => {
+    const answers: Array<(output: string) => void> = [];
+    const events: Array<{ type: string; payload: unknown }> = [];
+    const runtime: CliAuthRuntime = {
+      findExecutable: (command) => `/usr/local/bin/${command}`,
+      commandSucceeds: async () => true,
+      commandOutput: async (command) => path.basename(command) === "claude" ? new Promise((resolve) => { answers.push(resolve); }) : "",
+      spawn: () => terminal(() => undefined),
+    };
+    const manager = new CliAuthManager(config(), realtime(events), accounts(), runtime);
+    const ready = manager.initialize();
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    answers[0]('{"loggedIn": false}');
+    await ready;
+    const first = manager.refreshDefault("claude");
+    const second = manager.refreshDefault("claude");
+    await vi.waitFor(() => expect(answers).toHaveLength(3));
+    answers[2]('{"loggedIn": true}');
+    await second;
+    answers[1]('{"loggedIn": false}');
+    await first;
+    expect(manager.isAuthenticatedCached("claude", 1)).toBe(true);
+    // 결과를 버려도 화면에는 다시 읽으라고 알린다.
+    expect(events.filter((event) => event.type === "cli_auth_changed")).toHaveLength(2);
+    manager.close();
   });
 
   // 로그인이 성공해도 CLI가 스스로 종료하지 않는 경우가 있다(실측: 기기 코드 인증 완료 뒤 codex TUI가

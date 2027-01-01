@@ -23,11 +23,21 @@ npm --silent --prefix "$WEB_AGENT_MANAGER_ROOT" run agent -- call models.list '{
 npm --silent --prefix "$WEB_AGENT_MANAGER_ROOT" run agent -- call delegation.send_wait '{"sourceChatId":160,"projectId":1,"provider":"claude","createNew":true,"prompt":"#160의 남은 작업을 이어서 완료하고 검증 결과를 보고하세요.","idempotencyKey":"160-to-claude-finalize","timeoutSeconds":300}'
 ```
 
+끝낸 코드 변경의 리뷰는 `web-agent-manager-review` 스킬을 따른다.
+
 사용자가 단순히 세션을 참고하라고 했으면 메시지를 보내지 않는다. 명시적 위임 요청 또는 9번의 제한된 자율 위임 조건에서만 전달한다.
+
+## 쓰는 언어
+
+- 다른 AI가 읽는 글은 영어로 쓴다. 맡기는 글, 결과 보고, 질문과 답, 토론 주제와 의견이 모두 해당한다. 프로젝트나 사용자 지침이 한국어 같은 다른 언어를 쓰라고 해도 그것은 사람이 읽는 글의 규칙이다.
+- 화면 글, 오류 문구, 파일 이름, 사용자가 정한 표현은 번역하지 않고 원문 그대로 옮긴다.
+- 사용자에게 하는 답과 질문, 작업 제목은 사용자의 언어로 쓴다. 자식의 영어 보고를 그대로 붙이지 않는다. 커밋, 주석, 문서, 이슈는 프로젝트 규칙을 따른다.
 
 ## 큰 작업 나눠 맡기기(오케스트레이션)
 
 사용자가 채팅 상세에서 오케스트레이션을 켠 채팅에서만 쓸 수 있다. 꺼져 있으면 서버가 거절하므로 직접 하거나, 나누는 이점이 크면 켜 달라고 한 번만 말한다.
+
+켜져 있으면 구현·조사·시험을 나눌 때 CLI에 들어 있는 하위 에이전트(Agent, Task 등) 대신 이 도구를 쓴다. 내장 하위 에이전트는 자기 공급자의 한도와 이 컴퓨터만 쓴다. 시작한 결과에 `excludedComputers`가 있으면 이유를 사용자에게 알리고, 저장소가 없는 것이면 `web_agent_manager_add_project`로 등록한다.
 
 1. 따로 진행할 수 있는 부분이 2개 이상이고 각각 시간이 걸리는 작업에만 `web_agent_manager_start_orchestration`을 쓴다. 금방 끝날 작업은 직접 한다.
 2. 먼저 코드를 읽고 나눈다. 작업끼리 고치는 파일이 겹치지 않게 하고, 겹치거나 앞 결과가 필요하면 `dependsOn`으로 순서를 정한다. 공통 타입이나 API처럼 모두가 기대는 부분은 첫 작업으로 둔다.
@@ -49,7 +59,7 @@ npm --silent --prefix "$WEB_AGENT_MANAGER_ROOT" run agent -- call delegation.sen
 ## 다른 컴퓨터에 맡기기
 
 - 사용자가 다른 컴퓨터에서 하라고 하면 `web_agent_manager_list_computers`로 이름, 연결 상태, 도커 상태를 확인하고, 위임 도구에 `computer`를 넣는다. 사용자가 말하지 않았으면 이 컴퓨터에서 한다.
-- 그 컴퓨터에 같은 저장소가 프로젝트로 등록돼 있어야 한다. 같은 저장소가 여러 개라는 오류가 나오면 `remoteProjectPath`로 고른다. 모델을 정하려면 `web_agent_manager_list_models`에도 `computer`를 넣어 그쪽 목록을 확인한다.
+- 같은 저장소의 프로젝트를 찾아 거기서 시작한다. 없으면 빈 새 폴더에서 시작하므로, 코드가 필요하면 받을 저장소 주소와 브랜치를 프롬프트에 적는다. 앱 빌드나 컴퓨터 점검처럼 프로젝트와 상관없는 일도 맡길 수 있다. 다른 프로젝트에서 시키거나 같은 저장소가 여러 개라는 오류가 나오면 `web_agent_manager_list_projects`에 `computer`를 넣어 경로를 확인하고 `remoteProjectPath`로 정한다. `computer: "auto"`와 오케스트레이션은 같은 저장소가 있는 컴퓨터만 고른다. 모델을 정하려면 `web_agent_manager_list_models`에도 `computer`를 넣어 그쪽 목록을 확인한다.
 - 그 컴퓨터에는 지금 폴더의 커밋하지 않은 변경이 없다. 필요한 변경은 먼저 브랜치로 올리거나 프롬프트에 적고, 기준이 되는 브랜치와 커밋을 알려 준다.
 - 바뀐 파일도 그 컴퓨터에 남는다. 결과를 여기에서 써야 하면 브랜치 이름을 정해 주고 푸시까지 시킨다. 푸시를 사용자가 허락하지 않았으면 먼저 묻는다.
 - 이어서 시킬 때는 `computer`와 그 컴퓨터의 `targetChatId`를 함께 넣는다. 채팅 번호는 컴퓨터마다 따로다.

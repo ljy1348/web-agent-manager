@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Columns2, Rows3 } from "lucide-react";
+import { t } from "./i18n";
 import { diffLanguage, highlightDiffLines, type DiffToken } from "./diff-highlight";
 import {
   hiddenLineCount, parseDiffFiles, statusLabel, toSplitRows,
@@ -27,9 +28,9 @@ export function looksLikeDiff(text: string): boolean {
 
 // diff 보기 모드를 통합 또는 좌우 분할로 전환하는 공용 segmented control이다.
 export function DiffModeToggle({ mode, onChange }: { mode: DiffMode; onChange: (mode: DiffMode) => void }): React.ReactElement {
-  return <div className="diff-mode-toggle" role="group" aria-label="diff 보기 방식">
-    <button type="button" aria-pressed={mode === "unified"} onClick={() => onChange("unified")}><Rows3 size={14} aria-hidden="true" />통합</button>
-    <button type="button" aria-pressed={mode === "split"} onClick={() => onChange("split")}><Columns2 size={14} aria-hidden="true" />분할</button>
+  return <div className="diff-mode-toggle" role="group" aria-label={t("diff 보기 방식")}>
+    <button type="button" aria-pressed={mode === "unified"} onClick={() => onChange("unified")}><Rows3 size={14} aria-hidden="true" />{t("통합")}</button>
+    <button type="button" aria-pressed={mode === "split"} onClick={() => onChange("split")}><Columns2 size={14} aria-hidden="true" />{t("분할")}</button>
   </div>;
 }
 
@@ -73,9 +74,9 @@ function ExpanderRow({ hidden, columns, onExpand, busy }: {
 }): React.ReactElement {
   return <div className={`diff-expander diff-expander-${columns}`}>
     <button type="button" disabled={busy} onClick={() => onExpand(hidden > EXPAND_STEP ? EXPAND_STEP : "all")}>
-      {busy ? "불러오는 중…" : `⌄ ${hidden}줄 펼치기`}
+      {busy ? t("불러오는 중…") : `⌄ ${t("{count}줄 펼치기", { count: hidden })}`}
     </button>
-    {hidden > EXPAND_STEP && <button type="button" disabled={busy} onClick={() => onExpand("all")}>전체</button>}
+    {hidden > EXPAND_STEP && <button type="button" disabled={busy} onClick={() => onExpand("all")}>{t("전체")}</button>}
   </div>;
 }
 
@@ -133,8 +134,8 @@ function FileDiffBody({ file, mode, expandLines, reviewControls }: { file: DiffF
     }
   }
 
-  if (file.binary) return <p className="diff-empty">바이너리 파일이라 내용을 표시하지 않습니다.</p>;
-  if (!file.hunks.length) return <p className="diff-empty">표시할 변경 내용이 없습니다.</p>;
+  if (file.binary) return <p className="diff-empty">{t("바이너리 파일이라 내용을 표시하지 않습니다.")}</p>;
+  if (!file.hunks.length) return <p className="diff-empty">{t("표시할 변경 내용이 없습니다.")}</p>;
 
   const columns = mode === "split" ? 4 : 3;
   const blocks: React.ReactNode[] = [];
@@ -160,7 +161,7 @@ function HunkBlock({ file, hunk, hunkIndex, mode, language, showHeader, reviewCo
   const hunkId = reviewControls?.hunkId(file, hunk, hunkIndex);
   const busy = !!hunkId && reviewControls?.busyHunkId === hunkId;
   return <>
-    {(showHeader || hunkId) && <div className="diff-hunk-head"><span>{showHeader ? hunk.section || `@@ ${hunk.newStart}행부터` : `hunk ${hunkIndex + 1}`}</span>{hunkId && <span className="diff-hunk-actions"><button type="button" disabled={busy} onClick={() => reviewControls?.onDecision(file, hunk, hunkIndex, "accept")}>{busy ? "처리 중…" : "승인·stage"}</button><button type="button" className="danger" disabled={busy} onClick={() => reviewControls?.onDecision(file, hunk, hunkIndex, "reject")}>거부·되돌림</button></span>}</div>}
+    {(showHeader || hunkId) && <div className="diff-hunk-head"><span>{showHeader ? hunk.section || `@@ ${t("{line}행부터", { line: hunk.newStart })}` : `hunk ${hunkIndex + 1}`}</span>{hunkId && <span className="diff-hunk-actions"><button type="button" disabled={busy} onClick={() => reviewControls?.onDecision(file, hunk, hunkIndex, "accept")}>{busy ? t("처리 중…") : t("승인·stage")}</button><button type="button" className="danger" disabled={busy} onClick={() => reviewControls?.onDecision(file, hunk, hunkIndex, "reject")}>{t("거부·되돌림")}</button></span>}</div>}
     <HunkLines file={file} hunkIndex={hunkIndex} lines={hunk.lines} mode={mode} language={language} reviewControls={reviewControls} />
   </>;
 }
@@ -173,7 +174,7 @@ function HunkLines({ file, hunkIndex, lines, mode, language, reviewControls }: {
 }
 
 function CommentButton({ target, onComment }: { target: DiffLineCommentTarget; onComment: (target: DiffLineCommentTarget) => void }): React.ReactElement {
-  return <button type="button" className="diff-comment-trigger" aria-label={`${target.path} ${target.side} ${target.line}행에 주석`} title="이 줄에 주석" onClick={() => onComment(target)}>＋</button>;
+  return <button type="button" className="diff-comment-trigger" aria-label={t("{path} {side} {line}행에 주석", { path: target.path, side: target.side, line: target.line })} title={t("이 줄에 주석")} onClick={() => onComment(target)}>＋</button>;
 }
 
 function UnifiedLines({ file, hunkIndex, lines, language, reviewControls }: { file: DiffFile; hunkIndex: number; lines: DiffLine[]; language: string | null; reviewControls?: DiffReviewControls }): React.ReactElement {

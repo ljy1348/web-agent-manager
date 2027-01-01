@@ -3,7 +3,11 @@ import type { AuthUser, CliQueueState, QueuedPromptItem } from "../../shared/typ
 import type { AppDatabase } from "../core/database";
 import { onChatIdle } from "../core/chat-busy";
 import type { RealtimeHub } from "./realtime";
+import { isLateAnswer, movedOn } from "./late-answers";
+import { hasUnsettledTurns, settleTurns } from "./turn-results";
 import { IdempotencyConflictError, requestFingerprint } from "./task-command-service";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 interface QueueRow {
   id: string;
@@ -16,10 +20,13 @@ interface QueueRow {
   request_fingerprint: string | null;
   created_at: string;
   updated_at: string;
+  written_at: number;
 }
 
 const MAX_PROMPT_LENGTH = 100_000;
 const AUTO_DRAIN_DELAY_MS = 350;
+// 앞 턴이 한도로 끝났는지 확인하는 동안 다시 살펴보는 간격
+const HOLD_RETRY_MS = 1_000;
 
 function toItem(row: QueueRow): QueuedPromptItem {
   return {
@@ -38,6 +45,8 @@ export type PromptQueueDispatcher = (
   text: string,
   user: AuthUser | null,
   dispatchKey: string,
+  // 사용자가 직접 쓴 글이면 쓴 때(밀리초), 아니면 0
+  writtenAt: number,
 ) => Promise<unknown>;
 
 function isDeliveryUnknownResult(result: unknown): boolean {
@@ -58,7 +67,11 @@ export class ChatPromptQueueService {
     private readonly database: AppDatabase,
     private readonly realtime: Pick<RealtimeHub, "broadcast">,
     private readonly dispatch: PromptQueueDispatcher,
-    private readonly options: { autoDrainDelayMs?: number; subscribeIdle?: boolean; autoRecoverDrains?: boolean; cliQueue?: (chatId: number) => CliQueueState } = {},
+    private readonly options: { autoDrainDelayMs?: number; subscribeIdle?: boolean; autoRecoverDrains?: boolean; cliQueue?: (chatId: number) => CliQueueState;
+      // 채팅이 쉬고 있고 allowed가 참일 때만 보낸다. 보내지 않았으면 false다.
+      sendIfAllowed?: (chatId: number, text: string, allowed: () => boolean) => Promise<boolean>;
+      // 채팅의 기록을 지금 읽는다. 앞 턴의 끝을 놓치지 않게 보내기 전에 부른다.
+      syncChat?: (chatId: number) => void } = {},
   ) {
     const delayMs = options.autoDrainDelayMs ?? AUTO_DRAIN_DELAY_MS;
     this.autoDrainDelayMs = delayMs;
@@ -167,10 +180,11 @@ export class ChatPromptQueueService {
     return toItem(existing);
   }
 
-  enqueueIdempotent(chatId: number, rawText: string, user: AuthUser | null, idempotencyKey: string): { item: QueuedPromptItem; replayed: boolean } {
+  // keepPaused면 사용자가 멈춰 둔 채팅을 다시 움직이지 않고 대기열에만 넣는다. writtenAt은 사용자가 직접 쓴 글일 때만 준다.
+  enqueueIdempotent(chatId: number, rawText: string, user: AuthUser | null, idempotencyKey: string, keepPaused = false, writtenAt = 0): { item: QueuedPromptItem; replayed: boolean } {
     const text = rawText.trim();
     if (!text || text.length > MAX_PROMPT_LENGTH) {
-      throw new Error("메시지는 1자 이상 100,000자 이하여야 합니다.");
+      throw new TextError("메시지는 1자 이상 100,000자 이하여야 합니다.");
     }
     const fingerprint = requestFingerprint(chatId, text, user?.id ?? null);
     const result = this.database.transaction(() => {
@@ -185,14 +199,14 @@ export class ChatPromptQueueService {
       }
       const id = crypto.randomUUID();
       this.database.prepare(`
-        INSERT INTO chat_prompt_queue(id, chat_id, user_id, text, status, idempotency_key, request_fingerprint)
-        VALUES (?, ?, ?, ?, 'queued', ?, ?)
-      `).run(id, chatId, user?.id ?? null, text, idempotencyKey, fingerprint);
+        INSERT INTO chat_prompt_queue(id, chat_id, user_id, text, status, idempotency_key, request_fingerprint, written_at)
+        VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)
+      `).run(id, chatId, user?.id ?? null, text, idempotencyKey, fingerprint, writtenAt);
       const created = this.database.prepare("SELECT * FROM chat_prompt_queue WHERE id = ?").get(id) as QueueRow;
       return { item: toItem(created), replayed: false };
     })();
     if (!result.replayed) {
-      this.resumeAutoDrain(chatId);
+      if (!keepPaused) this.resumeAutoDrain(chatId);
       this.broadcast(chatId);
     }
     return result;
@@ -201,7 +215,7 @@ export class ChatPromptQueueService {
   enqueue(chatId: number, rawText: string, user: AuthUser | null): QueuedPromptItem {
     const text = rawText.trim();
     if (!text || text.length > MAX_PROMPT_LENGTH) {
-      throw new Error("메시지는 1자 이상 100,000자 이하여야 합니다.");
+      throw new TextError("메시지는 1자 이상 100,000자 이하여야 합니다.");
     }
     this.resumeAutoDrain(chatId);
     const id = crypto.randomUUID();
@@ -215,7 +229,11 @@ export class ChatPromptQueueService {
   }
 
   // 다른 채팅이 일을 이어받으면 아직 보내지 않은 요청도 옮긴다(#234). 이어받는 첫 요청보다 뒤에 나가게 시각을 미룬다.
+  // 늦은 답은 원래 채팅이 물은 것의 답이라 옮기지 않고 거둔다. 이어받은 채팅은 필요하면 다시 묻는다.
   moveQueued(fromChatId: number, toChatId: number): void {
+    const late = (this.database.prepare("SELECT * FROM chat_prompt_queue WHERE chat_id = ? AND status = 'queued'").all(fromChatId) as QueueRow[]).filter(isLateAnswer);
+    for (const row of late) this.database.prepare("UPDATE chat_prompt_queue SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'queued'").run(row.id);
+    if (late.length) this.broadcast(fromChatId);
     this.database.prepare(`UPDATE messenger_prompts SET chat_id = ?
       WHERE chat_id = ? AND entry_id IN (SELECT id FROM chat_prompt_queue WHERE chat_id = ? AND status = 'queued')`).run(toChatId, fromChatId, fromChatId);
     const moved = this.database.prepare(`UPDATE chat_prompt_queue SET chat_id = ?, created_at = datetime('now', '+1 second'), updated_at = CURRENT_TIMESTAMP
@@ -226,25 +244,21 @@ export class ChatPromptQueueService {
   update(chatId: number, entryId: string, rawText: string): QueuedPromptItem {
     const text = rawText.trim();
     if (!text || text.length > MAX_PROMPT_LENGTH) {
-      throw new Error("메시지는 1자 이상 100,000자 이하여야 합니다.");
+      throw new TextError("메시지는 1자 이상 100,000자 이하여야 합니다.");
     }
     const existing = this.database.prepare(
       "SELECT * FROM chat_prompt_queue WHERE id = ? AND chat_id = ?",
     ).get(entryId, chatId) as QueueRow | undefined;
     if (!existing || !["queued", "sending", "failed"].includes(existing.status)) {
-      const error = new Error("대기 중인 요청을 찾을 수 없습니다.") as Error & { statusCode?: number };
-      error.statusCode = 404;
-      throw error;
+      throw new TextError("대기 중인 요청을 찾을 수 없습니다.", {}, 404);
     }
     if (existing.status === "sending") {
-      const error = new Error("이미 전송 중인 요청은 수정할 수 없습니다.") as Error & { statusCode?: number };
-      error.statusCode = 409;
-      throw error;
+      throw new TextError("이미 전송 중인 요청은 수정할 수 없습니다.", {}, 409);
     }
     this.database.prepare(`
-      UPDATE chat_prompt_queue SET text = ?, status = 'queued', error = NULL, updated_at = CURRENT_TIMESTAMP
+      UPDATE chat_prompt_queue SET text = ?, status = 'queued', error = NULL, updated_at = CURRENT_TIMESTAMP, written_at = ?
       WHERE id = ? AND chat_id = ? AND status IN ('queued', 'failed')
-    `).run(text, entryId, chatId);
+    `).run(text, Date.now(), entryId, chatId);
     const updated = this.database.prepare("SELECT * FROM chat_prompt_queue WHERE id = ?").get(entryId) as QueueRow;
     this.broadcast(chatId);
     return toItem(updated);
@@ -255,14 +269,10 @@ export class ChatPromptQueueService {
       "SELECT * FROM chat_prompt_queue WHERE id = ? AND chat_id = ?",
     ).get(entryId, chatId) as QueueRow | undefined;
     if (!existing || !["queued", "sending", "failed"].includes(existing.status)) {
-      const error = new Error("대기 중인 요청을 찾을 수 없습니다.") as Error & { statusCode?: number };
-      error.statusCode = 404;
-      throw error;
+      throw new TextError("대기 중인 요청을 찾을 수 없습니다.", {}, 404);
     }
     if (existing.status === "sending") {
-      const error = new Error("이미 전송 중인 요청은 취소할 수 없습니다.") as Error & { statusCode?: number };
-      error.statusCode = 409;
-      throw error;
+      throw new TextError("이미 전송 중인 요청은 취소할 수 없습니다.", {}, 409);
     }
     this.database.prepare(`
       UPDATE chat_prompt_queue SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
@@ -285,15 +295,12 @@ export class ChatPromptQueueService {
         "SELECT * FROM chat_prompt_queue WHERE id = ? AND chat_id = ?",
       ).get(entryId, chatId) as QueueRow | undefined;
       if (!row || !["queued", "sending", "failed"].includes(row.status)) {
-        const error = new Error("대기 중인 요청을 찾을 수 없습니다.") as Error & { statusCode?: number };
-        error.statusCode = 404;
-        throw error;
+        throw new TextError("대기 중인 요청을 찾을 수 없습니다.", {}, 404);
       }
       if (row.status === "sending") {
-        const error = new Error("이미 전송 중인 요청입니다.") as Error & { statusCode?: number };
-        error.statusCode = 409;
-        throw error;
+        throw new TextError("이미 전송 중인 요청입니다.", {}, 409);
       }
+      if (row.status === "failed" && isLateAnswer(row)) throw new TextError("전달됐는지 확인하지 못한 요청이라 다시 보내지 않습니다. 대화를 확인한 뒤 직접 적어 주세요.", {}, 409);
       this.database.prepare(
         "UPDATE chat_prompt_queue SET status = 'sending', error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
       ).run(entryId);
@@ -303,13 +310,19 @@ export class ChatPromptQueueService {
     this.broadcast(chatId);
     let dispatched: { id: string; text: string; sentAt: string } | undefined;
     const sentAt = new Date().toISOString();
+    if (isLateAnswer(claimed)) {
+      if (await this.sendLateAnswer(claimed)) dispatched = { id: entryId, text: claimed.text, sentAt };
+      this.broadcast(chatId, dispatched);
+      if (!dispatched) throw new TextError("이 글은 채팅이 쉬고 있을 때만 보냅니다. 그 사이 다른 말을 했거나 작업을 멈췄으면 보내지 않습니다.", {}, 409);
+      return dispatched;
+    }
     const dispatchKey = `queue-dispatch:${entryId}:${crypto.randomUUID().slice(0, 8)}`;
     try {
-      const result = await this.dispatch(chatId, claimed.text, actor ?? this.lookupUser(claimed.user_id), dispatchKey);
+      const result = await this.dispatch(chatId, claimed.text, actor ?? this.lookupUser(claimed.user_id), dispatchKey, actor ? Date.now() : claimed.written_at);
       if (isDeliveryUnknownResult(result)) {
         this.database.prepare(
           "UPDATE chat_prompt_queue SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        ).run("전달 여부를 확정하지 못했습니다. 대화 내역을 확인한 뒤 다시 보내거나 취소하세요.", entryId);
+        ).run(phrase("전달 여부를 확정하지 못했습니다. 대화 내역을 확인한 뒤 다시 보내거나 취소하세요."), entryId);
         return null;
       }
       this.database.prepare(
@@ -318,7 +331,7 @@ export class ChatPromptQueueService {
       dispatched = { id: entryId, text: claimed.text, sentAt };
       return dispatched;
     } catch (error) {
-      const message = error instanceof Error ? error.message : "대기 요청 전송에 실패했습니다.";
+      const message = error instanceof Error ? error.message : phrase("대기 요청 전송에 실패했습니다.");
       const fallbackStatus = claimed.status === "failed" ? "failed" : "queued";
       this.database.prepare(
         "UPDATE chat_prompt_queue SET status = ?, error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -326,6 +339,39 @@ export class ChatPromptQueueService {
       throw error;
     } finally {
       this.broadcast(chatId, dispatched);
+    }
+  }
+
+  // 채팅이 답을 스스로 받아 갔으면 아직 들어가지 않은 늦은 답을 거둔다(#449). 보내는 중이면 넣기 직전의 확인에서 멈춘다. 사용자가 고쳐 쓴 글은 두고 그대로 보낸다.
+  withdrawLateAnswer(idempotencyKey: string): void {
+    const row = this.database.prepare(`UPDATE chat_prompt_queue SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
+      WHERE idempotency_key = ? AND status IN ('queued', 'sending') AND written_at = 0 RETURNING chat_id`).get(idempotencyKey) as { chat_id: number } | undefined;
+    if (row) this.broadcast(row.chat_id);
+  }
+
+  // 저절로 보내면 안 되는지 본다. 한도에 걸린 채팅에 넣으면 답을 받지 못하고 사라지므로, 한도가 풀리기를 기다리거나 앞 턴의 결과를 확인하는 동안은 대기열에 둔다(#400).
+  private held(chatId: number): "limit" | "checking" | null {
+    settleTurns(this.database, chatId);
+    if (hasUnsettledTurns(this.database, chatId)) return "checking";
+    return this.database.prepare("SELECT 1 FROM rate_limit_waits WHERE chat_id = ?").get(chatId) ? "limit" : null;
+  }
+
+  // 늦은 답(#432)을 보낸다. 채팅이 쉬지 않으면 대기열에 그대로 두고, 그 사이 사용자가 다른 말을 했거나 멈췄으면 버린다.
+  // 글을 넣기 직전에 다시 확인하고, 보내다 실패하면 이미 들어갔을 수 있어 다시 보내지 않는다.
+  private async sendLateAnswer(row: QueueRow): Promise<boolean> {
+    const settle = (status: QueueRow["status"], error: string | null): void => {
+      this.database.prepare("UPDATE chat_prompt_queue SET status = ?, error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'sending'").run(status, error, row.id);
+    };
+    const wanted = (): boolean => Boolean(this.database.prepare("SELECT 1 FROM chat_prompt_queue WHERE id = ? AND status = 'sending'").get(row.id));
+    const allowed = (): boolean => wanted() && !this.isAutoDrainPaused(row.chat_id) && !this.held(row.chat_id) && !movedOn(this.database, row.chat_id, row.created_at);
+    try {
+      const sent = allowed() && await this.options.sendIfAllowed?.(row.chat_id, row.text, allowed) === true;
+      const moved = sent ? null : movedOn(this.database, row.chat_id, row.created_at);
+      settle(sent ? "sent" : moved ? "cancelled" : "queued", moved?.message ?? null);
+      return sent;
+    } catch (error) {
+      settle("failed", error instanceof Error ? error.message : String(error));
+      return false;
     }
   }
 
@@ -360,10 +406,16 @@ export class ChatPromptQueueService {
       this.pendingDrainChats.add(chatId);
       return false;
     }
+    if (!this.database.prepare("SELECT 1 FROM chat_prompt_queue WHERE chat_id = ? AND status = 'queued'").get(chatId)) return false;
+    try { this.options.syncChat?.(chatId); } catch (error) { console.warn("[web-agent-manager:queue]", "sync-failed", { chatId, error: String(error) }); }
     const chat = this.database.prepare("SELECT status, busy FROM chats WHERE id = ?").get(chatId) as { status: string; busy: number } | undefined;
     if (!chat || chat.status !== "running" || chat.busy === 1) return false;
     const pendingApproval = this.database.prepare("SELECT 1 FROM approvals WHERE chat_id = ? AND status = 'pending'").get(chatId);
     if (pendingApproval) return false;
+    const held = this.held(chatId);
+    // 확인이 끝나도 쉰다는 신호는 다시 오지 않으므로 스스로 다시 살펴본다. 한도가 풀리면 이어서 한 턴이 끝날 때 보낸다.
+    if (held === "checking") this.scheduleDrain(chatId, HOLD_RETRY_MS);
+    if (held) return false;
 
     const claimed = this.database.transaction(() => {
       const next = this.database.prepare(`
@@ -386,11 +438,20 @@ export class ChatPromptQueueService {
     const sentAt = new Date().toISOString();
     const dispatchKey = `queue-dispatch:${claimed.id}:${crypto.randomUUID().slice(0, 8)}`;
     try {
-      const result = await this.dispatch(chatId, claimed.text, this.lookupUser(claimed.user_id), dispatchKey);
+      if (isLateAnswer(claimed)) {
+        if (!await this.sendLateAnswer(claimed)) {
+          // 보내기 직전에 새 턴의 확인이 시작됐으면 확인이 끝난 뒤에 다시 살펴본다.
+          if (this.held(chatId) === "checking") this.scheduleDrain(chatId, HOLD_RETRY_MS);
+          return false;
+        }
+        dispatched = { id: claimed.id, text: claimed.text, sentAt };
+        return true;
+      }
+      const result = await this.dispatch(chatId, claimed.text, this.lookupUser(claimed.user_id), dispatchKey, claimed.written_at);
       if (isDeliveryUnknownResult(result)) {
         this.database.prepare(
           "UPDATE chat_prompt_queue SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        ).run("전달 여부를 확정하지 못했습니다. 대화 내역을 확인한 뒤 다시 보내거나 취소하세요.", claimed.id);
+        ).run(phrase("전달 여부를 확정하지 못했습니다. 대화 내역을 확인한 뒤 다시 보내거나 취소하세요."), claimed.id);
         return false;
       }
       this.database.prepare(
@@ -399,7 +460,7 @@ export class ChatPromptQueueService {
       dispatched = { id: claimed.id, text: claimed.text, sentAt };
       return true;
     } catch (error) {
-      const message = error instanceof Error ? error.message : "대기 요청 자동 전송에 실패했습니다.";
+      const message = error instanceof Error ? error.message : phrase("대기 요청 자동 전송에 실패했습니다.");
       this.database.prepare(
         "UPDATE chat_prompt_queue SET status = 'queued', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
       ).run(message, claimed.id);

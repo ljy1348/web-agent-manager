@@ -107,7 +107,7 @@ describe("채팅 목록 나눠 받기 (#199)", () => {
   it("최근 채팅만 주되 작업공간·실행 중·승인 대기·보고 있는 채팅은 오래됐어도 함께 준다", async () => {
     const { base, database, projectId } = await startServer();
     const add = (title: string, minute: number, extra: Record<string, unknown> = {}): number => {
-      const row: Record<string, unknown> = { project_id: projectId, provider: "claude", tmux_name: title, status: "stopped", title, updated_at: new Date(Date.UTC(2026, 11, 1, 0, minute)).toISOString(), ...extra };
+      const row: Record<string, unknown> = { project_id: projectId, provider: "claude", tmux_name: title, status: "stopped", title, created_at: "2026-11-30 00:00:00", conversation_at: new Date(Date.UTC(2026, 11, 1, 0, minute)).toISOString(), ...extra };
       return Number(database.prepare(`INSERT INTO chats(${Object.keys(row)}) VALUES (${Object.keys(row).map(() => "?")})`).run(...Object.values(row)).lastInsertRowid);
     };
     add("작업공간", 1, { worktree_path: "/tmp/w" }); add("실행 중", 2, { status: "running" }); const viewing = add("보는 중", 3); const waiting = add("승인 대기", 4);
@@ -228,7 +228,7 @@ describe("위임 채팅 origin", () => {
 });
 
 describe("전체 프로젝트 실행 중 채팅 목록(#100)", () => {
-  it("scope=active는 프로젝트와 상관없이 실행 중·작업 중·리밋 대기 사용자 채팅만 프로젝트 이름과 함께 준다", async () => {
+  it("scope=active는 프로젝트와 상관없이 실행 중·작업 중·리밋 대기·최근 오류 사용자 채팅만 프로젝트 이름과 함께 준다", async () => {
     const { base, database, projectId } = await startServer();
     const otherProjectId = Number(database.prepare("INSERT INTO projects(name, path) VALUES ('다른 프로젝트', '/tmp/wam-other-project')").run().lastInsertRowid);
     const inactiveProjectId = Number(database.prepare("INSERT INTO projects(name, path, active) VALUES ('정리한 프로젝트', '/tmp/wam-inactive-project', 0)").run().lastInsertRowid);
@@ -239,13 +239,16 @@ describe("전체 프로젝트 실행 중 채팅 목록(#100)", () => {
     const waiting = add(otherProjectId, "stopped", "리밋 대기");
     database.prepare("INSERT INTO rate_limit_waits(chat_id, provider) VALUES (?, 'claude')").run(waiting);
     add(projectId, "stopped", "종료");
+    // 방금 오류로 꺼진 채팅은 찾을 수 있게 보이고, 오래된 오류는 브랜치를 바꿔 방금 고친 것으로 적혀도 빠진다(#365).
+    const failed = add(otherProjectId, "error", "방금 오류"); const old = add(projectId, "error", "지난 오류");
+    database.prepare("UPDATE chats SET created_at = datetime('now', '-3 days'), conversation_at = datetime('now', '-2 days'), updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(old);
     add(projectId, "running", "위임 자식", 0, "delegation");
     add(inactiveProjectId, "running", "정리한 프로젝트 채팅");
 
     const response = await fetch(`${base}/chats?scope=active`);
     const data = await response.json() as { chats: Array<{ id: number; project_name: string; rate_limit_waiting: number }> };
 
-    expect(data.chats.map((chat) => chat.id).sort((a, b) => a - b)).toEqual([running, otherBusy, waiting].sort((a, b) => a - b));
+    expect(data.chats.map((chat) => chat.id).sort((a, b) => a - b)).toEqual([running, otherBusy, waiting, failed].sort((a, b) => a - b));
     expect(data.chats.find((chat) => chat.id === otherBusy)?.project_name).toBe("다른 프로젝트");
     expect(data.chats.find((chat) => chat.id === running)?.project_name).toBe("샘플");
     expect(data.chats.find((chat) => chat.id === waiting)?.rate_limit_waiting).toBe(1);

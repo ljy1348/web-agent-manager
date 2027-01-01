@@ -14,8 +14,8 @@ android {
         applicationId "com.webagentmanager.android"
         minSdk 23
         targetSdk 36
-        versionCode 20
-        versionName "0.9.0"
+        versionCode 22
+        versionName "1.0.0"
     }
 
     buildTypes {
@@ -33,4 +33,7 @@ android {
 
 dependencies {
     implementation "com.google.firebase:firebase-messaging:25.1.1"
+    testImplementation "junit:junit:4.13.2"
+    // 안드로이드의 org.json은 단위 시험에서 빈 껍데기라 같은 것을 따로 쓴다.
+    testImplementation "org.json:json:20240303"
 }

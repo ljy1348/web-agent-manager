@@ -1,4 +1,7 @@
 import type { Json } from "../types";
+import { serverLabel, t } from "./i18n";
+import { plainResetText } from "../../shared/usage-reset";
+import { readResetCredits, type ResetCredits } from "../../shared/reset-credits";
 
 const KST_OFFSET_MS = 9 * 60 * 60_000;
 const MONTHS: Record<string, number> = {
@@ -20,7 +23,7 @@ function nearestYearDate(month: number, day: number, hour: number, minute: numbe
 }
 
 function resetMoment(value: string, now: Date): Date | null {
-  const text = value.trim();
+  const text = plainResetText(value);
   if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(text)) {
     const explicitZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
     const normalized = explicitZone ? text.replace(" ", "T") : `${text.replace(" ", "T")}Z`;
@@ -67,7 +70,7 @@ export function formatUsageResetAt(value: unknown, now: Date = new Date()): stri
   if (!date) return value;
   const kst = new Date(date.getTime() + KST_OFFSET_MS);
   const pad = (part: number): string => String(part).padStart(2, "0");
-  return `${pad(kst.getUTCMonth() + 1)}월 ${pad(kst.getUTCDate())}일 ${pad(kst.getUTCHours())}:${pad(kst.getUTCMinutes())}`;
+  return t("{month}월 {day}일 {time}", { month: pad(kst.getUTCMonth() + 1), day: pad(kst.getUTCDate()), time: `${pad(kst.getUTCHours())}:${pad(kst.getUTCMinutes())}` });
 }
 
 // 초기화 시각까지 남은 시간을 위젯과 동일한 짧은 표기("3h 35m", "45m", "2d 4h")로 바꾼다.
@@ -85,6 +88,14 @@ export function formatUsageResetCountdown(value: unknown, now: Date = new Date()
   const days = Math.floor(totalHours / 24);
   const remHours = totalHours % 24;
   return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
+// 한도 옆에 적을 남은 시간. 시각이 없거나 지났으면 빈칸 대신 이유를 적는다(#298).
+export function usageResetNote(window: Json, now: Date = new Date()): string {
+  const left = formatUsageResetCountdown(window.resetAt, now);
+  if (left) return left;
+  if (window.resetAt) return resetMoment(String(window.resetAt), now) ? t("초기화 확인 중") : String(window.resetAt);
+  return window.usedPercent === 0 ? t("시작 전") : t("초기화 시각 모름");
 }
 
 export const SUMMARY_WEEKLY_FALLBACK_THRESHOLD = 95;
@@ -125,6 +136,11 @@ export function usageWindows(record: Json): Json[] {
   }
 }
 
+// 서버가 한국어로 준 사용량 창 이름("Gemini 5시간", "주간")의 기간을 고른 언어로 바꾼다.
+export function usageWindowText(label: string): string {
+  return label.replace(/5시간/, t("5시간")).replace(/주간/, t("주간"));
+}
+
 // 창 ID 앞부분(예: "gemini-5h"의 "gemini")이 모델 묶음이다. Claude "session"·"weekly_all"과 Codex 창은 묶음이 비어 있다.
 const FIVE_HOUR_WINDOW_ID = /^(?:(.+)[-_])?(?:five_hour|5h|session)$/;
 const WEEKLY_WINDOW_ID = /^(?:(.+?)[-_])?weekly(?:[-_].*)?$/;
@@ -142,10 +158,10 @@ function weeklyBeforeFiveHour(windows: Json[]): Json[] {
   return ordered;
 }
 
-// Codex 사용량 상세에서 초기화권 요약을 안전하게 꺼낸다.
-export function usageResetCredits(record: Json): Json | null {
+// 사용량 상세에서 초기화권을 안전하게 꺼낸다. 옛 버전 컴퓨터가 보낸 값에는 종류가 없다.
+export function usageResetCredits(record: Json): ResetCredits | null {
   try {
-    return JSON.parse(record.details_json || "{}").rateLimitResetCredits || null;
+    return readResetCredits(JSON.parse(record.details_json || "{}").rateLimitResetCredits);
   } catch {
     return null;
   }
@@ -177,19 +193,19 @@ export function bytes(value: number): string {
 
 // 사용량 상태 코드를 화면에 그대로 노출하지 않고 사람이 읽을 문구로 바꾼다.
 export function usageErrorLabel(code: string | null | undefined): string {
-  if (!code) return "조회 중";
+  if (!code) return t("조회 중");
   const labels: Record<string, string> = {
-    auth_required: "로그인이 필요합니다",
-    timeout: "조회 시간이 초과되었습니다",
-    parse_failed: "사용량 화면을 해석하지 못했습니다",
-    cli_exited: "조회용 CLI가 종료되었습니다",
-    rate_limited: "상세 조회가 제한되어 마지막 직접 확인값을 유지합니다",
-    usage_seeded_headers_throttled: "상세 조회가 제한되어 마지막 직접 확인값을 유지합니다",
-    usage_seeded_persisted_throttled: "상세 조회가 제한되어 마지막 직접 확인값을 유지합니다",
-    usage_seeded_headers_refresh_failed: "상세 갱신에 실패해 마지막 직접 확인값을 유지합니다",
-    usage_seeded_persisted_refresh_failed: "상세 갱신에 실패해 마지막 직접 확인값을 유지합니다",
-    usage_endpoint_throttled: "조회가 잦아 공급자가 잠시 제한했습니다. 마지막 확인값을 유지하고 자동으로 다시 조회합니다",
-    usage_refreshing: "사용량 상세 정보를 갱신하는 중입니다",
+    auth_required: t("로그인이 필요합니다"),
+    timeout: t("조회 시간이 초과되었습니다"),
+    parse_failed: t("사용량 화면을 해석하지 못했습니다"),
+    cli_exited: t("조회용 CLI가 종료되었습니다"),
+    rate_limited: t("상세 조회가 제한되어 마지막 직접 확인값을 유지합니다"),
+    usage_seeded_headers_throttled: t("상세 조회가 제한되어 마지막 직접 확인값을 유지합니다"),
+    usage_seeded_persisted_throttled: t("상세 조회가 제한되어 마지막 직접 확인값을 유지합니다"),
+    usage_seeded_headers_refresh_failed: t("상세 갱신에 실패해 마지막 직접 확인값을 유지합니다"),
+    usage_seeded_persisted_refresh_failed: t("상세 갱신에 실패해 마지막 직접 확인값을 유지합니다"),
+    usage_endpoint_throttled: t("조회가 잦아 공급자가 잠시 제한했습니다. 마지막 확인값을 유지하고 자동으로 다시 조회합니다"),
+    usage_refreshing: t("사용량 상세 정보를 갱신하는 중입니다"),
   };
   return labels[code] ?? code;
 }
@@ -200,9 +216,18 @@ export function elapsedLabel(value: unknown, now: Date = new Date()): string | n
   const date = new Date(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value) ? `${value.replace(" ", "T")}Z` : value);
   const minutes = Math.floor((now.getTime() - date.getTime()) / 60_000);
   if (Number.isNaN(minutes)) return null;
-  if (minutes < 1) return "방금부터";
-  if (minutes < 60) return `${minutes}분째`;
-  return minutes < 1_440 ? `${Math.floor(minutes / 60)}시간째` : `${Math.floor(minutes / 1_440)}일째`;
+  if (minutes < 1) return t("방금부터");
+  if (minutes < 60) return t("{count}분째", { count: minutes });
+  return minutes < 1_440 ? t("{count}시간째", { count: Math.floor(minutes / 60) }) : t("{count}일째", { count: Math.floor(minutes / 1_440) });
+}
+
+// 마지막으로 있었던 때를 "방금", "3분 전"처럼 짧게 적는다.
+export function agoLabel(value: string | null, now: Date = new Date()): string | null {
+  const minutes = Math.floor((now.getTime() - Date.parse(value ?? "")) / 60_000);
+  if (Number.isNaN(minutes)) return null;
+  if (minutes < 1) return t("방금");
+  if (minutes < 60) return t("{count}분 전", { count: minutes });
+  return minutes < 1_440 ? t("{count}시간 전", { count: Math.floor(minutes / 60) }) : t("{count}일 전", { count: Math.floor(minutes / 1_440) });
 }
 
 // 최근 직접 확인값을 안전하게 보존한 Claude fallback은 사용자 quota 초과나 계정 장애가 아니다.
@@ -221,5 +246,5 @@ export function isUsageFallbackNotice(code: string | null | undefined): boolean 
 // 같은 공급자의 사용량이 여럿일 때만 구분할 계정 이름을 돌려준다(#119).
 export function usageAccountLabel(usage: Json[], item: Json): string | null {
   const shared = usage.filter((other) => other.provider === item.provider).length > 1;
-  return shared ? item.account_label || `계정 ${item.account_id}` : null;
+  return shared ? serverLabel(item.account_label) || t("계정 {id}", { id: item.account_id }) : null;
 }

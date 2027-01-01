@@ -168,4 +168,28 @@ describe("RateLimitResumeService.tick", () => {
     expect(database.prepare("SELECT * FROM rate_limit_waits WHERE chat_id = ?").get(chat.id)).toBeUndefined();
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
+
+  it("앞 채팅에 보내는 동안 취소된 대기에는 \"계속\"을 넣지 않는다 (#316)", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-rate-tick-"));
+    const sent: number[] = []; let cancel = (): void => undefined;
+    const database = openDatabase({ dataDir } as unknown as AppConfig);
+    const sessions = { sendPromptIfRunning: async (chatId: number, _text: string, _user: null, allowed: () => boolean) => { cancel(); if (!allowed()) return false; sent.push(chatId); return true; } } as unknown as SessionManager;
+    const service = new RateLimitResumeService(database, sessions, { notify: async () => undefined }, { broadcast: () => undefined } as unknown as RealtimeHub, []);
+    const tick = () => (service as unknown as { tick: () => Promise<void> }).tick();
+    database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'p', '/tmp/p')").run();
+    for (const id of [1, 2]) {
+      database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (?, 1, 'codex', ?, 'running', 't')").run(id, `t${id}`);
+      database.prepare("INSERT INTO rate_limit_waits(chat_id, provider, resume_after) VALUES (?, 'codex', '2020-01-01T00:00:00.000Z')").run(id);
+    }
+    const fail = () => database.exec("INSERT OR IGNORE INTO delegations(id, idempotency_key, target_chat_id, prompt, status, limited_until) VALUES ('d', 'd', 2, '리뷰', 'failed', '2020-01-01T00:00:00.000Z')");
+    cancel = () => { fail(); database.exec("DELETE FROM rate_limit_waits WHERE chat_id = 2"); };
+    await tick();
+    expect(sent).toEqual([1]);
+    // 목록에서 지운 뒤 입력 순서를 기다리는 동안 취소돼도 넣지 않는다.
+    database.exec("DELETE FROM delegations; INSERT INTO rate_limit_waits(chat_id, provider, resume_after) VALUES (2, 'codex', '2020-01-01T00:00:00.000Z')");
+    cancel = () => { fail(); };
+    await tick();
+    expect(sent).toEqual([1]);
+    database.close(); fs.rmSync(dataDir, { recursive: true, force: true });
+  });
 });

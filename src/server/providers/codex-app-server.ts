@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { childEnvironment } from "../core/child-environment";
 import { killProcessTree, resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
 
@@ -82,12 +83,12 @@ function describeSpawnError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
-// Windows에서는 codex.cmd·codex.exe를 찾아 실행하고, 스크립트형이면 cmd.exe로 감싼다(#143).
+// Windows에서는 codex.cmd·codex.exe를 찾아 실행하고, 스크립트형이면 cmd.exe로 감싼다(#143). 서버용 환경변수는 물려주지 않는다.
 function defaultSpawn(environment: Record<string, string>, args: string[] = []): CodexAppServerProcess {
   const resolved = resolveExecutableCommand("codex", ["app-server", ...args], findExecutable);
   return spawn(resolved.command, resolved.args, {
     cwd: process.cwd(),
-    env: { ...process.env, ...environment },
+    env: childEnvironment(environment),
     stdio: ["pipe", "pipe", "ignore"],
     windowsVerbatimArguments: resolved.verbatim,
     windowsHide: true,

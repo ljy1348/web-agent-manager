@@ -7,6 +7,8 @@ process.env.TZ = "Asia/Seoul";
 export default defineConfig({
   test: {
     environment: "node",
+    // Windows는 프로세스를 띄우는 것이 느려, Git을 여러 번 부르는 시험이 기본 5초를 넘긴다(#349).
+    ...(process.platform === "win32" ? { testTimeout: 30_000 } : {}),
     setupFiles: ["tests/platform-setup.ts"],
     include: ["tests/**/*.test.ts"],
     coverage: {

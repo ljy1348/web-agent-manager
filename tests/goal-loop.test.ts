@@ -21,15 +21,15 @@ function setup() {
   database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'demo', '/work/demo')").run();
   database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (1, 1, 'claude', 't1', 'running', '작업')").run();
   database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, origin) VALUES (9, 1, 'codex', 't9', 'running', '평가', 'delegation')").run();
-  const world = { answer: null as string | null, open: false, now: Date.parse("2026-12-24T03:00:00Z"), delivered: true, rewrite: undefined as ((text: string) => string) | undefined, asked: [] as string[], judged: { status: "sent", error: null as string | null, response: "" } };
+  const world = { failure: "", answer: null as string | null, open: false, now: Date.parse("2026-12-24T03:00:00Z"), delivered: true, rewrite: undefined as ((text: string) => string) | undefined, asked: [] as string[], judged: { status: "sent", error: null, response: "" } as { status: string; error: string | null; response: string; failure?: string } };
   const prompts: string[] = []; const delegations: Array<Record<string, unknown>> = [];
   const sessions = { stop: vi.fn(async () => undefined), deliverPromptIfRunning: vi.fn(async (_chat: number, text: string) => { if (world.delivered) prompts.push(text); return world.delivered ? world.rewrite?.(text) ?? text : null; }) };
   const notifications = { notify: vi.fn(async () => undefined) };
   const create = (): GoalLoopService => new GoalLoopService({
     database, sessions: sessions as never, notifications: notifications as never, now: () => world.now,
     sendDelegation: async (params) => { delegations.push(params); world.judged = { status: "sent", error: null, response: "" }; return { delegation: { id: `d${delegations.length}`, target_chat_id: 9 } }; },
-    getDelegation: () => ({ delegation: { status: world.judged.status, error: world.judged.error }, result: world.judged.response ? { response: world.judged.response } : null }),
-    finishedAnswer: (_chat, prompt) => { world.asked.push(prompt); return world.answer; }, hasOpenWork: () => world.open,
+    getDelegation: () => ({ delegation: { status: world.judged.status, error: world.judged.error }, result: world.judged.response ? { response: world.judged.response, ...(world.judged.failure ? { turnError: world.judged.failure } : {}) } : null }),
+    finishedTurn: (_chat, prompt) => { world.asked.push(prompt); return world.failure ? { error: world.failure } : world.answer === null ? null : { answer: world.answer }; }, hasOpenWork: () => world.open,
     validateProvider: (provider): asserts provider is Provider => { if (!["claude", "codex"].includes(String(provider))) throw new Error("공급자가 올바르지 않습니다."); },
     defaultJudge: () => "codex",
   });
@@ -54,6 +54,13 @@ describe("목표까지 반복 (#164)", () => {
     expect(parseVerdict("판정: 확인 필요")).toBe("question");
     expect(parseVerdict("판정: 달성\n다시 보니 부족합니다.\n판정: 미달")).toBe("unmet");
     for (const text of ["", "거의 달성했습니다", "판정: 달성 또는 미달", "판정: 달성하지 못함"]) expect(parseVerdict(text)).toBeNull();
+  });
+
+  it("작업이 오류로 끝나면 진행 글을 평가에 넘기지 않고 이유와 함께 멈춘다 (#339)", async () => {
+    const { service, begin, delegations, world } = setup(); await begin();
+    world.failure = "invalid model"; await service.advanceAll(); expect(service.latest(1)).toMatchObject({ status: "running" });
+    await service.advanceAll(); expect(delegations).toHaveLength(0);
+    expect(service.latest(1)).toMatchObject({ status: "stopped", detail: expect.stringContaining("invalid model") });
   });
 
   it("미달이면 평가를 작업 채팅에 넘기고, 같은 평가 채팅으로 다시 평가해 달성하면 끝낸다", async () => {
@@ -162,6 +169,22 @@ describe("목표까지 반복 (#164)", () => {
     expect(service.latest(1)?.status).toBe("failed");
   });
 
+  it("평가가 오류로 끝나면 한 번 더 묻고, 또 오류면 판정 대신 그 이유를 알린다 (#400)", async () => {
+    const { service, begin, world, delegations } = setup();
+    await begin(); world.answer = "끝"; await service.advanceAll();
+    world.judged = { status: "completed", error: null, response: "보고 있습니다", failure: "API Error: 500" }; await service.advanceAll(); await service.advanceAll();
+    expect(delegations).toHaveLength(2); expect(delegations[1].prompt).toBe(delegations[0].prompt);
+    world.judged = { status: "completed", error: null, response: "보고 있습니다", failure: "API Error: 500" }; await service.advanceAll();
+    expect(service.latest(1)).toMatchObject({ status: "failed", detail: expect.stringContaining("API Error: 500") });
+  });
+
+  it("사용자가 이어 쓰는 평가 채팅은 목표를 멈춰도 닫지 않는다 (#400)", async () => {
+    const { service, begin, world, database, sessions, user } = setup();
+    await begin(); world.answer = "끝"; await service.advanceAll();
+    database.prepare("UPDATE chats SET origin = 'user' WHERE id = 9").run(); await service.stop(1, user);
+    expect(sessions.stop).not.toHaveBeenCalled();
+  });
+
   it("답을 끝내지 않은 채 멈춘 작업은 잠시 기다렸다가 반복을 멈춘다", async () => {
     const { service, begin, world } = setup();
     await begin(); await service.advanceAll();
@@ -199,7 +222,7 @@ describe("목표까지 반복 (#164)", () => {
     expect(() => service.start(1, { ...input, judgeProvider: "none" }, user)).toThrow("공급자");
     expect(() => service.start(77, input, user)).toThrow("찾을 수 없습니다");
     await begin();
-    expect(() => service.start(1, input, user)).toThrow("이미 목표를");
+    expect(() => service.start(1, input, user)).toThrow("목표 반복");
   });
 });
 
@@ -214,7 +237,8 @@ describe("목표까지 반복 - 실제 위임 연결 (#164)", () => {
     database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file) VALUES (1, 1, 'claude', 't1', 'running', '작업', 'chat-1')").run();
     database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file) VALUES (2, 1, 'codex', 't2', 'stopped', '예전', 'chat-2')").run();
     const histories = new Map<string, HistoryMessage[]>(); const sent: Array<{ chatId: number; text: string }> = [];
-    const append = (chatId: number, role: string, kind: string, content: string): void => { const file = `chat-${chatId}`; histories.set(file, [...histories.get(file) ?? [], { id: `${file}-${sent.length}-${kind}`, role, kind, content, createdAt: new Date().toISOString() } as HistoryMessage]); };
+    // 답을 마친 뒤 한도 안내가 덧붙는지 3초를 보므로(#400), 이미 그만큼 지난 기록으로 만든다.
+    const append = (chatId: number, role: string, kind: string, content: string): void => { const file = `chat-${chatId}`; histories.set(file, [...histories.get(file) ?? [], { id: `${file}-${sent.length}-${kind}`, role, kind, content, createdAt: new Date(Date.now() - 10_000).toISOString() } as HistoryMessage]); };
     const busy = (chatId: number, value: number): void => { database.prepare("UPDATE chats SET busy = ? WHERE id = ?").run(value, chatId); };
     const receive = (chatId: number, text: string): void => { sent.push({ chatId, text }); append(chatId, "user", "text", text); busy(chatId, 1); };
     const finish = (chatId: number, content: string): void => { append(chatId, "assistant", "turn_end", content); busy(chatId, 0); };

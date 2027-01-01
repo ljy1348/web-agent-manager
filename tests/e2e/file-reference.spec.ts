@@ -62,3 +62,34 @@ test("답변에 적힌 파일 표기를 실제 파일로 연다", async ({ page 
   await page.screenshot({ path: "artifacts/304-file-choice-mobile.png" });
   await Promise.all([opened("src/b/index.ts"), page.getByRole("button", { name: "src/b/index.ts" }).click()]);
 });
+
+// 터미널에는 이름만 보이는 그림이 채팅에서 이유 없는 빈 상자로 남던 문제(#305).
+for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) test(`프로젝트 밖의 이미지는 이유와 경로를 한 줄로 알린다 (${device})`, async ({ page }) => {
+  const asked: string[] = [];
+  await page.setViewportSize({ width, height });
+  page.on("request", (request) => { if (request.url().includes("ssem-check")) asked.push(request.url()); });
+  const content = "**예시 데이터를 다시 수정했습니다.** 오전에 완만하게 증가했다가 오후에 내려오도록 만들었습니다.\n\n![수정된 그래프](/tmp/ssem-check.aTwiQs/screens/2026-12-29/crop-dark.png)\n\n- [일반모드 전체 화면](./monitor/preview-light.png)\n\n![지워진 그림](./monitor/removed.png)";
+  await page.route("**/api/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname.endsWith("/preview-light.png")) return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="240"><rect width="400" height="240" fill="#cfe3ff"/></svg>' });
+    if (pathname.endsWith("/removed.png")) return route.fulfill({ status: 404, json: { error: "없음" } });
+    const responses: Record<string, unknown> = {
+      "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin" }, csrfToken: "ui-test" },
+      "/api/providers": { providers: [{ id: "codex", label: "Codex", usageWindowId: "session" }] },
+      "/api/projects": { projects: [{ id: 1, name: "샘플 프로젝트", path: "/workspace/sample" }] },
+      "/api/chats": { chats: [{ id: 11, project_id: 1, provider: "codex", status: "running", busy: 0, title: "샘플", provider_session_id: "session-12345", updated_at: "2026-12-23T00:00:00Z" }] },
+      "/api/chats/11/messages": { messages: [{ id: "m1", role: "assistant", kind: "text", content, createdAt: "2026-12-23T00:00:00Z" }], hasMore: false },
+      "/api/projects/1/files/resolve": { results: [] },
+      "/api/usage": { usage: [] }, "/api/system": { latest: null }, "/api/runtime": {}, "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false }, "/api/approvals": { approvals: [] },
+    };
+    return route.fulfill({ json: responses[pathname] ?? {} });
+  });
+  await page.goto("/?tab=chat&project=1&chat=11");
+  const body = page.locator(".message .markdown-body");
+  await expect(body.locator(".attachment-unavailable")).toHaveText("프로젝트 밖의 파일이라 이미지를 열 수 없습니다: 수정된 그래프/tmp/ssem-check.aTwiQs/screens/2026-12-29/crop-dark.png");
+  await expect(body.locator(".attachment-thumb-broken")).toContainText("monitor/removed.png");
+  await expect(body.locator(".attachment-thumb-link img")).toHaveCount(1);
+  expect(asked).toEqual([]);
+  expect(await page.locator(".messages").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await page.screenshot({ path: `artifacts/305-outside-image-${device}.png` });
+});

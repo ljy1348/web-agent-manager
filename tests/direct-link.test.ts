@@ -4,12 +4,13 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import tls from "node:tls";
 import { Readable } from "node:stream";
 import express from "express";
 import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
-import { requireAuth, requireCsrf, type AuthenticatedRequest } from "../src/server/core/auth";
+import { createSessionLoader, createWebSession, requireAuth, requireCsrf, type AuthenticatedRequest } from "../src/server/core/auth";
 import { openDatabase } from "../src/server/core/database";
 import { createNetworkCapability, DEFAULT_TRUSTED_NETWORKS } from "../src/server/core/network";
 import { createFederationLinkRouter, createFederationPairRouter, restrictTunnelRequests } from "../src/server/routes/federation-routes";
@@ -18,6 +19,7 @@ import { DirectLinkSettings, stunServers } from "../src/server/services/direct-l
 import { DirectTransport } from "../src/server/services/direct-transport";
 import { authenticateFederationAgent, FederationService } from "../src/server/services/federation";
 import { FederationPairingService, FederationUplinkService } from "../src/server/services/federation-pairing";
+import { isVisitSocket, MainRoutes, type MainRoute } from "../src/server/services/main-route";
 import { RealtimeHub } from "../src/server/services/realtime";
 import { formatPairingLink, parsePairingLink } from "../src/server/services/tunnel-crypto";
 import { TunnelHub } from "../src/server/services/tunnel-hub";
@@ -27,7 +29,8 @@ const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
 // 직접 연결까지 갖춘 WAM 한 대. 메인으로 가는 웹소켓 통로가 옮긴 바이트를 세어 어느 길로 갔는지 확인한다.
-async function installation() {
+// visits면 연결된 컴퓨터의 앱 접속을 받고, routes를 주면 앱이 켠 서버처럼 길을 알린다(#334).
+async function installation({ visits = false, routes }: { visits?: boolean; routes?: MainRoutes } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-direct-"));
   const dataDir = path.join(root, "data"); fs.mkdirSync(dataDir);
   const config = { rootDir: root, homeDir: root, dataDir, host: "127.0.0.1", port: 0, publicUrl: "http://127.0.0.1", allowedRoots: [root], sessionTtlHours: 1, runtimeEnabled: false, slack: {}, ntfy: { serverUrl: "https://ntfy.sh" } } as AppConfig;
@@ -36,16 +39,16 @@ async function installation() {
   const vault = new CredentialVault(database, dataDir);
   const app = express(); const server = http.createServer(app);
   let relayed = 0;
-  server.on("connection", (socket) => { if (!isTunnelSocket(socket)) socket.on("data", (chunk: Buffer) => { relayed += chunk.length; }); });
+  server.on("connection", (socket) => { if (!isTunnelSocket(socket) && !isVisitSocket(socket)) socket.on("data", (chunk: Buffer) => { relayed += chunk.length; }); });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const federation = new FederationService(database, vault, "http://10.0.0.1:1", new TunnelHub(3_000));
   const pairing = new FederationPairingService(federation, "http://10.0.0.1:1");
-  const uplinks = new FederationUplinkService(database, vault, url, server);
+  const uplinks = new FederationUplinkService(database, vault, url, server, routes);
   const transport = new DirectTransport(path.resolve(".")); const settings = new DirectLinkSettings(database);
-  const links = federation.enableDirect(transport, settings, []);
+  const links = federation.enableDirect(transport, settings, [], visits ? server : undefined);
   const realtime = new RealtimeHub(server, database, url, undefined, 720, federation);
-  app.use(express.json()); app.use(createNetworkCapability(DEFAULT_TRUSTED_NETWORKS)); app.use(authenticateFederationAgent(database)); app.use(restrictTunnelRequests);
+  app.use(express.json()); app.use(createNetworkCapability(DEFAULT_TRUSTED_NETWORKS)); app.use(createSessionLoader(database)); app.use(authenticateFederationAgent(database)); app.use(restrictTunnelRequests);
   app.use("/api", createFederationPairRouter(database, pairing)); app.use("/api", requireAuth, requireCsrf);
   app.use("/api", createFederationLinkRouter(database, pairing, uplinks, { transport, settings, links }));
   app.get("/api/projects", (request: AuthenticatedRequest, response) => response.json({ user: request.authUser!.username, trusted: request.trustedNetwork }));
@@ -58,7 +61,8 @@ async function installation() {
     database.close(); fs.rmSync(root, { recursive: true, force: true });
   });
   const link = (): string => formatPairingLink({ ...parsePairingLink(pairing.createLink(1).link), origin: url });
-  return { database, server, url, federation, pairing, uplinks, link, transport, settings, links, relayed: () => relayed, worker: () => (transport as unknown as { worker?: { pid: number; kill(signal: string): void } }).worker };
+  const session = (): string => `web_agent_manager_session=${createWebSession(database, config, 1)!.token}`;
+  return { session, database, server, url, federation, pairing, uplinks, link, transport, settings, links, relayed: () => relayed, worker: () => (transport as unknown as { worker?: { pid: number; kill(signal: string): void } }).worker };
 }
 const json = (result: { body: Uint8Array }): Record<string, unknown> => JSON.parse(Buffer.from(result.body).toString());
 const DIRECT = { timeout: 20_000, interval: 50 };
@@ -153,9 +157,10 @@ describe("컴퓨터끼리 직접 연결 #167", () => {
     const offer = await left.start("x", handlers("a"), []);
     left.answer("x", await right.start("y", handlers("b"), [], offer));
     await expect.poll(() => opened.length, DIRECT).toBe(2);
-    left.openStream("x");
-    await expect.poll(() => streams.a.length + streams.b.length, DIRECT).toBe(2);
-    const [sender, receiver] = [streams.a[0], streams.b[0]];
+    const sender = await left.openStream("x");
+    await expect.poll(() => streams.b.length, DIRECT).toBe(1);
+    const [receiver] = streams.b;
+    expect(streams.a).toHaveLength(0);
     // 받는 쪽이 읽지 않는 동안 40MB를 보낸다. 소켓 버퍼와 약속한 양(4MB)을 넘지 않아야 한다.
     const chunk = crypto.randomBytes(1024 * 1024); const hash = crypto.createHash("sha256"); let written = 0;
     const send = (async () => { for (let index = 0; index < 40; index += 1) { hash.update(chunk); if (!sender.write(chunk)) await new Promise((resolve) => sender.once("drain", resolve)); written += chunk.length; } sender.end(); })();
@@ -166,7 +171,28 @@ describe("컴퓨터끼리 직접 연결 #167", () => {
     receiver.resume();
     await send; await new Promise((resolve) => receiver.once("end", resolve));
     expect([bytes, got.digest("hex")]).toEqual([40 * 1024 * 1024, hash.digest("hex")]);
+    // 한도를 넘겨 부탁한 통로는 기다리게 두지 않고 거절하고, 자리가 나면 다시 열린다.
+    const results = await Promise.allSettled(Array.from({ length: 70 }, () => left.openStream("x")));
+    const opens = results.flatMap((item) => item.status === "fulfilled" ? [item.value] : []);
+    expect(opens.length).toBeGreaterThan(50); expect(opens.length).toBeLessThan(70);
+    for (const socket of opens) socket.destroy();
+    for (const socket of streams.b) socket.destroy();
+    await expect.poll(() => left.openStream("x").then(() => true, () => false), DIRECT).toBe(true);
+    const cut = left.openStream("x"); left.drop("x");
+    await expect(cut).rejects.toThrow();
   }, 60_000);
+
+  it("같은 메인에 두 번 연결돼 있으면 먼저 것이 끊겨도 나중 것이 연 길은 남는다 (#334)", async () => {
+    let routes: MainRoute[] = []; const mainRoutes = new MainRoutes((next) => { routes = next; }); const [first, second] = [{}, {}];
+    const visit = async (): Promise<never> => { throw new Error("통로 없음"); };
+    await mainRoutes.start("https://main.example", first, visit);
+    await mainRoutes.start("https://main.example", second, visit);
+    const [route] = routes;
+    mainRoutes.stop("https://main.example", first);
+    expect(routes).toEqual([route]);
+    mainRoutes.stop("https://main.example", second);
+    expect(routes).toEqual([]);
+  });
 
   it("잘못된 접속 정보와 통로가 아닌 요청을 거절하고, 이 컴퓨터의 다른 프로그램이 끼어들지 못한다", async () => {
     const main = await installation();
@@ -193,4 +219,82 @@ describe("컴퓨터끼리 직접 연결 #167", () => {
     expect(stunServers("")).toEqual([]);
     expect(stunServers("stun:a.example:3478, http://x, turn:b:1, stun:c, stun:[::1]:3478")).toEqual(["stun:a.example:3478", "stun:[::1]:3478"]);
   });
+});
+
+// 앱처럼 메인 주소로 가는 접속을 이 컴퓨터의 길로 보낸다. 지문이 다르면 붙지 않는다.
+function throughRoute(route: MainRoute, target = `${new URL(route.origin).hostname}:443`): Promise<tls.TLSSocket> {
+  return new Promise((resolve, reject) => {
+    const request = http.request({ host: "127.0.0.1", port: route.port, method: "CONNECT", path: target });
+    request.on("error", reject);
+    request.on("connect", (response, socket) => {
+      if (response.statusCode !== 200) { socket.destroy(); reject(new Error(`거절 ${response.statusCode}`)); return; }
+      const secure = tls.connect({ socket, servername: "main.example", rejectUnauthorized: false, ALPNProtocols: ["h2", "http/1.1"] }, () => {
+        const raw = secure.getPeerCertificate().raw;
+        if (`sha256/${crypto.createHash("sha256").update(raw).digest("base64")}` === route.fingerprint) resolve(secure); else reject(new Error("지문이 다릅니다."));
+      });
+      secure.on("error", reject);
+    });
+    request.end();
+  });
+}
+
+describe("앱에서 메인을 직접 연결로 보기 #334", () => {
+  // 메인의 대표 주소가 https인 것처럼 길만 그 주소로 연다.
+  async function routed() {
+    const main = await installation({ visits: true }); let routes: MainRoute[] = []; const seen: number[] = [];
+    const mainRoutes = new MainRoutes((next) => { routes = next; seen.push(next.length); });
+    const start = mainRoutes.start.bind(mainRoutes); const stop = mainRoutes.stop.bind(mainRoutes);
+    mainRoutes.start = (_url, owner, visit) => start("https://main.example", owner, visit); mainRoutes.stop = (_url, owner) => stop("https://main.example", owner);
+    const pc = await installation({ routes: mainRoutes });
+    await pc.uplinks.connect(main.link(), "맥미니", 1);
+    await expect.poll(() => routes.length, DIRECT).toBe(1);
+    return { main, pc, routes: () => routes, seen, get: async (route: MainRoute, path: string, headers: Record<string, string> = {}) => {
+      const socket = await throughRoute(route);
+      return new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const request = http.request({ createConnection: () => socket, path, headers: { host: "main.example", ...headers } }, (response) => { let body = ""; response.on("data", (chunk) => { body += chunk; }).on("end", () => resolve({ status: response.statusCode!, body })); });
+        request.on("error", reject); request.end();
+      });
+    } };
+  }
+
+  it("로그인해야 하고, 내부망으로 보지 않으며, 메인 주소를 거치지 않는다", async () => {
+    const { main, routes, get } = await routed();
+    const [route] = routes();
+    expect(route.origin).toBe("https://main.example");
+    expect((await get(route, "/api/projects")).status).toBe(401);
+    const cookie = main.session();
+    const before = main.relayed();
+    const replies = await Promise.all(Array.from({ length: 12 }, () => get(route, "/api/projects", { cookie, "x-forwarded-for": "10.0.0.5" })));
+    for (const reply of replies) expect(JSON.parse(reply.body)).toEqual({ user: "admin", trusted: false });
+    expect(main.relayed() - before).toBeLessThan(500);
+    await expect(throughRoute(route, "other.example:443")).rejects.toThrow("거절 403");
+    // 실시간 연결도 같은 길로 오간다.
+    const socket = await throughRoute(route);
+    socket.write(`GET /ws HTTP/1.1\r\nHost: main.example\r\nOrigin: https://main.example\r\nCookie: ${cookie}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\n\r\n`);
+    expect(String(await new Promise((resolve) => socket.once("data", resolve)))).toMatch(/^HTTP\/1\.1 101 /);
+    socket.destroy();
+  }, 40_000);
+
+  it("직접 연결이 끊기면 길을 닫아 원래 주소로 돌아가게 하고, 다시 이어지면 연다", async () => {
+    const { main, routes, seen } = await routed();
+    const [first] = routes(); const socket = await throughRoute(first);
+    const closed = new Promise((resolve) => socket.once("close", resolve));
+    main.settings.enabled = false; main.links.applySettings();
+    await closed;
+    await expect.poll(() => routes().length).toBe(0);
+    await expect(throughRoute(first)).rejects.toThrow();
+    main.settings.enabled = true; main.links.applySettings();
+    await expect.poll(() => routes().length, DIRECT).toBe(1);
+    expect(routes()[0].fingerprint).not.toBe(first.fingerprint);
+    expect(seen).toEqual([1, 0, 1]);
+  }, 60_000);
+
+  it("이전 버전의 메인과 이어지면 길을 열지 않는다", async () => {
+    let announced = 0;
+    const main = await installation(); const pc = await installation({ routes: new MainRoutes(() => { announced += 1; }) });
+    await pc.uplinks.connect(main.link(), "맥미니", 1);
+    await expect.poll(() => pc.uplinks.list()[0].direct, DIRECT).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(announced).toBe(0);
+  }, 40_000);
 });

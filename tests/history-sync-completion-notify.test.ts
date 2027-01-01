@@ -1,14 +1,21 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { pathToFileURL } from "node:url";
+import Database from "better-sqlite3";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import type { AppConfig } from "../src/server/core/config";
 import { AgentAccountService } from "../src/server/services/agent-accounts";
 import { completionExcerpt, HistorySynchronizer, isOpenSourceDelegation } from "../src/server/services/history-sync";
 import { HistoryCache } from "../src/server/services/history-cache";
+import { noteLimitSeen, settleTurns } from "../src/server/services/turn-results";
 import { ApprovalService } from "../src/server/services/approval";
+import { AntigravityAdapter } from "../src/server/providers/antigravity";
 import { ClaudeAdapter } from "../src/server/providers/claude";
+import { CodexAdapter } from "../src/server/providers/codex";
+import { GrokAdapter } from "../src/server/providers/grok";
+import type { HistorySession, ProviderAdapter } from "../src/server/providers/provider";
 import type { RealtimeHub } from "../src/server/services/realtime";
 import type { NotificationPresentation, Notifier } from "../src/server/services/notifier";
 
@@ -27,7 +34,8 @@ afterEach(() => {
 // 완료 알림을 유발하는 Claude 세션 JSONL을 쓴다. 위임 created_at과 턴 시각을 비교하므로 현재 시각을 쓴다.
 function writeClaudeSession(historyRoot: string, sessionId: string, cwd: string, ended: boolean, request = "요청"): string {
   const file = path.join(historyRoot, `${sessionId}.jsonl`);
-  const started = new Date(Date.now() - 2_000).toISOString();
+  // 답을 마친 뒤 한도 안내가 덧붙는지 3초를 보므로(#400), 이미 그만큼 지난 기록으로 만든다.
+  const started = new Date(Date.now() - 7_000).toISOString();
   const lines: unknown[] = [
     { type: "user", sessionId, cwd, message: { content: request }, timestamp: started },
   ];
@@ -37,11 +45,18 @@ function writeClaudeSession(historyRoot: string, sessionId: string, cwd: string,
       sessionId,
       cwd,
       message: { content: [{ type: "text", text: "완료" }], stop_reason: "end_turn" },
-      timestamp: new Date().toISOString(),
+      timestamp: new Date(Date.now() - 5_000).toISOString(),
     });
   }
   fs.writeFileSync(file, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
   return file;
+}
+
+// 미뤄 둔 알림을 after만큼 지난 때에 확인한다.
+function flush(sync: HistorySynchronizer, after = 0): void {
+  const now = Date.now(); const clock = vi.spyOn(Date, "now").mockReturnValue(now + after);
+  const inner = sync as unknown as { database: AppDatabase; sendCompletions(): void };
+  try { settleTurns(inner.database); inner.sendCompletions(); } finally { clock.mockRestore(); }
 }
 
 function buildSynchronizer(cwd: string, historyRoot = makeDir("wam-notify-history-"), hookObserver?: { recordPollingTurnEnd(provider: string, chatId: number): void }) {
@@ -246,6 +261,100 @@ describe("히스토리 동기화 완료 알림 게이트", () => {
     database.close();
   });
 
+  it("네 공급자 모두 정상으로 끝나면 완료, 오류로 끝나면 이유를 알리고, 멈췄거나 한도에 걸렸으면 완료로 알리지 않는다 (#400)", () => {
+    const at = "2026-12-31T00:00:00.000Z"; const said = (role: string, kind: string, content: string, index: number) => ({ id: `${index}-${content}`, role, kind, content, createdAt: at });
+    const claude = (kind: string, content: string) => ({ messages: [said("user", "text", "요청", 0), said("assistant", "text", "진행 글", 1), said(kind === "text" ? "user" : "assistant", kind, content, 2)] });
+    const other = (extra: Partial<HistorySession>, error = "") => ({ turnEndedAt: at, messages: [said("user", "text", "요청", 0), said("assistant", "text", "진행 글", 1), ...(error ? [said("system", "error", error, 2)] : [])], ...extra });
+    const cases: Array<[string, ProviderAdapter, Record<"done" | "failed" | "stopped" | "limited", object>]> = [
+      ["claude", new ClaudeAdapter("", {}), { done: claude("turn_end", "끝"), failed: claude("turn_error", "API Error: 500"), stopped: claude("text", "[Request interrupted by user]"), limited: claude("turn_error", "You've hit your weekly limit · resets Dec 31, 7am") }],
+      ...([["codex", new CodexAdapter()], ["grok", new GrokAdapter()], ["antigravity", new AntigravityAdapter()]] as Array<[string, ProviderAdapter]>).map(([name, adapter]) => [name, adapter, {
+        done: other({}), failed: name === "grok" ? other({ turnFailed: true }) : other({}, "API Error: 500"), stopped: other({ turnInterrupted: true }), limited: other({ limitNotice: "한도" }, "한도"),
+      }] as [string, ProviderAdapter, Record<"done" | "failed" | "stopped" | "limited", object>]),
+    ];
+    for (const [provider, adapter, ends] of cases) for (const [name, session] of Object.entries(ends)) {
+      const cwd = makeDir("wam-notify-cwd-"); const { database, sync, projectId, sent, events } = buildSynchronizer(cwd); const sessionId = `${provider}-${name}`;
+      database.prepare("UPDATE chats SET provider = ? WHERE id = ?").run(provider, insertChat(database, { projectId, sessionId, historyFile: path.join(cwd, "h") }));
+      const { id } = database.prepare("SELECT id FROM agent_accounts WHERE provider = ? ORDER BY id LIMIT 1").get(provider) as { id: number };
+      (sync as unknown as { persist(...args: unknown[]): void }).persist(adapter, { provider, sessionId, cwd, title: "제목", historyFile: path.join(cwd, "h"), createdAt: at, updatedAt: at, ...session }, true, id);
+      // Grok·agy는 한도인지 화면으로 확인할 시간을 둔다.
+      flush(sync, 6_000);
+      const expected = name === "done" ? ["task_completed"] : name === "failed" ? ["task_failed"] : [];
+      expect(sent.map((item) => item.eventType), `${provider} ${name}`).toEqual(expected);
+      expect(events.filter(({ type }) => type.startsWith("task_")).map(({ type }) => type), `${provider} ${name}`).toEqual(expected);
+      if (name === "failed") expect(sent[0].presentation?.push?.body, provider).toContain(provider === "grok" ? "오류로 끝남: CLI가" : "오류로 끝남: API Error: 500");
+      database.close();
+    }
+  });
+
+  it("한도를 화면에만 알리는 Grok·agy는 잠시 기다렸다가 알리고, 그사이 한도로 밝혀지면 알리지 않는다 (#400)", () => {
+    for (const adapter of [new GrokAdapter(), new AntigravityAdapter()]) for (const end of [{}, { turnFailed: true }]) for (const limited of [false, true]) {
+      const cwd = makeDir("wam-notify-cwd-"); const { database, sync, projectId, sent } = buildSynchronizer(cwd); const sessionId = `${adapter.id}-${limited}`; const at = new Date().toISOString();
+      const chatId = insertChat(database, { projectId, sessionId, historyFile: path.join(cwd, "h") }); database.prepare("UPDATE chats SET provider = ? WHERE id = ?").run(adapter.id, chatId);
+      const { id } = database.prepare("SELECT id FROM agent_accounts WHERE provider = ? ORDER BY id LIMIT 1").get(adapter.id) as { id: number };
+      const messages = [{ id: "0", role: "user", kind: "text", content: "요청", createdAt: at }, { id: "1", role: "assistant", kind: "text", content: "먼저 보겠습니다", createdAt: at }];
+      (sync as unknown as { persist(...args: unknown[]): void }).persist(adapter, { provider: adapter.id, sessionId, cwd, title: "제목", historyFile: path.join(cwd, "h"), createdAt: at, updatedAt: at, turnEndedAt: at, messages, ...end }, true, id);
+      flush(sync); expect(sent, sessionId).toEqual([]);
+      if (limited) noteLimitSeen(database, chatId, "한도");
+      flush(sync, 6_000); flush(sync, 6_000);
+      expect(sent.map((item) => item.eventType), sessionId).toEqual(limited ? [] : ["turnFailed" in end ? "task_failed" : "task_completed"]); database.close();
+    }
+  });
+
+  it("agy가 오류 뒤에 스스로 이어 가면 알리지 않고, 쉬게 됐을 때만 오류로 끝난 것으로 알린다 (#400)", () => {
+    const cwd = makeDir("wam-notify-cwd-"); const { database, sync, projectId, sent } = buildSynchronizer(cwd); const adapter = new AntigravityAdapter();
+    const base = makeDir("agy-app-data-"); const logs = path.join(base, "brain", "conv-1", ".system_generated", "logs"); fs.mkdirSync(logs, { recursive: true }); const file = path.join(logs, "transcript.jsonl");
+    const summaries = new Database(path.join(base, "conversation_summaries.db"));
+    summaries.exec("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, workspace_uris TEXT, status TEXT, not_fully_idle INTEGER, parent_conversation_id TEXT, last_modified_time TEXT)");
+    summaries.prepare("INSERT INTO conversation_summaries VALUES ('conv-1', '', ?, 'CASCADE_RUN_STATUS_RUNNING', 1, '', '2026-12-17 09:54:02+00:00')").run(JSON.stringify([pathToFileURL(cwd).href]));
+    const write = (...records: object[]): void => fs.appendFileSync(file, records.map((record) => JSON.stringify(record)).join("\n") + "\n");
+    const failed = (step: number, second: string): object => ({ step_index: step, type: "ERROR_MESSAGE", status: "DONE", created_at: `2026-12-17T09:54:${second}Z`, error: "invalid tool call" });
+    database.prepare("UPDATE chats SET provider = 'antigravity' WHERE id = ?").run(insertChat(database, { projectId, sessionId: "conv-1", historyFile: file }));
+    const { id } = database.prepare("SELECT id FROM agent_accounts WHERE provider = 'antigravity' LIMIT 1").get() as { id: number };
+    const poll = (): string[] => { (sync as unknown as { syncFile(...args: unknown[]): void }).syncFile(adapter, id, file, true); return sent.map((item) => item.eventType); };
+    write({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-12-17T09:54:02Z", content: "<USER_REQUEST>\n요청\n</USER_REQUEST>" }, failed(1, "05")); expect(poll()).toEqual([]);
+    write({ step_index: 2, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-17T09:54:07Z", content: "도구를 고쳐 부릅니다", tool_calls: [{ name: "run_command", args: {} }] }, failed(3, "09")); expect(poll()).toEqual([]);
+    // 요약 DB가 바뀌기 바로 전에 다른 곳이 기록을 읽어 두어도 끝을 놓치지 않는다.
+    write(failed(4, "09")); const { historyCache } = sync as unknown as { historyCache: HistoryCache }; expect(historyCache.get(adapter, file)?.turnEndedAt).toBeNull();
+    summaries.prepare("UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE', not_fully_idle = 0, last_modified_time = '2026-12-17 09:54:10+00:00'").run(); summaries.close();
+    expect(poll()).toEqual([]); flush(sync, 6_000); expect(poll()).toEqual(["task_failed"]); flush(sync, 6_000); expect(poll()).toEqual(["task_failed"]); database.close();
+  });
+
+  it("Grok이 답 없이 오류로 끝나도 채팅이 읽는 기록에 턴의 끝이 보인다 (#400)", () => {
+    const cwd = makeDir("wam-notify-cwd-"); const { database, sync, projectId, sent } = buildSynchronizer(cwd); const adapter = new GrokAdapter();
+    const folder = path.join(makeDir("wam-grok-"), "grok-1"); fs.mkdirSync(folder); const file = path.join(folder, "chat_history.jsonl"); const events = path.join(folder, "events.jsonl");
+    fs.writeFileSync(path.join(folder, "summary.json"), JSON.stringify({ info: { id: "grok-1", cwd }, created_at: "2026-12-31T00:00:00Z" }));
+    fs.writeFileSync(file, `${JSON.stringify({ type: "user", content: [{ type: "text", text: "<user_query>\n요청\n</user_query>" }], prompt_index: 0 })}\n${JSON.stringify({ type: "assistant", content: "먼저 보겠습니다" })}\n`);
+    fs.writeFileSync(events, `${JSON.stringify({ type: "turn_started", ts: "2026-12-31T00:00:01Z" })}\n`);
+    database.prepare("UPDATE chats SET provider = 'grok' WHERE id = ?").run(insertChat(database, { projectId, sessionId: "grok-1", historyFile: file }));
+    const { id } = database.prepare("SELECT id FROM agent_accounts WHERE provider = 'grok' LIMIT 1").get() as { id: number };
+    const inner = sync as unknown as { syncFile(...args: unknown[]): void; historyCache: HistoryCache }; const poll = (): void => { for (const item of [file, events]) inner.syncFile(adapter, id, item, true); };
+    poll(); expect(inner.historyCache.get(adapter, file)?.turnEndedAt).toBeNull();
+    fs.appendFileSync(events, `${JSON.stringify({ type: "turn_ended", ts: "2026-12-31T00:00:05Z", outcome: "error" })}\n`); poll();
+    expect(inner.historyCache.get(adapter, file)).toMatchObject({ turnEndedAt: "2026-12-31T00:00:05Z", turnFailed: true }); expect(sent).toEqual([]);
+    flush(sync, 6_000); expect(sent.map((item) => item.eventType)).toEqual(["task_failed"]);
+    database.close();
+  });
+
+  it("자식을 기다리며 미뤄 둔 완료는 다음 턴을 멈추거나 한도에 걸리면 보내지 않는다 (#400)", () => {
+    for (const [type, content] of [["user", "[Request interrupted by user]"], ["assistant", "You've hit your weekly limit · resets Dec 31, 7am"]]) {
+      const cwd = makeDir("wam-notify-cwd-"); const { database, sync, historyRoot, projectId, sent } = buildSynchronizer(cwd); const file = writeClaudeSession(historyRoot, "held", cwd, true);
+      const parentId = insertChat(database, { projectId, sessionId: "held", historyFile: file }); const childId = insertChild(database, projectId, 1); insertDelegation(database, parentId, childId);
+      sync.syncAll(true); expect(sent).toEqual([]);
+      const record = (kind: string, message: object, extra: object = {}): string => `${JSON.stringify({ type: kind, sessionId: "held", cwd, message, timestamp: new Date().toISOString(), ...extra })}\n`;
+      fs.appendFileSync(file, record("user", { content: "이어서" }) + (type === "user" ? record("user", { content: [{ type: "text", text: content }] }) : record("assistant", { content: [{ type: "text", text: content }], stop_reason: "stop_sequence" }, { isApiErrorMessage: true, error: "rate_limit" })));
+      sync.syncAll(true); database.prepare("UPDATE chats SET busy = 0").run(); sync.syncAll(true);
+      expect(sent.map((item) => item.eventType), type).toEqual([]); database.close();
+    }
+  });
+
+  it("취약점을 고치는 동안에는 회차마다 완료를 알리지 않는다 (#403)", () => {
+    const cwd = makeDir("wam-notify-cwd-"); const { database, sync, historyRoot, projectId, sent } = buildSynchronizer(cwd);
+    const chatId = insertChat(database, { projectId, sessionId: "fixing", historyFile: writeClaudeSession(historyRoot, "fixing", cwd, true) });
+    database.prepare("INSERT INTO security_scans(id, chat_id, settings_json, phase, created_at) VALUES ('s', ?, '{}', 'fix', 'x')").run(chatId);
+    sync.syncAll(true); expect(sent).toEqual([]);
+    database.close();
+  });
+
   it("앱 푸시는 채팅 번호·바꾼 제목·공급자·응답 앞부분으로 만들고 채팅 ID를 싣는다(#128)", () => {
     const cwd = makeDir("wam-notify-cwd-");
     const { database, sync, historyRoot, projectId, sent } = buildSynchronizer(cwd);
@@ -281,7 +390,7 @@ describe("히스토리 동기화 완료 알림 게이트", () => {
       sessionId,
       cwd,
       message: { content: "이어서" },
-      timestamp: new Date().toISOString(),
+      timestamp: new Date(Date.now() - 4_500).toISOString(),
     })}\n`);
     sync.syncAll(true);
     expect(sent).toHaveLength(0);
@@ -291,7 +400,7 @@ describe("히스토리 동기화 완료 알림 게이트", () => {
       sessionId,
       cwd,
       message: { content: [{ type: "text", text: "두번째 완료" }], stop_reason: "end_turn" },
-      timestamp: new Date().toISOString(),
+      timestamp: new Date(Date.now() - 4_000).toISOString(),
     })}\n`);
     sync.syncAll(true);
     expect(sent).toHaveLength(0);

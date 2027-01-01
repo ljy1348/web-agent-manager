@@ -59,7 +59,7 @@ for (const [name, width, height] of [["mobile", 390, 844], ["tablet", 820, 1180]
     const { decisions, refreshed } = await open(page, width, height);
     const waiting = page.getByRole("region", { name: "답을 기다리는 요청" });
     await expect(waiting).toContainText("npm run db:migrate");
-    await expect(waiting).toContainText("Codex · shop-web · 3분째 기다림");
+    await expect(waiting).toContainText("Codex · 메인 · shop-web · 3분째 기다림");
     await expect(page.locator(".usage-card")).toHaveCount(5);
     await expect(page.locator(".usage-card", { hasText: "회사" }).locator(".near-limit")).toContainText("87%");
     await expect(page.locator(".near-limit")).toHaveCount(1);

@@ -72,9 +72,17 @@ test("노트북 높이에서도 머리줄은 한 줄이고 대화 영역이 넓�
 
 test("좁은 노트북 폭에서도 긴 제목이 모델과 한도를 밀어내지 않는다", async ({ page }) => {
   await openChat(page, 1000, 700);
-  expect((await box(page, ".summary-model"))!.width).toBeGreaterThan(40);
-  expect((await box(page, ".workspace-head h2"))!.width).toBeGreaterThanOrEqual(119);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  // 화면 배치가 바뀌는 폭의 앞뒤까지 본다.
+  for (const width of [701, 800, 1000, 1100, 1101, 1180, 1279, 1280, 1365, 1366]) {
+    await page.setViewportSize({ width, height: 700 });
+    await expect.poll(async () => (await box(page, ".summary-model"))!.width, { message: `${width}px 모델` }).toBeGreaterThan(40);
+    // 가장 좁은 폭에서는 제목이 짧게 줄지만 버튼과 겹치지 않는다.
+    const title = (await page.locator(".workspace-head h2").boundingBox())!;
+    expect(title.width, `${width}px 제목`).toBeGreaterThanOrEqual(width < 800 ? 40 : 119);
+    expect(title.x + title.width, `${width}px 겹침`).toBeLessThanOrEqual((await page.locator(".workspace-head-actions").boundingBox())!.x);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), `${width}px 가로 넘침`).toBe(0);
+    if (width === 701 || width === 1000 || width === 1280) await page.screenshot({ path: `artifacts/298-head-${width}.png` });
+  }
 });
 
 for (const viewport of [{ width: 1897, height: 968 }, { width: 390, height: 844 }]) {

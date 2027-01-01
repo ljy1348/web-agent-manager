@@ -5,12 +5,14 @@ import { requireMainOrTrustedNetwork, requireTrustedNetworkOrMfa } from "../core
 import { writeAudit } from "../core/audit";
 import type { FederationService } from "../services/federation";
 import { scanProject, type ProjectTransferReceiver, type ProjectTransferSender } from "../services/project-transfer";
+import { errorBody, TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 interface ProjectRow { id: number; name: string; path: string }
 
 function activeProject(database: AppDatabase, request: Request): ProjectRow {
   const project = database.prepare("SELECT id, name, path FROM projects WHERE id = ? AND active = 1").get(Number(request.params.id)) as ProjectRow | undefined;
-  if (!project) throw Object.assign(new Error("프로젝트를 찾을 수 없습니다."), { statusCode: 404 });
+  if (!project) throw new TextError("프로젝트를 찾을 수 없습니다.", {}, 404);
   return project;
 }
 
@@ -25,25 +27,25 @@ export function createProjectTransferRouter(database: AppDatabase, federation: F
   router.get("/projects/:id/transfer-preview", requireAdmin, (request, response) => {
     const project = activeProject(database, request);
     const scan = scanProject(project.path);
-    response.json({ fileCount: scan.fileCount, bytes: scan.bytes, steps: scan.steps, warnings: scan.warnings.slice(0, 50), busyChats: busyChatIds(database, project.id) });
+    response.json({ fileCount: scan.fileCount, bytes: scan.bytes, steps: scan.steps, warnings: scan.warnings.slice(0, 50), warningTexts: scan.warningTexts.slice(0, 50), busyChats: busyChatIds(database, project.id) });
   });
   router.post("/projects/:id/transfer", requireAdmin, requireNonTemporarySession, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     const project = activeProject(database, request);
     const nodeId = String(request.body?.nodeId ?? "");
-    if (!federation.get(nodeId)) return response.status(404).json({ error: "연결된 컴퓨터를 찾을 수 없습니다." });
+    if (!federation.get(nodeId)) return response.status(404).json({ error: phrase("연결된 컴퓨터를 찾을 수 없습니다.") });
     const busy = busyChatIds(database, project.id);
-    if (busy.length) return response.status(409).json({ error: `작업 중인 채팅(${busy.map((id) => `#${id}`).join(", ")})이 끝난 뒤에 옮기세요.` });
+    if (busy.length) return response.status(409).json(errorBody(new TextError("작업 중인 채팅({chats})이 끝난 뒤에 옮기세요.", { chats: busy.map((id) => `#${id}`).join(", ") })));
     const destinationPath = typeof request.body?.destinationPath === "string" && request.body.destinationPath.trim() ? request.body.destinationPath.trim() : undefined;
     const name = typeof request.body?.name === "string" && request.body.name.trim() ? request.body.name.trim() : project.name;
     const scan = scanProject(project.path);
     void sender.start(nodeId, project.id, project.path, scan, { name, destinationPath, sourcePath: project.path, steps: scan.steps, install: request.body?.install === true }).then((transfer) => {
       writeAudit(database, request.authUser!.id, "project.transfer", "project", project.id, { nodeId, destination: transfer.destination, files: scan.fileCount, bytes: scan.bytes, steps: scan.steps.length, install: request.body?.install === true });
-      response.status(202).json({ transfer, warnings: scan.warnings.slice(0, 50) });
+      response.status(202).json({ transfer, warnings: scan.warnings.slice(0, 50), warningTexts: scan.warningTexts.slice(0, 50) });
     }).catch(next);
   });
   router.get("/project-transfers/:id", requireAdmin, (request, response) => {
     const transfer = sender.get(String(request.params.id));
-    if (!transfer) return response.status(404).json({ error: "보내기 작업을 찾을 수 없습니다. 서버가 재시작되었다면 대상 컴퓨터의 프로젝트 목록을 확인하세요." });
+    if (!transfer) return response.status(404).json({ error: phrase("보내기 작업을 찾을 수 없습니다. 서버가 재시작되었다면 대상 컴퓨터의 프로젝트 목록을 확인하세요.") });
     response.json({ transfer });
   });
 
@@ -66,7 +68,7 @@ export function createProjectTransferRouter(database: AppDatabase, federation: F
   });
   router.get("/project-transfer/jobs/:id", requireAdmin, (request, response) => {
     const job = receiver.getJob(String(request.params.id));
-    if (!job) return response.status(404).json({ error: "이전 작업을 찾을 수 없습니다." });
+    if (!job) return response.status(404).json({ error: phrase("이전 작업을 찾을 수 없습니다.") });
     response.json({ job });
   });
   return router;

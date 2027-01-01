@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { openDatabase, type AppDatabase } from "../src/server/core/database";
+import { chatConversations, openDatabase, type AppDatabase } from "../src/server/core/database";
 import type { AppConfig } from "../src/server/core/config";
 import { AgentAccountService } from "../src/server/services/agent-accounts";
 import { HistorySynchronizer } from "../src/server/services/history-sync";
@@ -53,6 +53,23 @@ describe("계정 슬롯", () => {
     expect(reopened.prepare("SELECT account_label FROM token_usage_events").get()).toEqual({ account_label: "기본" });
   });
 
+  it("채팅과 계정마다 한 줄이던 앞 대화의 표를 대화마다 한 줄로 바꾸고, 적어 둔 대화는 그대로 둔다 (#435)", () => {
+    const config = makeConfig(); const first = openDatabase(config);
+    first.exec("INSERT INTO projects(id, name, path, source) VALUES (1, 'p', '/tmp/p', 'manual'); INSERT INTO agent_accounts(id, provider, label, slug, is_default) VALUES (90, 'codex', '둘째', 'second', 0)");
+    first.exec("INSERT INTO chats(id, project_id, provider, provider_session_id, account_id, tmux_name, status, title) VALUES (1, 1, 'codex', 'now', 90, 't1', 'stopped', 'a'), (2, 1, 'codex', NULL, 90, 't2', 'stopped', 'b')");
+    first.exec(`DROP VIEW chat_conversations; DROP TRIGGER claim_new_conversation; DROP TRIGGER claim_changed_conversation; DROP TABLE chat_account_sessions;
+      CREATE TABLE chat_account_sessions (chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, account_id INTEGER NOT NULL REFERENCES agent_accounts(id) ON DELETE CASCADE, provider TEXT NOT NULL, provider_session_id TEXT NOT NULL, history_file TEXT NOT NULL, PRIMARY KEY (chat_id, account_id));
+      INSERT INTO chat_account_sessions SELECT 1, id, 'codex', 'kept', '/tmp/kept.jsonl' FROM agent_accounts WHERE provider = 'codex' AND is_default = 1;
+      INSERT INTO chat_account_sessions VALUES (2, 90, 'codex', 'kept', '/tmp/kept.jsonl')`); first.close();
+    // 두 번 열어도 같다.
+    openDatabase(config).close(); const database = openDatabase(config); cleanup.push(() => database.close());
+    expect(chatConversations(database, { provider: "codex", sessionId: "kept" })).toMatchObject([{ chat_id: 2, account_id: 90, active: 0, history_file: "/tmp/kept.jsonl" }]);
+    // 한 계정에서 나눈 대화를 더 적을 수 있다.
+    database.exec("INSERT INTO chat_account_sessions(chat_id, account_id, provider, provider_session_id, history_file) VALUES (2, 90, 'codex', 'more', '/tmp/more.jsonl')"); expect(chatConversations(database, { chatId: 2 })).toHaveLength(3);
+    // 다른 채팅이 그 대화를 이으면 앞 채팅에서는 빠진다.
+    database.exec("UPDATE chats SET provider_session_id = 'kept' WHERE id = 1"); expect(chatConversations(database, { provider: "codex", sessionId: "kept" })).toMatchObject([{ chat_id: 1, active: 1 }]); expect(chatConversations(database, { chatId: 2 })).toHaveLength(2);
+  });
+
   it("기본 계정은 환경변수를 주입하지 않아 기존 CLI 인증을 그대로 쓴다", () => {
     const { accounts } = prepare();
     const base = accounts.defaultAccount("claude");
@@ -98,8 +115,8 @@ describe("계정 슬롯", () => {
       VALUES ((SELECT id FROM projects), 'claude', ?, 'tmux-1', 'stopped', '작업')
     `).run(extra.id);
 
-    expect(() => accounts.remove(base.id, false)).toThrow("기본 계정은 삭제할 수 없습니다.");
-    expect(() => accounts.remove(extra.id, false)).toThrow("채팅이 1개");
+    expect(() => accounts.remove(base.id, false, () => undefined)).toThrow("기본 계정은 삭제할 수 없습니다.");
+    expect(() => accounts.remove(extra.id, false, () => undefined)).toThrow("채팅이 1개");
   });
 
   it("사용량 조회 범위 설정에 따라 조회 대상 계정이 달라진다", () => {

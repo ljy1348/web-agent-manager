@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
-import { GROK_HOOK_FILE, installGrokHooks, prepareRuntimeFiles } from "../src/server/services/runtime-files";
+import { ANSWER_HOOK_TIMEOUT_SECONDS, GROK_HOOK_FILE, installGrokHooks, prepareRuntimeFiles } from "../src/server/services/runtime-files";
 import { AgentHookEventService, HookObserver, parseHookChatId } from "../src/server/services/agent-hook-events";
 import type { RealtimeHub } from "../src/server/services/realtime";
 import { mode } from "./support/platform";
@@ -57,7 +57,7 @@ describe("CLI 훅 런타임 설정", () => {
     const runtime = prepareRuntimeFiles({ ...loadConfig(), dataDir, port: 14999 });
     const settings = JSON.parse(fs.readFileSync(runtime.claudeSettingsFile, "utf8"));
 
-    expect(settings.hooks.PermissionRequest[0].hooks[0]).toMatchObject({ type: "command", timeout: 600 });
+    expect(settings.hooks.PermissionRequest[0].hooks[0]).toMatchObject({ type: "command", timeout: ANSWER_HOOK_TIMEOUT_SECONDS });
     expect(settings.hooks.PermissionRequest[0].hooks[0].command).toContain("claude-permission-bridge");
     for (const event of ["UserPromptSubmit", "Stop", "StopFailure"]) {
       expect(settings.hooks[event]).toEqual([{ hooks: [{
@@ -89,13 +89,13 @@ describe("CLI 훅 런타임 설정", () => {
     const [sessionStart, permission, ...turnEvents] = values.slice(0, -1);
     expect(sessionStart).not.toContain("async=true");
     // 승인은 사람 결정을 기다리는 동기 훅이며 승인 브리지를 Codex 모드(URL 인자)로 부른다(#95).
-    expect(permission).toMatch(/^hooks\.PermissionRequest=\[\{hooks=\[\{type="command",command=".*claude-permission-bridge.*",timeout=600\}\]\}\]$/);
-    const quoted = (url: string): string => process.platform === "win32" ? `'${url}'` : String.raw`\"${url}\"`;
+    expect(permission).toMatch(new RegExp(`^hooks\\.PermissionRequest=\\[\\{hooks=\\[\\{type='command',command='.*claude-permission-bridge.*',timeout=${ANSWER_HOOK_TIMEOUT_SECONDS}\\}\\]\\}\\]$`));
+    const quoted = (url: string): string => process.platform === "win32" ? `'${url}'` : `"${url}"`;
     expect(permission).toContain(quoted("http://127.0.0.1:14999/internal/codex/permission"));
     for (const value of [sessionStart, ...turnEvents]) {
       if (value !== sessionStart) expect(value).toContain("async=true");
-      expect(value).toMatch(/^hooks\.\w+=\[\{hooks=\[\{type="command",command=".*hook-event-bridge.*",timeout=10(,async=true)?\}\]\}\]$/);
-      // 명령 안의 경로 따옴표가 TOML 기본 문자열로 이스케이프돼야 한다.
+      expect(value).toMatch(/^hooks\.\w+=\[\{hooks=\[\{type='command',command='.*hook-event-bridge.*',timeout=10(,async=true)?\}\]\}\]$/);
+      // 명령 안의 따옴표는 TOML 리터럴 문자열 안에서 그대로 남는다.
       expect(value).toContain(quoted("http://127.0.0.1:14999/internal/codex/hook-event"));
     }
   });
@@ -206,6 +206,9 @@ describe("AgentHookEventService SessionStart 연결", () => {
     service.handle("claude", String(claudeChat), { hook_event_name: "SessionStart", session_id: "taken", source: "resume" });
 
     expect(chatSession(database, claudeChat)).toEqual({ sessionId: "session-a", historyFile: "/tmp/session-a.jsonl" });
+    // 다른 채팅이 계정을 바꾸며 적어 둔 대화도 그 채팅의 것이다(#435).
+    database.exec("INSERT INTO chat_account_sessions(chat_id, account_id, provider, provider_session_id, history_file) SELECT c.id, a.id, 'claude', 'saved', '/tmp/saved.jsonl' FROM chats c, agent_accounts a WHERE c.provider_session_id = 'taken' AND a.provider = 'claude' AND a.is_default = 1");
+    service.handle("claude", String(claudeChat), { hook_event_name: "SessionStart", session_id: "saved", source: "resume" }); expect(chatSession(database, claudeChat)).toEqual({ sessionId: "session-a", historyFile: "/tmp/session-a.jsonl" });
     expect(released).toEqual([]);
   });
 });
@@ -329,7 +332,7 @@ describe("Grok 전역 훅(#96)", () => {
 
   it("다섯 이벤트를 브리지 command 훅으로 만들고, 설치는 0600이며 같은 내용이면 다시 쓰지 않는다", () => {
     const runtime = prepareRuntimeFiles({ ...loadConfig(), dataDir: makeDataDir(), port: 14999 });
-    expect(Object.keys(runtime.grokHooks.hooks)).toEqual(["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "StopCancelled", "PreToolUse"]);
+    expect(Object.keys(runtime.grokHooks.hooks)).toEqual(["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "StopCancelled", "PostCompact", "PreToolUse"]);
     const handler = (runtime.grokHooks.hooks.Stop[0] as { hooks: Array<{ type: string; command: string; timeout: number }> }).hooks[0];
     expect(handler).toMatchObject({ type: "command", timeout: 10 });
     expect(handler.command).toContain("hook-event-bridge");

@@ -602,6 +602,19 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await expect.poll(() => terminalScrolls.some((lines) => lines < 0)).toBe(true);
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
   expect(await page.locator(".terminal-host").evaluate((element) => element.scrollTop)).toBe(0);
+  // CLI가 마우스를 쓰면 한 줄 움직일 때마다 신호를 하나씩, 한 번에 모아 보낸다. 트랙패드의 작은 움직임도 같다(#286).
+  pushTerminalOutput("\u001b[?1003h\u001b[?1006h");
+  await page.waitForTimeout(50);
+  const rowHeight = await page.locator(".xterm-rows").evaluate((element) => element.getBoundingClientRect().height / element.childElementCount);
+  for (const [step, times] of [[rowHeight / 2, 8], [rowHeight * 5, 1]]) {
+    terminalInputs.length = 0;
+    for (let index = 0; index < times; index += 1) await page.mouse.wheel(0, -step);
+    const reports = () => terminalInputs.join("").match(/\u001b\[<64;\d+;\d+M/g)?.length ?? 0;
+    await expect.poll(reports).toBeGreaterThanOrEqual(Math.round(step * times / rowHeight) - 1);
+    expect(reports()).toBeLessThanOrEqual(Math.round(step * times / rowHeight));
+    expect(terminalInputs.length).toBeLessThanOrEqual(times);
+  }
+  pushTerminalOutput("\u001b[?1003l\u001b[?1006l");
   pushTerminalOutput("\u001b[?1049l");
   await page.reload();
   await expect(page.getByLabel("채팅 터미널")).toBeVisible();
@@ -1696,6 +1709,8 @@ test("채팅의 프로젝트 파일 링크는 파일 탭 미리보기로 이동�
   await page.goto("/");
   await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   await page.getByRole("link", { name: "README.md" }).click();
+  // 링크는 채팅 옆에 열리고, 거기서 파일 탭으로 넓혀 본다(#301).
+  await page.locator(".files-panel").getByRole("button", { name: "파일 탭에서 열기" }).click();
   await expect(page.getByRole("button", { name: "파일", exact: true }).first()).toHaveClass(/active/);
   await expect(page.locator(".file-list-head")).toBeVisible();
   await expect(page.locator(".file-row")).toHaveCount(rootEntries.length);
@@ -2118,7 +2133,7 @@ test("채팅과 GitHub 탭에서 채팅별 브랜치와 worktree를 전환한다
   await chatControl.getByLabel("Git 브랜치 선택").selectOption("feature/existing");
   await chatControl.getByRole("button", { name: "전용", exact: true }).click();
   await chatControl.getByRole("button", { name: "전환", exact: true }).click();
-  expect(branchRequests).toEqual([{ chatId: 11, branch: "feature/existing", create: false, mode: "worktree" }]);
+  await expect.poll(() => branchRequests).toEqual([{ chatId: 11, branch: "feature/existing", create: false, mode: "worktree" }]);
   await expect(chatControl.getByText("전용", { exact: true })).toBeVisible();
   // 전환이 끝나 편집 창이 닫힌 뒤의 높이를 잰다.
   await expect(desktopEditor).toHaveCount(0);
@@ -2411,9 +2426,11 @@ test("Codex 훅 승인 카드는 세션 허용 없이 1회 허용·거부만 보
   });
 
   await page.goto("/?chat=5");
-  const list = page.locator(".approval-list");
+  // 지금 보는 채팅의 요청은 대화 안에, 다른 채팅의 요청은 '답변 필요' 창에 보인다(#297).
+  await expect(page.locator(".inline-approvals")).toBeVisible();
+  await page.locator(".header-attention").click();
+  const list = page.locator(".attention-panel");
   await expect(list).toBeVisible();
-  // 지금 보는 채팅의 요청은 대화 안에, 다른 채팅의 요청은 목록에 보인다.
   const codexCard = page.locator(".inline-approvals").locator(".approval-card, article, li, div").filter({ hasText: "touch /tmp/wam-perm-test.txt" }).last();
   const claudeCard = list.locator(".approval-card, article, li, div").filter({ hasText: "npm test" }).last();
   await expect(codexCard.getByRole("button", { name: "1회 허용" })).toBeVisible();

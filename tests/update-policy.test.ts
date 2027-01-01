@@ -34,6 +34,20 @@ describe("업데이트 선택지와 필수 판정", () => {
     expect(evaluate("0.9.0-preview.12", ["v0.9.0"], advisory(["0.9.0"]))).toEqual({ required: true, choices: ["patch:0.9.0"] });
   });
 
+  it("정식 버전에서는 프리뷰를 새 버전으로 알리지 않고 따로 내놓는다 (#319)", () => {
+    const preview = (current: string, released: string[], ...advisories: UpdateAdvisory[]) => evaluateUpdate(current, released, { advisories }).preview?.version ?? null;
+    const released = ["v0.9.0", "v0.9.1", "v1.0.0-preview.59", "v1.0.0-preview.100", "v0.9.0-preview.42", "v1.0.0-beta.200"];
+    expect(evaluate("0.9.0", released)).toEqual({ required: false, choices: ["patch:0.9.1"] });
+    expect(preview("0.9.0", released)).toBe("1.0.0-preview.100");
+    // 이미 나온 정식 버전보다 낮은 프리뷰는 권하지 않는다.
+    expect(preview("0.9.0", [...released, "v1.0.0"])).toBeNull();
+    // 프리뷰를 쓰는 동안 새 버전으로 이미 알리는 것은 두 번 내놓지 않고, 다음 버전대의 프리뷰만 따로 내놓는다.
+    expect([evaluate("1.0.0-preview.59", released).choices, preview("1.0.0-preview.59", released)]).toEqual([["patch:1.0.0-preview.100"], null]);
+    expect(preview("1.0.0-preview.100", [...released, "v1.1.0-preview.101"])).toBe("1.1.0-preview.101");
+    // 치명적인 문제가 남은 프리뷰는 내놓지 않는다.
+    expect(preview("0.9.1", released, advisory(["0.9.1", "1.0.0"]))).toBeNull();
+  });
+
   it("미리보기를 쓰는 동안만 같은 버전대의 새 미리보기를 찾고, 정식 버전이 나오면 정식으로 올라간다 (#156)", () => {
     const released = ["v0.8.2", "v0.9.0-preview.9", "v0.9.0-preview.28", "v0.9.0-preview.100", "v0.10.0-preview.1", "v0.9.0-beta.200"];
     expect(evaluate("0.9.0-preview.28", released)).toEqual({ required: false, choices: ["patch:0.9.0-preview.100"] });

@@ -4,6 +4,7 @@ import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import type { AgentAccountRecord, Provider, UsageMonitorScope } from "../../shared/types";
 import { isProviderEnabled } from "./provider-preferences";
+import { TextError } from "../core/text-error";
 
 // 계정 슬롯 디렉터리를 모아두는 위치. 인증 정보가 들어가므로 소유자만 접근할 수 있게 만든다.
 const ACCOUNTS_DIRNAME = "agent-accounts";
@@ -22,7 +23,7 @@ export const CONFIG_DIR_ENV: Partial<Record<Provider, string>> = {
 // 조용히 넘어가지 않도록 오류를 낸다.
 export function configDirEnvironmentName(provider: Provider): string {
   const name = CONFIG_DIR_ENV[provider];
-  if (!name) throw new Error(`${provider}는 추가 계정을 지원하지 않습니다.`);
+  if (!name) throw new TextError("{provider}는 추가 계정을 지원하지 않습니다.", { provider });
   return name;
 }
 
@@ -65,7 +66,7 @@ export class AgentAccountService {
   // 공급자의 기본 계정을 반환한다. 스키마 마이그레이션에서 항상 하나를 보장한다.
   defaultAccount(provider: Provider): AgentAccountRecord {
     const row = this.database.prepare("SELECT * FROM agent_accounts WHERE provider = ? AND is_default = 1").get(provider) as AgentAccountRecord | undefined;
-    if (!row) throw new Error("기본 계정이 등록되어 있지 않습니다.");
+    if (!row) throw new TextError("기본 계정이 등록되어 있지 않습니다.");
     return row;
   }
 
@@ -83,15 +84,15 @@ export class AgentAccountService {
   requireForProvider(provider: Provider, accountId: number | null | undefined): AgentAccountRecord {
     if (accountId == null) return this.defaultAccount(provider);
     const account = this.get(accountId);
-    if (!account) throw new Error("계정을 찾을 수 없습니다.");
-    if (account.provider !== provider) throw new Error("다른 공급자의 계정은 사용할 수 없습니다.");
+    if (!account) throw new TextError("계정을 찾을 수 없습니다.");
+    if (account.provider !== provider) throw new TextError("다른 공급자의 계정은 사용할 수 없습니다.");
     return account;
   }
 
   // 새 계정 슬롯을 만들고 전용 설정 디렉터리를 준비한다. 실제 로그인은 CLI 인증 화면에서 따로 진행한다.
   create(provider: Provider, label: string): AgentAccountRecord {
     const trimmed = label.trim();
-    if (!trimmed) throw new Error("계정 이름을 입력해주세요.");
+    if (!trimmed) throw new TextError("계정 이름을 입력해주세요.");
     const base = toAccountSlug(trimmed) || provider;
     let slug = base;
     for (let suffix = 2; this.database.prepare("SELECT 1 FROM agent_accounts WHERE provider = ? AND slug = ?").get(provider, slug); suffix += 1) {
@@ -108,9 +109,9 @@ export class AgentAccountService {
   // 계정 표시 이름만 바꾼다. 디렉터리 경로는 이미 만들어진 인증을 잃지 않도록 그대로 둔다.
   rename(id: number, label: string): AgentAccountRecord {
     const trimmed = label.trim();
-    if (!trimmed) throw new Error("계정 이름을 입력해주세요.");
+    if (!trimmed) throw new TextError("계정 이름을 입력해주세요.");
     const account = this.get(id);
-    if (!account) throw new Error("계정을 찾을 수 없습니다.");
+    if (!account) throw new TextError("계정을 찾을 수 없습니다.");
     this.database.prepare("UPDATE agent_accounts SET label = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(trimmed, id);
     return this.get(id)!;
   }
@@ -121,14 +122,21 @@ export class AgentAccountService {
     return row.count;
   }
 
+  // 다른 계정으로 옮긴 채팅이 이 계정에 남겨 둔 대화의 수(#435). 계정을 지우면 이어 갈 수 없어 먼저 백업한다.
+  savedConversationCount(id: number): number {
+    return this.database.prepare("SELECT COUNT(*) FROM chat_conversations WHERE account_id = ? AND active = 0").pluck().get(id) as number;
+  }
+
   // 계정 슬롯을 지운다. 기본 계정과 사용 중인 계정은 거부하고, 인증이 들어 있는 디렉터리는
   // 호출부가 명시적으로 요청했을 때만 지운다(되돌릴 수 없는 동작이라 기본값은 보존).
-  remove(id: number, removeFiles: boolean): void {
+  // backUp은 남겨 둔 대화를 백업하는 일이다. 던지면 아무것도 지우지 않는다.
+  remove(id: number, removeFiles: boolean, backUp: (accountId: number) => void): void {
     const account = this.get(id);
-    if (!account) throw new Error("계정을 찾을 수 없습니다.");
-    if (account.is_default) throw new Error("기본 계정은 삭제할 수 없습니다.");
+    if (!account) throw new TextError("계정을 찾을 수 없습니다.");
+    if (account.is_default) throw new TextError("기본 계정은 삭제할 수 없습니다.");
     const used = this.chatCount(id);
-    if (used > 0) throw new Error(`이 계정을 쓰는 채팅이 ${used}개 있습니다. 채팅의 계정을 먼저 옮겨주세요.`);
+    if (used > 0) throw new TextError("이 계정을 쓰는 채팅이 {count}개 있습니다. 채팅의 계정을 먼저 옮겨주세요.", { count: used });
+    backUp(id);
     this.database.prepare("DELETE FROM agent_accounts WHERE id = ?").run(id);
     this.database.prepare("DELETE FROM usage_status WHERE account_id = ?").run(id);
     if (removeFiles && account.config_dir && this.isManagedDir(account.config_dir)) {

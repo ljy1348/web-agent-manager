@@ -201,6 +201,7 @@ describe("뒤에서 서브 에이전트가 도는 동안의 완료 알림", () =
   it("뒤에 띄운 명령은 기다리지 않고 바로 알린다", () => {
     const { cwd, database, sent, step } = build();
     step(2, claude.user(cwd, "서버 띄워줘", 0), claude.result(cwd, { backgroundTaskId: "dev" }, 1), claude.answer(cwd, "띄웠습니다.", 2));
+    step(5);
     expect(sent).toHaveLength(1);
     expect(sent[0]).not.toContain("계속 돌고");
     database.close();
@@ -215,13 +216,16 @@ describe("뒤에서 서브 에이전트가 도는 동안의 완료 알림", () =
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain("뒤에서 1개 작업이 계속 돌고 있습니다.");
     step(62 * 60, claude.user(cwd, "고쳐줘", 62 * 60 - 1), claude.answer(cwd, "고쳤습니다.", 62 * 60));
+    step(62 * 60 + 3);
     expect(sent).toHaveLength(2);
     database.close();
   });
 
-  it("뒤에서 도는 작업이 없으면 예전처럼 바로 보낸다", () => {
+  it("뒤에서 도는 작업이 없으면 한도 안내가 덧붙는지 3초만 보고 보낸다 (#400)", () => {
     const { cwd, database, sent, step } = build();
     step(2, claude.user(cwd, "질문", 0), claude.answer(cwd, "답변", 2));
+    expect(sent).toEqual([]);
+    step(5);
     expect(sent).toHaveLength(1);
     database.close();
   });
@@ -230,6 +234,7 @@ describe("뒤에서 서브 에이전트가 도는 동안의 완료 알림", () =
     const adapter = Object.assign(new ClaudeAdapter("", {}), { hasRunningBackgroundWork: () => false });
     const { cwd, database, sent, step } = build(adapter);
     step(2, claude.user(cwd, "질문", 0), claude.result(cwd, { isAsync: true, agentId: "b1" }, 1), claude.answer(cwd, "답변", 2));
+    step(5);
     expect(sent).toHaveLength(1);
     database.close();
   });

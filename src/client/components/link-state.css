@@ -1,0 +1,12 @@
+/* 연결 방식(#367). 자리가 모자라면 글자부터 줄고 점만 남는다. 글자가 바뀌어도 도구 줄의 높이는 그대로다. */
+.link-state { overflow: hidden; min-width: 7px; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.link-state::before { display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--border-strong); content: ""; }
+.link-state.direct::before { background: #1a7f37; }
+.shell-bar .link-state { flex: 0 1000 auto; }
+.action-menu-panel > .link-state { flex: none; padding: 6px 10px; font-size: 13px; }
+.action-menu-trigger > .link-state { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; font-size: 0; }
+.action-menu-trigger > .link-state::before { display: block; margin: 0; }
+@media (max-width: 760px) {
+  /* 줄이 하나 더 생겨 터미널이 밀리지 않게, 남는 자리만 쓴다. */
+  .shell-bar .link-state { flex: 1 1 0; text-align: right; }
+}

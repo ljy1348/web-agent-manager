@@ -6,7 +6,7 @@
 2. `npm ci`로 lockfile 기준 의존성을 설치한다.
 3. 기존 모듈과 유틸을 먼저 확인하고 요청 범위에 필요한 최소 변경과 회귀 테스트를 작성한다.
 4. 새로 작성하거나 수정한 함수·클래스에는 역할을 설명하는 짧은 한국어 주석을 남긴다.
-5. `README.md`, `CODETREE.md`, `history.md`를 변경 내용에 맞게 갱신한다.
+5. `README.md`, `CODETREE.md`, `CHANGELOG.md`를 변경 내용에 맞게 갱신한다.
 6. `npm run verify`와 `git diff --check`를 통과한 뒤 Pull Request를 연다.
 
 ## Pull Request 기준

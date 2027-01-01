@@ -70,6 +70,14 @@ describe("전체 암호화 백업과 빈 환경 복구", () => {
     expect(fixture.service.list()[0].id).toBe(backup.id);
   });
 
+  it("백업을 만드는 동안만 쉬지 않는 것으로 본다 (#385)", async () => {
+    const { service } = sourceFixture();
+    expect(service.busy()).toBe(false);
+    const making = service.create(passphrase); expect(service.busy()).toBe(true);
+    await making; expect(service.busy()).toBe(false);
+    await expect(service.create("짧음")).rejects.toThrow(); expect(service.busy()).toBe(false);
+  });
+
   it("잘못된 passphrase와 ciphertext 변조는 빈 대상에 어떤 파일도 남기지 않는다", async () => {
     const fixture = sourceFixture();
     const backup = await fixture.service.create(passphrase);
@@ -166,5 +174,6 @@ describe("전체 암호화 백업과 빈 환경 복구", () => {
     expect((restored.prepare("SELECT COUNT(*) AS count FROM chats").get() as { count: number }).count).toBe(5_000);
     restored.close();
     expect(elapsed).toBeLessThan(5_000);
-  }, 10_000);
+    // 자료를 만드는 시간은 기준에 넣지 않는다. 느린 CI에서는 준비만으로 10초를 넘기도 한다.
+  }, 60_000);
 });

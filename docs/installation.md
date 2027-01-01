@@ -7,7 +7,7 @@
 CLI 인증은 앱이 토큰을 받는 방식이 아니다. 관리자가 헤더의 키 버튼을 누르면 서비스 사용자 권한으로 `codex login --device-auth`, `claude auth login --claudeai`, `gh auth login --web` 공식 흐름을 PTY에서 시작한다. 화면에는 CLI 출력과 인증 URL만 중계하고 토큰·CLI 설정 파일 내용은 읽거나 DB에 저장하지 않는다.
 ## Docker
 
-Docker만 설치된 Linux 서버에서는 앱과 Node.js 22, tmux, Git, GitHub CLI, Codex CLI, Claude Code, Grok CLI가 함께 들어 있는 이미지를 사용할 수 있다. 이미지의 CLI는 고정된 버전이며, 로그인한 뒤 대시보드의 런타임 카드에서 업데이트할 수 있다. Antigravity CLI는 들어 있지 않다.
+Docker만 설치된 Linux 서버에서는 앱과 Node.js 22, tmux, Git, GitHub CLI, Codex CLI, Claude Code, Grok CLI가 함께 들어 있는 이미지를 사용할 수 있다. 이미지의 CLI는 고정된 버전이며, 로그인한 뒤 대시보드의 런타임 카드에서 업데이트할 수 있다. Antigravity CLI(약 130MB)는 Google 약관이 재배포를 허락하지 않아 이미지에 넣지 않고, 컨테이너를 처음 켤 때 Google 공식 주소에서 고정된 버전을 받아 SHA-512를 확인한 뒤 `wam-home` 볼륨에 설치한다. 받는 동안에도 서버는 쓸 수 있고 결과는 `docker compose logs`에 나온다. 받지 않으려면 `WEB_AGENT_MANAGER_INSTALL_ANTIGRAVITY=0`을 지정한다(#285).
 
 ```bash
 docker compose up -d --build
@@ -15,7 +15,7 @@ docker compose up -d --build
 
 `http://localhost:4317`에 접속해 첫 관리자 계정을 만든다. 서버를 실행한 사람인지 확인하는 설정 코드는 `docker compose logs`에 나온다(#254). 포트는 기본으로 `127.0.0.1`에만 열리며, 다른 기기에서 직접 접속하려면 `WEB_AGENT_MANAGER_BIND=0.0.0.0`을 지정한다. 로그인하면 인증되지 않은 CLI의 인증 관리 창이 자동으로 열리며, 이후 상단 연동 알림에서 Codex·Claude 전역 스킬과 `web-agent-manager` MCP를 연결할 수 있다. GitHub 인증을 마치면 GitHub 탭의 저장소 목록에서 프로젝트를 바로 만들 수 있다.
 
-Compose는 WAM DB·로그를 `wam-data`, clone 프로젝트를 `wam-projects`, 세 CLI의 사용자 설정을 `wam-home` 볼륨에 보존한다. 호스트 프로젝트를 직접 노출하려면 `wam-projects:/workspace`를 `/호스트/경로:/workspace` bind mount로 바꾸되 컨테이너 서비스 UID `10001`의 읽기·쓰기 권한을 준비해야 한다. Docker socket과 `privileged` 권한은 사용하지 않는다. 외부 주소로 서비스할 때는 `WEB_AGENT_MANAGER_PUBLIC_URL`을 실제 HTTPS origin으로 지정한다.
+Compose는 WAM DB·로그를 `wam-data`, clone 프로젝트를 `wam-projects`, 네 CLI의 사용자 설정(Antigravity는 실행 파일도)을 `wam-home` 볼륨에 보존한다. 호스트 프로젝트를 직접 노출하려면 `wam-projects:/workspace`를 `/호스트/경로:/workspace` bind mount로 바꾸되 컨테이너 서비스 UID `10001`의 읽기·쓰기 권한을 준비해야 한다. Docker socket과 `privileged` 권한은 사용하지 않는다. 외부 주소로 서비스할 때는 `WEB_AGENT_MANAGER_PUBLIC_URL`을 실제 HTTPS origin으로 지정한다.
 
 `v*` 태그 push와 수동 실행 때 `.github/workflows/docker-image.yml`에서(main 머지마다 빌드하지 않는다. `latest`는 태그 빌드와 main 수동 실행에서 갱신된다) linux/amd64·linux/arm64 이미지를 빌드해 `ghcr.io/<소유자>/web-agent-manager-app`에 게시한다. 비공개 저장소에서는 공개 이미지를 덮어쓰지 않도록 `web-agent-manager-app-private`로 따로 게시한다. builder는 런타임 `/app`과 구분되는 전용 경로를 사용해 공개 산출물의 빌드 머신 절대 경로 검사를 유지한다. Actions 저장 공간이 빌드마다 누적되지 않도록 Docker 캐시는 최종 이미지 레이어 중심의 `mode=min`으로 내보내고 별도 Buildx 기록 아티팩트는 만들지 않는다.
 
@@ -37,7 +37,7 @@ Compose는 WAM DB·로그를 `wam-data`, clone 프로젝트를 `wam-projects`, �
 
 ## Electron 데스크톱
 
-macOS 앱은 Windows 앱처럼 Node를 포함해 더블클릭으로 켜지고, 첫 실행에서 "이 PC에서 WAM 실행"과 "다른 WAM에 접속"을 고른다. 이 PC에서 실행하려면 tmux(`brew install tmux`)와 사용할 터미널용 CLI가 필요하다. Homebrew에서는 `brew install --cask claude-code codex antigravity-cli`로 설치한다. 데스크톱 앱과 이름·위치가 달라 함께 써도 된다. 이렇게 설치한 CLI는 WAM의 업데이트 버튼도 `brew upgrade --cask`를 쓴다. 창을 닫거나 ⌘Q를 눌러도 메뉴 막대에 남아 계속 돈다. 완전히 끄려면 메뉴 막대 아이콘의 `종료`나 앱 메뉴의 `완전히 종료`를 누른다. 메뉴 막대 아이콘(Windows는 트레이)의 `절전 방지`를 켜면 화면은 꺼져도 컴퓨터는 깨어 있다. 기본은 꺼짐이고, 덮개를 닫거나 직접 절전을 누르는 것은 막지 못한다. 개발자 인증을 받지 않은 앱이라 macOS가 막으면 `xattr -dr com.apple.quarantine /Applications/web-agent-manager.app`을 실행한다.
+macOS 앱은 Windows 앱처럼 Node를 포함해 더블클릭으로 켜지고, 첫 실행에서 "이 PC에서 WAM 실행"과 "다른 WAM에 접속"을 고른다. 이 PC에서 실행하면서 창에는 메인 WAM을 열려면 `WAM` 메뉴나 메뉴 막대 아이콘에서 `메인 WAM 보기`를 고른다(#300). 이 PC에서 실행하려면 tmux(`brew install tmux`)와 사용할 터미널용 CLI가 필요하다. Homebrew에서는 `brew install --cask claude-code codex antigravity-cli`로 설치한다. 데스크톱 앱과 이름·위치가 달라 함께 써도 된다. 이렇게 설치한 CLI는 WAM의 업데이트 버튼도 `brew upgrade --cask`를 쓴다. 창을 닫거나 ⌘Q를 눌러도 메뉴 막대에 남아 계속 돈다. 완전히 끄려면 메뉴 막대 아이콘의 `종료`나 앱 메뉴의 `완전히 종료`를 누른다. 메뉴 막대 아이콘(Windows는 트레이)의 `절전 방지`를 켜면 화면은 꺼져도 컴퓨터는 깨어 있다. 기본은 꺼짐이고, 덮개를 닫거나 직접 절전을 누르는 것은 막지 못한다. 개발자 인증을 받지 않은 앱이라 macOS가 막으면 `xattr -dr com.apple.quarantine /Applications/web-agent-manager.app`을 실행한다.
 
 Electron 패키지는 production 서버와 같은 웹 UI를 포함해 기능이 분기되지 않는다. 첫 실행에서 관리자 계정을 만들고, 설치된 Codex·Claude CLI가 있으면 스킬과 `web-agent-manager` MCP 연결도 자동 보정한다. Linux 패키지는 시스템 Node.js 22와 tmux가 필요하다.
 
@@ -45,6 +45,8 @@ Electron 패키지는 production 서버와 같은 웹 UI를 포함해 기능이 
 npm run desktop
 npm run desktop:package
 ```
+
+맥(Apple Silicon)이나 윈도우의 Git Bash에서는 저장소를 받은 뒤 `bash scripts/build-desktop-local.sh`로 GitHub 빌드와 같은 앱을 만들 수 있다. GitHub CLI 로그인이 필요하고, 맥에는 Xcode 명령줄 도구도 있어야 한다. 결과는 `release/local`에 놓이고, 이 컴퓨터에 설치된 앱의 [업데이트로도 받을 수 있다](operations/app-update.md#이-컴퓨터에서-만든-앱으로-업데이트). 맥에서는 `--all`을 붙이면 윈도우(x64)와 리눅스(x64) 앱까지 모두 만든다. Rosetta, Docker, wine은 필요 없다. 저장소에 올릴 권한이 있으면 `--publish`로 세 앱을 만들어 미리보기 하나로 공개할 수 있다. 공개하려면 커밋을 먼저 푸시해야 한다. GitHub 빌드와 달리 완성된 앱을 켜 보는 확인은 하지 않으므로 정식 버전은 GitHub에서 만든다.
 
 [릴리스 페이지](https://github.com/ljy1348/web-agent-manager/releases)에는 파일마다 설명이 함께 나온다. 보통은 아래 표의 설치 파일 하나만 받으면 된다.
 
@@ -63,7 +65,7 @@ npm run desktop:package
 
 `android/`는 서버와 별도로 설치하는 Android 6(API 23) 이상 클라이언트다. 첫 실행에서 web-agent-manager 서버 주소를 입력하면 기존 웹 로그인과 모바일 UI를 그대로 사용한다. 상태바·화면 컷아웃·하단 내비게이션바·화면 키보드의 실제 여백은 네이티브 Activity가 반영해 웹 헤더·채팅 입력창과 겹치지 않게 한다. 설정 톱니는 드래그하면 가까운 좌우 가장자리에 붙고 위치를 저장하며, 길게 누르거나 설정의 `설정 버튼 숨기기`를 선택하면 작은 가장자리 복원 탭으로 접힌다. 동일 서버에서 내려받은 파일은 로그인 쿠키를 유지한 채 시스템 공용 `Downloads` 폴더에 저장해 `내 파일 > 다운로드`에서 바로 확인할 수 있다. HTTPS는 모든 호스트에 허용하고, 평문 HTTP는 앱 코드에서 loopback·RFC1918·CGNAT(Tailscale 포함)·IPv6 ULA/link-local·`.local`·`.lan` 주소로 제한한다. 인증서 오류를 무시하는 코드는 없으며 설정 서버 밖 링크는 시스템 브라우저로 연다.
 
-Android 앱 버전은 서버 패키지와 같은 버전(현재 `0.9.0`, versionCode 20)을 쓴다. CI는 공식 Gradle wrapper JAR과 배포 ZIP 체크섬을 검증한 뒤 API 36에서 debug·release 빌드와 lint를 실행한다. Android 소스와 Gradle 구성은 저장소에 포함하지만 공개 GitHub Release에는 서명 APK를 자동 첨부하지 않는다. 기본 `assembleRelease` 결과는 서명되지 않으며 실제 배포 APK는 운영자가 별도 release signing 환경에서 생성해야 한다. keystore·비밀번호·Firebase 설정 파일은 저장소와 릴리즈 자산에 포함하지 않는다.
+Android 앱 버전은 서버 패키지와 같은 버전(현재 `1.0.0`, versionCode 22)을 쓴다. CI는 공식 Gradle wrapper JAR과 배포 ZIP 체크섬을 검증한 뒤 API 36에서 debug·release 빌드와 lint를 실행한다. Android 소스와 Gradle 구성은 저장소에 포함하지만 공개 GitHub Release에는 서명 APK를 자동 첨부하지 않는다. 기본 `assembleRelease` 결과는 서명되지 않으며 실제 배포 APK는 운영자가 별도 release signing 환경에서 생성해야 한다. keystore·비밀번호·Firebase 설정 파일은 저장소와 릴리즈 자산에 포함하지 않는다.
 
 ```bash
 cd android

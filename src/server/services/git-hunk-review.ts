@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { posix } from "node:path";
-import { gitInvocation, runGitCommand } from "../core/git-command";
+import { gitInvocation, killWholeGit, runGitCommand, withoutFailureSecrets } from "../core/git-command";
+import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 const MAX_PATCH_BYTES = 5 * 1024 * 1024;
 
@@ -42,19 +44,19 @@ function digest(value: string): string {
 
 function parseRange(header: string): { oldStart: number; newStart: number } {
   const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(header);
-  if (!match) throw new Error("Git hunk header를 해석할 수 없습니다.");
+  if (!match) throw new TextError("Git hunk header를 해석할 수 없습니다.");
   return { oldStart: Number(match[1]), newStart: Number(match[2]) };
 }
 
 export function parseReviewPatch(path: string, raw: string): ParsedPatch {
   // trimEnd()는 마지막 변경 줄의 의도적인 공백까지 지워 실제로 본 patch와 적용 patch를 다르게 만든다.
   const patch = raw.replace(/\n+$/, "");
-  if (!patch) return { patch: "", header: "", fileHash: digest(""), hunks: [], decisionAllowed: false, reason: "unstaged 변경 없음" };
+  if (!patch) return { patch: "", header: "", fileHash: digest(""), hunks: [], decisionAllowed: false, reason: phrase("unstaged 변경 없음") };
   const lines = patch.split("\n");
   const firstHunk = lines.findIndex((line) => line.startsWith("@@ "));
   const header = firstHunk < 0 ? patch : lines.slice(0, firstHunk).join("\n");
   const unsupported = /^(?:Binary files |GIT binary patch|rename from |rename to |copy from |copy to )/m.test(header);
-  const reason = unsupported ? "binary·rename/copy hunk는 부분 결정할 수 없습니다." : firstHunk < 0 ? "적용 가능한 text hunk가 없습니다." : null;
+  const reason = unsupported ? phrase("binary·rename/copy hunk는 부분 결정할 수 없습니다.") : firstHunk < 0 ? phrase("적용 가능한 text hunk가 없습니다.") : null;
   const hunks: Array<ReviewHunk & { patch: string }> = [];
   if (firstHunk >= 0) {
     for (let start = firstHunk; start < lines.length;) {
@@ -101,6 +103,7 @@ async function applyPatch(cwd: string, patch: string, decision: HunkDecision): P
     : ["apply", "--reverse", "--recount", "--whitespace=nowarn", "-"]);
   return new Promise((resolve, reject) => {
     const child = spawn("git", call.args, { cwd, env: call.env, stdio: ["pipe", "pipe", "pipe"] });
+    killWholeGit(child);
     let stderr = "";
     const timeout = setTimeout(() => child.kill("SIGKILL"), 15_000);
     child.stderr.on("data", (chunk: Buffer) => { if (stderr.length < 8_000) stderr += chunk.toString("utf8"); });
@@ -108,7 +111,7 @@ async function applyPatch(cwd: string, patch: string, decision: HunkDecision): P
     child.once("close", (code) => {
       clearTimeout(timeout);
       if (code === 0) resolve();
-      else reject(Object.assign(new Error((stderr || "Git hunk 적용에 실패했습니다.").trim()), { statusCode: 409 }));
+      else reject(stderr.trim() ? withoutFailureSecrets(Object.assign(new Error(stderr.trim()), { statusCode: 409 })) : new TextError("Git hunk 적용에 실패했습니다.", {}, 409));
     });
     child.stdin.end(`${patch.replace(/\n+$/, "")}\n`);
   });
@@ -117,14 +120,14 @@ async function applyPatch(cwd: string, patch: string, decision: HunkDecision): P
 export class GitHunkReviewService {
   async snapshot(cwd: string, paths: string[], includeUntracked = true): Promise<HunkReviewSnapshot> {
     const unique = [...new Set(paths)];
-    if (!unique.length || unique.length > 50) throw new Error("검토할 파일은 1~50개를 선택해주세요.");
+    if (!unique.length || unique.length > 50) throw new TextError("검토할 파일은 1~50개를 선택해주세요.");
     // 수십 개 git 프로세스를 한꺼번에 띄우지 않고 직렬화하며 응답 전체도 기존 diff 상한 안에 둔다.
     const parsed: Array<{ path: string; parsed: ParsedPatch }> = [];
     let totalBytes = 0;
     for (const path of unique) {
       const item = parseReviewPatch(path, await currentPatch(cwd, path, includeUntracked));
       totalBytes += Buffer.byteLength(item.patch);
-      if (totalBytes > MAX_PATCH_BYTES) throw new Error("검토 diff가 5MiB를 초과합니다. 파일을 나눠 선택해주세요.");
+      if (totalBytes > MAX_PATCH_BYTES) throw new TextError("검토 diff가 5MiB를 초과합니다. 파일을 나눠 선택해주세요.");
       parsed.push({ path, parsed: item });
     }
     return {
@@ -135,12 +138,12 @@ export class GitHunkReviewService {
   }
 
   async decide(cwd: string, input: { path: string; fileHash: string; hunkId: string; decision: HunkDecision }): Promise<HunkReviewSnapshot> {
-    if (!/^[a-f0-9]{64}$/.test(input.fileHash) || !/^[a-f0-9]{64}$/.test(input.hunkId)) throw new Error("hunk 식별자가 올바르지 않습니다.");
+    if (!/^[a-f0-9]{64}$/.test(input.fileHash) || !/^[a-f0-9]{64}$/.test(input.hunkId)) throw new TextError("hunk 식별자가 올바르지 않습니다.");
     const current = parseReviewPatch(input.path, await currentPatch(cwd, input.path));
-    if (current.fileHash !== input.fileHash) throw Object.assign(new Error("diff가 바뀌었습니다. 새로고침 후 다시 결정해주세요."), { statusCode: 409 });
-    if (!current.decisionAllowed) throw Object.assign(new Error(current.reason || "이 변경은 부분 결정할 수 없습니다."), { statusCode: 409 });
+    if (current.fileHash !== input.fileHash) throw new TextError("diff가 바뀌었습니다. 새로고침 후 다시 결정해주세요.", {}, 409);
+    if (!current.decisionAllowed) throw Object.assign(new Error(current.reason || phrase("이 변경은 부분 결정할 수 없습니다.")), { statusCode: 409 });
     const hunk = current.hunks.find((item) => item.id === input.hunkId);
-    if (!hunk) throw Object.assign(new Error("hunk가 바뀌었습니다. 새로고침 후 다시 결정해주세요."), { statusCode: 409 });
+    if (!hunk) throw new TextError("hunk가 바뀌었습니다. 새로고침 후 다시 결정해주세요.", {}, 409);
     await applyPatch(cwd, `${current.header}\n${hunk.patch}`, input.decision);
     return this.snapshot(cwd, [input.path]);
   }

@@ -3,25 +3,23 @@ import type { Duplex } from "node:stream";
 import type tls from "node:tls";
 import { Agent } from "undici";
 import { WebSocket, WebSocketServer } from "ws";
+import { DirectStreams } from "./direct-streams";
 import { secureMainSide, tunnelByteStream, TUNNEL_MAX_PAYLOAD } from "./tunnel-crypto";
+import { TextError } from "../core/text-error";
 
 const HANDSHAKE_TIMEOUT_MS = 15_000;
 const HEARTBEAT_MS = 25_000;
 const MAX_IDLE_PER_NODE = 8;
 const MAX_OPEN_PER_NODE = 64;
 const MAX_REQUEST_CONNECTIONS = 16;
-// 직접 연결은 통로를 바로 열 수 있지만, 여는 왕복을 줄이려고 몇 개는 미리 열어 둔다.
-const DIRECT_IDLE = 3;
 // 준비된 직접 통로가 없을 때 새로 열리기를 기다리는 시간. 넘으면 메인 주소를 거친다.
 const DIRECT_WAIT_MS = 2_000;
 
 interface Waiter { resolve(socket: tls.TLSSocket): void; reject(error: Error): void; timer: NodeJS.Timeout }
-// 직접 연결이 있을 때만 채운다. waiting은 열고 있는 통로 수다.
-interface DirectState { psk: Buffer; open(): void; idle: tls.TLSSocket[]; sockets: Set<Duplex>; waiting: number; queue: Array<(socket?: tls.TLSSocket) => void> }
-interface NodeState { direct?: DirectState; idle: tls.TLSSocket[]; waiters: Waiter[]; open: Set<WebSocket>; lastSeenAt: number; ready: boolean; agent: Agent }
+interface NodeState { direct?: DirectStreams; idle: tls.TLSSocket[]; waiters: Waiter[]; open: Set<WebSocket>; lastSeenAt: number; ready: boolean; agent: Agent }
 
 function offline(): Error {
-  return Object.assign(new Error("그 컴퓨터가 메인에 연결돼 있지 않습니다. 전원과 인터넷, WAM 실행 상태를 확인해주세요."), { statusCode: 502 });
+  return new TextError("그 컴퓨터가 메인에 연결돼 있지 않습니다. 전원과 인터넷, WAM 실행 상태를 확인해주세요.", {}, 502);
 }
 
 // 메인 쪽 통로. PC가 미리 걸어 둔 연결을 모아 두었다가 요청마다 하나씩 꺼내 쓴다(#167).
@@ -68,32 +66,32 @@ export class TunnelHub {
         const returned = !state.ready;
         state.ready = true;
         state.lastSeenAt = Date.now();
-        this.hand(state, secure, state.idle);
+        if (!this.serveWaiter(state, secure)) state.idle.push(secure);
         if (returned) this.onReady?.(nodeId);
       });
     });
   }
 
-  // 기다리는 요청이 있으면 바로 주고, 없으면 모아 둔다.
-  private hand(state: NodeState, secure: tls.TLSSocket, idle: tls.TLSSocket[]): void {
+  // 메인 주소 쪽 통로를 기다리는 요청이 있으면 준다.
+  private serveWaiter(state: NodeState, secure: tls.TLSSocket): boolean {
     const waiter = state.waiters.shift();
-    if (!waiter) { idle.push(secure); return; }
+    if (!waiter) return false;
     clearTimeout(waiter.timer);
     waiter.resolve(secure);
+    return true;
   }
 
   // 직접 연결이 열렸다. 이제부터 새 요청은 이쪽으로 보낸다.
-  setDirect(nodeId: string, psk: Buffer, open: () => void): void {
+  setDirect(nodeId: string, psk: Buffer, open: () => Promise<Duplex>): void {
     const state = this.nodes.get(nodeId);
     if (!state) return;
     this.clearDirect(nodeId);
-    state.direct = { psk, open, idle: [], sockets: new Set(), waiting: 0, queue: [] };
+    state.direct = new DirectStreams({ open, secure: (socket) => secureMainSide(socket, nodeId, psk), ready: "secure", max: MAX_OPEN_PER_NODE, others: { waiting: () => state.waiters.length, offer: (secure) => this.serveWaiter(state, secure) } });
     // 요청이 계속되면 전에 열어 둔 통로를 재사용해 옮겨 가지 않는다. 하던 요청은 마치게 두고 새 요청부터 새 연결을 쓴다.
     // 지금 막 출발하는 요청이 닫힌 연결을 쥐지 않게 잠시 뒤에 닫는다.
     const previous = state.agent;
     state.agent = this.createAgent(nodeId);
     setTimeout(() => { void previous.close().catch(() => undefined); }, 10_000).unref();
-    this.fillDirect(state.direct);
   }
 
   // 직접 연결이 끊겼다. 이 연결을 쓰던 요청은 실패하고, 새 요청은 메인 주소를 거친다.
@@ -101,57 +99,16 @@ export class TunnelHub {
     const state = this.nodes.get(nodeId); const direct = state?.direct;
     if (!direct) return;
     state.direct = undefined;
-    for (const waiting of direct.queue.splice(0)) waiting();
-    for (const socket of direct.sockets) socket.destroy();
-  }
-
-  // 직접 연결로 열린 통로를 받는다. 기존 통로와 같은 방식으로 암호화한다.
-  acceptDirect(nodeId: string, psk: Buffer, socket: Duplex): void {
-    const state = this.nodes.get(nodeId); const direct = state?.direct;
-    if (!direct || direct.sockets.size >= MAX_OPEN_PER_NODE) { socket.destroy(); return; }
-    direct.sockets.add(socket);
-    const secure = secureMainSide(socket, nodeId, psk);
-    let ready = false;
-    const drop = (): void => {
-      clearTimeout(timer);
-      if (!direct.sockets.delete(socket)) return;
-      if (!ready) direct.waiting = Math.max(0, direct.waiting - 1);
-      const index = direct.idle.indexOf(secure);
-      if (index >= 0) direct.idle.splice(index, 1);
-      secure.destroy(); socket.destroy();
-    };
-    const timer = setTimeout(drop, HANDSHAKE_TIMEOUT_MS);
-    secure.on("error", drop); secure.on("close", drop); socket.on("close", drop);
-    secure.once("secure", () => {
-      clearTimeout(timer);
-      ready = true;
-      direct.waiting = Math.max(0, direct.waiting - 1);
-      const next = direct.queue.shift();
-      if (next) next(secure); else this.hand(state, secure, direct.idle);
-    });
-  }
-
-  private fillDirect(direct: DirectState): void {
-    while (direct.idle.length + direct.waiting < DIRECT_IDLE + direct.queue.length && direct.sockets.size + direct.waiting < MAX_OPEN_PER_NODE) { direct.waiting += 1; direct.open(); }
+    direct.close();
   }
 
   connectedNodes(): string[] { return [...this.nodes.keys()].filter((nodeId) => this.isConnected(nodeId)); }
 
-  // 직접 통로를 하나 꺼낸다. 모자라면 잠깐 기다린다. 바로 메인 주소를 쓰면 요청이 몰릴 때 큰 파일이 그쪽으로 흘러간다(#167).
-  private takeDirect(direct: DirectState): Promise<tls.TLSSocket | undefined> {
-    for (let socket = direct.idle.shift(); socket; socket = direct.idle.shift()) if (!socket.destroyed) { this.fillDirect(direct); return Promise.resolve(socket); }
-    return new Promise((resolve) => {
-      const done = (socket?: tls.TLSSocket): void => { clearTimeout(timer); resolve(socket); };
-      const timer = setTimeout(() => { const index = direct.queue.indexOf(done); if (index >= 0) direct.queue.splice(index, 1); resolve(undefined); }, DIRECT_WAIT_MS);
-      direct.queue.push(done);
-      this.fillDirect(direct);
-    });
-  }
-
   // 요청에 쓸 연결을 하나 꺼낸다. 잠깐 모자라면 PC가 새로 걸어 올 때까지 기다린다.
   async take(nodeId: string): Promise<tls.TLSSocket> {
     const state = this.state(nodeId); const { direct } = state;
-    const opened = direct && await this.takeDirect(direct);
+    // 직접 통로가 모자라면 잠깐 기다린다. 바로 메인 주소를 쓰면 요청이 몰릴 때 큰 파일이 그쪽으로 흘러간다(#167).
+    const opened = await direct?.take(DIRECT_WAIT_MS);
     if (opened) return opened;
     for (let socket = state.idle.shift(); socket; socket = state.idle.shift()) if (!socket.destroyed) return Promise.resolve(socket);
     // 한동안 연결이 없던 컴퓨터는 기다리지 않고 바로 알린다.

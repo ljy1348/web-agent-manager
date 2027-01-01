@@ -1,17 +1,14 @@
 import type { AppDatabase } from "../core/database";
+import { TextError } from "../core/text-error";
 
 export interface QuickPrompt { id: number; text: string }
 
 const MAX_PROMPTS = 100;
 const MAX_LENGTH = 4_000;
 
-function invalid(message: string, statusCode = 400): Error {
-  return Object.assign(new Error(message), { statusCode });
-}
-
 function normalizeText(value: unknown): string {
   const text = typeof value === "string" ? value.trim() : "";
-  if (!text || text.length > MAX_LENGTH) throw invalid(`문구는 1자 이상 ${MAX_LENGTH.toLocaleString("ko-KR")}자 이하여야 합니다.`);
+  if (!text || text.length > MAX_LENGTH) throw new TextError("문구는 1자 이상 {max}자 이하여야 합니다.", { max: MAX_LENGTH.toLocaleString("ko-KR") });
   return text;
 }
 
@@ -29,7 +26,7 @@ export class QuickPromptService {
     const prompts = this.list(userId);
     const existing = prompts.find((prompt) => prompt.text === text);
     if (existing) return existing;
-    if (prompts.length >= MAX_PROMPTS) throw invalid(`문구는 ${MAX_PROMPTS}개까지 저장할 수 있습니다.`);
+    if (prompts.length >= MAX_PROMPTS) throw new TextError("문구는 {max}개까지 저장할 수 있습니다.", { max: MAX_PROMPTS });
     const result = this.database.prepare("INSERT INTO quick_prompts(user_id, text) VALUES (?, ?)").run(userId, text);
     return { id: Number(result.lastInsertRowid), text };
   }
@@ -37,12 +34,12 @@ export class QuickPromptService {
   update(userId: number, id: number, value: unknown): QuickPrompt {
     const text = normalizeText(value);
     const result = this.database.prepare("UPDATE quick_prompts SET text = ? WHERE id = ? AND user_id = ?").run(text, id, userId);
-    if (!result.changes) throw invalid("문구를 찾을 수 없습니다.", 404);
+    if (!result.changes) throw new TextError("문구를 찾을 수 없습니다.", {}, 404);
     return { id, text };
   }
 
   delete(userId: number, id: number): void {
     const result = this.database.prepare("DELETE FROM quick_prompts WHERE id = ? AND user_id = ?").run(id, userId);
-    if (!result.changes) throw invalid("문구를 찾을 수 없습니다.", 404);
+    if (!result.changes) throw new TextError("문구를 찾을 수 없습니다.", {}, 404);
   }
 }

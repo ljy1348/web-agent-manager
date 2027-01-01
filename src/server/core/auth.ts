@@ -4,6 +4,7 @@ import type { AppDatabase } from "./database";
 import { pathVariants } from "./network";
 import { createToken, dummyPasswordHash, hashToken, parseCookies, verifyPassword } from "./security";
 import type { AuthUser } from "../../shared/types";
+import { phrase } from "../../shared/i18n";
 
 export interface AuthenticatedRequest extends Request {
   authUser?: AuthUser;
@@ -77,7 +78,7 @@ export function createSessionLoader(database: AppDatabase, idleMinutes = 720, re
 // 인증되지 않은 HTTP 요청을 거부한다.
 export function requireAuth(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
   if (!request.authUser) {
-    response.status(401).json({ error: "로그인이 필요합니다." });
+    response.status(401).json({ error: phrase("로그인이 필요합니다.") });
     return;
   }
   next();
@@ -86,7 +87,7 @@ export function requireAuth(request: AuthenticatedRequest, response: Response, n
 // 관리자 역할이 아닌 요청을 거부한다.
 export function requireAdmin(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
   if (request.authUser?.role !== "admin") {
-    response.status(403).json({ error: "관리자만 접근할 수 있습니다." });
+    response.status(403).json({ error: phrase("관리자만 접근할 수 있습니다.") });
     return;
   }
   next();
@@ -100,7 +101,7 @@ const TEST_ONLY_MUTATION_PATHS: RegExp[] = [];
 export function restrictTestOnlyMutations(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
   if (request.authUser?.access_scope !== "test_only" || ["GET", "HEAD", "OPTIONS"].includes(request.method)) return next();
   if (request.method === "POST" && TEST_ONLY_MUTATION_PATHS.some((pattern) => pattern.test(request.path))) return next();
-  response.status(403).json({ error: "테스트 전용 계정은 테스트 기능만 실행할 수 있습니다." });
+  response.status(403).json({ error: phrase("테스트 전용 계정은 테스트 기능만 실행할 수 있습니다.") });
 }
 
 // 일회용 코드로 만든 임시 세션의 변경 작업을 막는다(조회는 그대로 허용).
@@ -108,7 +109,7 @@ export function restrictTestOnlyMutations(request: AuthenticatedRequest, respons
 // 26.6비트) 코드로 발급되는 손님 세션이 실행 중인 CLI나 서버 동작을 건드리지 못하게 한다.
 export function requireNonTemporarySession(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
   if (request.authSession?.temporary) {
-    response.status(403).json({ error: "임시 로그인 세션에서는 변경할 수 없습니다." });
+    response.status(403).json({ error: phrase("임시 로그인 세션에서는 변경할 수 없습니다.") });
     return;
   }
   next();
@@ -122,7 +123,7 @@ export function isLimitedViewer(request: AuthenticatedRequest): boolean {
 // 소스 코드, 지침 원문, 채팅별 사용량, 삭제한 채팅의 백업처럼 손님에게 가린 내용은 정식 계정만 본다.
 export function requireRegularAccount(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
   if (!isLimitedViewer(request)) return next();
-  response.status(403).json({ error: "임시 로그인과 테스트 전용 계정은 이 내용을 볼 수 없습니다." });
+  response.status(403).json({ error: phrase("임시 로그인과 테스트 전용 계정은 이 내용을 볼 수 없습니다.") });
 }
 
 // 손님은 목록에 나오는 채팅만 다룬다. `/chats/번호` 아래의 모든 조회에 함께 적용한다.
@@ -131,7 +132,7 @@ export function limitViewerToUserChats(database: AppDatabase) {
     const id = Number(request.params.id);
     if (!isLimitedViewer(request) || !Number.isInteger(id)) return next();
     if (database.prepare("SELECT 1 FROM chats WHERE id = ? AND origin = 'user' AND delete_requested_at IS NULL").get(id)) return next();
-    response.status(400).json({ error: "채팅을 찾을 수 없습니다." });
+    response.status(400).json({ error: phrase("채팅을 찾을 수 없습니다.") });
   };
 }
 
@@ -144,7 +145,7 @@ export function limitViewerWorkspace(database: AppDatabase) {
     const allowed = !worktree && (!Number.isInteger(id) || id <= 0
       || Boolean(database.prepare("SELECT 1 FROM chats WHERE id = ? AND origin = 'user' AND delete_requested_at IS NULL").get(id)));
     if (allowed) return next();
-    response.status(400).json({ error: "작업 폴더를 찾을 수 없습니다." });
+    response.status(400).json({ error: phrase("작업 폴더를 찾을 수 없습니다.") });
   };
 }
 
@@ -153,7 +154,7 @@ export function requireCsrf(request: AuthenticatedRequest, response: Response, n
   if (request.federationAuthenticated) return next();
   if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return next();
   if (!request.authSession || request.headers["x-csrf-token"] !== request.authSession.csrfToken) {
-    response.status(403).json({ error: "CSRF 검증에 실패했습니다." });
+    response.status(403).json({ error: phrase("CSRF 검증에 실패했습니다.") });
     return;
   }
   next();
@@ -166,14 +167,14 @@ export function isRecentlyReauthenticated(database: AppDatabase, sessionId: numb
 
 // 본인 확인을 다시 하라고 답한다. 화면은 확인 창을 띄운 뒤 같은 요청을 다시 보낸다.
 export function requestReauthentication(response: Response): void {
-  response.status(403).json({ error: "중요 작업 전에 설정에서 본인 확인을 다시 해주세요.", reauthRequired: true });
+  response.status(403).json({ error: phrase("중요 작업 전에 설정에서 본인 확인을 다시 해주세요."), reauthRequired: true });
 }
 
 export function createRecentReauthenticationGuard(database: AppDatabase, windowMinutes = 15) {
   return (request: AuthenticatedRequest, response: Response, next: NextFunction): void => {
     if (request.federationAuthenticated) return next();
     if (!request.authSession) {
-      response.status(401).json({ error: "로그인이 필요합니다." });
+      response.status(401).json({ error: phrase("로그인이 필요합니다.") });
       return;
     }
     if (!isRecentlyReauthenticated(database, request.authSession.id, windowMinutes)) {
@@ -204,6 +205,8 @@ function isReauthenticationPath(method: string, requestPath: string): boolean {
     /^\/admin\/updates\/(?:install|settings)$/,
     /^\/providers\/[^/]+\/update$/,
     /^\/system\/processes\/[^/]+\/kill$/,
+    // 이 컴퓨터의 컨테이너와 서비스, 그 로그를 보이게 하거나(#276) 재시작한다(#277).
+    /^\/system\/services\/(?:settings|restart|restart-targets)$/,
     /^\/agent-accounts(?:\/|$)/,
     /^\/cli-auth\//,
     /^\/tools\/mcp(?:\/|$)/,
@@ -211,6 +214,7 @@ function isReauthenticationPath(method: string, requestPath: string): boolean {
     /^\/admin\/full-backups(?:\/|$)/,
     /^\/projects\/[^/]+\/profiles(?:\/[^/]+\/(?:versions|activate))?$/,
     /^\/federation\/(?:agent-tokens|nodes|pairings|uplinks)(?:\/[^/]+)?$/,
+    /^\/federation\/agent-tokens\/[^/]+\/access$/,
     /^\/federation\/nodes\/[^/]+\/provider-settings\/sync$/,
     /^\/provider-settings\/(?:apply|backups\/[^/]+\/restore)$/,
     /^\/projects\/[^/]+\/transfer$/,
@@ -219,8 +223,23 @@ function isReauthenticationPath(method: string, requestPath: string): boolean {
     /^\/credential-sync\//,
     // 자동 승인·지침·예약·알림 주소·컴퓨터 연결은 켜 두면 사람이 없어도 계속 효력이 있다.
     /^\/admin\/(?:cli-prompt|ntfy|slack|webhook)-settings$/,
+    /^\/federation\/heartbeat$/,
+    // 로그인 없이 알림을 넣을 수 있는 주소를 새로 만든다(#278).
+    /^\/watches\/sources$/,
+    // 채팅에 작업 폴더 밖 접근을 계속 허용한다(#293).
+    /^\/chats\/[^/]+\/outside-access$/,
+    // 채팅의 AI가 브라우저에서 사이트 조작이나 결제까지 묻지 않고 하게 한다(#346, #394).
+    /^\/chats\/[^/]+\/browser-(?:auto|sites)$/,
+    // 채팅의 AI가 휴대폰에서 결제까지 묻지 않고 하게 한다(#372).
+    /^\/chats\/[^/]+\/phone-auto$/,
     // 작업을 맡길 모델과 컴퓨터를 바꾸거나, 이 컴퓨터의 로그인 정보를 읽게 한다.
-    /^\/admin\/work-routing$/,
+    /^\/admin\/(?:work-routing|review-models)$/,
+    // 실제 기기에서 한 번 쓰는 시험 계정을 AI가 만들 수 있게 한다(#371).
+    /^\/admin\/test-access$/,
+    /^\/chats\/[^/]+\/review-models$/,
+    // 다른 컴퓨터에서 명령을 실행한다(#306).
+    /^\/chats\/[^/]+\/device-tests(?:\/settings)?$/,
+    /^\/device-tests\/(?:runs|uploads\/[^/]+\/chunks\/[^/]+)$/,
     /^\/usage\/claude\/keychain$/,
     /^\/instructions(?:\/|$)/,
     /^\/prompt-schedules(?:\/|$)/,

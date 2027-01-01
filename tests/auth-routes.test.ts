@@ -315,19 +315,34 @@ describe("인증 라우트 보안", () => {
 
   // 본인 확인 없이 둬도 되는 관리자 작업. 새 관리자 API를 만들면 여기에 넣을지 본인 확인 목록에 넣을지 정해야 한다.
   const ORDINARY_ADMIN_ROUTES = new Set([
+    // 허용을 거두는 것은 권한을 줄이는 일이라 다시 확인하지 않는다(#387).
+    "POST /chats/1/grants/revoke",
+    // 브라우저를 켤 컴퓨터 고르기는 이미 관리 권한으로 연결한 컴퓨터 안에서 고르는 일이다. 아래 다섯은 메인이 스스로 보낸 요청만 받고, 화면이 중계로 부르면 거절한다(#396).
+    "PUT /chats/1/browser-computer", "POST /chats/browser-seats", "POST /chats/browser-seats/release", "POST /chats/browser-seats/leave", "PUT /chats/1/browser/allowance", "POST /chats/1/browser/agent",
+    // 다른 컴퓨터에 뜬 승인 카드에 답하는 것은 이 컴퓨터의 카드(POST /chats/1/browser/approval)에 답하는 것과 같다(#449).
+    "POST /chats/1/browser-computer/approval",
     // 에이전트에게 일을 시키고 멈추는 평소 작업. 채팅 입력과 같은 권한이다.
-    "POST /projects", "POST /projects/1/profile-draft", "POST /github/projects", "POST /chats/1/terminal-snapshots", "POST /session-backups/1/restore", "POST /chats", "POST /chats/worktree",
+    "POST /projects", "POST /folders", "POST /projects/1/profile-draft", "POST /github/projects", "POST /chats/1/terminal-snapshots", "POST /session-backups/1/restore", "POST /chats", "POST /chats/worktree",
     "POST /chats/1/model", "POST /chats/1/rename", "POST /chats/1/attachments", "POST /chats/1/start", "POST /chats/1/stop", "POST /chats/1/queue/1/interrupt-send", "POST /chats/1/cli-queue/send-now",
-    "POST /chats/1/interrupt", "POST /chats/1/mode-cycle", "POST /chats/1/fork", "POST /chats/1/continue", "POST /chats/1/rewind", "POST /chats/1/backup", "PUT /chats/1/account", "PUT /chats/1/limit-handover",
-    "PUT /chats/1/pr-watch", "POST /chats/1/assignment", "POST /chats/1/assignment/resume", "POST /chats/1/goal", "PUT /chats/1/orchestration", "POST /orchestrations/1/act", "POST /orchestrations/1/answer",
+    "POST /chats/1/interrupt", "POST /chats/1/mode-cycle", "POST /chats/1/fork", "POST /chats/1/continue", "POST /chats/1/continuation", "POST /chats/continue", "POST /chats/continue/projects", "POST /chats/1/rewind", "POST /chats/1/backup", "PUT /chats/1/account", "PUT /chats/1/limit-handover",
+    "PUT /chats/1/pr-watch", "POST /chats/1/assignment", "POST /chats/1/assignment/resume", "POST /chats/1/goal", "PUT /chats/1/orchestration", "POST /chats/1/orchestration/computers/1", "POST /orchestrations/1/act", "POST /orchestrations/1/answer",
     "POST /agent-delegations", "POST /chats/1/subagents/discussions/1/continue", "POST /chats/1/subagents/discussions/1/pause",
     "POST /chats/1/security-scan", "POST /chats/1/security-scan/fix", "POST /chats/1/security-scan/retest", "POST /chats/1/security-scan/dismiss",
     // 되돌릴 수 있는 Git·파일·이슈 작업.
     "POST /projects/1/git/branch", "POST /projects/1/git/worktree", "POST /projects/1/git/move", "POST /projects/1/git/commit", "POST /projects/1/files/upload", "PUT /projects/1/files/content", "POST /projects/1/files/archive",
+    // 지침과 계정 설정이 되는 이름은 라우트가 따로 본인 확인을 요구한다(#301).
+    "POST /projects/1/files/entry", "POST /projects/1/files/move",
     "POST /projects/1/github/issue", "POST /projects/1/github/issue/1/comment", "POST /projects/1/github/issue/1/close", "POST /projects/1/github/issue/1/reopen", "POST /projects/1/github/pr",
     "POST /projects/1/github/pr/1/comment", "POST /projects/1/github/pr/1/review", "POST /projects/1/github/pr/1/reopen", "POST /projects/1/github/run/1/rerun",
     // 비밀을 내보내거나 실행 권한을 바꾸지 않는 설정과 시험.
-    "PUT /admin/idle-chat-settings", "PUT /providers/1/enabled", "POST /admin/updates/check", "POST /admin/problem-report/issue-url",
+    "PUT /admin/idle-chat-settings", "PUT /providers/1/enabled",
+    // 컴퓨터 상태 확인과 알림 기준, 상태를 담아 채팅을 여는 작업(#271~#273).
+    "POST /federation/computers/refresh", "PUT /federation/computers/1", "PUT /federation/computers/1/alerts", "POST /system/assist", "POST /federation/computers/1/assist",
+    // 웹사이트·백업 확인. 주소를 넣어도 응답 여부만 보고, 로그인 없이 받는 주소를 만드는 것만 본인 확인을 받는다(#278).
+    "POST /watches/items", "PUT /watches/items/1", "POST /watches/items/1/check", "PUT /watches/items/1/restore", "POST /watches/alerts/1/close", "POST /watches/alerts/1/assist",
+    // 이미 허용한 도커·서비스 보기에서 볼 서비스를 고르는 작업(#276).
+    "PUT /system/services/watched",
+    "POST /admin/updates/check", "POST /admin/problem-report/issue-url",
     "POST /admin/providers/codex/shadow/chats/1/probe", "POST /usage/1/reset-credit/redeem", "POST /slack/test", "POST /ntfy/test", "POST /provider-settings/backups",
     "POST /mobile/push-token", "POST /mobile/push/test",
     // 스스로 본인 확인을 하거나 기기 서명을 검사하는 경로.
@@ -335,19 +350,22 @@ describe("인증 라우트 보안", () => {
     // 채팅과 권한 요청의 답. 쓸 때마다 확인 창이 뜨지 않게 사용자가 이대로 두기로 정했다.
     "POST /chats/1/messages", "PATCH /chats/1/queue/1", "POST /chats/1/queue/1/send-now", "POST /prompt-commands/1/reconcile", "POST /approvals/1/decision",
     // 연결된 컴퓨터의 토큰으로 온 요청만 받는 경로.
-    "POST /usage/keepalive-owner", "POST /agent-delegations/capacity", "POST /agent-delegations/external", "POST /agent-delegations/external/1/answer",
+    "POST /usage/keepalive-owner", "POST /agent-delegations/capacity", "POST /agent-delegations/external", "POST /agent-delegations/external/cancel", "POST /agent-delegations/external/1/answer", "POST /agent-delegations/bundles/1/chunks/1", "POST /phones/relay/next", "POST /phones/relay/check", "POST /phones/relay/stopped", "POST /phones/relay/answer",
+    // 기기 서명으로 등록한 휴대폰의 앱이 스스로 부르는 경로(#372).
+    "POST /mobile/phone/register", "POST /mobile/phone/next", "POST /mobile/phone/check", "POST /mobile/phone/stopped",
   ]);
 
   it("관리자가 무언가를 바꾸는 API는 모두 본인 확인 목록이나 예외 목록에 있다", () => {
     const directory = path.resolve("src/server/routes");
     const routes = fs.readdirSync(directory).filter((file) => file !== "auth-routes.ts").flatMap((file) =>
-      [...fs.readFileSync(path.join(directory, file), "utf8").matchAll(/router\.(post|put|patch|delete)\("([^"]+)"[^\n]*requireAdmin/g)].map((match) => ({ method: match[1].toUpperCase(), route: match[2].replace(/:\w+/g, "1") })));
+      [...fs.readFileSync(path.join(directory, file), "utf8").matchAll(/router\.(post|put|patch|delete)\((\[[^\]]+\]|"[^"]+")[^\n]*requireAdmin/g)].flatMap((match) =>
+        [...match[2].matchAll(/"([^"]+)"/g)].map(([, route]) => ({ method: match[1].toUpperCase(), route: route.replace(/:\w+/g, "1") }))));
     expect(routes.length).toBeGreaterThan(80);
     const undecided = routes.filter(({ method, route }) => !requiresRecentReauthentication(method, route) && !ORDINARY_ADMIN_ROUTES.has(`${method} ${route}`));
     expect(undecided).toEqual([]);
     const known = new Set(routes.map(({ method, route }) => `${method} ${route}`));
     expect([...ORDINARY_ADMIN_ROUTES].filter((route) => !known.has(route) || requiresRecentReauthentication(route.split(" ")[0], route.split(" ")[1]))).toEqual([]);
-    for (const [method, route] of [["PUT", "/admin/cli-prompt-settings"], ["PUT", "/instructions"], ["POST", "/prompt-schedules/1/run"], ["PUT", "/admin/ntfy-settings"], ["PUT", "/admin/work-routing"], ["PUT", "/usage/claude/keychain"], ["PUT", "/federation/nodes/n/api/instructions"]]) {
+    for (const [method, route] of [["PUT", "/admin/cli-prompt-settings"], ["PUT", "/instructions"], ["POST", "/prompt-schedules/1/run"], ["PUT", "/admin/ntfy-settings"], ["PUT", "/admin/work-routing"], ["PUT", "/admin/review-models"], ["PUT", "/admin/test-access"], ["PUT", "/chats/1/review-models"], ["PUT", "/chats/1/outside-access"], ["PUT", "/chats/1/browser-auto"], ["PUT", "/chats/1/browser-sites"], ["PUT", "/chats/1/phone-auto"], ["PUT", "/usage/claude/keychain"], ["PUT", "/federation/nodes/n/api/instructions"]]) {
       expect(requiresRecentReauthentication(method, route), route).toBe(true);
     }
   });
@@ -388,6 +406,7 @@ describe("인증 라우트 보안", () => {
     expect(requiresRecentReauthentication("POST", "/projects/1/github/pr/3/auto-merge")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/projects/1/git/hunks/decision")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/federation/agent-tokens")).toBe(true);
+    expect(requiresRecentReauthentication("PUT", "/federation/agent-tokens/token-1/access")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/federation/nodes")).toBe(true);
     expect(requiresRecentReauthentication("DELETE", "/federation/nodes/node-1")).toBe(true);
     expect(requiresRecentReauthentication("DELETE", "/federation/nodes/node-1/api/chats/9")).toBe(true);

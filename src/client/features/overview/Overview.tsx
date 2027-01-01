@@ -1,194 +1,19 @@
-import { supportsFeature } from "../../../shared/providers";
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Ellipsis, RefreshCw } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { api } from "../../api";
-import { ActionMenu } from "../../components/ActionMenu";
-import { usageAccountLabel, bytes, formatUsageResetAt, needsClaudeKeychain, usageResetCredits } from "../../lib/format";
+import { bytes } from "../../lib/format";
 import { TokenUsageSection } from "./TokenUsageSection";
 import { ConnectedUsageCards } from "./ConnectedUsageCards";
-import { UsageRow } from "./UsageRow";
+import { CliVersions } from "./CliVersions";
+import { formatTimestamp, UsageList, usageLabels } from "./UsageList";
+import { ProcessTable } from "./ProcessTable";
 import { WorkNow } from "./WorkNow";
 import type { Json } from "../../types";
-
-// 프로세스 표 정렬 키에 맞춰 비교값을 뽑아낸다.
-function processSortValue(process: Json, key: string): string | number {
-  if (key === "chat") return process.chat ? `${process.chat.projectName} ${process.chat.title}` : "";
-  if (key === "name") return process.name;
-  return process[key] ?? 0;
-}
-
-interface ProcessGroupRow {
-  key: string;
-  kind: string;
-  label: string;
-  processes: Json[];
-  cpu: number;
-  memory: number;
-  chatId: number | null;
-}
-
-const GROUP_KIND_ORDER: Record<string, number> = { chat: 0, system: 1, other: 2 };
-const GROUP_KIND_LABEL: Record<string, string> = { chat: "채팅", system: "시스템", other: "기타" };
-
-// 같은 채팅에 딸린 tmux·node·claude를 한 줄로 묶고 시스템·기타 묶음도 따로 만든다.
-function groupProcesses(processes: Json[], sortKey: string, sortDir: "asc" | "desc"): ProcessGroupRow[] {
-  const groups = new Map<string, ProcessGroupRow>();
-  for (const process of processes) {
-    const group = process.group ?? { kind: "other", key: "other", label: "기타 프로세스" };
-    const row: ProcessGroupRow = groups.get(group.key) ?? { key: group.key, kind: group.kind, label: group.label, processes: [], cpu: 0, memory: 0, chatId: process.chat?.chatId ?? null };
-    row.processes.push(process);
-    row.cpu += process.cpu ?? 0;
-    row.memory += process.memory ?? 0;
-    groups.set(group.key, row);
-  }
-  const dir = sortDir === "asc" ? 1 : -1;
-  const rows = [...groups.values()];
-  for (const row of rows) {
-    row.processes.sort((a, b) => {
-      const av = processSortValue(a, sortKey); const bv = processSortValue(b, sortKey);
-      if (typeof av === "string" || typeof bv === "string") return dir * String(av).localeCompare(String(bv));
-      return dir * (av - bv);
-    });
-  }
-  // 묶음 자체는 종류(채팅 → 시스템 → 기타) 순으로 두고, 그 안에서만 선택한 정렬 기준을 쓴다.
-  rows.sort((a, b) => {
-    const kindDiff = (GROUP_KIND_ORDER[a.kind] ?? 9) - (GROUP_KIND_ORDER[b.kind] ?? 9);
-    if (kindDiff) return kindDiff;
-    if (sortKey === "memory" || sortKey === "cpu") return dir * ((a[sortKey] as number) - (b[sortKey] as number));
-    return a.label.localeCompare(b.label);
-  });
-  return rows;
-}
-
-// ISO 문자열 타임스탬프를 사람이 읽기 쉬운 로컬 시각으로 바꾼다.
-function formatTimestamp(value: string | null | undefined): string {
-  if (!value) return "-";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-}
-
-// 최소 단답을 보낸 원인을 대시보드용 짧은 한국어로 바꾼다.
-function keepaliveReasonLabel(reason: string | null | undefined): string {
-  if (reason === "claude_session_missing") return "Claude 세션 창 없음";
-  if (reason === "claude_session_zero") return "Claude 세션 0%";
-  if (reason === "codex_reset_zero") return "Codex 사용량 0% 전환";
-  if (reason === "antigravity_reset_zero") return "Antigravity 5시간 0% 전환";
-  return "사용량 초기화 감지";
-}
-
-// Codex 사용량 카드에 초기화권 잔여량·기한과 관리자용 사용 버튼을 표시한다.
-function ResetCreditsSummary({ record, canRedeem, redeeming, onRedeem }: { record: Json; canRedeem: boolean; redeeming: boolean; onRedeem(): void }): React.ReactElement | null {
-  const credits = usageResetCredits(record);
-  if (!credits) return null;
-  return <div className="usage-reset-credits">
-    <strong>초기화권</strong>
-    <b>{credits.availableCount}개</b>
-    <span>{credits.limitOnly ? "5시간 한도에 걸린 동안만 사용 가능" : credits.expiresAt ? `${credits.availableCount > 1 ? "가장 이른 " : ""}기한 ${formatUsageResetAt(credits.expiresAt)}` : "기한 정보 없음"}</span>
-    {canRedeem && credits.availableCount > 0 && <button type="button" className="usage-reset-redeem" disabled={redeeming} onClick={onRedeem}>{redeeming ? "사용 중…" : "사용하기"}</button>}
-  </div>;
-}
-
-// 맥에서 Claude 초기화권을 읽지 못할 때 이유와 허용 버튼을 보여준다(#207).
-function KeychainNotice({ record, canAllow, onAllow }: { record: Json; canAllow: boolean; onAllow(): void }): React.ReactElement | null {
-  if (!needsClaudeKeychain(record)) return null;
-  return <div className="usage-reset-credits">
-    <strong>초기화권</strong>
-    <span>{record.claude_keychain === "blocked" ? "맥이 키체인 접근을 막았습니다" : "키체인 읽기를 허용하면 볼 수 있습니다"}</span>
-    {canAllow && <button type="button" className="usage-reset-redeem" onClick={onAllow}>{record.claude_keychain === "blocked" ? "다시 시도" : "허용"}</button>}
-  </div>;
-}
-
-const usageKey = (item: Json): string => `${item.provider}:${item.account_id}`;
+import { t } from "../../lib/i18n";
 
 // 기다리는 요청·진행 중 작업·사용 한도·서버 상태를 한 화면에 모은다.
-export function Overview({ user, temporary, deploymentSecurity, providers, usage, connectedComputers, system, runtime, approvals, activeChats, otherComputerChats, projects, decide, openChat, openComputerChat, refresh }: Json): React.ReactElement {
+export function Overview({ user, temporary, deploymentSecurity, providers, usage, connectedComputers, system, runtime, requests, approvals, activeChats, otherComputerChats, projects, decide, openChat, openComputerChat, refresh }: Json): React.ReactElement {
   const [refreshKey, setRefreshKey] = useState(0);
-  // 새로고침 버튼으로 해당 공급자의 사용량을 즉시 다시 조회하도록 요청한다(실제 파싱 결과는
-  // usage_updated 브로드캐스트를 통해 usage 목록이 갱신되면서 반영된다).
-  async function refreshUsage(provider: string): Promise<void> {
-    try {
-      await api(`/usage/${provider}/refresh`, { method: "POST" });
-    } catch (error: any) {
-      window.alert(error?.message || "사용량 새로고침 요청에 실패했습니다.");
-    }
-  }
-  const [restartingUsageMonitor, setRestartingUsageMonitor] = useState<string | null>(null);
-  // 공급자 모델 캐시와 실패 폴백 PTY를 비운 뒤 direct 수집을 다시 시작한다. API 경로 이름은
-  // 이전 클라이언트 호환을 위해 restart를 유지한다(실행 중인 채팅에는 영향이 없다).
-  async function restartUsageMonitor(provider: string): Promise<void> {
-    setRestartingUsageMonitor(provider);
-    try {
-      await api(`/usage/${provider}/restart`, { method: "POST" });
-    } catch (error: any) {
-      window.alert(error?.message || "사용량 수집기 재시작에 실패했습니다.");
-    } finally {
-      setRestartingUsageMonitor(null);
-    }
-  }
-  const [redeemingResetCreditKey, setRedeemingResetCreditKey] = useState<string | null>(null);
-  const [updatingProvider, setUpdatingProvider] = useState<string | null>(null);
-  // 맥 키체인 읽기를 켜거나 끈다. 켤 때는 무엇을 읽는지 먼저 알린다(#207).
-  async function setClaudeKeychain(enabled: boolean): Promise<void> {
-    if (enabled && !window.confirm("맥 키체인에 있는 Claude 로그인 정보를 WAM이 읽도록 허용할까요?\n\n사용량과 초기화권을 조회하고 초기화권을 쓸 때만 읽고, 저장하거나 다른 컴퓨터로 보내지 않습니다. 맥 화면에 허용 창이 뜰 수 있습니다.")) return;
-    try {
-      await api("/usage/claude/keychain", { method: "PUT", body: JSON.stringify({ enabled }) });
-      await refresh();
-    } catch (error: any) {
-      window.alert(error?.message || "키체인 설정을 바꾸지 못했습니다.");
-    }
-  }
-
-  // 확인창 뒤 Codex·Claude 초기화권 하나를 사용하고 대시보드 데이터를 다시 읽는다.
-  async function redeemResetCredit(record: Json): Promise<void> {
-    const credits = usageResetCredits(record);
-    if (!credits || credits.availableCount < 1) return;
-    const label = providerLabel(record.provider);
-    const expiry = credits.expiresAt ? `\n기한: ${formatUsageResetAt(credits.expiresAt)}` : "";
-    if (!window.confirm(`초기화권 1개를 사용해 현재 ${label} 사용량을 초기화할까요?${expiry}\n\n사용한 초기화권은 되돌릴 수 없습니다.`)) return;
-    const key = `${record.provider}:${record.account_id}`;
-    setRedeemingResetCreditKey(key);
-    try {
-      await api(`/usage/${record.provider}/reset-credit/redeem`, { method: "POST", body: JSON.stringify({ accountId: record.account_id }) });
-      await refresh();
-      window.alert(`${label} 초기화권을 사용했습니다.`);
-    } catch (error: any) {
-      window.alert(error?.message || `${label} 초기화권 사용에 실패했습니다.`);
-    } finally {
-      setRedeemingResetCreditKey(null);
-    }
-  }
-  // 확인창 뒤 공급자 공식 업데이트를 바로 실행한다(#199). 실행 중인 채팅은 끊지 않고 새로 시작하는 채팅부터 새 버전을 쓴다.
-  async function updateProviderCli(provider: string): Promise<void> {
-    const label = providerLabel(provider);
-    if (!window.confirm(`${label} CLI를 최신 버전으로 업데이트할까요?\n\n실행 중인 채팅은 끊지 않습니다. 새로 시작하거나 다시 시작하는 채팅부터 새 버전을 씁니다.`)) return;
-    setUpdatingProvider(provider);
-    try {
-      const result = await api(`/providers/${provider}/update`, { method: "POST" });
-      await refresh();
-      const versions = `${result.previousVersion || "이전 버전 미상"} → ${result.currentVersion || "확인 필요"}`;
-      const warnings = (result.warnings || []).length ? `\n\n확인할 항목:\n${result.warnings.join("\n")}` : "";
-      window.alert(`${label} CLI 업데이트를 마쳤습니다.\n${versions}${warnings}`);
-    } catch (error: any) {
-      window.alert(error?.message || `${label} CLI 업데이트에 실패했습니다.`);
-    } finally {
-      setUpdatingProvider(null);
-    }
-  }
-  // 사용량 파싱이 이상하거나 실패했을 때 숫자만으로는 원인을 알기 어려워, 파서에 실제로 넘어간
-  // 원본 터미널 화면을 그대로 웹에서 볼 수 있게 한다(실사용 요청으로 추가).
-  const [snapshots, setSnapshots] = useState<Record<string, { text: string; capturedAt: string } | null>>({});
-  // 같은 공급자라도 계정마다 따로 조회하고 그 계정의 카드에만 연다(#221).
-  async function loadSnapshot(item: Json): Promise<void> {
-    try {
-      const data = await api(`/usage/${item.provider}/snapshot?accountId=${item.account_id}`);
-      setSnapshots((current) => ({ ...current, [usageKey(item)]: data.snapshot }));
-    } catch (error: any) {
-      window.alert(error?.message || "터미널 스냅샷 조회에 실패했습니다.");
-    }
-  }
-  function closeSnapshot(item: Json): void {
-    setSnapshots((current) => { const next = { ...current }; delete next[usageKey(item)]; return next; });
-  }
   const latest = system?.latest;
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
@@ -197,167 +22,37 @@ export function Overview({ user, temporary, deploymentSecurity, providers, usage
     const timer = setInterval(() => { void Promise.resolve(refreshRef.current()).catch(() => undefined); }, 60_000);
     return () => clearInterval(timer);
   }, []);
-  const [sortKey, setSortKey] = useState("cpu");
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const providerList = Array.isArray(providers) ? providers : [];
-  const providerLabel = (provider: string): string => providerList.find((item: Json) => item.id === provider)?.label || provider;
-  const usageWindowLabel = (provider: string, window: Json): string => {
-    const metadata = providerList.find((item: Json) => item.id === provider);
-    return metadata?.usageWindowLabels?.[window.id] || window.label || "사용량";
-  };
-  // 같은 컬럼을 다시 누르면 방향만 뒤집고, 다른 컬럼이면 그 컬럼의 내림차순부터 시작한다.
-  function toggleSort(key: string): void {
-    if (key === sortKey) setSortDir((current) => current === "asc" ? "desc" : "asc");
-    else { setSortKey(key); setSortDir("desc"); }
-  }
-  function sortIndicator(key: string): string {
-    return sortKey === key ? (sortDir === "asc" ? " ▲" : " ▼") : "";
-  }
-  const processGroups = useMemo(() => groupProcesses(latest?.processes ?? [], sortKey, sortDir), [latest?.processes, sortKey, sortDir]);
-  // 묶음은 기본적으로 접어두고 필요한 것만 펼쳐 본다(채팅 하나에 프로세스가 3개씩 붙어 표가 길어지던 문제).
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
-  function toggleGroup(key: string): void {
-    setExpandedGroups((current) => ({ ...current, [key]: !current[key] }));
-  }
-  const [killingPid, setKillingPid] = useState<number | null>(null);
-  const [killingGroup, setKillingGroup] = useState<string | null>(null);
-  // 종료·강제 종료 모두 되돌릴 수 없는 조작이라 실행 전 확인을 받는다.
-  async function killProcess(pid: number, force: boolean): Promise<void> {
-    const label = force ? "강제 종료(SIGKILL)" : "종료(SIGTERM)";
-    if (!window.confirm(`PID ${pid} 프로세스를 ${label}할까요?`)) return;
-    setKillingPid(pid);
-    try {
-      await api(`/system/processes/${pid}/kill`, { method: "POST", body: JSON.stringify({ force }) });
-    } catch (error: any) {
-      window.alert(error?.message || "프로세스 종료에 실패했습니다.");
-    } finally {
-      setKillingPid(null);
-    }
-  }
-  // 묶음에 속한 프로세스를 한 번에 종료한다. 부모를 죽여도 자식은 고아로 살아남는 것을 실측해서(2026-08-06)
-  // 부모만 보내지 않고 전부 보낸다. 자식(나중에 생긴 pid)부터 보내 부모가 되살리는 경우를 줄인다.
-  async function killGroup(group: ProcessGroupRow, force: boolean): Promise<void> {
-    const label = force ? "강제 종료(SIGKILL)" : "종료(SIGTERM)";
-    const preview = group.processes.map((process: Json) => `${process.name}(${process.pid})`).join(", ");
-    if (!window.confirm(`"${group.label}" 묶음의 프로세스 ${group.processes.length}개를 ${label}할까요?\n\n${preview}\n\n되돌릴 수 없습니다.`)) return;
-    setKillingGroup(group.key);
-    const failures: string[] = [];
-    for (const process of [...group.processes].sort((a: Json, b: Json) => b.pid - a.pid)) {
-      try {
-        await api(`/system/processes/${process.pid}/kill`, { method: "POST", body: JSON.stringify({ force }) });
-      } catch (error: any) {
-        failures.push(`${process.name}(${process.pid}): ${error?.message || "실패"}`);
-      }
-    }
-    setKillingGroup(null);
-    if (failures.length) window.alert(`일부 프로세스를 종료하지 못했습니다.\n\n${failures.join("\n")}`);
-  }
-  // 채팅 묶음은 PID별 신호 대신 세션 관리자의 정상 터미널 종료 경로를 사용한다.
-  async function stopChatTerminal(group: ProcessGroupRow): Promise<void> {
-    if (!group.chatId) return;
-    if (!window.confirm(`"${group.label}" 채팅 터미널을 종료할까요?\n\n진행 중인 작업과 리밋 재개 대기도 함께 종료됩니다.`)) return;
-    setKillingGroup(group.key);
-    try {
-      await api(`/chats/${group.chatId}/stop`, { method: "POST" });
-    } catch (error: any) {
-      window.alert(error?.message || "터미널 종료에 실패했습니다.");
-    } finally {
-      setKillingGroup(null);
-    }
-  }
+  const { providerLabel, usageWindowLabel } = usageLabels(providerList);
   // 지금 보이는 보안 안내를 이 컴퓨터의 모든 기기에서 다시 나오지 않게 한다(#153).
   async function dismissSecurityWarning(): Promise<void> {
     try {
       await api("/security/deployment/dismiss", { method: "POST", body: JSON.stringify({ codes: deploymentSecurity.issues.map((issue: Json) => issue.code) }) });
       await refresh();
     } catch (error: any) {
-      window.alert(error?.message || "안내를 숨기지 못했습니다.");
+      window.alert(error?.message || t("안내를 숨기지 못했습니다."));
     }
   }
   return <section className="content-grid dash">
-    <div className="section-head"><h2>대시보드</h2><button type="button" onClick={() => { setRefreshKey((current) => current + 1); void Promise.resolve(refresh()).catch(() => undefined); }}><RefreshCw size={15} aria-hidden="true" />새로고침</button></div>
-    {user.role === "admin" && deploymentSecurity?.issues?.length > 0 && <article className="deployment-security-warning" role="alert"><strong>외부 접속 보안 설정을 확인하세요</strong>{deploymentSecurity.issues.map((issue: Json) => <span key={issue.code}><b>{issue.message}</b><small>{issue.remediation}</small></span>)}<button type="button" onClick={() => void dismissSecurityWarning()}>다시 보지 않기</button></article>}
+    <div className="section-head"><h2>{t("대시보드")}</h2><button type="button" onClick={() => { setRefreshKey((current) => current + 1); void Promise.resolve(refresh()).catch(() => undefined); }}><RefreshCw size={15} aria-hidden="true" />{t("새로고침")}</button></div>
+    {user.role === "admin" && deploymentSecurity?.issues?.length > 0 && <article className="deployment-security-warning" role="alert"><strong>{t("외부 접속 보안 설정을 확인하세요")}</strong>{deploymentSecurity.issues.map((issue: Json) => <span key={issue.code}><b>{issue.message}</b><small>{issue.remediation}</small></span>)}<button type="button" onClick={() => void dismissSecurityWarning()}>{t("다시 보지 않기")}</button></article>}
     <div className="dash-columns">
     <div className="dash-main">
-      <WorkNow approvals={approvals} activeChats={activeChats} otherComputerChats={otherComputerChats} projects={projects} providerLabel={providerLabel} decide={decide} openChat={openChat} openComputerChat={openComputerChat} />
+      <WorkNow requests={requests} approvals={approvals} activeChats={activeChats} otherComputerChats={otherComputerChats} projects={projects} providerLabel={providerLabel} decide={decide} openChat={openChat} openComputerChat={openComputerChat} />
       <section className="dash-section dash-usage">
-      <h3>사용 한도</h3>
-      {usage.map((item: Json) => <UsageRow key={usageKey(item)} item={item} windowLabel={usageWindowLabel} name={providerLabel(item.provider)} account={usageAccountLabel(usage, item)}
-        checkedText={item.monitor_status === "refreshing" ? "새로고침 중…" : item.data_status === "stale" ? `마지막 직접 확인 ${formatTimestamp(item.last_success_at)}` : `마지막 조회 ${formatTimestamp(item.last_checked_at)}`}
-        menu={<ActionMenu className="usage-card-more" label={`${providerLabel(item.provider)}${usageAccountLabel(usage, item) ? ` ${usageAccountLabel(usage, item)}` : ""} 사용량 메뉴`} trigger={<Ellipsis size={18} aria-hidden="true" />}>
-          <button type="button" disabled={item.monitor_status === "refreshing"} onClick={() => void refreshUsage(item.provider)}>지금 다시 조회</button>
-          <button type="button" disabled={restartingUsageMonitor === item.provider} title="사용량·모델 캐시와 실패 폴백을 초기화하고 direct 조회를 다시 시작합니다(실행 중인 채팅에는 영향 없음)." onClick={() => void restartUsageMonitor(item.provider)}>{restartingUsageMonitor === item.provider ? "재시작 중…" : "수집기 재시작"}</button>
-          {user?.role === "admin" && <button type="button" onClick={() => void loadSnapshot(item)}>조회 원본</button>}
-          {user?.role === "admin" && (item.claude_keychain === "on" || item.claude_keychain === "blocked") && <button type="button" onClick={() => void setClaudeKeychain(false)}>키체인 읽기 끄기</button>}
-        </ActionMenu>}>
-        {supportsFeature("resetCredits", item.provider) && <ResetCreditsSummary record={item} canRedeem={user?.role === "admin"} redeeming={redeemingResetCreditKey === usageKey(item)} onRedeem={() => void redeemResetCredit(item)} />}
-        <KeychainNotice record={item} canAllow={user?.role === "admin"} onAllow={() => void setClaudeKeychain(true)} />
-        {item.keepalive_sent_at && <p className="usage-note">세션 유지 단답 · 마지막 전송 {formatTimestamp(item.keepalive_sent_at)} · {keepaliveReasonLabel(item.keepalive_reason)}</p>}
-        {usageKey(item) in snapshots && (snapshots[usageKey(item)]
-          ? <div className="usage-snapshot">
-              <div className="git-box-head"><h4>사용량 조회 원본</h4><span>{formatTimestamp(snapshots[usageKey(item)]!.capturedAt)}</span><button onClick={() => closeSnapshot(item)}>닫기</button></div>
-              <pre className="usage-snapshot-text">{snapshots[usageKey(item)]!.text}</pre>
-            </div>
-          : <p className="muted">아직 저장된 조회 원본이 없습니다(서버가 최근에 시작됐을 수 있음). <button onClick={() => closeSnapshot(item)}>닫기</button></p>)}
-      </UsageRow>)}
+      <h3>{t("사용 한도")}</h3>
+      <UsageList usage={usage} providers={providerList} admin={user?.role === "admin"} refresh={refresh} />
       {connectedComputers?.length > 0 && <ConnectedUsageCards computers={connectedComputers} mainUsage={usage} providerLabel={providerLabel} windowLabel={usageWindowLabel} formatTime={formatTimestamp} refreshKey={refreshKey} />}
       </section>
     </div>
     <div className="dash-side">
-      <section className="dash-section"><h3>서버</h3><dl className="dash-facts">
+      <section className="dash-section"><h3>{t("서버")}</h3><dl className="dash-facts">
         <div><dt>CPU</dt><dd>{latest ? `${latest.cpuPercent.toFixed(1)}%` : "-"}</dd></div>
-        <div><dt>메모리</dt><dd>{latest ? `${((latest.memory.total - latest.memory.available) / latest.memory.total * 100).toFixed(1)}%` : "-"}</dd></div>
-        {latest?.disks?.slice(0, 3).map((disk: Json) => <div key={disk.mount}><dt>디스크 {disk.mount}</dt><dd>{disk.usePercent.toFixed(0)}% · {bytes(disk.used)} 사용</dd></div>)}
+        <div><dt>{t("메모리")}</dt><dd>{latest ? `${((latest.memory.total - latest.memory.available) / latest.memory.total * 100).toFixed(1)}%` : "-"}</dd></div>
+        {latest?.disks?.slice(0, 3).map((disk: Json) => <div key={disk.mount}><dt>{t("디스크")} {disk.mount}</dt><dd>{t("{percent}% · {used} 사용", { percent: disk.usePercent.toFixed(0), used: bytes(disk.used) })}</dd></div>)}
       </dl></section>
-      <section className="dash-section"><h3>CLI 버전</h3><dl className="dash-facts">
-        {Object.entries(runtime || {}).map(([name, value]) => {
-          const provider = providerList.find((item: Json) => item.id === name);
-          return <div key={name}><dt>{provider?.label || name}</dt><dd>{String(value || "없음")}{user?.role === "admin" && provider?.supportsCliUpdate &&
-            <button type="button" disabled={updatingProvider !== null} title="공식 업데이트 명령을 실행합니다. 실행 중인 채팅은 끊지 않습니다." onClick={() => void updateProviderCli(name)}>{updatingProvider === name ? "업데이트 중…" : "업데이트"}</button>}</dd></div>;
-        })}
-      </dl></section>
-  <article className="dash-section process-card"><h3>에이전트 프로세스</h3><div className="table-wrap"><table><thead><tr>
-      <th className="sortable" onClick={() => toggleSort("name")}>묶음 / 프로세스{sortIndicator("name")}</th>
-      <th className="sortable" onClick={() => toggleSort("pid")}>PID{sortIndicator("pid")}</th>
-      <th className="sortable" onClick={() => toggleSort("cpu")}>CPU{sortIndicator("cpu")}</th>
-      <th className="sortable" onClick={() => toggleSort("memory")}>메모리{sortIndicator("memory")}</th>
-      {user?.role === "admin" && <th>작업</th>}
-    </tr></thead><tbody>
-      {processGroups.map((group) => <React.Fragment key={group.key}>
-        <tr className={`process-group-row process-group-${group.kind}`}>
-          <td>
-            <button type="button" className="process-group-toggle" aria-expanded={!!expandedGroups[group.key]} onClick={() => toggleGroup(group.key)}>
-              <span className="process-group-caret">{expandedGroups[group.key] ? "▾" : "▸"}</span>
-              <span className={`process-group-badge kind-${group.kind}`}>{GROUP_KIND_LABEL[group.kind] ?? group.kind}</span>
-              <b>{group.label}</b>
-              <span className="process-group-count">{group.processes.length}개</span>
-            </button>
-          </td>
-          <td className="muted" data-label="PID">-</td>
-          <td data-label="CPU">{group.cpu.toFixed(1)}%</td>
-          <td data-label="메모리">{bytes(group.memory)}</td>
-          {user?.role === "admin" && <td className="process-actions">
-            {/* 시스템 묶음에는 서버 본체와 이를 띄운 watch 프로세스가 들어 있어 종료하면 앱이 내려간다. */}
-            {group.kind === "system" ? <span className="muted process-protected">앱 구동에 필요</span> : group.kind === "chat" ?
-              <button disabled={killingGroup === group.key} onClick={() => void stopChatTerminal(group)}>{killingGroup === group.key ? "종료 중…" : "터미널 종료"}</button> : <>
-              <button disabled={killingGroup === group.key} onClick={() => void killGroup(group, false)}>{killingGroup === group.key ? "종료 중…" : "묶음 종료"}</button>
-              <button className="danger" disabled={killingGroup === group.key} onClick={() => void killGroup(group, true)}>강제</button>
-            </>}
-          </td>}
-        </tr>
-        {expandedGroups[group.key] && group.processes.map((process: Json) => <tr key={process.pid} className="process-child-row">
-          <td className="process-child-name">{process.name}</td>
-          <td data-label="PID">{process.pid}</td><td data-label="CPU">{process.cpu.toFixed(1)}%</td><td data-label="메모리">{bytes(process.memory)}</td>
-          {user?.role === "admin" && <td className="process-actions">
-            {group.kind === "system" ? <span className="muted process-protected">앱 구동에 필요</span> : <>
-              <button disabled={killingPid === process.pid} onClick={() => void killProcess(process.pid, false)}>종료</button>
-              <button className="danger" disabled={killingPid === process.pid} onClick={() => void killProcess(process.pid, true)}>강제종료</button>
-            </>}
-          </td>}
-        </tr>)}
-      </React.Fragment>)}
-      {!processGroups.length && <tr><td colSpan={user?.role === "admin" ? 5 : 4} className="muted">표시할 프로세스가 없습니다.</td></tr>}
-    </tbody></table></div></article>
+      <CliVersions runtime={runtime} providers={providerList} admin={user?.role === "admin"} refresh={refresh} />
+  <ProcessTable processes={latest?.processes ?? []} admin={user?.role === "admin"} />
     </div>
     </div>
     {/* 손님은 채팅별 사용량을 볼 수 없다. */}

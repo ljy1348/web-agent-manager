@@ -1,5 +1,6 @@
 import React from "react";
 import { createLogger } from "../lib/logger";
+import { t } from "../lib/i18n";
 
 const log = createLogger("screen-error");
 
@@ -23,9 +24,9 @@ export class ScreenErrorBoundary extends React.Component<{ resetKey: string; chi
   render(): React.ReactNode {
     if (!this.state.failed) return this.props.children;
     return <div className="screen-error" role="alert">
-      <strong>이 화면을 표시하지 못했습니다</strong>
-      <p>진행 중인 작업은 계속됩니다. 오류 내용은 로그에 남겼습니다.</p>
-      <div><button type="button" className="primary" onClick={() => this.setState({ failed: false })}>다시 열기</button> <button type="button" onClick={() => window.location.reload()}>새로고침</button></div>
+      <strong>{t("이 화면을 표시하지 못했습니다")}</strong>
+      <p>{t("진행 중인 작업은 계속됩니다. 오류 내용은 로그에 남겼습니다.")}</p>
+      <div><button type="button" className="primary" onClick={() => this.setState({ failed: false })}>{t("다시 열기")}</button> <button type="button" onClick={() => window.location.reload()}>{t("새로고침")}</button></div>
     </div>;
   }
 }

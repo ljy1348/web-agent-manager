@@ -6,6 +6,10 @@ import { createLogger } from "../core/logger";
 import type { Notifier } from "./notifier";
 import { isChatIdle } from "./orchestration";
 import type { SessionManager } from "./session-manager";
+import { assertNoLoop } from "./chat-loops";
+import { closeDelegated, delegatedOutcome, type DelegationState, type TurnOutcome } from "./verification-tasks";
+import { TextError, errorValue, savedText, storedDetail } from "../core/text-error";
+import { phrase, plainText, type LocalizedText, type Message } from "../../shared/i18n";
 
 const log = createLogger("goal-loop");
 export const DEFAULT_GOAL_ROUNDS = 5;
@@ -18,8 +22,8 @@ const MAX_JUDGE_FAILURES = 2;
 
 export type GoalStatus = "running" | "done" | "rounds" | "usage" | "question" | "stopped" | "failed";
 type Phase = "sending" | "working" | "judging";
-interface GoalRow { id: string; chat_id: number; goal: string; criteria: string; judge_provider: Provider; max_rounds: number; round: number; status: GoalStatus; phase: Phase; prompt: string; prompt_at: string | null; idle_since: string | null; judge_chat_id: number | null; delegation_id: string | null; judge_failures: number; verdict: string; detail: string; created_by: number | null; created_at: string; ended_at: string | null }
-export interface GoalView { id: string; goal: string; criteria: string; judgeProvider: Provider; maxRounds: number; round: number; status: GoalStatus; phase: Phase; judgeChatId: number | null; verdict: string; detail: string; createdAt: string; endedAt: string | null }
+interface GoalRow { id: string; chat_id: number; goal: string; criteria: string; judge_provider: Provider; max_rounds: number; round: number; status: GoalStatus; phase: Phase; prompt: string; prompt_at: string | null; idle_since: string | null; judge_chat_id: number | null; delegation_id: string | null; judge_failures: number; verdict: string; detail: string; detail_text: string | null; created_by: number | null; created_at: string; ended_at: string | null }
+export interface GoalView { id: string; goal: string; criteria: string; judgeProvider: Provider; maxRounds: number; round: number; status: GoalStatus; phase: Phase; judgeChatId: number | null; verdict: string; detail: string; detailText?: LocalizedText; createdAt: string; endedAt: string | null }
 
 export type Verdict = "met" | "unmet" | "question";
 // 평가 답변 끝의 "판정: …" 줄을 읽는다. 형식이 없으면 null이고, 달성으로 보지 않는다.
@@ -56,11 +60,12 @@ interface Dependencies {
   database: AppDatabase;
   sessions: Partial<Pick<SessionManager, "stop" | "deliverPromptIfRunning">>;
   notifications?: Notifier;
-  sendDelegation(params: Record<string, unknown>): Promise<unknown>;
+  sendDelegation(params: Record<string, unknown>, valid?: () => boolean): Promise<unknown>;
   getDelegation(delegationId: string): unknown;
-  // 이 글에 대한 답이 끝났으면 마지막 답을, 아직이면 null을 준다.
-  finishedAnswer(chatId: number, prompt: string, since: string): string | null;
-  hasOpenWork(chatId: number): boolean;
+  // 이 글에 대한 턴이 끝났으면 마지막 답이나 오류를, 아직이면 null을 준다.
+  finishedTurn(chatId: number, prompt: string, since: string): TurnOutcome | null;
+  // since를 주면 그 뒤에 띄운 명령의 결과도 기다린다(#359).
+  hasOpenWork(chatId: number, since?: string | null): boolean;
   validateProvider(provider: unknown): asserts provider is Provider;
   defaultJudge(provider: Provider): Provider;
   now?: () => number;
@@ -81,20 +86,19 @@ export class GoalLoopService {
   start(chatId: number, input: { goal?: unknown; criteria?: unknown; maxRounds?: unknown; judgeProvider?: unknown }, user: AuthUser): GoalView {
     const { database } = this.dependencies;
     const chat = database.prepare("SELECT provider, status, origin FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(chatId) as { provider: Provider; status: string; origin: string } | undefined;
-    if (!chat) throw Object.assign(new Error("채팅을 찾을 수 없습니다."), { statusCode: 404 });
-    if (chat.status !== "running") throw new Error("터미널을 시작한 뒤 다시 눌러주세요.");
+    if (!chat) throw new TextError("채팅을 찾을 수 없습니다.", {}, 404);
+    if (chat.status !== "running") throw new TextError("터미널을 시작한 뒤 다시 눌러주세요.");
     const text = (value: unknown, label: string): string => {
       const result = typeof value === "string" ? value.trim() : "";
-      if (!result || result.length > MAX_TEXT) throw new Error(`${label}을 1자 이상 ${MAX_TEXT.toLocaleString()}자 이하로 적어주세요.`);
+      if (!result || result.length > MAX_TEXT) throw new TextError("{label}을 1자 이상 {max}자 이하로 적어주세요.", { label: { text: label }, max: MAX_TEXT.toLocaleString() });
       return result;
     };
-    const goal = text(input.goal, "목표"); const criteria = text(input.criteria, "완료 기준");
+    const goal = text(input.goal, phrase("목표")); const criteria = text(input.criteria, phrase("완료 기준"));
     const maxRounds = input.maxRounds === undefined ? DEFAULT_GOAL_ROUNDS : Number(input.maxRounds);
-    if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_ROUNDS) throw new Error(`최대 횟수는 1~${MAX_ROUNDS}번으로 정해주세요.`);
+    if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_ROUNDS) throw new TextError("최대 횟수는 1~{max}번으로 정해주세요.", { max: MAX_ROUNDS });
     const judge: unknown = input.judgeProvider || this.dependencies.defaultJudge(chat.provider);
     this.dependencies.validateProvider(judge);
-    if (this.running(chatId)) throw Object.assign(new Error("이미 목표를 진행하고 있습니다."), { statusCode: 409 });
-    if (database.prepare("SELECT 1 FROM assignment_runs WHERE chat_id = ? AND status = 'running'").get(chatId)) throw Object.assign(new Error("과제를 진행하는 중에는 목표 반복을 함께 쓸 수 없습니다."), { statusCode: 409 });
+    assertNoLoop(database, chatId);
     const id = crypto.randomUUID();
     database.prepare("INSERT INTO goal_runs(id, chat_id, goal, criteria, judge_provider, max_rounds, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(id, chatId, goal, criteria, judge, maxRounds, user.id, this.timestamp());
     writeAudit(database, user.id, "chat.goal.start", "chat", chatId, { goalId: id, maxRounds, judgeProvider: judge });
@@ -103,12 +107,12 @@ export class GoalLoopService {
   }
 
   // 다음 반복을 멈춘다. 작업 채팅이 하던 일은 끊지 않고, 평가만 하던 채팅은 닫는다.
-  async stop(chatId: number, user: AuthUser | null, detail = "사용자가 멈췄습니다."): Promise<GoalView | null> {
+  async stop(chatId: number, user: AuthUser | null, detail: Message = phrase("사용자가 멈췄습니다.")): Promise<GoalView | null> {
     const row = this.running(chatId);
     if (row) {
-      this.update(row.id, { status: "stopped", detail, ended_at: this.timestamp() });
+      this.update(row.id, { status: "stopped", ...storedDetail(detail), ended_at: this.timestamp() });
       writeAudit(this.dependencies.database, user?.id ?? null, "chat.goal.stop", "chat", chatId, { goalId: row.id, round: row.round });
-      if (row.phase === "judging" && row.judge_chat_id) await this.dependencies.sessions.stop?.(row.judge_chat_id, null).catch((error: unknown) => log.warn("judge_stop_failed", { goalId: row.id, error: String(error) }));
+      if (row.phase === "judging") await closeDelegated(this.dependencies.database, this.dependencies.sessions, row.judge_chat_id).catch((error: unknown) => log.warn("judge_stop_failed", { goalId: row.id, error: String(error) }));
     }
     return this.latest(chatId);
   }
@@ -118,68 +122,77 @@ export class GoalLoopService {
     await Promise.all(rows.map(async ({ id }) => {
       if (this.advancing.has(id)) return;
       this.advancing.add(id);
-      try { await this.advance(this.find(id)!); } catch (error) { this.finish(id, "failed", error instanceof Error ? error.message : String(error)); } finally { this.advancing.delete(id); }
+      try { await this.advance(this.find(id)!); } catch (error) { this.finish(id, "failed", errorValue(error)); } finally { this.advancing.delete(id); }
     }));
   }
 
   private async advance(row: GoalRow): Promise<void> {
     const { database, sessions } = this.dependencies;
     const chat = database.prepare("SELECT c.status, c.title, c.delete_requested_at, COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(row.chat_id) as { status: string; delete_requested_at: string | null; workspace: string } | undefined;
-    if (!chat || chat.delete_requested_at) return this.finish(row.id, "stopped", "채팅을 지워 멈췄습니다.");
-    if (["stopped", "stopping", "error"].includes(chat.status)) return this.finish(row.id, "stopped", "채팅이 종료되어 멈췄습니다.");
-    if (this.limited(row.chat_id) || (row.phase === "judging" && row.judge_chat_id && this.limited(row.judge_chat_id))) return this.finish(row.id, "usage", "사용량 한도에 걸려 멈췄습니다.");
+    if (!chat || chat.delete_requested_at) return this.finish(row.id, "stopped", phrase("채팅을 지워 멈췄습니다."));
+    if (["stopped", "stopping", "error"].includes(chat.status)) return this.finish(row.id, "stopped", phrase("채팅이 종료되어 멈췄습니다."));
+    if (this.limited(row.chat_id) || (row.phase === "judging" && row.judge_chat_id && this.limited(row.judge_chat_id))) return this.finish(row.id, "usage", phrase("사용량 한도에 걸려 멈췄습니다."));
     if (row.phase === "judging") return this.judge(row);
-    if (!isChatIdle(database, row.chat_id) || this.hasQueued(row.chat_id) || this.dependencies.hasOpenWork(row.chat_id)) { if (row.idle_since) this.update(row.id, { idle_since: null }); return; }
+    if (!isChatIdle(database, row.chat_id) || this.hasQueued(row.chat_id) || this.dependencies.hasOpenWork(row.chat_id, row.phase === "working" ? row.prompt_at : null)) { if (row.idle_since) this.update(row.id, { idle_since: null }); return; }
     if (row.phase === "sending") {
       const round = row.round + 1; const prompt = workPrompt({ ...row, round });
       // 보내는 도중 서버가 꺼져도 같은 글을 두 번 보내지 않게 먼저 적는다.
-      if (!this.update(row.id, { phase: "working", round, prompt, prompt_at: this.timestamp(), idle_since: null })) return;
-      const delivered = await sessions.deliverPromptIfRunning?.(row.chat_id, prompt, null);
+      const promptAt = this.timestamp();
+      if (!this.update(row.id, { phase: "working", round, prompt, prompt_at: promptAt, idle_since: null })) return;
+      const delivered = await sessions.deliverPromptIfRunning?.(row.chat_id, prompt, null, () => { const now = this.find(row.id); return now?.status === "running" && now.prompt_at === promptAt; });
       this.update(row.id, delivered ? { prompt: delivered } : { phase: "sending", round: row.round });
       return;
     }
-    const answer = this.dependencies.finishedAnswer(row.chat_id, row.prompt, row.prompt_at!);
+    const turn = this.dependencies.finishedTurn(row.chat_id, row.prompt, row.prompt_at!); const answer = turn?.answer ?? null;
     if (answer !== null) { this.update(row.id, { phase: "judging", delegation_id: null, judge_failures: 0, idle_since: null, prompt: judgePrompt(row, chat.workspace, answer, false) }); return this.judge(this.find(row.id)!); }
     if (!row.idle_since) this.update(row.id, { idle_since: this.timestamp() });
-    else if (this.now() - Date.parse(row.idle_since) > STALL_MS) this.finish(row.id, "stopped", "작업이 답을 끝내지 않고 멈춰 반복도 멈췄습니다.");
+    else if (turn?.error) this.finish(row.id, "stopped", phrase("작업이 오류로 멈춰 반복도 멈췄습니다. {error}", { error: turn.error.slice(0, 500) }));
+    else if (this.now() - Date.parse(row.idle_since) > STALL_MS) this.finish(row.id, "stopped", phrase("작업이 답을 끝내지 않고 멈춰 반복도 멈췄습니다."));
   }
 
   private async judge(row: GoalRow): Promise<void> {
     if (!row.delegation_id) {
       const key = `goal:${row.id}:${row.round}:${row.judge_failures}`;
       const sent = await this.dependencies.sendDelegation({ sourceChatId: row.chat_id, prompt: row.prompt, idempotencyKey: key,
-        ...(row.judge_chat_id ? { targetChatId: row.judge_chat_id } : { createNew: true, provider: row.judge_provider, projectId: this.projectId(row.chat_id) }) }) as { delegation: { id: string; target_chat_id: number } };
+        ...(row.judge_chat_id ? { targetChatId: row.judge_chat_id } : { createNew: true, provider: row.judge_provider, projectId: this.projectId(row.chat_id) }) }, () => { const now = this.find(row.id); return now?.status === "running" && now.phase === "judging" && now.round === row.round; }) as { delegation: { id: string; target_chat_id: number } };
       // 맡기는 사이 사용자가 멈췄으면 막 연 평가 채팅을 닫는다.
-      if (!this.update(row.id, { delegation_id: sent.delegation.id, judge_chat_id: sent.delegation.target_chat_id })) await this.dependencies.sessions.stop?.(sent.delegation.target_chat_id, null);
+      if (!this.update(row.id, { delegation_id: sent.delegation.id, judge_chat_id: sent.delegation.target_chat_id })) await closeDelegated(this.dependencies.database, this.dependencies.sessions, sent.delegation.target_chat_id);
       return;
     }
-    const { delegation, result } = this.dependencies.getDelegation(row.delegation_id) as { delegation: { status: string; error: string | null }; result: { response?: string } | null };
-    if (delegation.status === "failed") return this.finish(row.id, "failed", `평가하지 못했습니다. ${delegation.error ?? ""}`.trim());
+    const { delegation, result } = this.dependencies.getDelegation(row.delegation_id) as { delegation: { status: string; error: string | null; attention?: string | null }; result: DelegationState["result"] };
+    if (delegation.status === "failed") return this.finish(row.id, "failed", delegation.error ? phrase("평가하지 못했습니다. {error}", { error: { text: delegation.error } }) : phrase("평가하지 못했습니다."));
     if (delegation.status !== "completed") {
       // 평가 채팅이 꺼지거나 답 없이 쉬고 있으면 끝없이 기다리지 않는다. 권한 요청은 사용자가 답할 때까지 기다린다.
       const active = this.dependencies.database.prepare("SELECT 1 FROM chats c WHERE c.id = ? AND (c.status = 'starting' OR (c.status = 'running' AND c.busy = 1) OR EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending'))").get(row.judge_chat_id);
-      if (active) { if (row.idle_since) this.update(row.id, { idle_since: null }); }
+      if (active || delegation.attention === "subagents") { if (row.idle_since) this.update(row.id, { idle_since: null }); }
       else if (!row.idle_since) this.update(row.id, { idle_since: this.timestamp() });
-      else if (this.now() - Date.parse(row.idle_since) > STALL_MS) this.finish(row.id, "failed", "평가하던 채팅이 답을 끝내지 않고 멈췄습니다.");
+      else if (this.now() - Date.parse(row.idle_since) > STALL_MS) this.finish(row.id, "failed", phrase("평가하던 채팅이 답을 끝내지 않고 멈췄습니다."));
       return;
     }
-    const response = result?.response ?? "";
+    const { answer: response, error } = delegatedOutcome(result);
+    // 잠깐의 오류일 수 있어 같은 것을 한 번 더 묻고, 또 오류면 그 이유를 알린다(#400).
+    if (error !== undefined) {
+      if (row.judge_failures + 1 >= MAX_JUDGE_FAILURES) return this.finish(row.id, "failed", phrase("평가하지 못했습니다. {error}", { error: { text: error.slice(0, 300) } }));
+      this.update(row.id, { judge_failures: row.judge_failures + 1, delegation_id: null });
+      return;
+    }
     const verdict = parseVerdict(response);
     if (!verdict) {
-      if (row.judge_failures + 1 >= MAX_JUDGE_FAILURES) return this.finish(row.id, "failed", "평가 결과에서 판정을 읽지 못했습니다.");
+      if (row.judge_failures + 1 >= MAX_JUDGE_FAILURES) return this.finish(row.id, "failed", phrase("평가 결과에서 판정을 읽지 못했습니다."));
       this.update(row.id, { judge_failures: row.judge_failures + 1, delegation_id: null, prompt: judgePrompt(row, "", "", true) });
       return;
     }
     this.update(row.id, { verdict: response, idle_since: null });
-    if (verdict === "met") return this.finish(row.id, "done", "완료 기준을 모두 채웠습니다.");
-    if (verdict === "question") return this.finish(row.id, "question", "사용자가 정해야 할 일이 남았습니다.");
-    if (row.round >= row.max_rounds) return this.finish(row.id, "rounds", `${row.max_rounds}번 반복했지만 완료 기준을 다 채우지 못했습니다.`);
+    if (verdict === "met") return this.finish(row.id, "done", phrase("완료 기준을 모두 채웠습니다."));
+    if (verdict === "question") return this.finish(row.id, "question", phrase("사용자가 정해야 할 일이 남았습니다."));
+    if (row.round >= row.max_rounds) return this.finish(row.id, "rounds", phrase("{count}번 반복했지만 완료 기준을 다 채우지 못했습니다.", { count: row.max_rounds }));
     this.update(row.id, { phase: "sending" });
   }
 
   // 끝난 이유를 적고 사용자에게 한 번 알린다. 사용자가 이미 멈췄으면 덮어쓰지 않는다.
-  private finish(id: string, status: Exclude<GoalStatus, "running">, detail: string): void {
-    if (!this.update(id, { status, detail: detail.slice(0, 500), ended_at: this.timestamp() })) return;
+  private finish(id: string, status: Exclude<GoalStatus, "running">, reason: Message): void {
+    if (!this.update(id, { status, ...storedDetail(reason), ended_at: this.timestamp() })) return;
+    const detail = plainText(reason);
     const row = this.find(id)!;
     log.info("ended", { goalId: id, chatId: row.chat_id, status, round: row.round });
     const title = (this.dependencies.database.prepare("SELECT title FROM chats WHERE id = ?").get(row.chat_id) as { title: string | null } | undefined)?.title || `채팅 #${row.chat_id}`;
@@ -204,6 +217,6 @@ export class GoalLoopService {
   }
 
   private view(row: GoalRow): GoalView {
-    return { id: row.id, goal: row.goal, criteria: row.criteria, judgeProvider: row.judge_provider, maxRounds: row.max_rounds, round: row.round, status: row.status, phase: row.phase, judgeChatId: row.judge_chat_id, verdict: row.verdict.slice(0, 4_000), detail: row.detail, createdAt: row.created_at, endedAt: row.ended_at };
+    return { id: row.id, goal: row.goal, criteria: row.criteria, judgeProvider: row.judge_provider, maxRounds: row.max_rounds, round: row.round, status: row.status, phase: row.phase, judgeChatId: row.judge_chat_id, verdict: row.verdict.slice(0, 4_000), detail: row.detail, detailText: savedText(row.detail_text, row.detail), createdAt: row.created_at, endedAt: row.ended_at };
   }
 }

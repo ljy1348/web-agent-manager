@@ -41,10 +41,29 @@ function readSavedServer(userDataDir) {
   }
 }
 
+// 이 PC의 서버를 켜 둔 채 창에는 메인 WAM을 여는지 읽는다(#300).
+function readOpensMain(userDataDir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(userDataDir, CONFIG_FILE), "utf8")).opensMain === true && readSavedServer(userDataDir) !== null;
+  } catch {
+    return false;
+  }
+}
+
+// 다음에 켤 때 창에 메인 WAM을 열지 저장한다. 접속한 적 있는 주소가 있을 때만 쓴다.
+function saveOpensMain(userDataDir, opensMain) {
+  const serverUrl = readSavedServer(userDataDir);
+  if (serverUrl) writeConfig(userDataDir, { serverUrl, ...(opensMain ? { opensMain: true } : {}) });
+}
+
+function writeConfig(userDataDir, config) {
+  fs.mkdirSync(userDataDir, { recursive: true });
+  fs.writeFileSync(path.join(userDataDir, CONFIG_FILE), `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+}
+
 // 연결에 성공한 주소만 저장한다. 비밀 값은 저장하지 않는다(로그인은 창의 쿠키 세션이 담당).
 function saveServer(userDataDir, serverUrl) {
-  fs.mkdirSync(userDataDir, { recursive: true });
-  fs.writeFileSync(path.join(userDataDir, CONFIG_FILE), `${JSON.stringify({ serverUrl: normalizeServerUrl(serverUrl) }, null, 2)}\n`, { mode: 0o600 });
+  writeConfig(userDataDir, { serverUrl: normalizeServerUrl(serverUrl) });
 }
 
 // 주소가 실제 WAM 서버인지 확인한다. health와 공개 초기 설정 상태 API가 모두 응답해야 한다.
@@ -64,4 +83,4 @@ async function probeServer(serverUrl, fetchImpl = fetch, timeoutMs = 8000) {
   return { setupRequired: body.setupRequired };
 }
 
-module.exports = { normalizeServerUrl, isUnencryptedPublic, readSavedServer, saveServer, probeServer };
+module.exports = { normalizeServerUrl, isUnencryptedPublic, readSavedServer, saveServer, readOpensMain, saveOpensMain, probeServer };

@@ -1,17 +1,21 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { phrase } from "../../shared/i18n";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { agyForkOrigin, agyTranscriptFile, findAgyFork, agyWorkspaceUri, relocateAgyWorkspace } from "./antigravity-fork";
-import { AGY_QUEUE_FOOTER, agySendNowKey, readAgyCliQueue, type CliSendNowKey } from "./cli-queue";
-import type { ApprovalHint, ApprovalHintOption, BackgroundTaskState, HistoryMessage, HistorySession, HistorySyncContext, HistorySyncDecision, HistoryTokenEvent, HistoryTokenUsage, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
+import { AGY_QUEUE_FOOTER, agySendNowKey, agyOpenElsewhere, readAgyCliQueue, type CliSendNowKey } from "./cli-queue";
+import type { OpenElsewhere } from "../../shared/cross-session";
+import type { ApprovalHint, ApprovalHintOption, BackgroundTaskState, HistoryMessage, HistorySession, HistorySyncContext, HistorySyncDecision, HistoryTokenEvent, HistoryTokenUsage, ModelOptions, PastTurnEnd, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
 import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord } from "../../shared/types";
 import { extractContent, fallbackId } from "./history-utils";
 import { stripAnsi } from "../core/security";
+import { readStartupBlocker, type StartupBlocker } from "./startup-screen";
 import { ANTIGRAVITY_PRIMARY_WINDOW, collectAntigravityModelOptions, collectAntigravityUsage } from "./antigravity-usage-collector";
 import { isAntigravityUsageKeepalivePrompt } from "../../shared/usage-keepalive";
+import { TextError } from "../core/text-error";
 
 // agy는 대화마다 `<앱 데이터>/brain/<대화ID>/.system_generated/logs/transcript.jsonl`에 단계 기록을 남긴다(공식 훅 문서의
 // transcriptPath와 같은 파일). 원본 `conversations/<ID>.db`는 스키마가 공개되지 않은 protobuf라 이 JSONL만 읽는다.
@@ -33,8 +37,8 @@ const HIDDEN_STEP_TYPES = new Set(["EPHEMERAL_MESSAGE", "SYSTEM_MESSAGE", "CONVE
 const RULE_LINE_PATTERN = /^\s*─{8,}\s*$/;
 // 응답 생성 중 입력창 위에 뜨는 점자 스피너 줄("⣽  Generating...").
 const SPINNER_LINE_PATTERN = /^\s*[⠀-⣿]\s+\S/;
-// 메뉴·승인·자동완성 화면의 조작 안내. 이 안내가 있으면 맨 아래 "esc to cancel"은 작업 중이 아니라 메뉴 닫기다(실측).
-const MENU_HINT_PATTERN = /↑\/↓ Navigate|tab Complete|enter Select|enter Confirm|esc Go Back/;
+// 메뉴·승인·자동완성 화면의 조작 안내. 1.6.7부터 "↑/↓ navigate"처럼 소문자로 나와 이 파일의 조작 안내는 모두 대소문자를 가리지 않고 찾는다(#412). 이 안내가 있으면 맨 아래 "esc to cancel"은 작업 중이 아니라 메뉴 닫기다(실측).
+const MENU_HINT_PATTERN = /↑\/↓ Navigate|tab Complete|enter Select|enter Confirm|esc Go Back/i;
 // agy의 질문 제목("Question 2/3: …").
 const QUESTION_TITLE_PATTERN = /^\s*Question \d+\/\d+:/;
 // 승인 선택지 한 줄("> 1. Yes, run command" / "  4. No, cancel").
@@ -187,6 +191,11 @@ function hasToolCalls(record: TranscriptRecord): boolean {
   return Array.isArray(record.tool_calls) && record.tool_calls.length > 0;
 }
 
+// 도구 없이 마친 답변인지. 턴의 마지막 단계가 이것이면 그 턴은 끝났다.
+function isFinalAnswer(record: TranscriptRecord): boolean {
+  return record.type === "PLANNER_RESPONSE" && record.status === "DONE" && !hasToolCalls(record);
+}
+
 // 레코드 시각을 ISO로 받는다. 없으면 null.
 function recordTime(record: TranscriptRecord | undefined): string | null {
   if (!record || typeof record.created_at !== "string") return null;
@@ -203,18 +212,19 @@ function isMeaningfulStep(record: TranscriptRecord): boolean {
 }
 
 // 지금 턴이 끝났으면 종료 시각을, 진행 중이면 null을 돌려준다.
-// 도구 없이 끝난 답변이나 오류가 마지막이면 끝난 것이다. 사용자가 중간에 취소하면 그런 단계 없이 멈추므로,
-// 요약 DB가 마지막 단계 이후에 유휴(IDLE)로 바뀌었는지도 본다.
-function turnEndedAt(records: TranscriptRecord[], summary: AgySummary | undefined): string | null {
+// 도구 없이 끝난 답변이 마지막이면 끝난 것이다. 사용자가 중간에 취소하면 그런 단계 없이 멈추고, 오류 뒤에는 CLI가 스스로 이어 가기도 하므로(실측: 잘못된 도구 호출)
+// 이 둘은 요약 DB가 마지막 단계 이후에 유휴(IDLE)로 바뀌었는지를 본다. 요약에 상태가 없으면 알 수 없어 오류를 끝난 것으로 본다. 실측한 오류 기록은 모두 상태가 없던 것이라, 상태를 적는 버전의 오류는 아직 실제로 보지 못했다.
+function turnEnd(records: TranscriptRecord[], summary: AgySummary | undefined): { turnEndedAt: string | null; turnInterrupted: boolean } {
   const steps = records.filter(isMeaningfulStep);
   const last = steps.at(-1);
-  if (!last) return null;
+  if (!last) return { turnEndedAt: null, turnInterrupted: false };
   const lastAt = recordTime(last);
-  if (last.type === "ERROR_MESSAGE") return lastAt;
-  if (last.type === "PLANNER_RESPONSE" && last.status === "DONE" && !hasToolCalls(last)) return lastAt;
+  if (isFinalAnswer(last)) return { turnEndedAt: lastAt, turnInterrupted: false };
+  const failed = last.type === "ERROR_MESSAGE";
+  if (failed && !summary?.status) return { turnEndedAt: lastAt, turnInterrupted: false };
   if (summary && summary.status === "CASCADE_RUN_STATUS_IDLE" && !summary.notFullyIdle && summary.lastModifiedAt && lastAt
-    && Date.parse(summary.lastModifiedAt) >= Date.parse(lastAt)) return lastAt;
-  return null;
+    && Date.parse(summary.lastModifiedAt) >= Date.parse(lastAt)) return { turnEndedAt: lastAt, turnInterrupted: !failed };
+  return { turnEndedAt: null, turnInterrupted: false };
 }
 
 // 뒤에서 도는 서브 에이전트와 명령의 시작과 종료를 짝지어 남은 것을 추린다(#108·#137).
@@ -335,9 +345,19 @@ function parseTranscript(file: string): HistorySession | null {
   const messages: HistoryMessage[] = [];
   const tokenEvents: HistoryTokenEvent[] = [];
   let model: string | null = null;
+  // 다음 질문이 이어진 턴은 그 앞의 마지막 단계가 답이면 끝난 것이다(#400). 중간에 멈춘 턴은 기록에 표시가 없어 알 수 없다.
+  const pastTurnEnds: PastTurnEnd[] = []; let question: string | null = null; let step: TranscriptRecord | null = null;
   records.forEach((record, index) => {
     const message = transcriptMessage(record, index);
     if (message) messages.push(message);
+    if (isMeaningfulStep(record)) {
+      if (message?.role === "user") {
+        const endedAt = step && isFinalAnswer(step) ? recordTime(step) : null;
+        if (question && endedAt) pastTurnEnds.push({ questionId: question, turnEndedAt: endedAt });
+        question = message.id;
+      }
+      step = record;
+    }
     if (record.type !== "PLANNER_RESPONSE") return;
     if (typeof record.model === "string" && record.model) model = record.model;
     // 이어받은 답변의 토큰은 원래 대화에서 이미 셌다.
@@ -362,7 +382,8 @@ function parseTranscript(file: string): HistorySession | null {
     updatedAt,
     messages,
     model,
-    turnEndedAt: turnEndedAt(records, summary),
+    ...turnEnd(records, summary),
+    pastTurnEnds,
     // 뒤에서 도는 작업은 원래 대화에 남으므로 이 대화의 기록만 본다.
     ...backgroundWork(own),
     tokenEvents,
@@ -372,7 +393,35 @@ function parseTranscript(file: string): HistorySession | null {
 
 // 화면에서 ANSI와 끝의 빈 줄을 걷어낸 줄 배열을 만든다.
 function screenLines(output: string): string[] {
-  return stripAnsi(output).replace(/\s+$/, "").split("\n").map((line) => line.replace(/\s+$/, ""));
+  return withoutTaskPanel(stripAnsi(output).replace(/\s+$/, "").split("\n").map((line) => line.replace(/\s+$/, "")));
+}
+
+// 백그라운드 명령 목록의 한 줄("● [23:04:22] sleep 300 running", "↓ 5 more"). 1.6.4 실측.
+const TASK_PANEL_ROW = /^\s*(?:[^\s>]\s+\[\d{1,2}:\d{2}:\d{2}\]\s|[↑↓] \d+ more\s*$)/;
+
+// 백그라운드 명령이 돌 때 입력창과 상태줄 사이에 끼는 목록과 가로줄을 빼서, 목록이 없을 때와 같은 화면으로 읽게 한다.
+function withoutTaskPanel(lines: string[]): string[] {
+  // 상태줄 바로 위의 줄을 찾는다. tmux 화면에는 사이에 빈 줄이 있을 수 있다.
+  let bottom = lines.length - 2;
+  while (bottom >= 0 && !lines[bottom].trim()) bottom -= 1;
+  if (bottom < 0 || !RULE_LINE_PATTERN.test(lines[bottom])) return lines;
+  let top = bottom - 1;
+  while (top >= 0 && TASK_PANEL_ROW.test(lines[top])) top -= 1;
+  if (top === bottom - 1 || top < 0 || !RULE_LINE_PATTERN.test(lines[top])) return lines;
+  return [...lines.slice(0, top + 1), ...lines.slice(bottom + 1)];
+}
+
+// 빈 입력창에 권한 모드를 알려 주는 흐린 글(1.6.4의 네 가지). 사용자가 쓰다 만 글이 아니다.
+const MODE_HINTS = [
+  "Accept-edits mode: file edits auto-approved",
+  "Auto mode: edits & safe commands auto-approved",
+  "Plan mode: research & plan only",
+  "Best-of-N mode: parallel arms, /model to pick models",
+].map((hint) => `${hint} (shift+tab to cycle)`);
+
+// 폭이 좁으면 안내가 "Accept-edits mode: file edits auto..."처럼 잘린다(40칸 실측).
+function isModeHint(draft: string): boolean {
+  return MODE_HINTS.some((hint) => draft === hint || (/ mode: ?\S.*\.\.\.$/.test(draft) && hint.startsWith(draft.slice(0, -3))));
 }
 
 // 마지막으로 내용이 있는 줄.
@@ -389,7 +438,7 @@ function trustPrompt(lines: string[]): { yes: number; no: number } | null {
   const no = tail.findIndex((line) => /^\s*(?:>\s*)?No, exit\s*$/.test(line));
   if (yes < 0 || no !== yes + 1) return null;
   if (!tail.slice(0, yes).some((line) => /Do you trust the contents of this project\?/.test(line))) return null;
-  if (!tail.slice(no).some((line) => /enter Confirm/.test(line))) return null;
+  if (!tail.slice(no).some((line) => /enter Confirm/i.test(line))) return null;
   return { yes: offset + yes, no: offset + no };
 }
 
@@ -403,7 +452,7 @@ const QUOTA_OPTION_PATTERN = /^\s*(?:>\s*)?(?:Not now|Wait until quota resets\b.
 function quotaLimitPrompt(lines: string[]): { summary: string } | null {
   // 키 안내 줄 아래에는 오른쪽 정렬 상태줄이 한 줄 더 올 수 있다(Rewind 메뉴 실측과 같은 배치).
   for (let footer = lines.length - 1; footer >= Math.max(0, lines.length - 4); footer -= 1) {
-    if (!/↑\/↓ Navigate/.test(lines[footer]) || !/esc Close/.test(lines[footer])) continue;
+    if (!/↑\/↓ Navigate/i.test(lines[footer]) || !/esc Close/i.test(lines[footer])) continue;
     let top = footer - 1;
     while (top >= Math.max(0, footer - 20) && !RULE_LINE_PATTERN.test(lines[top])) top -= 1;
     const modal = lines.slice(top + 1, footer);
@@ -433,8 +482,8 @@ const AGY_ONCE_CHOICES = new Map([
 // Yes와 No 선택지가 모두 있거나 "Question N/M:" 제목이 있으면 답을 기다리는 화면으로 본다(#225).
 function approvalPrompt(lines: string[]): { footer: number; options: ApprovalHintOption[]; multiSelect: boolean; once: string | null; title: string } | null {
   for (let footer = lines.length - 1; footer >= Math.max(0, lines.length - 4); footer -= 1) {
-    if (!/↑\/↓ Navigate/.test(lines[footer])) continue;
-    const knownFooter = /tab Amend|enter (?:Select|Confirm)/.test(lines[footer]);
+    if (!/↑\/↓ Navigate/i.test(lines[footer])) continue;
+    const knownFooter = /tab Amend|enter (?:Select|Confirm)/i.test(lines[footer]);
     const options: ApprovalHintOption[] = [];
     let multiSelect = false;
     for (let i = footer - 1; i >= Math.max(0, footer - 32); i--) {
@@ -521,13 +570,15 @@ export class AntigravityAdapter implements ProviderAdapter {
     },
   };
   readonly collectUsage = collectAntigravityUsage;
+  // `agy usage`는 등록된 MCP 서버를 매번 모두 띄운다(1.5초 넘는 CPU, 실측).
+  readonly costlyUsageCheck = true;
   readonly collectModelOptions = collectAntigravityModelOptions;
   readonly usageWindowId = ANTIGRAVITY_PRIMARY_WINDOW;
   // 사용 중에는 한도를 높게 잡았다가 작업이 끝나면 낮춰 정산한다(실측 99.6% → 99.1%).
   readonly usageSettlesDown = true;
   // agy는 Gemini 모델과 Claude·GPT 모델에 5시간·주간 한도를 따로 둔다(`agy usage --json` 실측).
   readonly usageResetWindowIds = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
-  readonly usageWindowLabels = { "gemini-5h": "Gemini 5시간", "gemini-weekly": "Gemini 주간", "3p-5h": "Claude·GPT 5시간", "3p-weekly": "Claude·GPT 주간" };
+  readonly usageWindowLabels = { "gemini-5h": phrase("Gemini 5시간"), "gemini-weekly": phrase("Gemini 주간"), "3p-5h": phrase("Claude·GPT 5시간"), "3p-weekly": phrase("Claude·GPT 주간") };
   readonly cliVersionCommand = { command: "agy", args: ["--version"] };
   readonly cliUpdateCommand = { command: "agy", args: ["update"] };
   readonly historyRoot = path.join(os.homedir(), ".gemini", "antigravity-cli", "brain");
@@ -568,7 +619,7 @@ export class AntigravityAdapter implements ProviderAdapter {
   createLaunch(_cwd: string, resumeSessionId?: string, _newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch {
     const args = ["--mode", profile?.sandbox === "read-only" ? "plan" : "auto"];
     if (profile) {
-      if (profile.allowedTools.length || profile.disallowedTools.length) throw new Error("Antigravity TUI는 도구 허용·차단 project profile을 지원하지 않습니다.");
+      if (profile.allowedTools.length || profile.disallowedTools.length) throw new TextError("Antigravity TUI는 도구 허용·차단 project profile을 지원하지 않습니다.");
       // approvalMode가 never여도 승인을 끄지 않는다. agy의 읽기 전용(Plan)은 지시일 뿐이고 `--sandbox`는 지원하지 않는 컴퓨터에서 그냥 풀려,
       // 승인을 끄면 어떤 제한도 남지 않는다(1.6.4 실행 파일 확인).
       if (profile.model) args.push("--model", profile.model);
@@ -582,7 +633,7 @@ export class AntigravityAdapter implements ProviderAdapter {
   // 기록 파일의 위치는 그대로이고 대화 파일에 적힌 폴더만 바꾼다(#267).
   relocateSession(session: { sessionId: string; historyFile: string }, from: string, to: string): string | null {
     const location = transcriptLocation(session.historyFile);
-    if (!location) throw new Error("agy 대화 기록의 위치를 확인할 수 없습니다.");
+    if (!location) throw new TextError("agy 대화 기록의 위치를 확인할 수 없습니다.");
     relocateAgyWorkspace(location.appDataDir, location.conversationId, from, to);
     return null;
   }
@@ -645,13 +696,26 @@ export class AntigravityAdapter implements ProviderAdapter {
   }
 
   // 도구 호출 전에도 설명 답변이 남으므로 "내용 있는 답변"이 아니라 턴 종료만 완료로 인정한다(Grok과 같은 이유).
+  // 요약 DB에 적힌 이 대화의 실행 상태. 쉬고 있을 때만 시각을 함께 봐서 일하는 중에는 되풀이해 읽지 않는다.
+  turnState(file: string): string {
+    const location = transcriptLocation(file);
+    const summary = location ? readSummaries(location.appDataDir).get(location.conversationId) : undefined;
+    return summary ? `${summary.status}:${summary.notFullyIdle}:${summary.status === "CASCADE_RUN_STATUS_IDLE" ? summary.lastModifiedAt : ""}` : "";
+  }
+
   evaluateHistorySync(context: HistorySyncContext): HistorySyncDecision {
     const markBusy = context.newMessages.some((message) => message.role === "user" || message.role === "tool");
     return { markBusy: markBusy && !context.isTurnEnd, clearBusy: context.isTurnEnd, notifyCompletion: context.isTurnEnd };
   }
 
+  // 첫 실행 화면에는 채팅 입력을 넣지 않고 승인 카드로도 만들지 않는다(#258).
+  readStartupBlocker(output: string): StartupBlocker | null {
+    return readStartupBlocker("antigravity", output);
+  }
+
   // 입력 대기 상태인지 판정한다. 맨 아래 줄이 "? for shortcuts"이고 입력창이 비어 있어야 한다.
   isReady(output: string): boolean {
+    if (this.readStartupBlocker(output)) return false;
     const lines = screenLines(output);
     if (trustPrompt(lines) || quotaLimitPrompt(lines) || approvalPrompt(lines)) return false;
     if (!/^\s*\?\s+for shortcuts\b/.test(lastLine(lines))) return false;
@@ -674,12 +738,18 @@ export class AntigravityAdapter implements ProviderAdapter {
   }
 
   // agy가 Alt+M을 안내할 때만 바로 보내기를 쓴다(#226).
+  // WAM이 두 번째로 열었을 때만 안다. 먼저 연 쪽에는 CLI가 아무 흔적도 남기지 않는다(#296).
+  openElsewhere({ screen }: { screen: string }): OpenElsewhere | null {
+    return agyOpenElsewhere(screen) ? { where: "terminal", blocked: false } : null;
+  }
+
   cliSendNowKey(screen: string): CliSendNowKey | null {
     return agySendNowKey(screenLines(screen).join("\n"));
   }
 
   // 입력창(맨 아래 두 가로줄 사이)의 미전송 텍스트를 읽는다. 메뉴·승인처럼 입력창 구조가 아니면 null이다.
   readPromptDraft(output: string): string | null {
+    if (this.readStartupBlocker(output)) return null;
     const lines = screenLines(output);
     if (trustPrompt(lines) || quotaLimitPrompt(lines) || approvalPrompt(lines)) return null;
     let end = lines.length - 1;
@@ -699,7 +769,8 @@ export class AntigravityAdapter implements ProviderAdapter {
     const first = box[0].match(/^\s*>\s?(.*)$/);
     if (!first) return null;
     // 둘째 줄부터는 두 칸 들여쓰기로 이어진다(여러 줄 붙여넣기 실측).
-    return [first[1], ...box.slice(1).map((line) => line.replace(/^ {2}/, ""))].join("\n").trim();
+    const draft = [first[1], ...box.slice(1).map((line) => line.replace(/^ {2}/, ""))].join("\n").trim();
+    return isModeHint(draft) ? "" : draft;
   }
 
   // 사용량은 collectUsage(`agy usage --json`)로만 조회한다. TUI 화면에서는 읽지 않는다.
@@ -709,6 +780,7 @@ export class AntigravityAdapter implements ProviderAdapter {
 
   // 폴더 신뢰, 쿼터 한도 모달, 번호 메뉴를 감지하고 명시적인 실행 승인만 자동 처리 대상으로 표시한다.
   detectApproval(output: string): ApprovalHint | null {
+    if (this.readStartupBlocker(output)) return null;
     const lines = screenLines(output);
     const trust = trustPrompt(lines);
     if (trust) return { requestType: "trust_directory", summary: lines.slice(Math.max(0, trust.yes - 8), trust.no + 1).join("\n").trim() };

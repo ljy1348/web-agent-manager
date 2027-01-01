@@ -1,20 +1,26 @@
+import { plainResetText } from "../../shared/usage-reset";
 import { emptyLostRecordState, recoverLostRecords, type LostRecordState } from "./claude-lost-records";
 import fs from "node:fs";
 import { claudeSendNowKey, readClaudeCliQueue, type CliSendNowKey } from "./cli-queue";
+import { parseCrossSessionMessage, type OpenElsewhere } from "../../shared/cross-session";
+import { isProcessAlive, isSameProcessAlive } from "../core/process-alive";
 import { answerClaudeQuestion, readClaudeQuestion } from "./claude-question";
 import { questionHint } from "./screen-question";
 import os from "node:os";
 import path from "node:path";
+import { phrase } from "../../shared/i18n";
 import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO, QuestionStep } from "./provider";
 import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { attachTurnTokenUsage, extractContent, fallbackId, fileChangeDiff } from "./history-utils";
 import { stripAnsi, stripWindowsVerbatimPrefix } from "../core/security";
 import { readShellModeDraft } from "./shell-mode";
+import { readStartupBlocker, type StartupBlocker } from "./startup-screen";
 import { isExpiredResetTime } from "./usage-utils";
 import { USAGE_KEEPALIVE_PROMPT } from "../../shared/usage-keepalive";
 import { collectClaudeModelOptions, collectClaudeUsage } from "./claude-usage-collector";
 import { formatClaudeModelId } from "../../shared/model-label";
+import { TextError } from "../core/text-error";
 
 // Claude API 프로토콜은 도구 실행 결과를 "user" 역할 턴으로 되돌려주므로,
 // 사람이 입력한 메시지와 구분하기 위해 tool_result만 담긴 턴인지 확인한다.
@@ -135,11 +141,18 @@ function unwrapPastedContent(text: string): string {
   return unwrapped === text ? text : unwrapped.trim();
 }
 
+// 다른 Claude 세션이 보낸 메시지를 태그와 안내문 없이 보낸 세션의 이름과 함께 남긴다(#295).
+function peerMessage(content: string, id: string, createdAt: string): HistoryMessage | null {
+  const peer = parseCrossSessionMessage(content);
+  return peer && { id, role: "system", kind: "peer_message", content: peer.body, createdAt, sender: peer.name };
+}
+
 // 작업 중에 사람이 보낸 입력을 담은 queued_command 첨부를 user 메시지로 바꾼다(작업 알림·서브에이전트 보고는 제외).
 function parseClaudeQueuedPrompt(record: Record<string, unknown>, line: string): HistoryMessage | null {
   const attachment = record.attachment && typeof record.attachment === "object" ? record.attachment as Record<string, unknown> : null;
   if (!attachment || attachment.type !== "queued_command" || attachment.commandMode !== "prompt") return null;
   const origin = attachment.origin && typeof attachment.origin === "object" ? (attachment.origin as Record<string, unknown>).kind : undefined;
+  if (origin === "peer") return peerMessage(extractContent(attachment.prompt), String(record.uuid ?? fallbackId(line)), String(attachment.timestamp ?? record.timestamp ?? new Date().toISOString()));
   if (origin !== "human") return null;
   const content = unwrapPastedContent(extractContent(attachment.prompt));
   if (!content.trim()) return null;
@@ -166,6 +179,9 @@ function parseClaudeMessage(record: Record<string, unknown>, line: string): Hist
   const typedSkill = type === "user" && !isToolResultOnly(rawContent) ? typedSkillCommand(recordedContent) ?? typedShellCommand(recordedContent) : null;
   const content = typedSkill ?? (type === "user" ? claudeFileDiff(record) : null) ?? recordedContent;
   if (!content) return null;
+  // 쉬는 동안 받은 세션 간 메시지. 사람이 태그를 직접 쓴 글과 섞이지 않게 CLI가 넣은 턴만 본다(#295).
+  const peer = type === "user" && record.isMeta === true ? peerMessage(content, String(record.uuid ?? fallbackId(line)), String(record.timestamp ?? new Date().toISOString())) : null;
+  if (peer) return peer;
   const isProgressUpdate = type === "assistant" && !extractContent(rawContent);
   const isToolResult = type === "user" && isToolResultOnly(rawContent);
   const isTaskNotif = type === "user" && !isToolResult && isTaskNotification(content);
@@ -176,8 +192,10 @@ function parseClaudeMessage(record: Record<string, unknown>, line: string): Hist
   // 이런 합성 턴을 구분하려고 남기는 isCompactSummary 플래그로 걸러 시스템 항목으로 뺀다.
   const isCompactSummary = type === "user" && !isToolResult && record.isCompactSummary === true;
   // 스킬 설명문·이미지 크기 안내처럼 CLI가 넣은 턴은 isMeta로 표시된다. 사람이 쓴 글이 아니므로 시스템 항목으로 뺀다(#106).
-  const metaKind = type === "user" && record.isMeta === true && !isToolResult && !isTaskNotif && !isLocalCmd && !isCompactSummary ? claudeMetaKind(content) : null;
-  const role = type === "assistant" ? "assistant" : isToolResult ? "tool" : isTaskNotif || isLocalCmd || isCompactSummary || metaKind ? "system" : type === "user" ? "user" : "system";
+  // 턴의 끝이 아닌데 CLI가 답처럼 넣은 글. 멈춘 턴을 이어서 답한 것으로 보지 않게 뺀다(#339).
+  const isCliReply = type === "assistant" && message.model === SYNTHETIC_MODEL && record.isApiErrorMessage !== true && message.stop_reason !== "end_turn";
+  const metaKind = isCliReply ? "cli_note" : type === "user" && record.isMeta === true && !isToolResult && !isTaskNotif && !isLocalCmd && !isCompactSummary ? claudeMetaKind(content) : null;
+  const role = isCliReply ? "system" : type === "assistant" ? "assistant" : isToolResult ? "tool" : isTaskNotif || isLocalCmd || isCompactSummary || metaKind ? "system" : type === "user" ? "user" : "system";
   // stop_reason이 "tool_use"면 도구 호출을 위해 멈춘 중간 턴이라 실제 응답 완료가 아니다.
   // 이 구분이 없으면 도구를 여러 번 호출하는 동안 매번 "응답 완료"로 오인해 작업중 표시가 풀렸다.
   const stopReason = typeof message.stop_reason === "string" ? message.stop_reason : "";
@@ -394,11 +412,6 @@ function readClaudeCliStartedAt(configDir: string | undefined, sessionId: string
   return started.length ? Math.max(...started) : null;
 }
 
-// 그 번호의 프로세스가 살아 있는지 본다. 권한이 없어 거절된 것도 살아 있는 것이다.
-function isProcessAlive(pid: unknown): boolean {
-  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
-}
 
 export function readClaudeSessionDisplayNames(configDir?: string): Map<string, string> {
   const base = configDir || process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude");
@@ -747,18 +760,33 @@ function claudePermissionBlock(lines: string[]): { text: string; cut: boolean; a
 
 // Claude 작업 폴더 신뢰 2지선다("Yes, I trust this folder")가 지금 화면 맨 아래에 떠 있으면 그 선택지 줄 번호를 돌려준다.
 // 공통 푸터가 마지막 줄 근처에 있고 그 바로 위에 선택지가 있어야 해서, 대화·도구 출력에 같은 문구가 섞여도 오탐하지 않는다.
+// 훅 등이 든 저장소의 폴더면 선택지 끝에 "and its repository"가 붙고, 경고가 늘어 제목이 선택지에서 멀어진다(2.1.352 실측).
 function claudeWorkspaceTrustPromptIndex(lines: string[]): number {
   const footerIndex = lastMatchIndex(lines, /^\s*Enter to confirm\s*·\s*Esc to cancel\s*$/i);
   if (footerIndex < 0 || footerIndex < lines.length - 3) return -1;
-  const yesIndex = lastMatchIndex(lines, /^\s*[›❯>]?\s*Yes, I trust this folder\s*$/i);
+  const yesIndex = lastMatchIndex(lines, /^\s*[›❯>]?\s*Yes, I trust this folder(?: and its repository)?\s*$/i);
   if (yesIndex < 0 || yesIndex > footerIndex || footerIndex - yesIndex > 4) return -1;
-  const head = lines.slice(Math.max(0, yesIndex - 14), yesIndex).join("\n");
+  const head = lines.slice(0, yesIndex).join("\n");
   return /Quick safety check|trust this folder|Accessing workspace/i.test(head) ? yesIndex : -1;
 }
 
-// ANSI 스타일을 보존한 채 tmux 화면 끝의 빈 행만 제거한다.
+// 서브 에이전트가 도는 동안 상태줄 아래에 붙는 목록("● main" 아래로 "◯ 이름  하는 일", 다 못 보이면 "↓ 4 more")을 뗀다(#353, #361).
+// 목록이 길면 입력창과 상태줄이 화면 끝의 몇 줄에서 밀려나, 아래에서 찾는 판정이 모두 놓친다. 화면 글에는 빈 줄이 없으므로 바로 위에 입력창의 가로줄이 있는지로 알아본다.
+function withoutAgentList(output: string): string {
+  const lines = output.replace(/\s+$/, "").split("\n"); const plain = (index: number): string => stripAnsi(lines[index]).trimEnd();
+  let start = lines.length - 1;
+  while (start > 0 && /^\s{1,3}(?:[❯›]?\s*[●◯◉○]\s+\S|[↑↓] \d+ more$)/.test(plain(start)) && !/^\s*[❯›]?\s*[●◯◉○]\s+main$/.test(plain(start))) start -= 1;
+  return start > 0 && start < lines.length - 1 && /[●◯◉○]\s+main$/.test(plain(start)) && lines.slice(Math.max(0, start - 5), start).some((_, index, near) => /^\s*─{8}/.test(plain(start - near.length + index))) ? lines.slice(0, start).join("\n") : output;
+}
+
+// 화면을 판정할 줄로 나눈다. 색과 서브 에이전트 목록, 끝의 빈 줄은 뺀다.
+function screenLines(output: string): string[] {
+  return stripAnsi(withoutAgentList(output)).replace(/\s+$/, "").split("\n");
+}
+
+// ANSI 스타일을 보존한 채 tmux 화면 끝의 에이전트 목록과 빈 행을 제거한다.
 function claudeScreenLines(output: string): string[] {
-  const lines = output.replace(/\r/g, "").split("\n");
+  const lines = withoutAgentList(output).replace(/\r/g, "").split("\n");
   while (lines.length && !stripAnsi(lines.at(-1) ?? "").trim()) lines.pop();
   return lines;
 }
@@ -796,7 +824,7 @@ function isClaudeMenuOpen(output: string): boolean {
 // 선택 메뉴의 커서 줄("❯ 1. Yes")은 입력창이 아니므로 제외하고, dim 스타일 자동 제안과 "Try ..." 안내는
 // 실제로 입력된 글자가 아니라 지울 대상이 없으므로 빈 문자열로 본다.
 function readClaudePromptDraft(output: string): string | null {
-  const shellDraft = readShellModeDraft(output);
+  const shellDraft = readShellModeDraft(withoutAgentList(output));
   if (shellDraft !== null) return shellDraft;
   if (isClaudeMenuOpen(output)) return null;
   const lines = claudeScreenLines(output);
@@ -896,7 +924,12 @@ function parseClaudeWindow(text: string, id: string, label: string): UsageWindow
   const match = text.match(new RegExp(`${escaped}\\s*\\n[^\\n]*?(\\d+(?:\\.\\d+)?)%[^\\n]*used(?:\\s*\\n\\s*Resets\\s+([^\\n]+))?`, "i"));
   if (!match) return null;
   const usedPercent = Number(match[1]);
-  return { id, label, usedPercent, remainingPercent: 100 - usedPercent, resetAt: match[2]?.trim() ?? null };
+  return { id, label, usedPercent, remainingPercent: 100 - usedPercent, resetAt: match[2] ? plainResetText(match[2]) : null };
+}
+
+// 제목 뒤에 붙는 안내("Current session · 2x")와 줄 앞뒤 빈칸을 떼어, 행사나 안내가 붙어도 한도를 읽게 한다(#321).
+function plainClaudeUsage(text: string): string {
+  return text.replace(/^[ \t]+|[ \t]+$/gm, "").replace(/^(Current (?:session|week \([^\n)]+\)))\s+·[^\n]*$/gim, "$1");
 }
 
 // Claude 대표 창은 session이다. 제목만 있고 Resets가 없는 0% 블록은 주간 숫자로 세션을 덮으면 안 된다.
@@ -963,7 +996,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   readonly collectModelOptions = collectClaudeModelOptions;
   readonly usageWindowId = "session";
   readonly usageResetWindowIds = ["session", "weekly_all"];
-  readonly usageWindowLabels = { session: "5시간", weekly_all: "주간" };
+  readonly usageWindowLabels = { session: phrase("5시간"), weekly_all: phrase("주간") };
   // Claude는 세션 초기화 뒤 첫 채팅 전까지 Current session 블록을 숨길 수 있다. 이전 양수
   // 예약 경계 뒤의 누락 자체를 새 세션 0%와 같은 초기화 증거로 처리한다.
   readonly transientUsageResetWindowIds = ["session"];
@@ -1006,7 +1039,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     ensureClaudeOnboardingComplete(os.homedir());
     const args = ["--settings", this.settingsFile];
     if (profile) {
-      if (profile.sandbox === "danger-full-access") throw new Error("Claude TUI에는 danger-full-access project profile을 적용하지 않습니다.");
+      if (profile.sandbox === "danger-full-access") throw new TextError("Claude TUI에는 danger-full-access project profile을 적용하지 않습니다.");
       if (profile.sandbox === "read-only") args.push("--restricted");
       args.push("--permission-mode", profile.sandbox === "read-only" ? "plan" : profile.approvalMode === "never" ? "dontAsk" : "manual");
       if (profile.model) args.push("--model", profile.model);
@@ -1055,6 +1088,15 @@ export class ClaudeAdapter implements ProviderAdapter {
     return states.length ? states.some((item) => item.status === "busy") : null;
   }
 
+  // 켜 둔 CLI마다 파일을 하나씩 남기므로, 살아 있는 것이 둘 이상이면 WAM 말고 다른 곳에도 열린 것이다(#296).
+  openElsewhere({ historyFile, sessionId }: { screen: string; historyFile: string | null; sessionId: string | null }): OpenElsewhere | null {
+    if (!historyFile || !sessionId) return null;
+    const open = claudeCliSessions(claudeConfigDirForHistoryFile(historyFile), sessionId).filter((item) => item.kind !== "bg" && isSameProcessAlive(item.pid, item.procStart));
+    if (open.length < 2) return null;
+    const entry = open.map((item) => String(item.entrypoint ?? ""));
+    return { where: entry.some((name) => /desktop/.test(name)) ? "app" : entry.some((name) => /vscode|jetbrains|ide/.test(name)) ? "editor" : "terminal", blocked: false };
+  }
+
   parseHistoryFile(file: string, endByteOffset?: number): HistorySession | null {
     return parseClaudeHistory(file, endByteOffset);
   }
@@ -1064,11 +1106,12 @@ export class ClaudeAdapter implements ProviderAdapter {
     return appendClaudeHistory(file, previous, lines);
   }
 
-  // Claude JSONL의 stop_reason=end_turn assistant만 실제 완료로 보아 중간 조각 알림을 막는다.
+  // Claude JSONL의 stop_reason=end_turn assistant와, 오류로 끝난 마지막 글만 턴의 끝으로 보아 중간 조각 알림을 막는다.
   evaluateHistorySync(context: HistorySyncContext): HistorySyncDecision {
-    const markBusy = context.newMessages.some((message) => message.role === "user" && message.kind !== "tool_result")
+    // 다른 세션의 메시지를 받아도 일을 시작한다.
+    const markBusy = context.newMessages.some((message) => (message.role === "user" && message.kind !== "tool_result") || message.kind === "peer_message")
       || context.newMessages.some((message) => message.role === "assistant" && (message.kind === "tool_call" || message.kind === "progress_update"));
-    const notifyCompletion = context.newMessages.some((message) => message.role === "assistant" && message.kind === "turn_end");
+    const notifyCompletion = context.newMessages.some((message, index) => message.role === "assistant" && (message.kind === "turn_end" || (message.kind === "turn_error" && index === context.newMessages.length - 1)));
     const lastTurnEnded = context.last?.role === "assistant" && ["turn_end", "turn_error"].includes(context.last.kind);
     return { markBusy, clearBusy: notifyCompletion || lastTurnEnded || context.isTurnEnd, notifyCompletion };
   }
@@ -1095,8 +1138,14 @@ export class ClaudeAdapter implements ProviderAdapter {
     return hidden;
   }
 
+  // 첫 실행 화면에는 채팅 입력을 넣지 않고 승인 카드로도 만들지 않는다(#258).
+  readStartupBlocker(output: string): StartupBlocker | null {
+    return readStartupBlocker("claude", withoutAgentList(output));
+  }
+
   // Claude TUI가 입력 가능한 상태인지 판정한다.
   isReady(output: string): boolean {
+    if (this.readStartupBlocker(output)) return false;
     return isClaudeReady(output);
   }
 
@@ -1111,6 +1160,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   readPromptDraft(output: string): string | null {
+    if (this.readStartupBlocker(output)) return null;
     return readClaudePromptDraft(output);
   }
 
@@ -1131,7 +1181,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   // Claude /usage 화면에서 사용량 상태를 구조화한다.
   parseUsage(output: string, now: Date = new Date()): Partial<UsageRecord> {
-    const text = stripAnsi(output);
+    const text = plainClaudeUsage(stripAnsi(output));
     const authRequired = /(sign in|login required|not authenticated|로그인)/i.test(text);
     const fallbackCode = claudeUsageFallbackCode(text);
     const windows = parseClaudeWindows(text);
@@ -1184,7 +1234,8 @@ export class ClaudeAdapter implements ProviderAdapter {
   // 기다리는 중"이라며 막힘). 그래서 "Enter selection [1-3]:" 줄이 화면에서 가장 최근 것인지, 즉
   // 그 뒤에 응답 생성/대기 표시가 없는지까지 확인해야 지금도 실제로 떠 있는 프롬프트로 본다.
   detectApproval(output: string): ApprovalHint | null {
-    const lines = stripAnsi(output).replace(/\s+$/, "").split("\n");
+    if (this.readStartupBlocker(output)) return null;
+    const lines = screenLines(output);
     const tailText = lines.slice(-18).join("\n");
     // "Enter y/n:"만 단순히 화면에 있는지 봐서는 안 된다 — 이 문구 자체가 이 기능을 설명하는 우리
     // 코드 주석·문서·커밋 메시지에 리터럴로 들어있어서, 이 채팅 안에서 grep/cat/git show로 그 내용을
@@ -1213,7 +1264,11 @@ export class ClaudeAdapter implements ProviderAdapter {
     // 최신 Claude(2.1.28x)의 작업 폴더 신뢰 확인은 "Enter y/n:" 대신 번호 없는 2지선다다. 기본 커서가
     // "No, exit"라 이 화면에 메시지를 보내며 Enter를 치면 Claude가 그대로 종료됐다(실측, 오류 없이 조용히 실패).
     // Codex와 같은 trust_directory로 감지해 승인 카드를 띄운다. 선택지와 공통 푸터가 화면 맨 아래에 있을 때만 본다.
-    if (claudeWorkspaceTrustPromptIndex(lines) >= 0) return { requestType: "trust_directory", summary: tailText.trim() };
+    if (claudeWorkspaceTrustPromptIndex(lines) >= 0) {
+      // 어느 폴더를 왜 묻는지 카드에서 다 보이게 제목부터 담는다.
+      const title = lastMatchIndex(lines, /^\s*Accessing workspace:/i);
+      return { requestType: "trust_directory", summary: title < 0 ? tailText.trim() : lines.slice(title).join("\n").trim() };
+    }
     const resumeFooterIndex = Math.max(lastMatchIndex(lines, /Enter selection \[1-3\]/i), lastMatchIndex(lines, /Enter to confirm\s*·\s*Esc to cancel/i));
     if (resumeFooterIndex >= 0 && staleIndex < resumeFooterIndex && /Resume from summary/i.test(tailText)) {
       return { requestType: "resume_session_prompt", summary: tailText.trim() };
@@ -1285,7 +1340,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   answerQuestion(output: string, selected: string[]): QuestionStep[] | null {
-    return answerClaudeQuestion(stripAnsi(output).replace(/\s+$/, "").split("\n"), selected);
+    return answerClaudeQuestion(screenLines(output), selected);
   }
 
   readPlanReviewDraft(historyFile: string | null | undefined, sessionId: string | null | undefined): string | null {
@@ -1300,13 +1355,13 @@ export class ClaudeAdapter implements ProviderAdapter {
   // 커서가 이미 Yes에 있으면 Enter만 보낸다. 다른 요청은 화면과 무관한 고정 매핑(approvalInput)을 쓴다.
   resolveApprovalInput(decision: "accept" | "acceptForSession" | "decline" | "cancel", requestType: string, output: string): string | null {
     if (requestType === "plan_sidebar_review") {
-      const lines = stripAnsi(output).replace(/\s+$/, "").split("\n");
+      const lines = screenLines(output);
       if (!planSidebarReview(lines)) return null;
       return decision === "accept" || decision === "acceptForSession" ? "\r" : "\u001b";
     }
     if (requestType !== "trust_directory") return this.approvalInput(decision, requestType);
     if (decision === "decline" || decision === "cancel") return "\u001b";
-    const lines = stripAnsi(output).replace(/\s+$/, "").split("\n");
+    const lines = screenLines(output);
     const yesIndex = claudeWorkspaceTrustPromptIndex(lines);
     if (yesIndex < 0) return null;
     return /^\s*[›❯>]/.test(lines[yesIndex]) ? "\r" : "\u001b[B\r";
@@ -1334,7 +1389,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   // 있음), 화면에 실제로 뜬 선택지 문구에서 "wait"(대기)/"upgrade"(업그레이드) 키워드로 번호를 찾는다.
   // 못 찾으면 null을 반환해 approvalInput의 고정 매핑으로 추측해 보내지 않게 한다.
   resolveRateLimitInput(decision: "accept" | "acceptForSession", output: string): string | null {
-    const lines = stripAnsi(output).replace(/\s+$/, "").split("\n").slice(-18);
+    const lines = screenLines(output).slice(-18);
     const keyword = decision === "acceptForSession" ? /upgrade/i : /wait/i;
     const line = lines.find((candidate) => /^\s*[›❯>]?\s*\d+[.)]\s+/.test(candidate) && keyword.test(candidate));
     const match = line?.match(/^\s*[›❯>]?\s*(\d+)[.)]/);
@@ -1353,7 +1408,8 @@ export class ClaudeAdapter implements ProviderAdapter {
     const plainBanner = text.match(/(?:^|\s{2,})([A-Za-z][A-Za-z0-9 ._-]*?)\s+with\s+(?:low|medium|high|xhigh|max)\s+effort\s*·\s*Claude\b/m);
     if (plainBanner) return plainBanner[1].trim();
     const banner = text.match(/^([^\n·]+?)\s*·\s*Claude\b/m);
-    if (banner) return banner[1].trim();
+    // 2.1.358부터 로고와 모델 이름이 같은 줄에 있다.
+    if (banner) return banner[1].replace(/^[\s\u2580-\u259f]+/, "").trim();
     const confirmations = [...text.matchAll(/Set model to (.+?)\s+(?:and saved as your default for new sessions|for this session only)\b/g)];
     return confirmations.length ? confirmations[confirmations.length - 1][1].trim() : null;
   }
@@ -1410,17 +1466,34 @@ export class ClaudeAdapter implements ProviderAdapter {
     };
   }
 
+  // 지금 열린 /model 창의 모델만 읽는다. 대화에 있는 번호 목록을 모델로 보지 않도록 제목 아래만 보고,
+  // 창 아래의 조작 안내까지 그려져야 열린 것으로 본다(#310).
+  private openModelMenu(output: string): ModelChoice[] {
+    const lines = stripAnsi(output).split("\n");
+    const title = lines.map((line) => /^\W*Select model\b/.test(line)).lastIndexOf(true);
+    // 터미널이 낮아 제목이 잘렸으면 화면 끝의 안내로 알아보고 그 위의 목록을 읽는다.
+    const menu = title < 0 ? lines.slice(-20) : lines.slice(title + 1);
+    const hint = title < 0 ? /\bset as default\b/i : /\bto adjust\b|\bset as default\b|\bEsc to (?:cancel|exit)\b/i;
+    const end = menu.map((line) => hint.test(line)).lastIndexOf(true);
+    // 메뉴가 열려 있으면 그 아래에 입력창이 없다. 있으면 답변에 적힌 메뉴 설명이다. 고른 모델의 줄도 같은 표시로 시작하지만,
+    // 그 줄은 위나 아래에 다른 모델의 줄이 붙어 있다. 입력창의 초안은 모델 줄처럼 생겨도 홀로 있거나 바로 위에 테두리가 있다(#308).
+    const isModel = (line: string | undefined): boolean => this.parseModelOptions(line ?? "").models.length > 0;
+    const isInput = (line: string, index: number): boolean => /^[\s│|]*[❯›>]/.test(line) && !(isModel(line) && !/^\s*[─━╭]{3}/.test(menu[index - 1] ?? "") && (isModel(menu[index - 1]) || isModel(menu[index + 1])));
+    if (end < 0 || menu.some((line, index) => index > end && isInput(line, index))) return [];
+    return this.parseModelOptions(menu.join("\n")).models;
+  }
+
   // Claude /model 단일 화면의 모델 목록 또는 effort 게이지가 실제로 열렸는지 판정한다.
   isModelMenu(output: string, part: "models" | "efforts"): boolean {
-    if (part === "models") return this.parseModelOptions(output).models.length > 0;
+    if (part === "models") return this.openModelMenu(output).length > 0;
     return /^\s*[›❯>]?\s*(?:\d+[.)]\s+)?(?:\((?:selected|current)\)|[✓*○●◐◑◒◓])?\s*(Low|Medium|High|xHigh|Max)\s+effort\b/im.test(stripAnsi(output));
   }
 
   // Claude 실제 /model 화면에서 안정 ID와 같은 모델을 다시 찾아 현재 번호로 선택한다. ID로 못 찾으면
   // 목록 항목의 실제 이름(modelLabel)과 정확히 같은 메뉴 항목을 고른다(#236).
   async applyModelSelection(io: TmuxIO, _modelIndex: number, _effortId: string | null, modelId?: string | null, modelLabel?: string | null): Promise<void> {
-    if (!await io.waitForModelMenu("models", 2_500)) throw new Error("Claude 모델 선택 화면을 찾지 못했습니다.");
-    const models = this.parseModelOptions(io.snapshot()).models;
+    if (!await io.waitForModelMenu("models", 2_500)) throw new TextError("Claude 모델 선택 화면을 찾지 못했습니다.");
+    const models = this.openModelMenu(io.snapshot());
     let target: ModelChoice | undefined;
     if (modelId === "default") target = models.find((model) => model.id === "default" || model.id.startsWith("default-"));
     else if (modelId?.startsWith("alias:")) target = models.find((model) => model.id === claudeSelectionSlug(modelId.slice("alias:".length)));
@@ -1439,7 +1512,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       const labelSlug = claudeSelectionSlug(modelLabel);
       target = models.find((model) => model.id === labelSlug);
     }
-    if (!target) throw new Error("Claude 현재 모델 메뉴에서 선택 항목을 찾지 못했습니다.");
+    if (!target) throw new TextError("Claude 현재 모델 메뉴에서 선택 항목을 찾지 못했습니다. 메뉴에 보이는 모델: {items}", { items: models.map((model) => model.label).join(", ") });
     io.sendText(String(target.index));
     io.sendEnter();
   }
@@ -1453,7 +1526,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   // (shift+tab to cycle)", "plan mode on (shift+tab to cycle)")에서 현재 권한 모드를 읽는다. 버전에
   // 따라 문구가 바뀔 수 있어 고정된 이름으로 번역하지 않고 CLI가 실제로 보여주는 문구를 그대로 쓴다.
   detectPermissionMode(output: string): string | null {
-    const lines = stripAnsi(output).replace(/\s+$/, "").split("\n");
+    const lines = screenLines(output);
     for (const line of lines.slice(-6).reverse()) {
       const match = line.match(/\b([a-z][a-z ]*?\b(?:mode|edits|permissions) on)\b/i);
       if (match) return match[1].trim().replace(/\s+/g, " ");

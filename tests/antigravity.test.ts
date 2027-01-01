@@ -143,7 +143,7 @@ describe("Antigravity 기록 파싱", () => {
       { summary: { id: "idle-before", status: "CASCADE_RUN_STATUS_IDLE", lastModified: "2026-12-17 09:54:04.000000000+00:00" }, records: cancelled },
       { summary: { id: "not-fully-idle", status: "CASCADE_RUN_STATUS_IDLE", notFullyIdle: 1, lastModified: "2026-12-17 09:54:10.000000000+00:00" }, records: cancelled },
     ]);
-    expect(adapter.parseHistoryFile(transcripts[0])?.turnEndedAt).toBe("2026-12-17T09:54:06.000Z");
+    expect(adapter.parseHistoryFile(transcripts[0])).toMatchObject({ turnEndedAt: "2026-12-17T09:54:06.000Z", turnInterrupted: true });
     expect(adapter.parseHistoryFile(transcripts[1])?.turnEndedAt).toBeNull();
     expect(adapter.parseHistoryFile(transcripts[2])?.turnEndedAt).toBeNull();
   });
@@ -201,6 +201,44 @@ describe("Antigravity TUI 화면 판정 (agy 1.5.32 실측)", () => {
     expect(adapter.isReady(screen("busy"))).toBe(false);
   });
 
+  // agy 1.6.4 실측. 백그라운드 명령이 있으면 입력창 아래에 목록과 가로줄이 하나 더 생긴다(#302).
+  const RULE = "─".repeat(120);
+  const withTasks = (input: string, tasks: string[], status: string, above: string[] = ["  OK"]): string =>
+    [...above, RULE, `> ${input}`, RULE, ...tasks, RULE, "", status].join("\n");
+  const IDLE_STATUS = "? for shortcuts            auto · Gemini Neon · high · 1 task(s) · /tasks";
+  const ONE_TASK = ["  ● [23:04:22] sleep 300 running"];
+  const MANY_TASKS = [...["208", "207", "206", "205"].map((id) => `  ● [23:05:38] sleep ${id} running`), "  ↓ 5 more"];
+
+  it("백그라운드 명령 목록이 떠 있어도 입력창을 찾는다", () => {
+    for (const tasks of [ONE_TASK, MANY_TASKS]) {
+      expect(adapter.isReady(withTasks("", tasks, IDLE_STATUS))).toBe(true);
+      expect(adapter.isBusy(withTasks("", tasks, IDLE_STATUS))).toBe(false);
+      expect(adapter.readPromptDraft(withTasks("첫 줄 글", tasks, IDLE_STATUS))).toBe("첫 줄 글");
+      expect(adapter.isReady(withTasks("첫 줄 글", tasks, IDLE_STATUS))).toBe(false);
+      const busy = withTasks("", tasks, "esc to cancel            Gemini Neon · high", ["⣯ Running command... 5s"]);
+      expect(adapter.isBusy(busy)).toBe(true);
+      expect(adapter.isReady(busy)).toBe(false);
+      expect(adapter.readPromptDraft(busy)).toBe("");
+      const queued = withTasks("", tasks, "  Press up to edit queued messages            Gemini Neon · high", ["⣾ Running command... 6s", "▸ 대기 글 (alt+m to send immediately)"]);
+      expect(adapter.readCliQueue({ screen: queued, historyFile: null })).toEqual(["대기 글"]);
+    }
+  });
+
+  it("권한 모드 안내를 쓰다 만 글로 보지 않는다", () => {
+    for (const hint of ["Auto mode: edits & safe commands auto-approved", "Accept-edits mode: file edits auto-approved", "Plan mode: research & plan only", "Best-of-N mode: parallel arms, /model to pick models"]) {
+      const output = withTasks(`${hint} (shift+tab to cycle)`, ONE_TASK, IDLE_STATUS);
+      expect(adapter.readPromptDraft(output)).toBe("");
+      expect(adapter.isReady(output)).toBe(true);
+    }
+    // 폭이 좁으면 안내가 잘린다(40칸 실측).
+    expect(adapter.readPromptDraft(withTasks("Accept-edits mode: file edits auto...", ONE_TASK, IDLE_STATUS))).toBe("");
+    // 시각으로 시작하는 글을 명령 목록으로 보지 않는다(#303).
+    const typed = ["  OK", RULE, "  표", RULE, "> [23:04:22] error 로그 봐줘", RULE, IDLE_STATUS].join("\n");
+    expect(adapter.readPromptDraft(typed)).toBe("[23:04:22] error 로그 봐줘");
+    expect(adapter.isReady(typed)).toBe(false);
+    expect(adapter.readPromptDraft(withTasks("Plan mode: 이 글은 사용자가 썼다", ONE_TASK, IDLE_STATUS))).toBe("Plan mode: 이 글은 사용자가 썼다");
+  });
+
   it("슬래시 자동완성·모델 메뉴의 esc to cancel을 작업 중으로 오인하지 않는다", () => {
     expect(adapter.isBusy(screen("slash-menu"))).toBe(false);
     expect(adapter.readPromptDraft(screen("slash-menu"))).toBe("/model");
@@ -222,6 +260,21 @@ describe("Antigravity TUI 화면 판정 (agy 1.5.32 실측)", () => {
     expect(adapter.resolveApprovalInput("decline", "tool_permission_prompt", approval)).toBe("4");
     // 승인 화면이 이미 사라졌으면 아무 키도 보내지 않는다.
     expect(adapter.resolveApprovalInput("accept", "tool_permission_prompt", screen("ready"))).toBeNull();
+  });
+
+  it("조작 안내가 소문자로 바뀐 1.6.7에서도 승인·메뉴·신뢰 확인을 알아본다 (#412)", () => {
+    const approval = screen("approval-1.6.7");
+    expect(approval).toContain("↑/↓ navigate · tab amend");
+    expect(adapter.detectApproval(approval)).toMatchObject({ requestType: "tool_permission_prompt", executionPermission: true, summary: expect.stringContaining("git log --oneline") });
+    expect([adapter.isBusy(approval), adapter.isReady(approval)]).toEqual([false, false]);
+    expect((["accept", "acceptForSession", "decline"] as const).map((decision) => adapter.resolveApprovalInput(decision, "tool_permission_prompt", approval))).toEqual(["1", "2", "4"]);
+    // 다른 화면은 1.6.4의 실제 화면에서 조작 안내만 소문자로 바꿔 견준다.
+    const lower = (name: string): string => screen(name).split("\n").map((line) => /[↑↓]/.test(line) ? line.toLowerCase() : line).join("\n");
+    for (const name of ["approval", "approval-collapsed", "model-menu", "slash-menu", "trust"]) {
+      const [now, before] = [lower(name), screen(name)]; expect(now, name).not.toBe(before);
+      const read = (output: string): unknown[] => [adapter.isBusy(output), adapter.isReady(output), adapter.detectApproval(output)?.requestType, adapter.resolveApprovalInput("accept", "tool_permission_prompt", output)];
+      expect(read(now), name).toEqual(read(before));
+    }
   });
 
   it("긴 명령의 줄바꿈과 파일·MCP 승인에서 일회 허용만 고르고 일반 질문·권한 상승은 제외한다", () => {

@@ -9,7 +9,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import type { AppConfig } from "../src/server/core/config";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
-import { createGitRouter, run, withoutHiddenDiffs, withoutUrlSecrets } from "../src/server/routes/git-routes";
+import { withoutUrlSecrets } from "../src/server/core/git-command";
+import { createGitRouter, run, withoutHiddenDiffs } from "../src/server/routes/git-routes";
+import { CAN_LINK, linkFolder, NO_FILE_LINK } from "./support/can-link";
 
 const cleanup: Array<() => void> = [];
 
@@ -229,9 +231,10 @@ describe("Git blob/diff는 파일 API와 같은 민감 경로 정책을 따른�
   });
 
   it("Git 명령이 실패했을 때의 문구에도 원격 주소의 토큰을 남기지 않는다", async () => {
-    const failure = await run("sh", ["-c", "echo \"fatal: could not read Password for 'https://ghp_leakedtoken@example.test'\" >&2; exit 1"], os.tmpdir()).catch((error: Error & { stderr: string }) => error) as Error & { stderr: string };
+    const failure = await run(process.execPath, ["-e", "console.error(\"fatal: could not read Password for 'https://ghp_leakedtoken@example.test'\"); process.exit(1)"], os.tmpdir()).catch((error: Error & { stderr: string }) => error) as Error & { stderr: string };
     expect(failure.message).toContain("could not read Password for 'https://example.test'");
-    expect(`${failure.message}${failure.stderr}`).not.toContain("ghp_leakedtoken");
+    // 서버 기록에는 stack이 남는다(#431).
+    expect(`${failure.message}${failure.stderr}${failure.stack}`).not.toContain("ghp_leakedtoken");
   });
 
   it("관리자는 내부망에서 커밋의 모든 파일을 본다", async () => {
@@ -240,15 +243,17 @@ describe("Git blob/diff는 파일 API와 같은 민감 경로 정책을 따른�
     expect(await (await fetch(`${baseUrl}/api/projects/${projectId}/git/commit/HEAD`)).json()).toMatchObject({ hiddenFiles: 0, diff: expect.stringContaining("super-secret-token") });
   });
 
-  it("외부망에서는 symlink로 가리킨 .env blob도 차단한다", async () => {
+  it.for(["폴더", "파일"])("외부망에서는 %s 링크로 가리킨 민감 파일 blob도 차단한다", async (kind, { skip }) => {
+    skip(kind === "파일" && !CAN_LINK, NO_FILE_LINK);
     const { projectId, baseUrl, repoPath } = createHarness({ trustedNetwork: false, role: "admin" });
-    fs.symlinkSync(path.join(repoPath, ".env"), path.join(repoPath, "public-name"));
+    fs.mkdirSync(path.join(repoPath, ".ssh")); fs.writeFileSync(path.join(repoPath, ".ssh", "memo.txt"), "SECRET=super-secret-token");
+    if (kind === "파일") fs.symlinkSync(path.join(repoPath, ".env"), path.join(repoPath, "public-name")); else linkFolder(path.join(repoPath, ".ssh"), path.join(repoPath, "public"));
 
-    const response = await fetch(`${baseUrl}/api/projects/${projectId}/git/blob?path=${encodeURIComponent("public-name")}`);
+    const response = await fetch(`${baseUrl}/api/projects/${projectId}/git/blob?path=${encodeURIComponent(kind === "파일" ? "public-name" : "public/memo.txt")}`);
     const body = await response.text();
 
     expect(response.status).toBe(400);
     expect(body).not.toContain("SECRET=super-secret-token");
-    expect(body).toContain("일반 파일 기능으로 접근할 수 없는 경로입니다.");
+    expect(body).toContain("접근할 수 없");
   });
 });

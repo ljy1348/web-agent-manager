@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ClaudeAdapter, ensureClaudeOnboardingComplete, ensureClaudeWorkspaceTrusted } from "../src/server/providers/claude";
+import { recordedEnd } from "../src/server/services/turn-results.js";
 import type { TmuxIO } from "../src/server/providers/provider";
 import { USAGE_KEEPALIVE_PROMPT } from "../src/shared/usage-keepalive";
 import { splitMessageContent } from "../src/client/message-display";
@@ -477,7 +478,7 @@ describe("Claude 세션 기록 파싱", () => {
     expect(adapter.detectApproval([...banner, "● 이어서 작업했습니다.", ...idle].join("\n"))).toBeNull();
   });
 
-  it("한도 오류로 끝난 턴은 완료로 알리지 않고 작업중 표시만 끈다(#172)", () => {
+  it("한도 오류로 끝난 턴도 끝난 것으로 보고, 알릴지는 기록을 맞추는 쪽이 정한다(#172, #400)", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wam-claude-limit-"));
     const file = path.join(dir, "11111111-1111-4111-8111-111111111111.jsonl");
     const base = { sessionId: "11111111-1111-4111-8111-111111111111", cwd: "/tmp/p" };
@@ -492,7 +493,20 @@ describe("Claude 세션 기록 파싱", () => {
     const session = adapter.parseHistoryFile(file)!;
     const last = session.messages.at(-1)!;
     expect(last).toMatchObject({ role: "assistant", kind: "turn_error" });
-    expect(adapter.evaluateHistorySync({ session, last, newMessages: session.messages, isTurnEnd: false })).toMatchObject({ clearBusy: true, notifyCompletion: false });
+    expect(adapter.evaluateHistorySync({ session, last, newMessages: session.messages, isTurnEnd: false })).toMatchObject({ clearBusy: true, notifyCompletion: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("멈춘 뒤 CLI가 답처럼 넣은 글은 답이 아니다 (#339)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-synthetic-")); const file = path.join(dir, "22222222-2222-4222-8222-222222222222.jsonl");
+    const record = (uuid: string, type: string, message: unknown) => JSON.stringify({ sessionId: "22222222-2222-4222-8222-222222222222", cwd: "/tmp/p", uuid, type, timestamp: "2026-12-23T14:24:45.000Z", message });
+    const reply = (uuid: string, stop_reason: string) => record(uuid, "assistant", { role: "assistant", model: "<synthetic>", stop_reason, content: [{ type: "text", text: "No response requested." }] });
+    fs.writeFileSync(file, [record("u1", "user", { role: "user", content: "계속" }), record("i1", "user", { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] }), reply("s1", "stop_sequence")].join("\n") + "\n");
+    const { messages } = new ClaudeAdapter("", {}).parseHistoryFile(file)!;
+    expect(messages.at(-1)).toMatchObject({ role: "system", kind: "cli_note" }); expect(recordedEnd(messages, null)).toMatchObject({ outcome: "stopped", at: "2026-12-23T14:24:45.000Z" });
+    // 생각만 하고 끝난 턴에도 같은 글이 붙는다. 이것은 턴의 끝이다.
+    fs.writeFileSync(file, [record("u1", "user", { role: "user", content: "계속" }), reply("s1", "end_turn")].join("\n") + "\n");
+    expect(new ClaudeAdapter("", {}).parseHistoryFile(file)!.messages.at(-1)).toMatchObject({ role: "assistant", kind: "turn_end" });
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -823,6 +837,9 @@ describe("Claude 세션 기록 파싱", () => {
       "Sonnet 5 · Claude Pro · user@example.com's Organization",
     ].join("\n");
     expect(new ClaudeAdapter("", {}).detectModel(banner)).toBe("Sonnet 5");
+    // 2.1.358 배너는 로고 옆에 추론 강도 없이 모델만 적는다.
+    const withLogo = " ▐▛███▛█   Claude Code v2.1.358\n▝▜██████▀  Opus 5.6 · Claude Pro\n ▝▝   ▝▝   /home/testuser/project";
+    expect(new ClaudeAdapter("", {}).detectModel(withLogo)).toBe("Opus 5.6");
   });
 
   it("일반 TUI 시작 배너와 placeholder 프롬프트도 준비 상태와 모델명으로 읽는다", () => {
@@ -913,6 +930,7 @@ describe("Claude 세션 기록 파싱", () => {
       "  3. Fable                  Fable 5 · Most capable for hard tasks",
       "❯ 4. Opus ✔                 Opus 5 · Best for complex tasks",
       "  5. Haiku                  Haiku 4.5 · Fastest for quick answers",
+      "Enter to set as default · s to use this session only · Esc to cancel",
     ].join("\n");
     const io: TmuxIO = {
       tmuxName: "fake",
@@ -936,6 +954,7 @@ describe("Claude 세션 기록 파싱", () => {
       "  1. Default (recommended)  Opus 5.5 · Best for complex tasks",
       "  2. Opus                   Opus 5.5 · Best for complex tasks",
       "❯ 6. Opus 5 ✔               Newer version available · select Opus for Opus 5.5",
+      "Enter to set as default · s to use this session only · Esc to cancel",
     ].join("\n");
     const io: TmuxIO = {
       tmuxName: "fake",
@@ -991,6 +1010,39 @@ describe("Claude 세션 기록 파싱", () => {
     // 실제 이름이 없으면 같은 family 구버전(Opus 5.5)을 추측해 고르지 않고 실패한다.
     await expect(adapter.applyModelSelection(io, 2, "high", "alias:opus")).rejects.toThrow("선택 항목을 찾지 못했습니다");
     expect(sentTexts).toHaveLength(4);
+  });
+
+  // 답변의 번호 목록이 화면에 남아 있으면 메뉴로 잘못 보아, 진짜 메뉴가 뜨기 전에 실패했다(#310).
+  it("대화의 번호 목록을 모델 메뉴로 보지 않고, 아래에 열린 메뉴에서만 고른다", async () => {
+    const adapter = new ClaudeAdapter("", {});
+    const talk = "⏺ 정리했습니다.\n\n  1. 결제 대사 — 금액이 다른 건만 찾습니다.\n  3. Opus 5.6 — 큰 작업에 씁니다.\n\n❯ ";
+    const menu = [
+      "  Select model",
+      "  Your pick is the default for new sessions. For other models, use --model.",
+      "",
+      "  1. Default (recommended)  Opus 5.5 · For complex work and everyday tasks",
+      "❯ 2. Opus 5.5 ✔             For complex work and everyday tasks",
+      "  4. Opus 5.6               For complex work and everyday tasks",
+      "",
+      "● High effort ←/→ to adjust",
+      "",
+      "Enter to set as default · s to use this session only · Esc to cancel",
+    ];
+    expect(adapter.isModelMenu(talk, "models")).toBe(false);
+    // 메뉴를 그리는 도중에는 아직 열린 것으로 보지 않는다.
+    expect(adapter.isModelMenu(`${talk}\n${menu.slice(0, 5).join("\n")}`, "models")).toBe(false);
+    // 답변에 메뉴 화면이 통째로 적혀 있어도 아래에 입력창이 있으면 열린 메뉴가 아니다(#308).
+    for (const prompt of ["❯ ", "❯ 다음 질문", "│ > │", "› ", "❯ 1. 결제부터 고쳐 줘", "❯ 1. API  수정", "❯ 1. API  수정\n  2. UI  수정"]) expect(adapter.isModelMenu(`⏺ 이런 화면이 나옵니다.\n${menu.join("\n")}\n\n────\n${prompt}\n────\n  ? for shortcuts`, "models")).toBe(false);
+    // 안내가 목록보다 위에 있으면 고른 모델의 줄이 그 아래에 온다.
+    expect(adapter.isModelMenu("  Select model\n● High effort ←/→ to adjust\n  1) Default (recommended)  Opus 5.5\n❯ 2) Opus 5.6               For complex work", "models")).toBe(true);
+    const sentTexts: string[] = [];
+    const io = { tmuxName: "fake", sendText: (value: string) => sentTexts.push(value), sendEnter: () => undefined, wait: async () => undefined,
+      snapshot: () => `${talk}\n${menu.join("\n")}`, waitForModelMenu: async () => true } as unknown as TmuxIO;
+    await adapter.applyModelSelection(io, 3, null, "opus-5-6");
+    expect(sentTexts).toEqual(["4"]);
+    // 터미널이 낮아 제목이 잘려도 읽고, 없는 모델이면 보이는 이름을 알려준다.
+    expect(adapter.isModelMenu(menu.slice(3).join("\n"), "models")).toBe(true);
+    await expect(adapter.applyModelSelection(io, 9, null, "exact:opus-5", "Opus 5")).rejects.toThrow("메뉴에 보이는 모델: Default (recommended), Opus 5.5, Opus 5.6");
   });
 
   it("기존 세션 재개 후 /model 메뉴에서 현재 모델명과 중간 effort 게이지를 읽는다", () => {

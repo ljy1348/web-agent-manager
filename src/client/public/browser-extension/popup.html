@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>WAM 로그인 보내기</title>
+<style>
+  * { box-sizing: border-box; }
+  body { width: 330px; margin: 0; padding: 16px; color: #17211b; background: #fff; font: 14px/1.5 system-ui, sans-serif; }
+  h1 { margin: 0 0 4px; font-size: 16px; }
+  p { margin: 0; }
+  .muted { color: #5b6780; font-size: 13px; }
+  textarea { width: 100%; height: 74px; margin: 12px 0 8px; padding: 8px; border: 1px solid #b9c2d0; border-radius: 8px; font: 12px ui-monospace, monospace; resize: none; }
+  button { min-height: 36px; padding: 0 14px; border: 1px solid #b9c2d0; border-radius: 8px; background: #fff; color: inherit; font: inherit; cursor: pointer; }
+  button.primary { width: 100%; border-color: #1a4fd0; background: #1a4fd0; color: #fff; font-weight: 600; }
+  button.link { min-height: 28px; padding: 0 6px; border: 0; background: none; color: #1a4fd0; }
+  button:disabled { opacity: .5; cursor: default; }
+  section { margin-top: 14px; padding-top: 14px; border-top: 1px solid #e3e7ee; }
+  .site { margin-bottom: 8px; overflow-wrap: anywhere; font-size: 15px; font-weight: 600; }
+  ul { max-height: 180px; margin: 6px 0 0; padding: 0; overflow: auto; list-style: none; }
+  li { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+  li div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  li small { display: block; color: #5b6780; }
+  li small.error, #message.error { color: #b3261e; }
+  label { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 8px; font-size: 13px; }
+  footer { display: flex; justify-content: space-between; margin-top: 12px; }
+  #message { margin-top: 10px; font-size: 13px; }
+  [hidden] { display: none !important; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #e8ecf3; background: #151a23; }
+    textarea, button { border-color: #46506280; background: #202734; }
+    button.link { background: none; color: #8fb0ff; }
+    section { border-color: #2c3545; }
+    .muted, li small { color: #9aa7bd; }
+    li small.error, #message.error { color: #ff9a92; }
+  }
+</style>
+</head>
+<body>
+  <div id="unlinked" hidden>
+    <h1>WAM에 연결</h1>
+    <p class="muted">WAM의 채팅에서 브라우저 메뉴의 <b>쓰던 브라우저에서 가져오기</b>를 열고 연결 코드를 복사해 붙여 넣으세요.</p>
+    <textarea id="code" aria-label="연결 코드" spellcheck="false" placeholder="wamb1.…"></textarea>
+    <button id="connect" class="primary">연결</button>
+  </div>
+  <div id="linked" hidden>
+    <h1 id="project"></h1>
+    <p class="muted" id="address"></p>
+    <section>
+      <p class="site" id="current"></p>
+      <label id="money" hidden><input type="checkbox" id="money-ok"><span>은행이나 결제 사이트로 보여 기본으로 보내지 않습니다. 그래도 보내겠습니다.</span></label>
+      <button id="add" class="primary">이 사이트의 로그인 보내기</button>
+      <p class="muted" id="note"></p>
+    </section>
+    <section id="list" hidden><p class="muted">보내는 사이트</p><ul id="sites"></ul></section>
+    <footer><button id="bookmarks" class="link">북마크 보내기</button><button id="unlink" class="link">연결 끊기</button></footer>
+  </div>
+  <p id="message" role="status"></p>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

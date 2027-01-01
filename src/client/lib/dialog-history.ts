@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef } from "react";
 
 const DIALOG_STATE_KEY = "webAgentManagerDialog";
+// 브라우저는 새로고침 뒤에도 history에 남긴 표시를 갖고 있다. 새로 연 창과 겹치면 닫히지 않으므로 페이지마다 다른 값을 붙인다(#273).
+const pageKey = Math.random().toString(36).slice(2);
 let dialogSequence = 0;
 
 export type DialogDismiss = (afterClose?: () => void) => void;
@@ -16,7 +18,7 @@ export function useDialogHistory(open: boolean, onClose: () => void, dialogId: s
     if (!open) return;
     let marker = markerRef.current;
     if (!marker || window.history.state?.[DIALOG_STATE_KEY] !== marker) {
-      marker = `${dialogId}:${++dialogSequence}`;
+      marker = `${dialogId}:${pageKey}:${++dialogSequence}`;
       markerRef.current = marker;
       window.history.pushState({ ...window.history.state, [DIALOG_STATE_KEY]: marker }, "", window.location.href);
     }

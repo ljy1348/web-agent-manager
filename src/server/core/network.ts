@@ -1,6 +1,8 @@
 import net from "node:net";
 import type { NextFunction, Response } from "express";
 import type { AuthenticatedRequest } from "./auth";
+import { phrase } from "../../shared/i18n";
+import { isVisitSocket } from "../services/main-route";
 import { isTunnelSocket } from "../services/tunnel-uplink";
 
 export const DEFAULT_TRUSTED_NETWORKS = [
@@ -85,16 +87,21 @@ function httpsHostOf(publicUrl: string | undefined): string | null {
   try { const url = new URL(publicUrl ?? ""); return url.protocol === "https:" ? url.host : null; } catch { return null; }
 }
 
-// 메인이 스스로 보낸 요청인지. 사용자의 요청을 중계한 것이면 접속망 정보가 붙어 있거나 아래 가드가 메인에서 먼저 막는다.
-function isFromMain(request: AuthenticatedRequest): boolean {
-  return request.federationAuthenticated === true && !request.headers[CLIENT_NETWORK_HEADER];
+// 이 요청이 프록시나 터널을 거쳐 왔는지. 그 프로그램을 재시작하면 지금 쓰는 접속이 끊긴다(#277).
+export function cameThroughProxy(request: AuthenticatedRequest, publicUrl?: string): boolean {
+  return isUnverifiedProxyRequest(request, false, httpsHostOf(publicUrl));
+}
+
+// 메인이 스스로 보낸 요청인지. 화면의 요청을 중계한 것이면 중계 표시나 접속망 정보가 붙어 있다.
+export function isFromMain(request: AuthenticatedRequest): boolean {
+  return request.federationAuthenticated === true && !request.headers[CLIENT_RELAYED_HEADER] && !request.headers[CLIENT_NETWORK_HEADER];
 }
 
 // 비밀이 통째로 나가거나 신뢰 기준을 바꾸는 작업(전체 백업·웹훅·MFA 등록)을 내부망과 인증된 앱 기기로만 제한한다.
 // MFA로 확인해도 풀리지 않는다. 삭제 같은 일반 작업에는 requireTrustedNetworkOrMfa를 쓴다.
 export function requireTrustedNetwork(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
   if (request.trustedNetwork !== true) {
-    response.status(403).json({ error: "이 작업은 내부망이나 인증된 앱 기기에서만 할 수 있습니다.", networkRestricted: true });
+    response.status(403).json({ error: phrase("이 작업은 내부망이나 인증된 앱 기기에서만 할 수 있습니다."), networkRestricted: true });
     return;
   }
   next();
@@ -106,10 +113,10 @@ export function requireTrustedNetworkOrMfa(request: AuthenticatedRequest, respon
   if (request.trustedNetwork === true || request.mfa === "verified") return next();
   // MFA를 켜기 전에 비밀번호만으로 확인한 세션은 코드까지 넣어 다시 확인하면 된다.
   if (request.mfa === "enabled") {
-    response.status(403).json({ error: "외부망에서는 인증 코드로 본인 확인을 다시 해야 합니다.", reauthRequired: true });
+    response.status(403).json({ error: phrase("외부망에서는 인증 코드로 본인 확인을 다시 해야 합니다."), reauthRequired: true });
     return;
   }
-  response.status(403).json({ error: "외부망에서는 2단계 인증(MFA)을 켜야 할 수 있는 작업입니다.", networkRestricted: true, mfaUnlocks: true });
+  response.status(403).json({ error: phrase("외부망에서는 2단계 인증(MFA)을 켜야 할 수 있는 작업입니다."), networkRestricted: true, mfaUnlocks: true });
 }
 
 // 로그인 정보·설정·프로젝트를 받아 이 컴퓨터에 쓰는 API. 연결된 메인이 보낸 것이 아니면 내부망이나 MFA 확인을 요구한다.
@@ -139,6 +146,10 @@ const NETWORK_OR_MFA_ROUTES: Array<[method: string, path: RegExp]> = [
   ["DELETE", /^\/provider-settings\/backups\/[^/]+$/],
   ["PATCH", /^\/federation\/nodes\/[^/]+$/],
   ["POST", /^\/federation\/nodes\/[^/]+\/provider-settings\/sync$/],
+  ["POST", /^\/device-tests\/(?:runs|uploads\/[^/]+\/chunks\/[^/]+)$/],
+  // 컨테이너와 서비스를 재시작하거나, 재시작할 대상을 고르는 작업(#277).
+  ["PUT", /^\/system\/services\/restart-targets$/],
+  ["POST", /^\/system\/services\/restart$/],
   ["POST", /^\/project-transfer\/uploads(?:\/[^/]+\/(?:chunks\/[^/]+|complete))?$/],
 ];
 
@@ -155,15 +166,30 @@ export function requiresTrustedNetworkOrMfa(method: string, rawPath: string): bo
   return pathVariants(rawPath).some((path) => NETWORK_OR_MFA_ROUTES.some(([allowed, pattern]) => allowed === method && pattern.test(path)));
 }
 
+// 연결된 메인 서버만 스스로 불러야 하는 경로. 화면의 중계 요청은 접속망·재인증과 상관없이 막는다(#396).
+const MAIN_ONLY_ROUTES: RegExp[] = [
+  /^\/chats\/browser-seats(?:\/|$)/,
+  /^\/chats\/[^/]+\/browser\/(?:allowance|agent)$/,
+];
+
+// 메인이 직접 부르는 서버 전용 경로인지 판정한다.
+export function isMainOnlyRoute(rawPath: string): boolean {
+  return pathVariants(rawPath).some((path) => MAIN_ONLY_ROUTES.some((pattern) => pattern.test(path)));
+}
+
+// 화면의 요청을 메인이 대신 중계할 때 늘 붙이는 헤더. 메인이 스스로 보낸 요청과 구별한다(#396).
+export const CLIENT_RELAYED_HEADER = "x-wam-client-relayed";
+
 // 연결된 컴퓨터로 중계하는 요청에 붙이는, 원래 접속자의 접속망 정보. 내부망이면 붙이지 않는다.
 export const CLIENT_NETWORK_HEADER = "x-wam-client-network";
 
 // 중계하는 요청의 본인 확인이 오래됐음을 알리는 헤더. 어떤 파일을 고치는지는 상대만 알아 그쪽에서 판정한다.
 export const CLIENT_REAUTH_HEADER = "x-wam-client-reauth";
 
-// 접속자가 외부망이거나 본인 확인이 오래됐으면 상대에게 알릴 헤더를 만든다(#111).
+// 화면의 요청을 연결된 컴퓨터로 중계할 때 붙일 헤더. 중계 표시는 늘 붙이고, 외부망·오래된 본인 확인도 함께 알린다(#111, #396).
 export function clientNetworkHeaders(request: AuthenticatedRequest): Record<string, string> {
   return {
+    [CLIENT_RELAYED_HEADER]: "1",
     ...(request.trustedNetwork === true ? {} : { [CLIENT_NETWORK_HEADER]: request.mfa === "verified" ? "external-mfa" : "external" }),
     ...(request.recentReauth ? {} : { [CLIENT_REAUTH_HEADER]: "stale" }),
   };
@@ -186,7 +212,8 @@ export function createNetworkCapability(trustedNetworks: string[] | undefined, t
   const blockList = createBlockList(explicit ? trustedNetworks! : DEFAULT_TRUSTED_NETWORKS);
   const httpsHost = httpsHostOf(publicUrl);
   return (request: AuthenticatedRequest, _response: Response, next: NextFunction): void => {
-    const privateOrigin = !isUnverifiedProxyRequest(request, trustProxyConfigured, httpsHost)
+    // 연결된 컴퓨터의 앱이 직접 연결로 온 것은 주소와 상관없이 외부 접속이다(#334).
+    const privateOrigin = !isVisitSocket(request.socket) && !isUnverifiedProxyRequest(request, trustProxyConfigured, httpsHost)
       && checkBlockList(request.ip || request.socket.remoteAddress, blockList);
     const unknownOrigin = httpsHost !== null && !trustProxyConfigured && !explicit && !(request.socket as { encrypted?: boolean }).encrypted && !isTunnelSocket(request.socket);
     request.plainHttpAllowed = privateOrigin;

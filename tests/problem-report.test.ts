@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildReport, issueUrl, pickProblems, redact } from "../electron/problem-report.cjs";
+import { buildReport, issueUrl, logDates, pickProblems, redact } from "../electron/problem-report.cjs";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
@@ -67,6 +67,43 @@ describe("개인정보 가리기 #181", () => {
     expect(body).toContain("v0.9.0"); expect(body).toContain("오류 99"); expect(body).toContain("끝말"); expect(body).toContain("오래된 기록은 뺐습니다");
     expect((body.match(/```/g) ?? []).length % 2).toBe(0);
     expect(issueUrl("가".repeat(50_000)).length).toBeLessThanOrEqual(8_000);
+  });
+});
+
+describe("이름 목록을 모를 때 #385", () => {
+  const build = (kind: string | undefined, text: string) => buildReport({ version: "0.9.0", installKind: "desktop", logs: [{ title: "기록", kind, text }], namesKnown: false });
+  const at = "2026-12-24T00:00:01.000Z";
+
+  it("서버 기록은 문구와 숫자, 오류 코드, 프로그램 안의 위치만 남기고 이름이 들어갈 수 있는 값은 뺀다", () => {
+    const report = build("server", [
+      `${at} ERROR [chat-deletion] 채팅을 삭제하지 못했습니다 ${JSON.stringify({ chatId: 12, title: "월급표 정리", provider: "claude", error: { name: "TypeError", message: "비밀사업 없음", stack: "TypeError: 비밀사업 없음\n    at remove (/work/moonbase/dist/server/src/server/index.js:12:34)\n    at node:net:19:4" } })}`,
+      `${at} WARN  [http] 요청 거부 ${JSON.stringify({ method: "GET", path: "/api/projects/moonbase?name=moonbase", status: 404, user: "someone" })}`,
+      `${at} WARN  [console] [web-agent-manager:git] instruction-copy-failed ${JSON.stringify({ name: "moonbase.md", error: "ENOENT: no such file, open '/work/moonbase/a'" })}`,
+      `${at} ERROR [console] moonbase 폴더를 열지 못함`,
+      `${at} ERROR [a] 잘린 상세 {"title":"월급표 정리`,
+      "Error: moonbase", "    at start (/work/moonbase/dist/server/src/server/index.js:56:7)", "    at other (/work/moonbase/run.js:1:2)",
+    ].join("\n"));
+    for (const secret of ["월급표", "비밀사업", "moonbase", "someone"]) expect(report).not.toContain(secret);
+    for (const kept of ["채팅을 삭제하지 못했습니다", '"chatId":12', '"provider":"claude"', "TypeError", "at dist/server/src/server/index.js:12:34", "at node:net:19:4", '"path":"/api/projects/…"', '"status":404', "[web-agent-manager:git] instruction-copy-failed", "ENOENT", "at dist/server/src/server/index.js:56:7"]) expect(report).toContain(kept);
+    // 뺀 것을 글에 밝힌다.
+    expect(report).toContain("이름 목록을 읽지 못해");
+  });
+
+  it("화면 기록과 종류를 모르는 기록은 문구까지 빼고, 앱 기록은 어느 폴더의 경로든 가린다", () => {
+    const line = `${at} ERROR [window] (someone) TypeError: moonbase 채팅 실패\n    at x (https://wam.example/assets/index-a1.js:1:234)`;
+    for (const kind of ["client", undefined]) {
+      const report = build(kind, line);
+      for (const secret of ["someone", "moonbase", "wam.example"]) expect(report).not.toContain(secret);
+      expect(report).toContain("[window] TypeError <뺀 값>"); expect(report).toContain("at assets/index-a1.js:1:234");
+    }
+    const app = build("app", `${at} ERROR [window] 화면이 꺼졌습니다: oom(5)\n${at} ERROR [start] ENOENT: open '/work/달 기지/a.db' http://127.0.0.1:4317/a`);
+    expect(app).not.toContain("달 기지"); expect(app).toContain("oom(5)"); expect(app).toContain("ENOENT: open '<경로>' http://127.0.0.1:4317/a");
+  });
+
+  it("이름을 모두 알면 값을 빼지 않고, 날짜별 기록은 종류마다 최신순으로 고른다", () => {
+    const report = buildReport({ version: "0.9.0", installKind: "desktop", logs: [{ title: "기록", text: `${at} ERROR [a] 실패 {"title":"월급표 정리","detail":"그대로"}` }], names: ["월급표 정리"] });
+    expect(report).toContain('{"title":"<이름>","detail":"그대로"}'); expect(report).not.toContain("뺀 값");
+    expect(logDates(["server-2026-12-23.log", "client-2026-12-25.log", "server-2026-12-24.log", "server-old.log"], "server")).toEqual(["2026-12-24", "2026-12-23"]);
   });
 });
 

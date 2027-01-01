@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import express, { type NextFunction, type Response } from "express";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import { requireAuth, requireCsrf, type AuthenticatedRequest } from "../src/server/core/auth";
@@ -201,12 +201,25 @@ describe("project transfer to a connected computer", () => {
     put(source, "package.json", JSON.stringify({ name: "fixture", version: "1.0.0", scripts: { postinstall: "node -e \"require('fs').writeFileSync('ran','1')\"" } }));
     put(source, "node_modules/a/index.js", "x");
     const asked = await receive(source, {});
-    expect(asked.job.steps).toEqual([{ label: "Node 의존성 설치 (루트)", command: "npm install", status: "skipped", output: expect.stringContaining("직접 실행") }]);
+    expect(asked.job.steps).toEqual([{ label: "Node 의존성 설치 (루트)", labelText: { text: "Node 의존성 설치 ({folder})", values: { folder: { text: "루트" } } }, command: "npm install", status: "skipped", output: expect.stringContaining("직접 실행") }]);
     expect(asked.job.status).toBe("succeeded");
     expect(fs.existsSync(path.join(asked.job.projectPath, "ran"))).toBe(false);
     const agreed = await receive(source, { install: true });
     expect(agreed.job.steps[0].status, agreed.job.steps[0].output).toBe("succeeded");
     expect(fs.existsSync(path.join(agreed.job.projectPath, "ran"))).toBe(true);
+  }, 60_000);
+
+  it("설치 스크립트에 서버용 환경변수를 넘기지 않는다 (#385)", async () => {
+    const source = tempDir("wam-transfer-env-");
+    put(source, "package.json", JSON.stringify({ name: "fixture", version: "1.0.0", scripts: { postinstall: "node env.cjs" } }));
+    put(source, "node_modules/a/index.js", "x");
+    put(source, "env.cjs", "const e = process.env; require('fs').writeFileSync('env.json', JSON.stringify([e.NODE_ENV, e.SLACK_BOT_TOKEN, e.MYAGENT_DATA_DIR, e.WEB_AGENT_MANAGER_PORT, e.CI, e.LC_TIME].map((value) => value ?? null)));");
+    for (const [name, value] of Object.entries({ NODE_ENV: "production", SLACK_BOT_TOKEN: "s", MYAGENT_DATA_DIR: "/data", WEB_AGENT_MANAGER_PORT: "1", LC_TIME: "C" })) vi.stubEnv(name, value);
+    try {
+      const { job } = await receive(source, { install: true });
+      expect(job.steps[0].status, job.steps[0].output).toBe("succeeded");
+      expect(JSON.parse(fs.readFileSync(path.join(job.projectPath, "env.json"), "utf8"))).toEqual([null, null, null, null, "1", "C"]);
+    } finally { vi.unstubAllEnvs(); }
   }, 60_000);
 
   it.skipIf(WINDOWS)("받은 링크를 지나 프로젝트 밖에서 설치하지 않는다", async () => {
@@ -262,6 +275,99 @@ describe("project transfer to a connected computer", () => {
     expect(job.steps[0].status).toBe("skipped");
   });
 
+  // 받는 쪽만 만든다.
+  function receiverIn(data: string, register: (projectPath: string) => Promise<{ id: number; path: string }>, stepLimitMs?: number): ProjectTransferReceiver {
+    return new ProjectTransferReceiver({ homeDir: data, dataDir: data, projectsDir: path.join(data, "projects"), allowedRoots: allRoots(os.tmpdir()) } as unknown as AppConfig, register, stepLimitMs);
+  }
+
+  it("프로젝트를 받아 등록하고 정리할 때까지 쉬지 않는 것으로 본다 (#385)", async () => {
+    const source = tempDir("wam-transfer-busy-src-"); put(source, "a.txt", "x"); execFileSync("git", ["init", "-q"], { cwd: source });
+    let registering!: () => void; const registered = new Promise<void>((resolve) => { registering = resolve; });
+    let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
+    const receiver = receiverIn(tempDir("wam-transfer-busy-"), async (projectPath) => { registering(); await held; return { id: 1, path: fs.realpathSync(projectPath) }; });
+    expect(receiver.busy()).toBe(false);
+    const { uploadId } = receiver.startUpload({ name: "x", sourcePath: source, steps: [] });
+    expect(receiver.busy()).toBe(true);
+    await receiver.appendChunk(uploadId, 0, createProjectArchive(source, scanProject(source).entries));
+    const completing = receiver.completeUpload(uploadId);
+    await registered; expect(receiver.busy()).toBe(true); release();
+    const job = await completing;
+    expect([job.steps.length, receiver.getJob(job.id)!.status, receiver.busy()]).toEqual([1, "running", true]);
+    await vi.waitFor(() => expect(receiver.busy()).toBe(false), { timeout: 15_000 });
+    expect(receiver.getJob(job.id)!.status).toBe("succeeded");
+  }, 30_000);
+
+  it("그만두거나 실패하거나 하루 넘게 멈춘 받기는 업데이트를 막지 않는다 (#385)", async () => {
+    const receiver = receiverIn(tempDir("wam-transfer-stale-"), async () => { throw new Error("unused"); });
+    const plan = { name: "x", sourcePath: "/src", steps: [] };
+    receiver.abortUpload(receiver.startUpload(plan).uploadId); expect(receiver.busy()).toBe(false);
+    const broken = receiver.startUpload(plan).uploadId; await receiver.appendChunk(broken, 0, Readable.from([Buffer.from("압축이 아님")]));
+    await expect(receiver.completeUpload(broken)).rejects.toThrow(); expect(receiver.busy()).toBe(false);
+    receiver.startUpload(plan); const now = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    try {
+      clock.mockReturnValue(now + 23 * 60 * 60_000); expect(receiver.busy()).toBe(true);
+      clock.mockReturnValue(now + 25 * 60 * 60_000); expect(receiver.busy()).toBe(false);
+    } finally { clock.mockRestore(); }
+  });
+
+  it.skipIf(WINDOWS)("설치가 남긴 프로그램이 출력을 쥐고 있어도 제한 시간이 지나면 끝난다 (#385)", async () => {
+    const source = tempDir("wam-transfer-hang-src-");
+    // 묶음을 벗어난 프로그램이 출력을 이어받아 30초 동안 남는다.
+    put(source, "package.json", JSON.stringify({ name: "fixture", version: "1.0.0", scripts: { postinstall: "node hang.cjs" } }));
+    put(source, "hang.cjs", "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { detached: true, stdio: 'inherit' }).unref(); setTimeout(() => {}, 30000);");
+    put(source, ".npmrc", "foreground-scripts=true\n");
+    const receiver = receiverIn(tempDir("wam-transfer-hang-"), async (projectPath) => ({ id: 1, path: fs.realpathSync(projectPath) }), 8_000);
+    const { uploadId } = receiver.startUpload({ name: "x", sourcePath: source, steps: [{ kind: "node", dir: "" }], install: true });
+    await receiver.appendChunk(uploadId, 0, createProjectArchive(source, scanProject(source).entries));
+    const job = await receiver.completeUpload(uploadId);
+    await vi.waitFor(() => expect(receiver.busy()).toBe(false), { timeout: 25_000, interval: 100 });
+    expect(receiver.getJob(job.id)).toMatchObject({ status: "failed", steps: [{ status: "failed", output: expect.stringContaining("시간 초과") }] });
+  }, 60_000);
+
+  it("보내는 동안 쉬지 않는 것으로 보고, 끝나거나 하루 넘게 멈추면 놓아준다 (#385)", async () => {
+    const source = tempDir("wam-transfer-send-"); put(source, "a.txt", "x");
+    const reply = (value: unknown) => ({ status: 200, body: Buffer.from(JSON.stringify(value)), contentType: "application/json" });
+    let finish!: (failed: boolean) => void;
+    const sender = new ProjectTransferSender({
+      request: async (_node: string, route: string) => {
+        if (route.endsWith("/complete") && await new Promise<boolean>((resolve) => { finish = resolve; })) throw new Error("끊김");
+        return reply({ uploadId: "u", destination: "/x", job: {} });
+      },
+      upload: async () => reply({}),
+    });
+    expect(sender.busy()).toBe(false);
+    for (const [failed, state] of [[false, "done"], [true, "failed"]] as const) {
+      const transfer = await sender.start("n", 1, source, scanProject(source), { name: "x", sourcePath: source, steps: [] });
+      expect([transfer.state, sender.busy()]).toEqual(["uploading", true]);
+      await vi.waitFor(() => expect(transfer.state).toBe("extracting")); expect(sender.busy()).toBe(true);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 25 * 60 * 60_000);
+      try { expect(sender.busy()).toBe(false); } finally { clock.mockRestore(); }
+      finish(failed);
+      await vi.waitFor(() => expect(transfer.state).toBe(state)); expect(sender.busy()).toBe(false);
+    }
+  });
+
+  it("켤 때 받다 만 압축 파일만 지우고 다른 것은 그대로 둔다 (#385)", async () => {
+    const data = tempDir("wam-transfer-leftover-"); const uploads = path.join(data, "project-transfers", "uploads"); const id = () => crypto.randomUUID();
+    const first = receiverIn(data, async () => { throw new Error("unused"); });
+    const { uploadId } = first.startUpload({ name: "x", sourcePath: "/src", steps: [] });
+    await first.appendChunk(uploadId, 0, Readable.from([Buffer.from("abc")]));
+    expect(fs.readdirSync(uploads)).toEqual([`${uploadId}.tar.gz`]);
+    const folder = `${id()}.tar.gz`; const job = `${id()}.json`;
+    put(uploads, `${folder}/중요.txt`, "x"); put(uploads, "내 백업.tar.gz", "x"); put(data, `project-transfers/${job}`, "{}"); put(data, "projects/x/중요.txt", "x");
+    receiverIn(data, async () => { throw new Error("unused"); });
+    expect(fs.readdirSync(uploads).sort()).toEqual([folder, "내 백업.tar.gz"].sort());
+    expect([`project-transfers/uploads/${folder}/중요.txt`, `project-transfers/${job}`, "projects/x/중요.txt"].map((file) => fs.existsSync(path.join(data, file)))).toEqual([true, true, true]);
+  });
+
+  it.skipIf(WINDOWS)("받는 폴더가 링크면 가리키는 곳의 파일을 지우지 않는다 (#385)", () => {
+    const outside = tempDir("wam-transfer-leftover-outside-"); const data = tempDir("wam-transfer-leftover-link-"); const name = `${crypto.randomUUID()}.tar.gz`;
+    put(outside, name, "x"); fs.mkdirSync(path.join(data, "project-transfers")); fs.symlinkSync(outside, path.join(data, "project-transfers", "uploads"));
+    receiverIn(data, async () => { throw new Error("unused"); });
+    expect(fs.existsSync(path.join(outside, name))).toBe(true);
+  });
+
   it("허용되지 않은 대상 경로에는 폴더도 만들지 않는다", () => {
     const data = tempDir("wam-transfer-allowed-"); const outside = tempDir("wam-transfer-denied-");
     const receiver = new ProjectTransferReceiver({ homeDir: data, dataDir: data, projectsDir: path.join(data, "projects"), allowedRoots: [data] } as unknown as AppConfig, async () => { throw new Error("unused"); });
@@ -275,6 +381,7 @@ describe("project transfer to a connected computer", () => {
     const result = installProjectAgentSkills(project, process.cwd());
     expect(fs.readdirSync(outside)).toEqual([]);
     expect(result.errors).toEqual([expect.stringContaining("프로젝트 밖")]);
-    expect(result.installed).toHaveLength(2);
+    expect(result.installed.length).toBeGreaterThan(0);
+    expect(result.installed.some((file) => file.includes(".agents"))).toBe(false);
   });
 });

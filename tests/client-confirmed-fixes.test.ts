@@ -100,6 +100,8 @@ describe("Git 브랜치 위젯 폴링", () => {
   it("갱신 시작마다 작업공간을 비우지 않는다", () => {
     expect(shouldClearWorkspaceBeforeLoad()).toBe(false);
     const load = source("src/client/components/GitBranchControl.tsx").match(/async function load\(\)[\s\S]*?\n  \}/)?.[0] ?? "";
-    expect(load).not.toMatch(/setWorkspace\(null\)/);
+    // 응답을 받은 뒤 저장소가 아니라고 알게 됐을 때만 비운다.
+    expect(load).toContain("await api(");
+    expect(load.split("await api(")[0]).not.toMatch(/setWorkspace\(null\)/);
   });
 });

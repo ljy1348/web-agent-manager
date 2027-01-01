@@ -53,6 +53,8 @@ export interface AgentAccountRecord {
 export interface AgentAccountSummary extends AgentAccountRecord {
   authenticated: boolean;
   chatCount: number;
+  // 다른 계정으로 옮긴 채팅이 이 계정에 남겨 둔 대화의 수(#435)
+  savedConversations: number;
 }
 
 export type UsageMonitorScope = "default" | "all";

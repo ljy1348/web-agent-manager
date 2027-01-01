@@ -29,12 +29,13 @@ export function isProvider(value: unknown): value is Provider {
 // 모든 공급자에 똑같이 넣지 못한 기능과 그 이유. 여기에 이유를 적지 않은 누락은 결함이다.
 export const PROVIDER_EXCEPTIONS = {
   extraAccounts: { antigravity: "CLI에 데이터 폴더를 따로 지정하는 설정이 없어 기본 계정만 쓴다(#195)." },
-  resetCredits: { grok: "CLI에 사용량 초기화권이 없다.", antigravity: "CLI에 사용량 초기화권이 없다." },
+  resetCredits: { grok: "CLI에 사용량 초기화권이 없다.", antigravity: "대화 화면(/usage)에서만 보이고 조회 명령(agy usage --json)은 주지 않는다(#352)." },
   planReview: { antigravity: "CLI에 계획을 확인받는 화면이 없다." },
   promptSuggestion: { codex: "CLI에 다음 문장을 제안하는 기능이 없다.", antigravity: "CLI에 다음 문장을 제안하는 기능이 없다." },
   turnHooks: { antigravity: "요약 DB와 화면으로 작업 상태를 안다. 훅은 작업 폴더 밖 확인(#268)에만 쓴다." },
   startupMemoryHook: { grok: "실행 인자(--rules)로 전달한다.", antigravity: "실행 인자(--add-dir)로 전달한다." },
   automaticRecordCleanup: { claude: "사용량 조회 기록은 별도 정리(removeUsageOnlyRecords)가 맡는다." },
+  limitRecord: { grok: "한도를 화면에만 알리고 기록에는 남기지 않는다(#316).", antigravity: "한도를 화면에만 알리고 기록에는 남기지 않는다(#316)." },
 } as const satisfies Record<string, Partial<Record<Provider, string>>>;
 
 export type ProviderFeature = keyof typeof PROVIDER_EXCEPTIONS;

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { isIP } from "node:net";
+import type { Duplex } from "node:stream";
 import { readProductEnv } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { createLogger } from "../core/logger";
@@ -45,7 +46,8 @@ export class DirectLinks {
   private closed = false;
 
   constructor(private readonly transport: DirectTransport, private readonly hub: TunnelHub, private readonly settings: DirectLinkSettings,
-    private readonly key: (nodeId: string) => Buffer | undefined, private readonly exchange: Exchange, private readonly stun: string[] = stunServers()) {
+    private readonly key: (nodeId: string) => Buffer | undefined, private readonly exchange: Exchange, private readonly stun: string[] = stunServers(),
+    private readonly visit?: (nodeId: string, psk: Buffer, socket: Duplex) => void) {
     // 컴퓨터가 새로 연결되면 망이 바뀌었을 수 있으니 지난 실패와 상관없이 다시 시도한다.
     hub.onReady = (nodeId) => { const state = this.state(nodeId); if (state.attempt) return; state.failures = 0; this.schedule(nodeId, 1_000); };
     hub.onGone = (nodeId) => this.forget(nodeId);
@@ -114,7 +116,7 @@ export class DirectLinks {
           this.hub.setDirect(nodeId, psk, () => this.transport.openStream(link));
         },
         closed,
-        stream: (socket) => this.hub.acceptDirect(nodeId, psk, socket),
+        stream: (socket) => { if (this.visit) this.visit(nodeId, psk, socket); else socket.destroy(); },
       }, this.stun);
       const reply = await this.exchange(nodeId, offer);
       if (reply.status !== 200 || !reply.sdp) { refused = true; throw new Error(reply.status === 409 ? "상대 컴퓨터에서 직접 연결을 꺼 두었습니다." : "상대 컴퓨터의 WAM이 직접 연결을 지원하지 않습니다."); }

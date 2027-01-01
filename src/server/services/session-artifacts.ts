@@ -6,6 +6,7 @@ import { windowsName } from "../core/instruction-files";
 import { isSecretFileName } from "../core/secret-files";
 import { foldFileName } from "../core/security";
 import { chatWorkspacePath, getProjectPath } from "../routes/helpers";
+import { TextError } from "../core/text-error";
 
 const SAFE_SESSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
 const CLAUDE_TMP_DIR_NAME = /^claude-\d+$/;
@@ -37,17 +38,17 @@ export function isSafeSessionId(value: string | null | undefined): value is stri
 // 허용 루트 내부의 상대 경로에 숨김 폴더(.system_generated·.env 등)나 키·자격증명 파일이 없는지 검증한다.
 export function assertSafeArtifactRelativePath(relativePath: string): void {
   if (!relativePath || path.isAbsolute(relativePath) || relativePath.includes("\0")) {
-    throw new Error("유효하지 않은 산출물 경로입니다.");
+    throw new TextError("유효하지 않은 산출물 경로입니다.");
   }
   const segments = relativePath.split(/[\\/]+/).filter(Boolean);
-  if (!segments.length) throw new Error("유효하지 않은 산출물 경로입니다.");
+  if (!segments.length) throw new TextError("유효하지 않은 산출물 경로입니다.");
   // 파일 시스템이 같은 파일로 여는 다른 표기(대소문자·보이지 않는 글자, Windows의 끝 점과 스트림 이름)를 맞춰 본다.
   for (const segment of segments.map((name) => foldFileName(windowsName(name)))) {
     if (segment === "." || segment === ".." || segment.startsWith(".")) {
-      throw new Error("숨김 경로 또는 상위 경로 산출물은 열 수 없습니다.");
+      throw new TextError("숨김 경로 또는 상위 경로 산출물은 열 수 없습니다.");
     }
     if (isSecretFileName(segment)) {
-      throw new Error("민감한 산출물 파일은 열 수 없습니다.");
+      throw new TextError("민감한 산출물 파일은 열 수 없습니다.");
     }
   }
 }
@@ -241,25 +242,25 @@ export function resolveSessionArtifactPath(
   options: SessionArtifactOptions = {},
 ): { target: string; relativePath: string } {
   if (!requestedPath || requestedPath.includes("\0")) {
-    throw new Error("유효하지 않은 산출물 경로입니다.");
+    throw new TextError("유효하지 않은 산출물 경로입니다.");
   }
   const normalizedRequest = requestedPath.trim();
   if (!path.isAbsolute(normalizedRequest) && !/^[a-zA-Z]:[\\/]/.test(normalizedRequest)) {
-    throw new Error("세션 산출물은 절대 경로로만 조회할 수 있습니다.");
+    throw new TextError("세션 산출물은 절대 경로로만 조회할 수 있습니다.");
   }
   const roots = allowedSessionArtifactRoots(database, workspaces, projectId, chatId, options);
-  if (!roots.length) throw new Error("허용된 세션 산출물 경로가 아닙니다.");
+  if (!roots.length) throw new TextError("허용된 세션 산출물 경로가 아닙니다.");
 
   let actualTarget: string;
   try {
     actualTarget = fs.realpathSync(normalizedRequest);
   } catch {
-    throw new Error("산출물 파일을 찾을 수 없습니다.");
+    throw new TextError("산출물 파일을 찾을 수 없습니다.");
   }
   const matchedRoot = roots.find((root) => isInsideRoot(root, actualTarget));
-  if (!matchedRoot) throw new Error("허용된 세션 산출물 경로가 아닙니다.");
+  if (!matchedRoot) throw new TextError("허용된 세션 산출물 경로가 아닙니다.");
 
-  if (!fs.statSync(actualTarget).isFile()) throw new Error("산출물 대상이 파일이 아닙니다.");
+  if (!fs.statSync(actualTarget).isFile()) throw new TextError("산출물 대상이 파일이 아닙니다.");
   const relativePath = path.relative(matchedRoot, actualTarget);
   assertSafeArtifactRelativePath(relativePath);
   // Windows의 짧은 이름(ID_RSA~1)처럼 적은 이름이 달라도 디스크에 적힌 이름으로 다시 본다.

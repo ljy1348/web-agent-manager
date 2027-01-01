@@ -1,0 +1,3 @@
+# 시험이 글자 그대로 읽는 파일. 윈도우 Git의 기본 설정이 줄 끝을 CRLF로 바꾸면 시험이 실패한다.
+tests/fixtures/** text eol=lf
+.github/workflows/** text eol=lf

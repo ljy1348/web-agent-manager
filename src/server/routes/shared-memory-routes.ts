@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { requireAdmin, requireRegularAccount, type AuthenticatedRequest } from "../core/auth";
 import { MAX_MEMORY_BYTES, type SharedMemoryService } from "../services/shared-memory";
+import { TextError } from "../core/text-error";
 
 // 네 공급자가 함께 쓰는 공용 기억을 보고 고치는 API(#165). 연결된 컴퓨터에도 허용된 instructions 아래에 둔다.
 export function createSharedMemoryRouter(memories: SharedMemoryService): Router {
@@ -8,7 +9,7 @@ export function createSharedMemoryRouter(memories: SharedMemoryService): Router 
   const project = (value: unknown): number | null => {
     if (value === undefined || value === null || value === "") return null;
     const id = Number(value);
-    if (!Number.isInteger(id) || id < 1) throw new Error("프로젝트 번호가 올바르지 않습니다.");
+    if (!Number.isInteger(id) || id < 1) throw new TextError("프로젝트 번호가 올바르지 않습니다.");
     return id;
   };
   router.get("/instructions/memories", requireRegularAccount, (request, response, next) => {

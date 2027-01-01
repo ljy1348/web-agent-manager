@@ -109,7 +109,7 @@ describe("Codex 세션 기록 파싱", () => {
     };
     expect(adapter.createLaunch("/tmp", "session-1", undefined, profile).args).toEqual([
       "resume", "session-1", "--no-alt-screen", "--sandbox", "workspace-write", "--ask-for-approval", "on-request",
-      "--model", "gpt-profile", "--config", "model_reasoning_effort=\"high\"", "--add-dir", "/tmp/approved-extra", "-C", "/tmp",
+      "--model", "gpt-profile", "--config", "model_reasoning_effort='high'", "--add-dir", "/tmp/approved-extra", "-C", "/tmp",
     ]);
     expect(() => adapter.createLaunch("/tmp", undefined, undefined, { ...profile, allowedTools: ["Read"] })).toThrow("allow/deny");
   });
@@ -349,6 +349,43 @@ describe("Codex 세션 기록 파싱", () => {
     expect(session?.turnEndedAt).toBe("2026-07-06T13:37:10.000Z");
   });
 
+  it("사용자가 멈춘 턴은 진행 글을 답으로 보지 않고, 이어서 끝낸 턴은 답으로 본다 (#339)", () => {
+    const user = (text: string, second: number) => ({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] }, timestamp: `2026-12-29T12:00:0${second}.000Z` });
+    const said = (text: string, second: number) => ({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text }] }, timestamp: `2026-12-29T12:00:0${second}.000Z` });
+    const records = [{ type: "session_meta", payload: { id: "stop", cwd: "/workspace/sample" }, timestamp: "2026-12-29T12:00:00.000Z" }, user("계획해", 1), said("먼저 구조를 살펴보겠습니다", 2),
+      { type: "event_msg", payload: { type: "turn_aborted", turn_id: "t1", reason: "interrupted" }, timestamp: "2026-12-29T12:00:03.000Z" }];
+    const stopped = new CodexAdapter().parseHistoryFile(writeHistory(records)); expect(stopped).toMatchObject({ turnEndedAt: "2026-12-29T12:00:03.000Z", turnInterrupted: true });
+    const done = new CodexAdapter().parseHistoryFile(writeHistory([...records, user("계속", 4), said("계획입니다", 5), { type: "event_msg", payload: { type: "task_complete", turn_id: "t2" }, timestamp: "2026-12-29T12:00:06.000Z" }]));
+    expect(done).toMatchObject({ turnEndedAt: "2026-12-29T12:00:06.000Z", turnInterrupted: false });
+    // 멈춘 표시는 다음 턴에 남지 않는다.
+    const failed = new CodexAdapter().parseHistoryFile(writeHistory([...records, user("계속", 4), { type: "event_msg", payload: { type: "error", message: "invalid model" }, timestamp: "2026-12-29T12:00:06.000Z" }]));
+    expect(failed).toMatchObject({ turnEndedAt: "2026-12-29T12:00:06.000Z", turnInterrupted: false });
+  });
+
+  it("event_msg의 error와 turn_aborted 사유도 턴 종료와 오류 메시지로 기록한다 (#339)", () => {
+    const file = writeHistory([
+      { type: "session_meta", payload: { id: "err-session", cwd: "/workspace/sample" }, timestamp: "2026-12-29T12:00:00.000Z" },
+      { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "확인" }] }, timestamp: "2026-12-29T12:00:01.000Z" },
+      { type: "event_msg", payload: { type: "error", turn_id: "t1", message: "The 'gpt-6.2-sol' model is not supported", will_retry: true }, timestamp: "2026-12-29T12:00:02.000Z" },
+      { type: "event_msg", payload: { type: "error", turn_id: "t1", message: "The 'gpt-6.2-sol' model is not supported" }, timestamp: "2026-12-29T12:00:03.000Z" },
+      { type: "event_msg", payload: { type: "task_complete", turn_id: "t1", error: { message: "The 'gpt-6.2-sol' model is not supported" } }, timestamp: "2026-12-29T12:00:04.000Z" },
+    ]);
+    const session = new CodexAdapter().parseHistoryFile(file);
+    expect(session?.turnEndedAt).toBe("2026-12-29T12:00:04.000Z");
+    const errors = session?.messages.filter((item) => item.role === "system" && item.kind === "error") ?? [];
+    expect(errors).toHaveLength(1);
+    expect(errors[0].content).toContain("gpt-6.2-sol");
+
+    const aborted = writeHistory([
+      { type: "session_meta", payload: { id: "abort-session", cwd: "/workspace/sample" }, timestamp: "2026-12-29T12:00:00.000Z" },
+      { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "확인" }] }, timestamp: "2026-12-29T12:00:01.000Z" },
+      { type: "event_msg", payload: { type: "turn_aborted", turn_id: "t2", reason: "model_not_found" }, timestamp: "2026-12-29T12:00:05.000Z" },
+    ]);
+    const abortedSession = new CodexAdapter().parseHistoryFile(aborted);
+    expect(abortedSession?.turnEndedAt).toBe("2026-12-29T12:00:05.000Z");
+    expect(abortedSession?.messages.at(-1)).toMatchObject({ role: "system", kind: "error", content: "model_not_found" });
+  });
+
   it("시작 배너의 정적 문구는 승인 요청으로 오인하지 않는다", () => {
     const banner = [
       "╭──────────────────────────────────────────────────────╮",
@@ -441,7 +478,7 @@ describe("Codex 세션 기록 파싱", () => {
       "› Explain this codebase",
     ].join("\n");
     const hint = new CodexAdapter().detectApproval(screen);
-    expect(hint?.requestType).toBe("rate_limit_options");
+    expect(hint?.requestType).toBe("session_limit_notice");
     expect(hint?.summary).toContain("try again at 2:15 PM");
   });
 
@@ -454,7 +491,7 @@ describe("Codex 세션 기록 파싱", () => {
       "› Improve documentation in @filename",
     ].join("\n");
     const hint = new CodexAdapter().detectApproval(screen);
-    expect(hint?.requestType).toBe("rate_limit_options");
+    expect(hint?.requestType).toBe("session_limit_notice");
     expect(hint?.summary).toContain("Jul 13th, 2026 12:14 AM");
   });
 
@@ -476,8 +513,15 @@ describe("Codex 세션 기록 파싱", () => {
       "  Enter to confirm · Esc to cancel",
     ].join("\n");
     const adapter = new CodexAdapter();
+    expect(adapter.detectApproval(screen)?.requestType).toBe("rate_limit_options");
     expect(adapter.resolveRateLimitInput("accept", screen)).toBe("1\r");
     expect(adapter.resolveRateLimitInput("acceptForSession", screen)).toBe("2\r");
+  });
+
+  it("한도 안내 뒤에 글을 보냈으면 지난 안내로 보고, 쓰던 글이 바뀌어도 같은 안내로 본다 (#362)", () => {
+    const adapter = new CodexAdapter(); const notice = "■ You've hit your usage limit. Upgrade to Pro, or try again at 2:15 PM.";
+    expect(adapter.detectApproval([notice, "", "› 이어서 해 줘", "", "• 마쳤습니다.", "", "› Explain this codebase"].join("\n"))).toBeNull();
+    for (const draft of ["Explain this codebase", "쓰던 글"]) expect(adapter.detectApproval([notice, "", `› ${draft}`, "", "  gpt-6.2-sol high · ~/work"].join("\n"))).toEqual({ requestType: "session_limit_notice", summary: notice });
   });
 
   it("코드·diff에 포함된 try again 문자열은 사용량 한도 화면으로 오인하지 않는다", () => {

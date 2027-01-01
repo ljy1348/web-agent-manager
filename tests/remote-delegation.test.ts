@@ -1,7 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { normalizeGitRemote } from "../src/server/services/remote-delegation";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizeGitRemote, projectHint } from "../src/server/services/remote-delegation";
+import { exportHead } from "../src/server/services/task-workspaces";
 import { parseRoutingSettings } from "../src/server/services/work-router";
 import { connect, installation, runCleanups, type Installation, type Sent } from "./support/two-computers";
+import { noteLimitSeen } from "../src/server/services/turn-results";
 
 let main: Awaited<ReturnType<typeof connect>>["main"];
 let pc: Installation;
@@ -36,6 +43,41 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
     expect(main.database.prepare("SELECT project_id FROM remote_delegations").all()).toEqual([{ project_id: 1 }, { project_id: 1 }]);
   });
 
+  it("AI가 맡기면 결과를 영어로 쓰라고 하고, 사용자가 화면에서 맡기면 하지 않는다. 다른 컴퓨터도 같다 (#413)", async () => {
+    const asked = "Write your final report and any question to the parent in English";
+    await send({ idempotencyKey: "ai" }); await send({ idempotencyKey: "user", fromUser: true });
+    expect(pc.state.received.map((item) => item.text.includes(asked))).toEqual([true, false]);
+    expect(pc.state.received[1].text).toContain("[WAM 위임 안내]");
+    const here = (fromUser: boolean) => main.bridge.execute({ method: "delegation.send", params: { sourceChatId: 7, projectId: 1, provider: "codex", prompt: "정리해 주세요.", createNew: true, ...(fromUser ? { fromUser } : {}) } });
+    await here(false); await here(true);
+    expect(main.state.received.map((item) => item.text.includes(asked))).toEqual([true, false]);
+  });
+
+  it("다른 컴퓨터에 맡긴 리뷰도 한도가 끝나면 멈추고, 같은 키로 다시 맡기면 다음 순위를 고른다 (#316)", async () => {
+    const [first, second] = ["gpt-6.3-astra", "gpt-6.1-terra"];
+    main.router(main.federation).saveReviewModels([first, second].map((model) => ({ provider: "codex", model, effort: null })));
+    pc.state.reply = () => null;
+    const review = (extra: Record<string, unknown> = {}) => send({ provider: undefined, work: { kind: "review", difficulty: "medium" }, idempotencyKey: "review", ...extra }) as Promise<Sent & { route: Record<string, unknown> }>;
+    const sent = await review();
+    expect(sent.route).toMatchObject({ model: first, reviewer: 1, computerId: "node-1" });
+    const limit = (id: number) => { pc.database.prepare("INSERT INTO rate_limit_waits(chat_id, provider) VALUES (?, 'codex')").run(id); noteLimitSeen(pc.database, id, "한도"); };
+    limit(sent.delegation.target_chat_id);
+    expect(await wait(sent.delegation.id)).toMatchObject({ delegation: { status: "failed", error: expect.stringContaining("한도가 끝나") } });
+    expect(pc.database.prepare("SELECT COUNT(*) AS count FROM rate_limit_waits").get()).toEqual({ count: 0 });
+    const next = await review();
+    expect(next.route).toMatchObject({ model: second, reviewer: 2 });
+    // 이어서 시킨 확인 리뷰도 같다.
+    pc.state.reply = () => "필수 1건"; pc.finish(next.delegation.target_chat_id, "필수 1건"); await wait(next.delegation.id);
+    pc.state.reply = () => null;
+    const again = await send({ provider: undefined, targetChatId: next.delegation.target_chat_id, idempotencyKey: "again" });
+    limit(next.delegation.target_chat_id);
+    expect(await wait(again.delegation.id)).toMatchObject({ delegation: { status: "failed" } });
+    await expect(review({ idempotencyKey: "third" })).rejects.toThrow(/1순위.*한도가 끝났습니다.*2순위.*한도가 끝났습니다/);
+    // 리뷰가 아닌 작업은 풀리기를 기다린다.
+    const other = await send({ idempotencyKey: "other" }); limit(other.delegation.target_chat_id);
+    expect(await wait(other.delegation.id, 1)).toMatchObject({ timedOut: true });
+  });
+
   it("자식의 질문을 부모에게 전하고 답을 돌려준다", async () => {
     pc.state.reply = (_chatId, text) => text.includes("질문에 답했습니다") ? "저장 버튼으로 했습니다" : null;
     const sent = await send();
@@ -58,7 +100,7 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
   it("검사 채팅에는 다시 물을 때도 질문 안내를 붙이지 않고, 옛 버전에서 온 질문은 부모를 깨우지 않고 답한다 (#257)", async () => {
     const child = await send(); const verify = main.bridge as unknown as { startVerification(request: Record<string, unknown>): Promise<Sent> };
     pc.state.reply = (_chatId, text) => text.includes("질문에 답했습니다") ? "확인하지 못했습니다" : null;
-    const again = await verify.startVerification({ chatId: 7, place: "node-1", branch: "", bundle: "", prompt: "다시 답하세요.", provider: "codex", key: "scan:a:again", targetChatId: child.delegation.target_chat_id });
+    const again = await verify.startVerification({ chatId: 7, place: "node-1", branch: "", bundleFile: "", prompt: "다시 답하세요.", provider: "codex", key: "scan:a:again", targetChatId: child.delegation.target_chat_id });
     expect(pc.state.received.at(-1)!.text).toBe("다시 답하세요.");
     const received = pc.database.prepare("SELECT id, target_chat_id FROM delegations ORDER BY rowid DESC LIMIT 1").get() as { id: string; target_chat_id: number };
     const pcBridge = pc.bridge(); pcBridge.enableDelivery();
@@ -90,6 +132,18 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
     expect((await wait(unlinked.delegation.id)).delegation).toMatchObject({ status: "failed", error: expect.stringContaining("연결이 해제") });
   });
 
+  it("맡긴 뒤 상태만 볼 수 있게 바뀐 컴퓨터의 작업은 실패로 보지 않고, 다시 바꾸면 결과를 가져온다 (#275)", async () => {
+    pc.state.reply = () => null;
+    const sent = await send(); const [node] = link.nodes;
+    link.nodes = [{ ...node, access: "view" }];
+    const blocked = await wait(sent.delegation.id, 1);
+    expect(blocked).toMatchObject({ timedOut: true, delegation: { status: "sent", completed_at: null }, note: expect.stringContaining("상태만 볼 수 있게 바뀌어") });
+    link.nodes = [node];
+    pc.state.reply = () => "끝";
+    await pc.sessions.sendPrompt(sent.delegation.target_chat_id, pc.state.received[0].text, null);
+    expect(await wait(sent.delegation.id)).toMatchObject({ delegation: { status: "completed", offline_since: null } });
+  });
+
   it("맡기는 요청이 닿은 뒤 연결이 끊기면 실패로 보지 않고 같은 작업의 결과를 가져온다", async () => {
     link.cut = true;
     const sent = await send();
@@ -102,6 +156,106 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
     expect(pc.database.prepare("SELECT COUNT(*) AS count FROM chats").get()).toEqual({ count: 1 }); expect(pc.state.received).toHaveLength(1);
   });
 
+  it("첫 답을 잃은 작업은 그 뒤 권한이 바뀌거나 오래 지나도 실패로 보지 않아, 다른 곳에 또 맡기지 않는다 (#275)", async () => {
+    link.cut = true; const sent = await send(); link.cut = false; const [node] = link.nodes;
+    const long = (): void => { main.database.prepare("UPDATE remote_delegations SET created_at = '2020-01-01T00:00:00.000Z'").run(); };
+    for (const change of [() => { link.refused = true; }, () => { link.refused = false; link.nodes = [{ ...node, access: "view" }]; }, () => { link.nodes = [node]; link.online = false; }]) {
+      change(); expect(await main.remote.status({ delegationId: sent.delegation.id })).toMatchObject({ delegation: { status: "pending", error: null } });
+      long(); expect(await main.remote.status({ delegationId: sent.delegation.id })).toMatchObject({ delegation: { status: "pending", error: null } });
+    }
+    link.online = true;
+    expect(await wait(sent.delegation.id)).toMatchObject({ delegation: { status: "completed" }, result: { response: "끝냈습니다" } });
+    expect(pc.database.prepare("SELECT COUNT(*) AS count FROM chats").get()).toEqual({ count: 1 }); expect(pc.state.received).toHaveLength(1);
+  });
+
+  const chatCount = (): number => (pc.database.prepare("SELECT COUNT(*) AS count FROM chats").get() as { count: number }).count;
+  it("닿았는지 모르는 작업을 멈추면 시작 요청을 다시 보내지 않고, 늦게 도착한 시작도 실행하지 않는다", async () => {
+    link.lost = true; const sent = await send(); link.lost = false;
+    expect(await main.remote.stop(sent.delegation.id)).toBe(true);
+    expect(await main.remote.status({ delegationId: sent.delegation.id })).toMatchObject({ delegation: { status: "failed", error: "사용자가 멈췄습니다." } });
+    const { request_json } = main.database.prepare("SELECT request_json FROM remote_delegations").get() as { request_json: string };
+    expect((await call("/agent-delegations/external", "POST", JSON.parse(request_json))).status).toBe(400);
+    expect(chatCount()).toBe(0); expect(pc.state.received).toEqual([]);
+  });
+
+  it("답만 잃은 작업을 멈추면 이미 시작한 채팅을 닫고, 취소를 모르는 옛 버전이면 확인하지 못했다고 알린다", async () => {
+    pc.state.reply = () => null;
+    link.cut = true; const sent = await send(); link.cut = false;
+    await main.remote.stop(sent.delegation.id);
+    expect(pc.state.stopped).toHaveLength(1); expect(chatCount()).toBe(1);
+    link.lost = true; const old = await send({ idempotencyKey: "old" }); link.lost = false; link.supported = false;
+    await main.remote.stop(old.delegation.id);
+    expect(await main.remote.status({ delegationId: old.delegation.id })).toMatchObject({ delegation: { status: "failed", error: expect.stringContaining("확인하지 못했습니다") } });
+    expect(chatCount()).toBe(1);
+  });
+
+  it("이미 끝난 일도 멈추면 켜져 있는 채팅을 닫고, 사용자가 이어 쓰는 채팅은 그대로 둔다 (#400)", async () => {
+    const [first, second] = [await send(), await send({ idempotencyKey: "second" })];
+    for (const { delegation } of [first, second]) expect((await wait(delegation.id)).delegation.status).toBe("completed");
+    pc.database.prepare("UPDATE chats SET origin = 'user' WHERE id = ?").run(second.delegation.target_chat_id);
+    await main.remote.stop(first.delegation.id); await main.remote.stop(second.delegation.id);
+    expect(pc.state.stopped).toEqual([first.delegation.target_chat_id]);
+  });
+
+  it("준비하는 사이 취소하면 채팅을 만들지 않는다", async () => {
+    const bridge = pc.bridge(); const body = { idempotencyKey: "main:late", prompt: "테스트를 고쳐 주세요.", depth: 1, provider: "codex", parentLabel: "메인 WAM", project: { name: "shop", remote: "github.com/team/shop" } };
+    const starting = expect(bridge.receiveExternal(body)).rejects.toThrow("취소한 작업");
+    expect(await bridge.cancelExternal("main:late")).toEqual({ cancelled: true });
+    await starting; expect(chatCount()).toBe(0);
+  });
+
+  it("코드를 보내는 사이 멈춘 확인은 맡기지 않는다", async () => {
+    let running = true; const request = main.federation.request;
+    main.federation.request = async (...args) => { const reply = await request(...args); if (args[1].endsWith("/workspaces/receive")) running = false; return reply; };
+    const folder = main.directory(1);
+    for (const args of [["config", "user.email", "a@example.com"], ["config", "user.name", "a"], ["commit", "-q", "--allow-empty", "-m", "처음"]]) execFileSync("git", ["-C", folder, ...args]);
+    const bundleFile = path.join(folder, "..", "code.bundle"); await exportHead(folder, bundleFile);
+    await expect((main.bridge as unknown as { startVerification(request: unknown): Promise<unknown> }).startVerification({ chatId: 7, place: "node-1", branch: "wam/12345678/scan-1", bundleFile, prompt: "확인", provider: "codex", key: "scan:1", valid: () => running })).rejects.toThrow("그사이 멈춘");
+    expect(running).toBe(false); expect(chatCount()).toBe(0); expect(main.database.prepare("SELECT * FROM remote_delegations").all()).toEqual([]);
+  });
+
+  it("40MB가 넘는 코드도 이 컴퓨터와 다른 컴퓨터에서 확인하고, 나눠 받지 못하는 옛 버전이면 이유를 알린다 (#397)", async () => {
+    const folder = main.directory(1); const size = 45 * 1024 * 1024; const bundleFile = path.join(folder, "..", "code.bundle");
+    fs.writeFileSync(path.join(folder, "big.bin"), crypto.randomBytes(size));
+    for (const args of [["config", "user.email", "a@example.com"], ["config", "user.name", "a"], ["add", "."], ["commit", "-q", "-m", "큰 파일"]]) execFileSync("git", ["-C", folder, ...args]);
+    await exportHead(folder, bundleFile); const { startVerification } = (main.bridge.securityScans as unknown as { dependencies: { startVerification(request: object): Promise<Sent> } }).dependencies;
+    const verify = (place: string, key: string): Promise<Sent> => startVerification({ chatId: 7, place, branch: "wam/12345678/scan-1", bundleFile, prompt: "확인", provider: "codex", key });
+    for (const [place, side] of [["", main], ["node-1", pc]] as const) {
+      const { delegation } = await verify(place, `scan:${place}`);
+      const { workspace } = side.database.prepare("SELECT worktree_path AS workspace FROM chats WHERE id = ?").get(delegation.target_chat_id) as { workspace: string };
+      expect(fs.statSync(path.join(workspace, "big.bin")).size, place).toBe(size);
+    }
+    // 다 쓴 묶음은 남기지 않는다.
+    expect(pc.bundles()).toEqual([]);
+    link.legacy = true; await expect(verify("node-1", "scan:old")).rejects.toThrow("옛 버전이라 40MB까지만");
+    expect(chatCount()).toBe(1);
+  }, 60_000);
+
+  it("첫 답을 잃은 뒤 저쪽 프로젝트를 빼도 이미 시작한 작업의 결과를 가져온다", async () => {
+    link.cut = true; const sent = await send(); link.cut = false;
+    pc.database.prepare("UPDATE projects SET active = 0").run();
+    expect(await wait(sent.delegation.id)).toMatchObject({ delegation: { status: "completed" }, result: { response: "끝냈습니다" } }); expect(chatCount()).toBe(1);
+  });
+
+  it("첫 답을 잃은 리뷰가 한도로 멈춰도 저쪽에서 또 시작하지 않고, 다시 맡기면 다음 순위로 간다", async () => {
+    main.router(main.federation).saveReviewModels(["gpt-6.3-astra", "gpt-6.1-terra"].map((model) => ({ provider: "codex", model, effort: null })));
+    pc.state.reply = () => null;
+    const review = () => send({ provider: undefined, work: { kind: "review", difficulty: "medium" }, idempotencyKey: "review" }) as Promise<Sent & { route: Record<string, unknown> }>;
+    const request = main.federation.request;
+    main.federation.request = async (...args) => { link.cut = args[1] === "/agent-delegations/external"; try { return await request(...args); } finally { link.cut = false; } };
+    const sent = await review(); main.federation.request = request;
+    pc.database.prepare("INSERT INTO rate_limit_waits(chat_id, provider) SELECT id, 'codex' FROM chats").run();
+    noteLimitSeen(pc.database, (pc.database.prepare("SELECT id FROM chats").get() as { id: number }).id, "한도");
+    const { id } = pc.database.prepare("SELECT id FROM delegations").get() as { id: string }; await pc.bridge().externalStatus(id);
+    expect(await wait(sent.delegation.id)).toMatchObject({ delegation: { status: "failed", error: expect.stringContaining("한도가 끝나") } }); expect(chatCount()).toBe(1);
+    expect((await review()).route).toMatchObject({ reviewer: 2 }); expect(chatCount()).toBe(2);
+  });
+
+  it("처음부터 거절당한 작업은 시작되지 않았으므로 바로 알린다 (#275)", async () => {
+    link.refused = true;
+    await expect(send()).rejects.toThrow("거절");
+  });
+
   it("같은 요청이 준비 중에 다시 와도 채팅을 하나만 만든다", async () => {
     const body = { idempotencyKey: "main:again", prompt: "테스트를 고쳐 주세요.", depth: 1, provider: "codex", parentLabel: "메인 WAM", project: { name: "shop", remote: "github.com/team/shop" } };
     const bridge = pc.bridge();
@@ -110,9 +264,28 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
     expect(pc.database.prepare("SELECT COUNT(*) AS count FROM chats").get()).toEqual({ count: 1 }); expect(pc.state.received).toHaveLength(1);
   });
 
+  it("같은 프로젝트가 없는 컴퓨터를 직접 정하면 채팅마다 빈 새 폴더에서 시작한다 (#325)", async () => {
+    const sent = await send({ projectId: 2 }); await send({ projectId: 2, prompt: "앱을 빌드해 주세요." });
+    const chats = pc.database.prepare("SELECT c.worktree_path AS folder, p.projectless FROM chats c JOIN projects p ON p.id = c.project_id ORDER BY c.id").all() as Array<{ folder: string; projectless: number }>;
+    expect(chats.map((chat) => chat.projectless)).toEqual([1, 1]); expect(new Set(chats.map((chat) => chat.folder)).size).toBe(2);
+    for (const chat of chats) expect(fs.readdirSync(chat.folder)).toEqual([]);
+    expect(pc.state.received[0].text).toContain("빈 새 폴더에서 시작했습니다");
+    expect(await wait(sent.delegation.id)).toMatchObject({ delegation: { status: "completed" }, result: { response: "끝냈습니다" } });
+    // 모델을 맡겨 고르는 요청도 컴퓨터를 직접 정했으면 같다. 명령에는 안내를 붙이지 않는다.
+    expect(await send({ projectId: 2, provider: undefined, work: { kind: "implement", difficulty: "easy" } })).toMatchObject({ route: { computerId: "node-1" } });
+    // 나눠 맡긴 코드 작업은 같은 저장소가 있어야 한다.
+    await expect(main.remote.send({ computer: "맥미니", provider: "codex", prompt: "나눈 작업" }, { sourceChatId: 7, depth: 1, project: { id: 2, name: "notes", path: main.directory(2) }, workspaceBranch: "wam/task/x" })).rejects.toThrow('"notes" 프로젝트가 없습니다');
+  });
+
+  it("다른 컴퓨터의 프로젝트를 보고 메인에 없는 프로젝트에도 맡긴다 (#325)", async () => {
+    const { projects } = await main.bridge.execute({ method: "projects.list", params: { computer: "맥미니" } }) as { projects: Array<{ name: string; path: string }> };
+    expect(projects.map((project) => project.name).sort()).toEqual(["memo", "shop", "shop-work"]);
+    await send({ remoteProjectPath: projects.find((project) => project.name === "memo")!.path });
+    expect(pc.database.prepare("SELECT p.name FROM chats c JOIN projects p ON p.id = c.project_id").all()).toEqual([{ name: "memo" }]);
+  });
+
   it("맡길 수 없으면 이유를 알려 주고 아무 채팅도 만들지 않는다", async () => {
     await expect(send({ computer: "없는 PC" })).rejects.toThrow("가능한 컴퓨터: 맥미니");
-    await expect(send({ projectId: 2 })).rejects.toThrow('"notes" 프로젝트가 없습니다');
     await expect(send({ remoteProjectPath: "/etc" })).rejects.toThrow("등록된 프로젝트가 아닙니다");
     link.online = false;
     await expect(send()).rejects.toThrow("연결하지 못했습니다");
@@ -133,6 +306,19 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
     const same = ["git@github.com:team/shop.git", "https://github.com/Team/shop", "https://user:pw@github.com/team/shop.git/", "ssh://git@github.com:22/team/shop.git"];
     expect(new Set(same.map(normalizeGitRemote))).toEqual(new Set(["github.com/team/shop"]));
     expect(normalizeGitRemote("/srv/repo.git")).toBeNull();
+  });
+
+  it("원격이 정말 없는 폴더와 원격을 견줄 수 없는 폴더를 나눈다", async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "wam-remote-")); const git = (...args: string[]): unknown => execFileSync("git", ["-C", folder, ...args]);
+    const remoteUrl = async (): Promise<unknown> => (await projectHint({ name: "shop", path: folder }, undefined)).remoteUrl;
+    try {
+      expect(await remoteUrl()).toBeNull(); git("init", "-q"); expect(await remoteUrl()).toBeNull();
+      // 폴더 주인이 달라 Git이 읽지 않는 저장소
+      vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1"); expect(await remoteUrl()).toBeUndefined(); vi.unstubAllEnvs();
+      // SSH 설정에 정한 별칭은 다른 컴퓨터의 주소와 견줄 수 없다.
+      git("remote", "add", "origin", "git@github-work:me/shop.git"); expect(await remoteUrl()).toBeUndefined();
+      git("remote", "set-url", "origin", "git@github.com:me/shop.git"); expect(await remoteUrl()).toBe("github.com/me/shop");
+    } finally { vi.unstubAllEnvs(); fs.rmSync(folder, { recursive: true, force: true }); }
   });
 });
 
@@ -184,5 +370,43 @@ describe("작업에 맞는 곳을 골라 맡기기 #169", () => {
     expect(preview.automatic["docs:easy"]).toMatchObject({ providerLabel: "Codex", modelLabel: "기본 모델" });
     expect(preview.computers.map((item) => item.name)).toEqual(["이 컴퓨터"]);
     expect(preview.providers.map((item) => item.provider)).toEqual(["codex"]);
+  });
+});
+
+// #417: 같은 저장소가 없는 컴퓨터가 말없이 빠져, 켜 둔 오케스트레이션이 메인에서만 돌았다.
+describe("다른 컴퓨터에 프로젝트 등록하기 #417", () => {
+  const allow = (): unknown => main.database.prepare("INSERT INTO chat_grants(chat_id, kind, target) VALUES (7, 'computer', 'node-1')").run();
+  const add = (params: Record<string, unknown> = {}): Promise<unknown> => Promise.resolve().then(() => main.bridge.execute({ method: "projects.add", params: { sourceChatId: 7, computer: "맥미니", ...params } }));
+  const missing = (): void => { pc.database.prepare("UPDATE projects SET active = 0 WHERE name = 'shop-work'").run(); };
+
+  it("빠진 컴퓨터와 이유를 보이고, 저장소를 받아 등록하면 맡길 수 있게 된다", async () => {
+    expect(await main.bridge.orchestrationPlaces(7)).toEqual([{ id: "node-1", name: "맥미니", problem: null, addable: false }]);
+    missing();
+    expect(await main.bridge.orchestrationPlaces(7)).toEqual([{ id: "node-1", name: "맥미니", problem: expect.stringContaining('"shop" 프로젝트가 없습니다'), addable: true }]);
+    expect(await main.bridge.addProjectAt(7, "node-1", undefined, null)).toMatchObject({ computer: "맥미니", project: { name: "shop" } });
+    expect(await main.bridge.orchestrationPlaces(7)).toMatchObject([{ problem: null, addable: false }]);
+    expect((await send()).delegation.status).toBe("sent");
+    link.online = false;
+    expect(await main.bridge.orchestrationPlaces(7)).toMatchObject([{ name: "맥미니", addable: false }]);
+  });
+
+  it("에이전트는 그 컴퓨터의 명령을 허용받은 채팅에서만 등록한다", async () => {
+    missing();
+    await expect(add()).rejects.toThrow("명령 실행을 허용받은 채팅만");
+    allow();
+    await expect(add({ computer: "없는 컴퓨터" })).rejects.toThrow("연결된 컴퓨터가 아닙니다");
+    const folder = pc.directory(2);
+    pc.database.prepare("DELETE FROM projects WHERE id = 2").run();
+    expect(await add({ path: folder })).toEqual({ computer: "맥미니", project: { name: "shop", path: folder } });
+    expect(await main.bridge.orchestrationPlaces(7)).toMatchObject([{ problem: null }]);
+  });
+
+  it("GitHub에 없는 프로젝트이거나 받지 못하면 이유를 알리고 등록하지 않는다", async () => {
+    allow();
+    main.database.prepare("UPDATE chats SET project_id = 2 WHERE id = 7").run();
+    await expect(add()).rejects.toThrow("GitHub 저장소에 연결돼 있지 않아");
+    execFileSync("git", ["-C", main.directory(2), "remote", "add", "origin", "https://github.com/team/private.git"]);
+    await expect(add()).rejects.toThrow("저장소를 찾을 수 없습니다");
+    expect(pc.database.prepare("SELECT COUNT(*) AS count FROM projects").get()).toEqual({ count: 3 });
   });
 });

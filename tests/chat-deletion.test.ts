@@ -5,7 +5,7 @@ import path from "node:path";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import express from "express";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import { ClaudeAdapter } from "../src/server/providers/claude";
@@ -68,6 +68,55 @@ function fixture() {
 const admin = { id: 1, username: "admin", role: "admin" } as never;
 
 describe("채팅 삭제를 뒤에서 마무리(#112)", () => {
+  it("이전 계정의 자동 백업 정리만 실패하면 삭제 성공을 유지하고 재시작 뒤 그 사본만 다시 지운다 (#402)", async () => {
+    const value = fixture();
+    const { backups, database, accounts, makeDeletion, events } = value;
+    const { id, session, file } = value.chat({ ageDays: 25 });
+    const first = accounts.defaultAccount("claude");
+    const second = accounts.create("claude", "work");
+    const manual = backups.backupChat(id, 1);
+    fs.appendFileSync(file, "\n");
+    const old = backups.backupChat(id, 1, true);
+    database.prepare("UPDATE chats SET account_id = ?, provider_session_id = NULL, history_file = NULL").run(second.id);
+    database.prepare("INSERT INTO chat_account_sessions(chat_id, account_id, provider, provider_session_id, history_file) VALUES (?, ?, 'claude', ?, ?)").run(id, first.id, session, file);
+    const remove = fs.rmSync;
+    const locked = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+      if (String(target).endsWith(old.id)) throw new Error("잠김");
+      remove(target, options);
+    });
+    const deletion = makeDeletion();
+    try { deletion.request([id], false, admin); await deletion.settled(); } finally { locked.mockRestore(); deletion.close(); }
+    expect(value.ids()).toEqual([]);
+    expect.soft(events.some((event) => event.type === "chat_delete_failed")).toBe(false);
+    expect.soft(database.prepare("SELECT 1 FROM audit_logs WHERE action = 'chat.delete_failed'").get()).toBeUndefined();
+    const restored = backups.restoreBackup(manual.id, 1);
+    const newer = backups.backupChat(Number(restored.chat.id), 1, true);
+    const restarted = makeDeletion(); restarted.drain(); await restarted.settled(); restarted.close();
+    expect(backups.listProjectBackups(1).map((item) => item.id).sort()).toEqual([manual.id, newer.id].sort());
+  });
+
+  it("접수한 뒤 다른 대화로 바뀌면 그 기록을 지우지 않는다 (#402)", async () => {
+    const value = fixture(); const { id, file } = value.chat();
+    const deletion = value.makeDeletion(); deletion.request([id], false, admin);
+    value.database.exec("UPDATE chats SET provider_session_id = 'other'");
+    await deletion.settled();
+    expect(value.ids()).toEqual([id]); expect(fs.existsSync(file)).toBe(true);
+    expect(value.events.find((event) => event.type === "chat_delete_failed")).toMatchObject({ payload: { message: expect.stringContaining("대화가 바뀌어") } });
+  });
+
+  it("접수한 뒤 대화 번호를 처음 알게 되거나 기록 파일의 자리만 바뀐 것은 같은 대화라 그대로 지운다 (#402)", async () => {
+    const value = fixture(); const [fresh, moved] = [value.chat(), value.chat()];
+    value.database.prepare("UPDATE chats SET provider_session_id = NULL, history_file = NULL WHERE id = ?").run(fresh.id);
+    const target = `${moved.file}.moved.jsonl`;
+    const deletion = value.makeDeletion(); deletion.request([fresh.id, moved.id], true, admin);
+    value.database.prepare("UPDATE chats SET provider_session_id = ?, history_file = ? WHERE id = ?").run(fresh.session, fresh.file, fresh.id);
+    fs.renameSync(moved.file, target); value.database.prepare("UPDATE chats SET history_file = ? WHERE id = ?").run(target, moved.id);
+    await deletion.settled();
+    expect(value.ids()).toEqual([]);
+    expect([fresh.file, target].map((file) => fs.existsSync(file))).toEqual([false, false]);
+    expect(value.backups.listProjectBackups(1).map((item) => item.providerSessionId).sort()).toEqual([fresh.session, moved.session].sort());
+  });
+
   it("요청 즉시 숨기고, 기록이 없는 채팅은 백업 없이 지우며, 지우지 못한 채팅은 이유와 함께 되돌린다", async () => {
     const value = fixture();
     const [normal, noHistory, dirty, kept] = [value.chat({ status: "running" }), value.chat({ history: false }), value.chat(), value.chat()];
@@ -107,6 +156,25 @@ describe("채팅 삭제를 뒤에서 마무리(#112)", () => {
     expect((await fetch(`${base}/chats/delete`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatIds: ["1 OR 1=1"] }) })).status).toBe(400);
   });
 
+  it("지우지 못해 되돌아온 채팅을, 늦게 도착한 같은 요청이 다시 지우지 않는다 (#308)", async () => {
+    const value = fixture();
+    const target = value.chat();
+    value.dirty.add(target.id);
+    const deletion = value.makeDeletion();
+    expect(deletion.request([target.id], true, admin, "r1")).toEqual([target.id]);
+    await deletion.settled();
+    value.dirty.clear();
+    // 그 사이 서버를 다시 켰어도 같다.
+    const restarted = value.makeDeletion();
+    expect(restarted.request([target.id], true, admin, "r1")).toEqual([target.id]);
+    await restarted.settled();
+    expect(value.ids()).toEqual([target.id]);
+    // 사용자가 다시 누른 삭제는 새 요청이다.
+    deletion.request([target.id], true, admin, "r2");
+    await deletion.settled();
+    expect(value.ids()).toEqual([]);
+  });
+
   it("처리 전에 서버가 꺼져도 다음 시작 때 이어서 지우고, 그동안 목록·단건 조회·실행에서 숨긴다", async () => {
     const value = fixture();
     const target = value.chat();
@@ -133,6 +201,14 @@ describe("채팅 삭제를 뒤에서 마무리(#112)", () => {
     await deletion.settled();
     expect(value.database.prepare("SELECT delete_requested_at AS at, delete_error AS error FROM chats").get()).toEqual({ at: null, error: "대화 기록 폴더를 찾을 수 없어 백업하지 못했습니다." });
   });
+});
+
+it("여러 채팅을 지우면 자동 백업까지 지운 뒤 한 번만 알려 검색 색인을 정리하게 한다 (#405)", async () => {
+  const value = fixture(); const chats = [value.chat({ ageDays: 21 }), value.chat({ ageDays: 21 })]; await value.backups.backupExpiringClaudeChats();
+  const left: number[] = [];
+  const deletion = new ChatDeletionService(value.database, value.backups, { stop: async () => undefined }, undefined, value.realtime, () => { left.push(value.backups.listProjectBackups(1).length); });
+  deletion.request(chats.map((chat) => chat.id), false, admin); await deletion.settled();
+  expect(left).toEqual([0]);
 });
 
 describe("Claude 기록 자동 백업(#112)", () => {

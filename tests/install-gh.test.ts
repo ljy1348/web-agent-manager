@@ -47,7 +47,8 @@ function runEnsureGh(ghHelp: string) {
   });
 }
 
-describe("packaging/install.sh GitHub CLI 버전 검사", () => {
+// install.sh는 리눅스와 맥에서만 쓴다.
+describe.skipIf(process.platform === "win32")("packaging/install.sh GitHub CLI 버전 검사", () => {
   it("--skip-ssh-key가 없는 구버전 gh면 설치를 성공으로 끝내지 않는다", () => {
     const result = runEnsureGh("USAGE\n  gh auth login [flags]\n");
     expect(result.status).toBe(1);

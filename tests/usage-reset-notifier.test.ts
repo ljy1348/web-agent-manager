@@ -7,8 +7,12 @@ import { openDatabase } from "../src/server/core/database";
 import type { ProviderAdapter } from "../src/server/providers/provider";
 import type { NotificationPresentation, Notifier } from "../src/server/services/notifier";
 import type { RealtimeHub } from "../src/server/services/realtime";
-import { formatResetMoment, parseUsageResetMoment, resetEventKey, UsageResetNotifier, usageResetMessage } from "../src/server/services/usage-reset-notifier";
+import { formatResetMoment, parseUsageResetMoment, resetEventKey, UsageResetNotifier, usageResetMessage, withAbsoluteResets } from "../src/server/services/usage-reset-notifier";
 import { CodexAdapter } from "../src/server/providers/codex";
+import { FcmNotifier } from "../src/server/services/fcm";
+import { FederationPushPoller } from "../src/server/services/federation-push-poller";
+import { NotificationHub } from "../src/server/services/notifier";
+import { PushEventJournal } from "../src/server/services/push-event-journal";
 
 const temporaryDirectories: string[] = [];
 
@@ -27,6 +31,7 @@ function buildService(now: Date) {
     new CodexAdapter(),
     { id: "claude", displayLabel: "Claude", usageWindowId: "session", usageResetWindowIds: ["session", "weekly_all"], usageWindowLabels: { session: "5시간", weekly_all: "주간" }, transientUsageResetWindowIds: ["session"] },
     { id: "grok", displayLabel: "Grok", usageWindowId: "weekly", usageWindowLabels: { weekly: "주간" } },
+    { id: "antigravity", displayLabel: "AGY", usageWindowId: "gemini-5h", usageResetWindowIds: ["gemini-5h"], usageWindowLabels: { "gemini-5h": "5시간" } },
   ] as ProviderAdapter[];
   const service = new UsageResetNotifier(database, notifications, realtime, adapters);
   return { database, service, notificationsSent, realtimeSent, adapters, notifications, realtime };
@@ -265,7 +270,7 @@ describe("UsageResetNotifier", () => {
 
     expect(notificationsSent).toEqual([expect.objectContaining({
       text: "Grok 주간 사용량 초기화가 확인되었습니다.",
-      presentation: { title: "Grok 주간 사용량 초기화" },
+      presentation: expect.objectContaining({ title: "Grok 주간 사용량 초기화" }),
     })]);
     expect(realtimeSent).toEqual([expect.objectContaining({ payload: expect.objectContaining({
       provider: "grok", windowId: "weekly", windowLabel: "주간",
@@ -291,7 +296,7 @@ describe("UsageResetNotifier", () => {
     // 예정(01:00Z) 전에 감지했으므로 조기 초기화임을 모든 채널 문구에 밝힌다(#133).
     const scheduled = formatResetMoment("2026-08-05T01:00:00.000Z");
     expect(notificationsSent[0].text).toBe(`Claude 5시간 사용량이 예정(${scheduled})보다 먼저 초기화된 것을 감지했습니다.`);
-    expect(notificationsSent[0].presentation).toEqual({ title: "Claude 5시간 사용량 조기 초기화" });
+    expect(notificationsSent[0].presentation).toMatchObject({ title: "Claude 5시간 사용량 조기 초기화" });
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(notificationsSent).toHaveLength(1);
   });
@@ -369,6 +374,8 @@ describe("parseUsageResetMoment", () => {
   it("Claude의 날짜 없는 타임존 표기는 기준 시각과 가장 가까운 발생 시각으로 고른다", () => {
     const now = new Date("2026-08-05T00:00:00.000Z");
     expect(parseUsageResetMoment("9:01am (Asia/Seoul)", now)?.toISOString()).toBe("2026-08-05T00:01:00.000Z");
+    expect(parseUsageResetMoment("9:01am (Asia/Seoul) · 1h 27m of 5h", now)?.toISOString()).toBe("2026-08-05T00:01:00.000Z");
+    expect(parseUsageResetMoment("Jan 2, 2027, 1am (Asia/Seoul) · day 4 of 7", new Date("2026-12-29T03:00:00Z"))?.toISOString()).toBe("2027-01-01T16:00:00.000Z");
   });
 
   it("조기 감지 여부에 따라 초기화 알림 제목·본문을 나눈다", () => {
@@ -377,5 +384,78 @@ describe("parseUsageResetMoment", () => {
     expect(early.title).toBe("Codex 주간 사용량 조기 초기화");
     expect(early.body).toBe(`Codex 주간 사용량이 예정(${formatResetMoment("2026-10-03T08:15:00.000Z")})보다 먼저 초기화된 것을 감지했습니다.`);
     expect(formatResetMoment("2026-10-03T08:15:00.000Z")).toMatch(/^10월 3일 \d{2}:\d{2}$/);
+  });
+});
+
+describe("같은 계정의 알림은 한 번만 (#393)", () => {
+  // 5시간 창이 끝나고 새로 시작한 것을 알아채게 한다. usage_status도 실제처럼 함께 바뀐다.
+  function reset(built: ReturnType<typeof buildService>, accountId: number, key: string | null): void {
+    const read = (used: number, at: string, now: string): void => {
+      const details = JSON.stringify({ windows: [{ id: "session", usedPercent: used, resetAt: at }, { id: "weekly_all", usedPercent: 30, resetAt: "2026-08-09T00:00:00.000Z" }] });
+      built.database.prepare("INSERT OR REPLACE INTO usage_status(provider, account_id, details_json, account_key) VALUES ('claude', ?, ?, ?)").run(accountId, details, key);
+      built.service.observe("claude", details, new Date(now), accountId);
+    };
+    read(80, "2026-08-05T00:01:00.000Z", "2026-08-05T00:00:00.000Z"); read(0, "2026-08-05T05:01:00.000Z", "2026-08-05T00:02:00.000Z");
+  }
+
+  // 메인과 다른 컴퓨터가 같은 초기화를 알린다. 메인은 자기 알림과, 다른 컴퓨터에서 가져온 알림을 모두 앱 푸시로 보낸다.
+  async function phones(provider: "claude" | "antigravity", keys: [string | null, string | null], first: "main" | "remote" | "both", failing = false): Promise<string[]> {
+    const now = new Date("2026-08-05T00:00:00.000Z"); const main = buildService(now); const other = buildService(now); const titles: string[] = [];
+    for (const [index, built] of [main, other].entries()) {
+      const id = (built.database.prepare("SELECT id FROM agent_accounts WHERE provider = ?").get(provider) as { id: number }).id; const window = provider === "claude" ? "session" : "gemini-5h";
+      // 두 컴퓨터가 읽은 시각은 몇 초 다를 수 있다. 정각 앞뒤로 갈려도 같은 일이다.
+      for (const [used, at, read] of [[80, `2026-08-05T00:${index ? "59:58" : "00:01"}.000Z`.replace("T00:00:01", "T01:00:01"), "2026-08-05T00:00:00.000Z"], [0, "2026-08-05T06:00:00.000Z", "2026-08-05T01:02:00.000Z"]] as const) {
+        const details = JSON.stringify({ windows: [{ id: window, usedPercent: used, resetAt: at }] });
+        built.database.prepare("INSERT OR REPLACE INTO usage_status(provider, account_id, details_json, account_key) VALUES (?, ?, ?, ?)").run(provider, id, details, keys[index]); built.service.observe(provider, details, new Date(read), id);
+      }
+      expect(built.notificationsSent).toHaveLength(1);
+    }
+    main.database.exec("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin'); INSERT INTO push_devices(user_id, platform, token, active) VALUES (1, 'android', 'phone', 1); PRAGMA foreign_keys = OFF; INSERT INTO federation_nodes(id, name, base_url, token_credential_id, created_by) VALUES ('mac', '맥', 'https://mac.example.test', 'none', 1); INSERT INTO federation_push_cursors(node_id, last_seq) VALUES ('mac', 0)");
+    let fail = failing; const fcm = new FcmNotifier({ fcm: { enabled: true } } as never, main.database, async (tokens, title) => { await Promise.resolve(); if (fail) { fail = false; return tokens.map(() => ({ success: false, errorCode: "UNAVAILABLE" })); } titles.push(title); return tokens.map(() => ({ success: true })); });
+    const journal = new PushEventJournal(other.database); const [item] = other.notificationsSent; await journal.notify(item!.eventId, item!.eventType, item!.text, item!.presentation);
+    const poller = new FederationPushPoller(main.database, { list: () => [{ id: "mac", name: "맥" }], request: async () => ({ status: 200, body: Buffer.from(JSON.stringify({ latest: journal.latest(), events: journal.list(0) })) }) } as never, fcm);
+    const own = (): Promise<void> => { const [mine] = main.notificationsSent; return new NotificationHub([fcm]).notify(mine!.eventId, mine!.eventType, mine!.text, mine!.presentation); };
+    if (first === "both") await Promise.all([own(), poller.poll()]); else if (first === "main") { await own(); await poller.poll(); } else { await poller.poll(); await own(); }
+    return titles;
+  }
+
+  it.each(["main", "remote", "both"] as const)("같은 계정의 초기화는 어느 컴퓨터가 먼저 알아채도 휴대폰에 한 번만 온다: %s", async (first) => {
+    expect(await phones("claude", ["same", "same"], first)).toEqual(["Claude 5시간 사용량 초기화"]);
+  });
+
+  it("메인이 보내지 못한 알림은 다른 컴퓨터의 알림으로 온다", async () => { expect(await phones("claude", ["same", "same"], "main", true)).toEqual(["Claude 5시간 사용량 초기화"]); });
+
+  it("다른 계정이거나 아직 계정을 읽지 못했으면 둘 다 온다", async () => {
+    for (const keys of [["one", "two"], [null, null], ["one", null]] as const) expect(await phones("claude", [...keys], "main")).toHaveLength(2);
+  });
+
+  it("계정 비교값이 없는 agy는 같은 창이 같은 때 초기화됐으면 한 번만 온다", async () => { expect(await phones("antigravity", [null, null], "main")).toHaveLength(1); });
+
+  it("같은 공급자의 계정이 여럿이면 어느 계정인지 알린다", () => {
+    const built = buildService(new Date("2026-08-05T00:00:00.000Z")); built.database.prepare("INSERT INTO agent_accounts(provider, label, slug, config_dir, is_default) VALUES ('claude', '회사', 'work', '/tmp/work', 0)").run();
+    for (const { id } of built.database.prepare("SELECT id FROM agent_accounts WHERE provider = 'claude' ORDER BY id").all() as Array<{ id: number }>) reset(built, id, `key-${id}`);
+    const titles = built.notificationsSent.map((item) => item.presentation?.title); expect(new Set(titles).size).toBe(2); expect(titles[1]).toBe("Claude(회사) 5시간 사용량 초기화");
+  });
+});
+
+describe("화면으로 보내는 초기화 시각 (#298)", () => {
+  // 네 공급자의 화면 문구와 API 값이 모두 같은 형식으로 나가야 한다.
+  it.each([
+    ["claude", "3:09pm (America/New_York)", "2026-12-20T20:09:00.000Z"],
+    ["claude", "Dec 25, 1am (Asia/Seoul)", "2026-12-24T16:00:00.000Z"],
+    ["claude", "3:09pm (Europe/London)", "2026-12-20T15:09:00.000Z"],
+    ["grok", "December 25, 13:23 (Asia/Seoul)", "2026-12-25T04:23:00.000Z"],
+    ["codex", "2026-12-20T18:35:00.000Z", "2026-12-20T18:35:00.000Z"],
+    ["antigravity", "2026-12-20T18:35:00.000Z", "2026-12-20T18:35:00.000Z"],
+    ["claude", "다음 결제 주기", "다음 결제 주기"],
+    ["claude", null, null],
+  ])("%s의 %s를 절대 시각으로 바꾼다", (provider, resetAt, expected) => {
+    const sent = withAbsoluteResets({ provider, reset_at: resetAt, last_success_at: "2026-12-20T14:00:00.000Z", details_json: JSON.stringify({ windows: [{ id: "session", usedPercent: 5, resetAt }], activity: [] }) } as never);
+    expect(sent.reset_at).toBe(expected);
+    expect(JSON.parse(sent.details_json!)).toEqual({ windows: [{ id: "session", usedPercent: 5, resetAt: expected }], activity: [] });
+  });
+
+  it("상세가 없거나 깨진 행도 그대로 보낸다", () => {
+    for (const details_json of [null, "{"]) expect(withAbsoluteResets({ provider: "claude", reset_at: null, details_json } as never).details_json).toBe(details_json);
   });
 });

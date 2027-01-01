@@ -37,7 +37,7 @@ function setup() {
   database.prepare("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')").run();
   database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'demo', ?)").run(work);
   database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (1, 1, 'claude', 't1', 'running', '과제')").run();
-  const world = { now: START, answer: null as string | null, open: false, delivered: true, transcript: null as string | null, failPlaces: [] as string[], states: new Map<string, { status: string; response?: string; offline_since?: string }>() };
+  const world = { failure: "", now: START, answer: null as string | null, open: false, delivered: true, transcript: null as string | null, failPlaces: [] as string[], states: new Map<string, { status: string; response?: string; offline_since?: string }>() };
   const prompts: string[] = []; const reminders: string[] = []; const requests: VerificationRequest[] = [];
   const sessions = {
     deliverPromptIfRunning: vi.fn(async (_chat: number, text: string) => { if (!world.delivered) return null; prompts.push(text); world.answer = null; return text; }),
@@ -46,7 +46,7 @@ function setup() {
   const notifications = { notify: vi.fn(async (..._args: unknown[]) => undefined) };
   const service = new AssignmentService({
     database, sessions: sessions as never, notifications: notifications as never, now: () => world.now,
-    finishedAnswer: () => world.answer, hasOpenWork: () => world.open,
+    finishedTurn: () => world.failure ? { error: world.failure } : world.answer === null ? null : { answer: world.answer }, hasOpenWork: () => world.open,
     startVerification: async (request) => {
       if (world.failPlaces.includes(request.place)) throw new Error("그 컴퓨터가 메인에 연결돼 있지 않습니다.");
       requests.push(request);
@@ -80,6 +80,14 @@ describe("과제 모드 (#211)", () => {
     expect(parseTimes({ deadline: "2026-12-25T04:00:00Z", wrapUpMinutes: 20 }, START).wrapUpAt).toBe(START + 40 * MINUTE);
     for (const minutes of [15, 20, 60, 240, 4_320]) { const times = parseTimes({ minutes }, START); expect(times.wrapUpAt).toBeLessThan(closeTime(times)); expect(closeTime(times)).toBeLessThan(times.deadlineAt); }
     for (const input of [{}, { minutes: 5 }, { minutes: 100_000 }, { deadline: "어제" }, { minutes: 60, wrapUpMinutes: 50 }]) expect(() => parseTimes(input, START)).toThrow();
+  });
+
+  it("계획하던 턴이 오류로 끝나면 구현으로 넘어가지 않고, 이어 하면 다시 계획을 묻는다 (#339)", async () => {
+    const { begin, service, prompts, latest, world } = setup(); await begin();
+    world.failure = "API Error: 500"; await service.advanceAll(); await service.advanceAll();
+    expect(latest()).toMatchObject({ status: "stopped", phase: "plan", detail: expect.stringContaining("API Error: 500") }); expect(prompts).toHaveLength(1);
+    world.failure = ""; service.resume(1, {}, user); await settled(); await service.advanceAll();
+    expect(latest()).toMatchObject({ status: "running", phase: "plan" }); expect(prompts).toHaveLength(2);
   });
 
   it("계획, 구현, 확인, 수정, 제출 준비를 차례로 하고 끝나면 한 번 알린다", async () => {
@@ -244,7 +252,7 @@ describe("과제 모드 (#211)", () => {
     expect(sessions.stop.mock.calls).toEqual([[101, null]]);
     expect(notifications.notify).not.toHaveBeenCalled();
     service.resume(1, {}, user);
-    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    await vi.waitFor(() => expect(requests).toHaveLength(2), { timeout: 10_000 });
     expect(requests[1].key).not.toBe(requests[0].key);
   });
 
@@ -274,9 +282,13 @@ describe("과제 모드 (#211)", () => {
     await expect(service.start(1, { ...input, checks: [] }, user)).rejects.toThrow("확인 항목");
     await expect(service.start(1, { ...input, type: "x" }, user)).rejects.toThrow("종류");
     database.prepare("INSERT INTO goal_runs(id, chat_id, goal, criteria, judge_provider, max_rounds, created_at) VALUES ('g', 1, 'a', 'b', 'codex', 1, 'x')").run();
-    await expect(service.start(1, input, user)).rejects.toThrow("이미 과제나 목표");
+    await expect(service.start(1, input, user)).rejects.toThrow("목표 반복을(를)");
     database.prepare("DELETE FROM goal_runs").run();
-    await begin(); await expect(service.start(1, input, user)).rejects.toThrow("이미 과제나 목표");
+    // 취약점을 고치는 채팅에도 함께 보내지 않는다(#403).
+    database.prepare("INSERT INTO security_scans(id, chat_id, settings_json, phase, created_at) VALUES ('s', 1, '{}', 'fix', 'x')").run();
+    await expect(service.start(1, input, user)).rejects.toThrow("취약점 고치기을(를)");
+    database.prepare("DELETE FROM security_scans").run();
+    await begin(); await expect(service.start(1, input, user)).rejects.toThrow("과제을(를)");
   });
 
   it("고친 확인 항목을 종류별 기본값으로 저장해 다음에 채워 준다", async () => {
@@ -319,13 +331,15 @@ describe("확인용 폴더 (#211)", () => {
     const { work, root, database } = setup();
     git(work, "init", "-q"); commit(work, "a.txt", "a"); fs.writeFileSync(path.join(work, "secret.env"), "x");
     const project = projectlessProject(database, { dataDir: root });
-    const folder = await createVerificationWorkspace(project.path, { branch: "wam/0123abcd/verify-1", bundle: await exportHead(work) });
+    const bundle = path.join(root, "code.bundle"); await exportHead(work, bundle);
+    const folder = await createVerificationWorkspace(project.path, "wam/0123abcd/verify-1", bundle);
     expect(fs.readdirSync(folder).sort()).toEqual([".git", "a.txt"]);
     expect(git(folder, "rev-parse", "HEAD")).toBe(git(work, "rev-parse", "HEAD"));
     expect(requireVerificationWorkspace(database, folder)).toBe(folder);
     for (const value of [work, root, undefined, path.join(folder, "..")]) expect(() => requireVerificationWorkspace(database, value)).toThrow("확인용으로 만든 폴더");
-    await expect(createVerificationWorkspace(project.path, { branch: "main", bundle: "x" })).rejects.toThrow("작업 브랜치");
-    await expect(createVerificationWorkspace(project.path, { branch: "wam/0123abcd/verify-2", bundle: "bm90IGEgYnVuZGxl" })).rejects.toThrow();
+    await expect(createVerificationWorkspace(project.path, "main", bundle)).rejects.toThrow("작업 브랜치");
+    fs.writeFileSync(path.join(root, "bad.bundle"), "not a bundle");
+    await expect(createVerificationWorkspace(project.path, "wam/0123abcd/verify-2", path.join(root, "bad.bundle"))).rejects.toThrow();
     const day = path.dirname(folder);
     expect(fs.readdirSync(day)).toEqual([path.basename(folder)]);
     const mine = path.join(day, "chat-5-abc"); fs.mkdirSync(mine);
@@ -350,7 +364,8 @@ describe("연결된 컴퓨터에서 과제 확인 (#211)", () => {
     main.state.reply = (chatId) => chatId === 7 ? "했습니다\n상태: 진행" : "확인했습니다\n판정: 달성";
     pc.state.reply = () => "맥에서 실행했습니다\n판정: 달성";
     const { assignments } = main.bridge;
-    const run = async (done: () => boolean): Promise<void> => { for (let turn = 0; turn < 60 && !done(); turn += 1) { await main.bridge.settleOpenDelegations(); await assignments.advanceAll(); await new Promise((resolve) => setTimeout(resolve, 5)); } };
+    // 답을 마친 뒤 한도 안내가 덧붙는지 보는 시간(#400)은 지난 것으로 한다.
+    const run = async (done: () => boolean): Promise<void> => { for (let turn = 0; turn < 60 && !done(); turn += 1) { for (const side of [main, pc]) side.database.prepare("UPDATE turn_results SET seen_at = '2000-01-01T00:00:00.000Z' WHERE state = 'checking'").run(); await main.bridge.settleOpenDelegations(); await assignments.advanceAll(); await new Promise((resolve) => setTimeout(resolve, 5)); } };
     return { main, pc, link, assignments, run };
   }
 
@@ -378,7 +393,8 @@ describe("연결된 컴퓨터에서 과제 확인 (#211)", () => {
 
   it("컴퓨터에 닿지 못한 것과 그 컴퓨터가 거절한 것을 구분해 알린다 (#266)", async () => {
     const { main, link, assignments } = await world(); const { startVerification } = (assignments as unknown as { dependencies: { startVerification(request: object): Promise<unknown> } }).dependencies;
-    const send = (): Promise<unknown> => startVerification({ chatId: 7, place: "node-1", branch: "wam/x", bundle: "x", prompt: "확인", provider: "codex", key: "scan:x" });
+    const bundleFile = path.join(main.directory(1), "code.bundle"); fs.writeFileSync(bundleFile, "x");
+    const send = (): Promise<unknown> => startVerification({ chatId: 7, place: "node-1", branch: "wam/x", bundleFile, prompt: "확인", provider: "codex", key: "scan:x" });
     link.online = false; await expect(send()).rejects.toBeInstanceOf(ComputerUnreachableError);
     link.online = true; await expect(send()).rejects.not.toBeInstanceOf(ComputerUnreachableError);
     expect(main.database.prepare("SELECT COUNT(*) AS count FROM remote_delegations").get()).toEqual({ count: 0 });

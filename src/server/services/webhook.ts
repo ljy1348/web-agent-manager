@@ -4,7 +4,8 @@ import net from "node:net";
 import { Agent, request } from "undici";
 import type { AppDatabase } from "../core/database";
 import type { CredentialVault } from "./credential-vault";
-import type { NotificationPresentation, Notifier } from "./notifier";
+import { isTemporaryStatus, neverArrived, SEND_TIMEOUT_MS, SendLater, type NotificationPresentation, type Notifier } from "./notifier";
+import { TextError } from "../core/text-error";
 
 const MAX_URL_LENGTH = 2_048;
 const MAX_SECRET_LENGTH = 1_024;
@@ -12,7 +13,6 @@ const MAX_EVENT_ID_LENGTH = 200;
 const MAX_EVENT_TYPE_LENGTH = 64;
 const MAX_TITLE_LENGTH = 200;
 const MAX_TEXT_LENGTH = 4_000;
-const DEFAULT_TIMEOUT_MS = 10_000;
 
 interface WebhookSettingsRow {
   endpoint_vault_id: string | null;
@@ -23,18 +23,22 @@ interface WebhookSettingsRow {
 
 export interface WebhookTransportInput {
   url: string;
+  // 비우면 POST다. 외부 감시 신호는 GET으로 보낸다(#274).
+  method?: "GET" | "POST";
   headers: Readonly<Record<string, string>>;
   body: string;
   signal: AbortSignal;
 }
 
 export interface WebhookTransport {
-  send(input: WebhookTransportInput): Promise<{ statusCode: number }>;
+  // text는 답의 앞부분이다.
+  send(input: WebhookTransportInput): Promise<{ statusCode: number; text?: string }>;
 }
 
 type ResolvedAddress = { address: string; family: number };
 type Resolver = (hostname: string) => Promise<ResolvedAddress[]>;
-type PinnedDispatch = (input: WebhookTransportInput, address: ResolvedAddress) => Promise<{ statusCode: number }>;
+type PinnedDispatch = (input: WebhookTransportInput, address: ResolvedAddress) => Promise<{ statusCode: number; text?: string }>;
+const REPLY_BYTES = 1_024;
 
 const blockedAddresses = new net.BlockList();
 for (const [address, prefix, type] of [
@@ -61,12 +65,12 @@ export function isPublicWebhookAddress(address: string): boolean {
 }
 
 function validateEndpoint(value: string): URL {
-  if (!value || value.length > MAX_URL_LENGTH || /[\0\r\n]/.test(value)) throw new Error("Webhook endpoint URL이 올바르지 않습니다.");
+  if (!value || value.length > MAX_URL_LENGTH || /[\0\r\n]/.test(value)) throw new TextError("Webhook endpoint URL이 올바르지 않습니다.");
   let parsed: URL;
-  try { parsed = new URL(value); } catch { throw new Error("Webhook endpoint URL이 올바르지 않습니다."); }
-  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.hash) throw new Error("Webhook endpoint는 인증정보·fragment 없는 HTTPS URL이어야 합니다.");
+  try { parsed = new URL(value); } catch { throw new TextError("Webhook endpoint URL이 올바르지 않습니다."); }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.hash) throw new TextError("Webhook endpoint는 인증정보·fragment 없는 HTTPS URL이어야 합니다.");
   const addressHost = parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]") ? parsed.hostname.slice(1, -1) : parsed.hostname;
-  if (!parsed.hostname || parsed.hostname.endsWith(".") || net.isIP(addressHost) && !isPublicWebhookAddress(addressHost)) throw new Error("Webhook endpoint는 공개 네트워크 주소여야 합니다.");
+  if (!parsed.hostname || parsed.hostname.endsWith(".") || net.isIP(addressHost) && !isPublicWebhookAddress(addressHost)) throw new TextError("Webhook endpoint는 공개 네트워크 주소여야 합니다.");
   return parsed;
 }
 
@@ -80,7 +84,7 @@ function safeFailure(error: unknown): string {
 }
 
 // 검사한 주소에 고정해 웹훅을 보낸다.
-export async function defaultPinnedDispatch(input: WebhookTransportInput, target: ResolvedAddress): Promise<{ statusCode: number }> {
+export async function defaultPinnedDispatch(input: WebhookTransportInput, target: ResolvedAddress): Promise<{ statusCode: number; text?: string }> {
   const dispatcher = new Agent({
     connect: {
       // Node 20부터는 all: true로 호출해 주소 배열을 기대한다(#110).
@@ -91,18 +95,20 @@ export async function defaultPinnedDispatch(input: WebhookTransportInput, target
   });
   try {
     const response = await request(input.url, {
-      method: "POST",
+      method: input.method ?? "POST",
       headers: input.headers,
-      body: input.body,
+      ...(input.method === "GET" ? {} : { body: input.body }),
       signal: input.signal,
       dispatcher,
-      headersTimeout: DEFAULT_TIMEOUT_MS,
-      bodyTimeout: DEFAULT_TIMEOUT_MS,
+      headersTimeout: SEND_TIMEOUT_MS,
+      bodyTimeout: SEND_TIMEOUT_MS,
     });
-    await response.body.dump();
+    let text = "";
+    if (input.method === "GET") for await (const chunk of response.body) { text += String(chunk); if (text.length >= REPLY_BYTES) break; }
+    else await response.body.dump();
     if (response.statusCode >= 300 && response.statusCode < 400) throw new Error("redirect_blocked");
     if (response.statusCode < 200 || response.statusCode >= 300) throw new Error(`http_status_${response.statusCode}`);
-    return { statusCode: response.statusCode };
+    return { statusCode: response.statusCode, text: text.slice(0, REPLY_BYTES) };
   } finally {
     await dispatcher.close();
   }
@@ -115,7 +121,7 @@ export function createSecureWebhookTransport(
   dispatch: PinnedDispatch = defaultPinnedDispatch,
 ): WebhookTransport {
   return {
-    async send(input): Promise<{ statusCode: number }> {
+    async send(input): Promise<{ statusCode: number; text?: string }> {
       const parsed = validateEndpoint(input.url);
       let addresses: ResolvedAddress[];
       const hostname = parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]") ? parsed.hostname.slice(1, -1) : parsed.hostname;
@@ -135,7 +141,7 @@ export class WebhookNotifier implements Notifier {
     private readonly database: AppDatabase,
     private readonly vault: CredentialVault,
     private readonly transport: WebhookTransport = createSecureWebhookTransport(),
-    private readonly timeoutMs = DEFAULT_TIMEOUT_MS,
+    private readonly timeoutMs = SEND_TIMEOUT_MS,
   ) {}
 
   status(): { enabled: boolean; endpointConfigured: boolean; signingSecretConfigured: boolean; endpointHost: string | null } {
@@ -153,14 +159,14 @@ export class WebhookNotifier implements Notifier {
   }
 
   updateSettings(endpointUrl: string, signingSecret: string, enabled: boolean): ReturnType<WebhookNotifier["settingsForAdmin"]> {
-    if (typeof enabled !== "boolean") throw new Error("Webhook enabled 값은 boolean이어야 합니다.");
+    if (typeof enabled !== "boolean") throw new TextError("Webhook enabled 값은 boolean이어야 합니다.");
     const current = this.row();
     const endpoint = endpointUrl.trim();
     const secret = signingSecret.trim();
     const parsed = endpoint ? validateEndpoint(endpoint) : null;
     const secretBytes = Buffer.byteLength(secret, "utf8");
     if (secret && (secretBytes < 32 || secretBytes > MAX_SECRET_LENGTH || /[\0\r\n]/.test(secret))) {
-      throw new Error("Webhook signing secret은 줄바꿈 없는 32~1024 byte여야 합니다.");
+      throw new TextError("Webhook signing secret은 줄바꿈 없는 32~1024 byte여야 합니다.");
     }
     this.database.transaction(() => {
       const endpointVaultId = parsed
@@ -169,7 +175,7 @@ export class WebhookNotifier implements Notifier {
       const secretVaultId = secret
         ? this.vault.put("system", "webhook", "notification", "signing_secret", secret)
         : current?.signing_secret_vault_id ?? null;
-      if (enabled && (!endpointVaultId || !secretVaultId)) throw new Error("Webhook endpoint와 signing secret을 먼저 설정해야 합니다.");
+      if (enabled && (!endpointVaultId || !secretVaultId)) throw new TextError("Webhook endpoint와 signing secret을 먼저 설정해야 합니다.");
       this.database.prepare(`INSERT INTO webhook_settings(id, endpoint_vault_id, signing_secret_vault_id, endpoint_host, enabled, updated_at)
         VALUES (1, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(id) DO UPDATE SET endpoint_vault_id=excluded.endpoint_vault_id,
@@ -232,14 +238,17 @@ export class WebhookNotifier implements Notifier {
     } catch (error) {
       this.database.prepare("UPDATE webhook_deliveries SET status='failed', last_http_status=?, last_error=?, updated_at=CURRENT_TIMESTAMP WHERE event_id=?")
         .run(httpStatus, safeFailure(error), safeEventId);
+      // 오류에는 주소가 들어 있을 수 있어 까닭의 이름만 남겨 알린다.
+      const reason = safeFailure(error); const status = Number(/^http_status_(\d{3})$/.exec(reason)?.[1] ?? 0);
+      if (status ? isTemporaryStatus(status) : reason === "dns_unavailable" || neverArrived(error)) throw new SendLater(reason);
     }
   }
 
   async sendTest(eventId: string): Promise<void> {
-    await this.notify(eventId, "test", "웹 에이전트 관리자 signed webhook 연동 테스트입니다.", { title: "Webhook 테스트" });
+    await this.notify(eventId, "test", "웹 에이전트 관리자 signed webhook 연동 테스트입니다.", { title: "Webhook 테스트" }).catch(() => undefined);
     const delivery = this.database.prepare("SELECT status, last_error FROM webhook_deliveries WHERE event_id = ?").get(eventId) as { status: string; last_error: string | null } | undefined;
-    if (!delivery) throw Object.assign(new Error("Webhook이 활성화되어 있지 않습니다."), { statusCode: 409 });
-    if (delivery.status !== "sent") throw Object.assign(new Error(`Webhook 전송 실패 (${delivery.last_error ?? "unknown"})`), { statusCode: 502 });
+    if (!delivery) throw new TextError("Webhook이 활성화되어 있지 않습니다.", {}, 409);
+    if (delivery.status !== "sent") throw new TextError("Webhook 전송 실패 ({error})", { error: delivery.last_error ?? "unknown" }, 502);
   }
 
   private row(): WebhookSettingsRow | undefined {

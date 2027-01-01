@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const scrollTmuxHistory = vi.fn(() => true);
 const exitTmuxCopyMode = vi.fn();
 const resizeTmuxWindow = vi.fn();
+const sendTmuxEscape = vi.fn();
 
 vi.mock("../src/server/services/tmux-input", () => ({
   scrollTmuxHistory,
@@ -14,7 +15,7 @@ vi.mock("../src/server/services/tmux-input", () => ({
   isTmuxCopyMode: vi.fn(() => false),
   pastePromptToTmux: vi.fn(),
   sendTmuxEnter: vi.fn(),
-  sendTmuxEscape: vi.fn(),
+  sendTmuxEscape,
   sendTmuxBackspace: vi.fn(),
   sendTmuxLeft: vi.fn(),
   sendTmuxRight: vi.fn(),
@@ -64,6 +65,24 @@ describe("터미널 기록 스크롤", () => {
     expect(resize).toHaveBeenCalledWith(256, 58);
     expect(screenResize).toHaveBeenCalledWith(256, 58);
     expect(resizeTmuxWindow).toHaveBeenCalledWith("web-agent-manager-test-scroll", 256, 58);
+    database.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it("줄 수를 바꾼 직후에는 예약된 상태 판정을 미뤄 다시 그리는 중인 화면을 읽지 않는다(#358)", () => {
+    vi.useFakeTimers();
+    const { dataDir, database, manager, chatId, terminal } = buildManager();
+    const internals = manager as unknown as { scheduleTerminalStateScan(chat: unknown, terminal: unknown): void; scanTerminalState(): void };
+    const scan = vi.spyOn(internals, "scanTerminalState").mockImplementation(() => undefined);
+    try {
+      internals.scheduleTerminalStateScan({ id: chatId }, terminal);
+      manager.resizeTerminal(chatId, 58);
+      internals.scheduleTerminalStateScan({ id: chatId }, terminal);
+      vi.advanceTimersByTime(400);
+      expect(scan).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(200);
+      expect(scan).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
     database.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
@@ -123,6 +142,21 @@ describe("터미널 기록 스크롤", () => {
     expect(exitTmuxCopyMode).toHaveBeenCalledWith("web-agent-manager-test-scroll");
     expect(write).toHaveBeenCalledWith("ls");
     expect((terminal as { copyMode?: boolean }).copyMode).toBe(false);
+    database.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it("Esc만 누르면 tmux가 기다리지 않게 이름 있는 키로 보내고 나머지는 그대로 전달한다", () => {
+    const { dataDir, database, manager, chatId, write, userId } = buildManager();
+    const user = { id: userId, username: "admin", role: "admin" } as never;
+
+    manager.writeTerminal(chatId, "\u001b", user);
+    expect(sendTmuxEscape).toHaveBeenCalledWith("web-agent-manager-test-scroll");
+    expect(write).not.toHaveBeenCalled();
+
+    manager.writeTerminal(chatId, "\u001b[A", user);
+    expect(sendTmuxEscape).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith("\u001b[A");
     database.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
   });

@@ -32,38 +32,49 @@ public final class AppTrustManager {
     private AppTrustManager() {}
 
     // 새 origin은 기기 서명으로 로그인하고 기존 로그인 세션은 비동기로 신뢰 승격한다.
-    public static void sync(Context context, Callback callback) {
+    // 어떻게 끝났든 finished를 한 번 부른다. 할 일이 없으면 성공이고, 연결이나 서버 오류로 확인하지 못한 것만 실패다(#379).
+    static void sync(Context context, SyncListener listener) {
         Context appContext = context.getApplicationContext();
         EXECUTOR.execute(() -> {
+            boolean ok = false;
             try {
-                KeyPair keyPair = existingKeyPair();
-                if (keyPair == null) return;
-                AuthenticatedApiClient.Session session;
-                try {
-                    session = AuthenticatedApiClient.current(appContext);
-                } catch (Exception loginError) {
-                    if (bootstrapAttempted(appContext)) return;
-                    boolean bootstrapped = bootstrapSession(appContext, keyPair);
-                    markBootstrapAttempted(appContext);
-                    if (bootstrapped) callback.complete(true, "앱 기기 인증으로 로그인했습니다.");
-                    return;
-                }
-                markBootstrapAttempted(appContext);
-                String deviceId = storedDeviceId(appContext);
-                JSONObject status = deviceId.isEmpty() ? null : deviceStatus(session, deviceId);
-                if (status == null || !status.optBoolean("enrolled")) {
-                    status = resolveDevice(session, keyPair);
-                    deviceId = status.optString("deviceId", "");
-                    if (deviceId.isEmpty() || !status.optBoolean("enrolled")) return;
-                    storeDeviceId(appContext, deviceId);
-                }
-                if (status.optBoolean("sessionTrusted")) return;
-                activate(appContext, session, deviceId);
-                callback.complete(true, "앱 기기 인증을 적용했습니다.");
+                applyTrust(appContext, listener);
+                ok = true;
+            } catch (AuthenticatedApiClient.RefusedException refused) {
+                ok = true;
             } catch (Exception ignored) {
-                // 로그인 전·일시적 네트워크 실패는 다음 페이지 로드에서 다시 시도한다.
+                // 일시적인 네트워크·서버 실패는 부른 쪽이 간격을 두고 다시 시도한다.
             }
+            listener.finished(ok);
         });
+    }
+
+    // 지금 세션에 기기 신뢰를 적용한다. 등록하지 않은 기기이거나 이미 적용돼 있으면 그대로 끝낸다.
+    private static void applyTrust(Context context, SyncListener listener) throws Exception {
+        KeyPair keyPair = existingKeyPair();
+        if (keyPair == null) return;
+        AuthenticatedApiClient.Session session;
+        try {
+            session = AuthenticatedApiClient.current(context);
+        } catch (AuthenticatedApiClient.SignedOutException signedOut) {
+            if (bootstrapAttempted(context)) return;
+            boolean bootstrapped = bootstrapSession(context, keyPair);
+            markBootstrapAttempted(context);
+            if (bootstrapped) listener.applied(true);
+            return;
+        }
+        markBootstrapAttempted(context);
+        String deviceId = storedDeviceId(context);
+        JSONObject status = deviceId.isEmpty() ? null : deviceStatus(session, deviceId);
+        if (status == null || !status.optBoolean("enrolled")) {
+            status = resolveDevice(session, keyPair);
+            deviceId = status.optString("deviceId", "");
+            if (deviceId.isEmpty() || !status.optBoolean("enrolled")) return;
+            storeDeviceId(context, deviceId);
+        }
+        if (status.optBoolean("sessionTrusted")) return;
+        activate(context, session, deviceId);
+        listener.applied(false);
     }
 
     // 내부망의 관리자 로그인 세션에서 이 기기 공개키를 등록하고 즉시 현재 세션을 인증한다.
@@ -145,7 +156,7 @@ public final class AppTrustManager {
         JSONObject challengeBody = new JSONObject();
         challengeBody.put("deviceId", deviceId);
         AuthenticatedApiClient.Response challengeResponse = AuthenticatedApiClient.request(session, "/api/mobile/trust/challenge", "POST", challengeBody);
-        if (challengeResponse.status != 200) throw new IllegalStateException(errorMessage(challengeResponse, "앱 인증 challenge를 받지 못했습니다."));
+        if (challengeResponse.status != 200) throw refusal(challengeResponse, "앱 인증 challenge를 받지 못했습니다.");
         String challenge = challengeResponse.json().optString("challenge", "");
         // 다른 용도의 서명문(여러 줄)을 challenge로 속여 받아 가지 못하게, 임의 토큰 형식만 서명한다(#176).
         if (!challenge.matches("[A-Za-z0-9_-]{32,128}")) throw new IllegalStateException("앱 인증 challenge 형식이 올바르지 않습니다.");
@@ -157,7 +168,7 @@ public final class AppTrustManager {
         String origin = ServerConfig.origin(ServerConfig.getBaseUrl(context));
         activationBody.put("signature", signChallenge("wam-device-activate-v1\n" + origin + "\n" + challenge));
         AuthenticatedApiClient.Response activated = AuthenticatedApiClient.request(session, "/api/mobile/trust/activate", "POST", activationBody);
-        if (activated.status != 200) throw new IllegalStateException(errorMessage(activated, "앱 기기 서명 인증에 실패했습니다."));
+        if (activated.status != 200) throw refusal(activated, "앱 기기 서명 인증에 실패했습니다.");
     }
 
     // 주소별 로그인 쿠키가 없으면 등록 기기 서명으로 새 origin의 신뢰 세션을 발급받는다.
@@ -167,6 +178,7 @@ public final class AppTrustManager {
             challengeBody.put("deviceId", deviceId);
             challengeBody.put("publicKey", Base64.encodeToString(keyPair.getPublic().getEncoded(), Base64.NO_WRAP));
             AuthenticatedApiClient.Response challengeResponse = AuthenticatedApiClient.anonymous(context, "/api/mobile/trust/session/challenge", challengeBody);
+            requireAnswer(challengeResponse);
             if (challengeResponse.status != 200) continue;
             String challenge = challengeResponse.json().optString("challenge", "");
             if (challenge.isEmpty()) continue;
@@ -177,6 +189,7 @@ public final class AppTrustManager {
             String origin = ServerConfig.origin(ServerConfig.getBaseUrl(context));
             activationBody.put("signature", signChallenge("wam-device-login-v1\n" + origin + "\n" + challenge));
             AuthenticatedApiClient.Response activated = AuthenticatedApiClient.anonymous(context, "/api/mobile/trust/session/activate", activationBody);
+            requireAnswer(activated);
             if (activated.status != 200 || activated.setCookies.isEmpty()) continue;
             String baseUrl = ServerConfig.getBaseUrl(context);
             CookieManager cookieManager = CookieManager.getInstance();
@@ -186,6 +199,11 @@ public final class AppTrustManager {
             return true;
         }
         return false;
+    }
+
+    // 서버가 잠시 답하지 못한 것은 거절이 아니므로 한 번뿐인 자동 로그인 기회를 쓰지 않고 실패로 끝낸다(#379).
+    private static void requireAnswer(AuthenticatedApiClient.Response response) {
+        if (response.status >= 500 || response.status == 429) throw new IllegalStateException("서버가 잠시 답하지 못했습니다.");
     }
 
     // 용도와 주소를 묶은 문구를 설치 단위 Keystore 개인키로 서명한다. 지문 키 등록 증명(BiometricBridge)도 이 서명을 쓴다.
@@ -284,8 +302,14 @@ public final class AppTrustManager {
         JSONObject body = new JSONObject();
         body.put("publicKey", Base64.encodeToString(keyPair.getPublic().getEncoded(), Base64.NO_WRAP));
         AuthenticatedApiClient.Response response = AuthenticatedApiClient.request(session, "/api/mobile/trust/resolve", "POST", body);
-        if (response.status != 200) throw new IllegalStateException(errorMessage(response, "등록된 앱 기기를 확인하지 못했습니다."));
+        if (response.status != 200) throw refusal(response, "등록된 앱 기기를 확인하지 못했습니다.");
         return response.json();
+    }
+
+    // 허락하지 않은 것과 잠깐의 오류를 나눈다.
+    private static IllegalStateException refusal(AuthenticatedApiClient.Response response, String fallback) {
+        String message = errorMessage(response, fallback);
+        return response.status == 403 ? new AuthenticatedApiClient.RefusedException(message) : new IllegalStateException(message);
     }
 
     // 서버 오류 JSON에서 사용자에게 표시할 짧은 메시지만 꺼낸다.
@@ -295,6 +319,13 @@ public final class AppTrustManager {
         } catch (Exception ignored) {
             return fallback;
         }
+    }
+
+    // 자동 확인이 신뢰를 새로 적용했을 때와 끝났을 때를 알린다.
+    interface SyncListener {
+        // signedIn은 기기 서명으로 새로 로그인한 것이고, 아니면 이미 있던 로그인에 신뢰를 더한 것이다.
+        void applied(boolean signedIn);
+        void finished(boolean ok);
     }
 
     // 인증 완료 여부와 사용자 메시지를 Activity 스레드로 전달한다.

@@ -22,11 +22,13 @@ function runtime(calls: Record<string, number>): SystemMetricsRuntime {
   return {
     currentLoad: async () => { hit("load"); return { currentLoad: 25, avgLoad: 1, currentLoadUser: 20, currentLoadSystem: 5 }; },
     mem: async () => { hit("memory"); return { total: 100, used: 40, available: 60, swaptotal: 10, swapused: 2 }; },
-    fsSize: async () => { hit("disk"); return [{ mount: "/", size: 100, used: 30, use: 30 }]; },
+    // 맥처럼 시스템 볼륨과 설치 파일이 섞여 있다. 화면에는 실제 디스크만 나와야 한다(#344).
+    fsSize: async () => { hit("disk"); return [{ mount: "/", size: 100, used: 5, use: 5, rw: false }, { mount: "/System/Volumes/Data", size: 100, used: 30, use: 30 }, { mount: "/System/Volumes/VM", size: 100, used: 1, use: 1 }, { mount: "/Volumes/Installer", size: 9, used: 9, use: 100, rw: false }] as never; },
     networkStats: async () => { hit("network"); return [{ rx_bytes: 10, tx_bytes: 20 }]; },
     processes: async () => { hit("process"); return { list: [
       { pid: 10, parentPid: 1, name: "node", cpu: 3, memRss: 1000 },
       { pid: 11, parentPid: 10, name: "grok", cpu: 4, memRss: 2000 },
+      { pid: 12, parentPid: 1, name: "postgres", cpu: 1, memRss: 9000 },
     ] }; },
     panePids: () => { hit("pane"); return new Map(); },
     uptime: () => { hit("uptime"); return 123; },
@@ -160,11 +162,14 @@ describe("시스템 지표 수집 주기", () => {
     expect(calls).toMatchObject({ load: 13, memory: 13, network: 3, process: 2, pane: 2, disk: 2, uptime: 13 });
     expect(broadcasts).toHaveLength(13);
     // memRss는 KiB라 화면이 바이트로 포맷해도 실제 크기가 나오도록 여기서 바이트로 변환해 내보낸다.
-    expect(service.snapshot().latest).toMatchObject({ disks: [{ mount: "/" }] });
+    expect(service.snapshot().latest).toMatchObject({ disks: [{ mount: "/", used: 30, usePercent: 30 }] });
     expect(service.snapshot().latest?.processes).toEqual(expect.arrayContaining([
       expect.objectContaining({ pid: 10, memory: 1000 * 1024 }),
       expect.objectContaining({ pid: 11, name: "grok", memory: 2000 * 1024 }),
     ]));
+
+    // 화면 목록은 AI와 관련된 것만이지만, 문제의 원인을 찾을 때는 모든 프로그램을 본다(#434).
+    expect(service.processes().length).toBeGreaterThan(service.snapshot().latest!.processes.length); expect(service.processes().map(({ name }) => name)).toContain("postgres");
 
     // 터미널을 끄면 1분을 기다리지 않고 프로세스 목록만 바로 다시 읽어 알린다(#235). 수집 중에 겹친 요청도 빠뜨리지 않는다.
     await Promise.all([service.refreshProcesses(), service.refreshProcesses()]);

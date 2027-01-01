@@ -41,6 +41,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await page.goto("/?chat=1");
     await expect(page.getByText("주문 중복을 막아줘")).toBeVisible();
     if (viewport.name === "mobile") await page.getByRole("button", { name: /상세 정보 열기/ }).click();
+    await page.getByRole("tab", { name: "작업" }).click();
     const panel = page.getByLabel("상세 정보", { exact: true }).locator("section").filter({ hasText: "목표까지 반복" });
     await panel.getByRole("button", { name: "목표 정하기" }).click();
     await panel.getByRole("textbox", { name: "목표", exact: true }).fill(GOAL);
@@ -81,6 +82,7 @@ test("이 기능이 없는 이전 버전 컴퓨터에서는 목표 칸을 숨긴
   state.missing = true;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?chat=1");
+  await page.getByRole("tab", { name: "설정" }).click();
   await expect(page.getByRole("heading", { name: "오케스트레이션" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "목표까지 반복" })).toHaveCount(0);
 });

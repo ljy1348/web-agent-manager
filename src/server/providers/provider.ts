@@ -1,7 +1,10 @@
+import type { StartupBlocker } from "./startup-screen";
+import type { OpenElsewhere } from "../../shared/cross-session";
 import type { CliSendNowKey } from "./cli-queue";
 import type { Provider, UsageRecord } from "../../shared/types";
 import type { ProviderUsageCollector } from "./usage-collector";
 import type { ProviderModelOptionsCollector } from "./model-options-collector";
+import { phrase } from "../../shared/i18n";
 
 export interface ProviderLaunch {
   command: string;
@@ -64,9 +67,22 @@ export interface HistoryMessage {
   kind: string;
   content: string;
   createdAt: string;
+  // 다음 질문 뒤에도 지난 오류가 사용량 한도였는지 알 수 있게 한다.
+  usageLimit?: boolean;
   tokenUsage?: HistoryTokenUsage;
+  // 다른 세션이 보낸 메시지(kind: "peer_message")면 그 세션의 이름(#295).
+  sender?: string | null;
   // 공급자가 턴 ID를 기록하는 경우(예: Codex rollout의 turn_id) 특정 턴 기준 네이티브 분기·되감기에 쓴다.
   turnId?: string | null;
+}
+
+// 다음 질문으로 넘어간 턴의 끝. 마지막 질문의 끝은 세션의 turnEndedAt 등에 있다(#400).
+export interface PastTurnEnd {
+  questionId: string;
+  turnEndedAt: string;
+  limitNotice?: string | null;
+  turnInterrupted?: boolean;
+  turnFailed?: boolean;
 }
 
 export interface HistorySession {
@@ -100,6 +116,14 @@ export interface HistorySession {
   lost?: unknown;
   // 마지막 턴이 사용량 한도로 끝났을 때 CLI가 남긴 문구(#227).
   limitNotice?: string | null;
+  // 마지막 턴이 답을 마치지 못하고 사용자가 멈춰 끝났는지. 앞서 쓴 진행 글은 답이 아니다.
+  turnInterrupted?: boolean;
+  // 마지막 턴이 오류로 끝났지만 이유가 기록에 없는지. 이유가 있으면 메시지로 남는다(#400).
+  turnFailed?: boolean;
+  // 끝을 세션에만 남기는 공급자가, 다음 질문이 이어진 턴마다 남긴 끝(#400). 끝을 메시지로 남기는 Claude에는 없다.
+  pastTurnEnds?: PastTurnEnd[];
+  // 기록에 질문한 때가 없어 메시지에 읽은 때를 적었는지. 그러면 질문과 턴의 끝을 시각으로 견줄 수 없다(#359).
+  askedTimesUnknown?: boolean;
   // 대화가 아니라 `codex exec` 같은 한 번짜리 명령으로 실행한 기록인지(#201).
   commandRun?: boolean;
   // 턴이 끝나도 뒤에서 계속 도는 서브 에이전트 가운데 종료 기록이 아직 없는 것과, 가장 최근에 하나가 끝난 시각(#108).
@@ -143,7 +167,7 @@ export function startBackgroundTask(state: BackgroundTaskState, id: unknown, sta
 // 뒤에 띄운 명령의 시작을 기록한다. 이름은 화면 한 줄에 맞게 줄인다(#137).
 export function startBackgroundCommand(state: BackgroundTaskState, id: unknown, label: string, startedAt: string): void {
   if (typeof id !== "string" || !id || state.backgroundCommands.some((command) => command.id === id) || endedAfter(state, id, startedAt)) return;
-  state.backgroundCommands = [...state.backgroundCommands, { id, label: label.replace(/\s+/g, " ").trim().slice(0, 120) || "명령", startedAt }];
+  state.backgroundCommands = [...state.backgroundCommands, { id, label: label.replace(/\s+/g, " ").trim().slice(0, 120) || phrase("명령"), startedAt }];
 }
 
 // 뒤에 띄운 명령의 종료를 기록한다. 완료 알림과는 관계없다.
@@ -303,10 +327,14 @@ export interface ProviderAdapter {
   readUnwrittenHistory?(file: string): HistorySession | null;
   // 기록과 별도로 "아직 다 쉬는 게 아님"을 실시간으로 알려주는 공급자(Antigravity)의 값. 모르면 null이다(#108).
   hasRunningBackgroundWork?(file: string): boolean | null;
+  // 기록 파일이 아닌 곳에 턴의 끝을 적는 공급자(Antigravity)의 지금 상태. 끝나지 않은 기록에서 이 값이 바뀌면 다시 읽는다(#400).
+  turnState?(file: string): string;
   // 지금 켜져 있는 CLI가 시작된 시각(ms). 그 전에 띄운 명령은 CLI와 함께 사라졌다고 본다. 모르면 null.
   cliStartedAt?(file: string, sessionId: string): number | null;
   // WAM 밖에서 이 대화를 켜 둔 CLI가 지금 답변을 만드는 중인지. 켜 둔 CLI를 찾지 못하면 null(#151).
   isWorkingElsewhere?(file: string, sessionId: string): boolean | null;
+  // WAM이 켜 둔 대화가 다른 앱이나 터미널에도 열려 있는지. 아니면 null(#296).
+  openElsewhere?(context: { screen: string; historyFile: string | null; sessionId: string | null }): OpenElsewhere | null;
   // append-only JSONL의 새 레코드만 기존 파싱 결과에 합친다. 불완전하면 undefined로 전체 재파싱을 요청한다.
   appendHistoryLines?(file: string, previous: HistorySession, lines: string[]): HistorySession | undefined;
   evaluateHistorySync(context: HistorySyncContext): HistorySyncDecision;
@@ -331,10 +359,14 @@ export interface ProviderAdapter {
   // 계정별 구조화 사용량 조회. UsageMonitor는 이 경로를 먼저 시도하고 실패할 때만 아래 TUI
   // usageCommands/parseUsage 계약으로 폴백한다.
   collectUsage?: ProviderUsageCollector;
+  // 사용량을 조회할 때마다 CLI가 외부 도구까지 새로 띄워 무거우면 켠다. 쓰지 않는 동안에는 드물게 조회한다.
+  costlyUsageCheck?: boolean;
   // 모델 카탈로그도 구조화 RPC/비대화형 CLI/로컬 메타데이터를 먼저 쓰고, 실패할 때만
   // parseModelOptions용 TUI를 연다.
   collectModelOptions?: ProviderModelOptionsCollector;
   detectApproval(output: string): ApprovalHint | null;
+  // 로그인·약관·첫 설정처럼 대화를 시작하기 전에 사용자의 답을 기다리는 화면인지 본다(#258).
+  readStartupBlocker?(output: string): StartupBlocker | null;
   // 터미널 플랜 사이드바 등 디스크 초안 파일이 있는 경우 전체 마크다운 본문을 읽는다.
   // CLI가 빈 입력창에 미리 제안한 다음 말을 읽는다. ghost는 화면에서 옅은 글씨로 확인된 글이다(#228).
   readPromptSuggestion?(screen: string, ghost: string | null): string | null;

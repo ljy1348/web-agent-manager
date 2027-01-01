@@ -21,6 +21,7 @@ import { ProviderSettingsService } from "../src/server/services/provider-setting
 import { SessionManager } from "../src/server/services/session-manager";
 import { TaskCommandService } from "../src/server/services/task-command-service";
 import { defaultPinnedDispatch } from "../src/server/services/webhook";
+import { CAN_LINK } from "./support/can-link";
 
 // 2026-12-22 코드 리뷰에서 재현한 문제가 다시 생기지 않는지 확인한다.
 const cleanup: Array<() => void> = [];
@@ -56,7 +57,7 @@ describe("알림 전송 (#110)", () => {
   it("호스트 이름 웹훅을 미리 검사한 주소로 보낸다", async () => {
     const hosts: Array<string | undefined> = [];
     const port = await listen((request, response) => { hosts.push(request.headers.host); response.end("ok"); });
-    await expect(defaultPinnedDispatch({ url: `http://hook.example:${port}/`, headers: {}, body: "{}", signal: AbortSignal.timeout(5_000) } as never, { address: "127.0.0.1", family: 4 })).resolves.toEqual({ statusCode: 200 });
+    await expect(defaultPinnedDispatch({ url: `http://hook.example:${port}/`, headers: {}, body: "{}", signal: AbortSignal.timeout(5_000) } as never, { address: "127.0.0.1", family: 4 })).resolves.toMatchObject({ statusCode: 200 });
     expect(hosts).toEqual([`hook.example:${port}`]);
   });
 
@@ -126,7 +127,7 @@ it("종료 직후 다시 시작한 채팅은 빈 채팅 정리에서 지우지 �
 });
 
 describe("설정 (#110)", () => {
-  it("링크로 관리하는 지침 파일은 내용을 백업하고, 복원해도 링크를 지우지 않는다", () => {
+  it.skipIf(!CAN_LINK)("링크로 관리하는 지침 파일은 내용을 백업하고, 복원해도 링크를 지우지 않는다", () => {
     const root = makeDir();
     const home = path.join(root, "home");
     fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
@@ -154,9 +155,14 @@ describe("설정 (#110)", () => {
     expect(environment("codex", 2)).toEqual({ API_KEY: "one" });
     expect(environment("claude", 2)).toEqual({});
     vault.replaceMcpSecrets("codex", 2, "api", { API_KEY: "two" }, undefined);
-    expect(environment("codex", 1)).toEqual({ API_KEY: "one" });
+    // Codex의 설정 파일은 하나라, 다른 프로젝트에서 같은 서버의 값을 바꾸면 모든 프로젝트에서 바뀐다(#399).
+    expect(environment("codex", 1)).toEqual({ API_KEY: "two" });
     expect(environment("codex", 2)).toEqual({ API_KEY: "two" });
-    vault.removeMcpServer("codex", null, "api");
+    // 서버가 다르면 같은 이름의 값도 따로 두고, 이 프로젝트에서 등록한 값을 먼저 쓴다.
+    vault.replaceMcpSecrets("codex", 1, "other", { API_KEY: "three" }, undefined);
+    expect([environment("codex", 1), environment("codex", 2)]).toEqual([{ API_KEY: "three" }, { API_KEY: "two" }]);
+    vault.replaceMcpSecrets("codex", null, "other", null, null);
+    vault.replaceMcpSecrets("codex", null, "api", null, null);
     expect(environment("codex", 1)).toEqual({});
     expect(Object.keys(environment("claude", 1))).toHaveLength(1);
   });

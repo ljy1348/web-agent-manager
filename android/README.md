@@ -8,7 +8,7 @@ JDK 17과 Android SDK Platform 36·Build Tools 36.0.0을 준비한다.
 
 ```bash
 cd android
-./gradlew assembleDebug lintDebug
+./gradlew testDebugUnitTest assembleDebug lintDebug
 ```
 
 설치 가능한 개발 APK는 `app/build/outputs/apk/debug/app-debug.apk`에 생성된다. `assembleRelease`의 기본 결과는 서명되지 않으므로 실제 배포 전에는 Android Studio/CI의 별도 release 서명 설정을 사용한다. JKS·keystore·비밀번호는 저장소에 넣지 않는다.
@@ -45,6 +45,16 @@ cd android
 삭제·CLI 업데이트 같은 중요 작업의 본인 확인을 비밀번호·MFA 대신 지문으로 할 수 있다(Android 11 이상, 강한 생체인증 등록 필요). 앱 기기 인증으로 연결된 세션에서 설정 › 로그인 보안의 `지문 등록`을 누르고 비밀번호로 한 번 확인하면 된다. 앱은 기존 기기 키와 별도로, 사용할 때마다 지문이 필요하고 새 지문을 추가하면 무효화되는 P-256 키를 Keystore에 만든다. 서버에는 기존 기기 키가 서명한 공개키만 저장한다. 본인 확인 안내창이 뜨면 지문 창이 자동으로 뜨고, 취소하면 비밀번호로 확인할 수 있다. 지문을 새로 추가해 키가 무효화되면 비밀번호로 확인한 뒤 다시 등록한다. 기기 인증을 해제하면 지문 등록도 함께 지워진다.
 
 기기를 잃어버리거나 더 이상 사용하지 않으면 설정의 `이 기기 인증 해제`를 누른다. 현재 서버의 기기 등록이 비활성화되고 그 기기로 인증된 모든 웹 세션의 내부망 capability가 즉시 회수된다. Keystore 키는 다른 등록 서버에서도 같은 기기임을 증명할 수 있도록 앱 안에 유지되지만, 해제한 서버에서는 비활성 공개키라 다시 사용할 수 없다.
+
+## 휴대폰 조작
+
+채팅에서 시킨 AI가 이 휴대폰을 조작하는 접근성 서비스(`PhoneControlService`)다(#372). 설정 톱니의 `휴대폰 조작`에서 켜는 방법을 안내하고, 켜기는 사용자가 접근성 설정에서 직접 한다. 켜는 순서와 하는 일은 [에이전트 세션 연동](../docs/agent-integration.md#wam-휴대폰)에 있다.
+
+- `PhoneLink`: 서버가 FCM 데이터 메시지(`eventType=phone_wake`)로 깨우면 `POST /api/mobile/phone/next`를 걸어 시킬 일을 기다린다. 앞의 답도 이 요청에 싣는다. 90초 동안 일이 없으면 끊는다. 누르기 바로 앞에는 지금 화면을 `POST /api/mobile/phone/check`로 보내 해도 되는지 묻고, 5초 안에 된다는 답이 없으면 누르지 않는다.
+- `PhoneScreen`: 접근성 트리를 글과 번호로 바꾼다. 누르기 앞에 화면이 그대로인지 보는 규칙은 `PhoneScreenTest`가 확인한다. 자리는 긴 변이 1280점을 넘지 않게 줄인 값이고 사진도 같은 비율이다.
+- `PhoneBar`: 조작 중 표시와 `멈추기`. 이 창 밖의 손길로 사용자가 만지는지 안다.
+- WAM이 보이면(앱, 또는 id가 `wam-page`인 웹 페이지) 화면 자료에 `wam`으로 알린다. 그 화면에서는 서버가 읽기·굴리기·나가기만 허락한다. id는 `src/shared/phones.ts`의 `WAM_PAGE_ID`와 같아야 한다.
+- 누르기는 안드로이드 7, 끌기의 잡고 있기는 8, 사진과 키보드의 확인은 11부터 된다.
 
 ## FCM 활성화
 

@@ -1,3 +1,5 @@
+import { serverText, t } from "./lib/i18n";
+
 let csrfToken = "";
 let activeFederationNodeId: string | null = null;
 
@@ -28,7 +30,8 @@ export const AUTHENTICATION_REQUIRED_EVENT = "web-agent-manager:authentication-r
 export const UPDATE_REQUIRED_EVENT = "web-agent-manager:update-required";
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  // original은 서버가 보낸 한국어 문장이다. 번역한 message 대신 어떤 오류인지 견줄 때 쓴다. upstream은 연결된 컴퓨터가 직접 답한 오류라는 뜻이다.
+  constructor(message: string, readonly status: number, readonly original = message, readonly upstream = false) {
     super(message);
     this.name = "ApiError";
   }
@@ -37,7 +40,7 @@ export class ApiError extends Error {
 // 성공 응답을 받다가 연결이 끊긴 경우. fetch의 네트워크 오류와 똑같이 다루도록 TypeError로 둔다(#242).
 export class InterruptedResponseError extends TypeError {
   constructor() {
-    super("응답을 받는 중에 연결이 끊겼습니다. 다시 시도해 주세요.");
+    super(t("응답을 받는 중에 연결이 끊겼습니다. 다시 시도해 주세요."));
     this.name = "InterruptedResponseError";
   }
 }
@@ -88,31 +91,72 @@ function maskForLog(value: unknown): string {
   }
 }
 
+// 저장하지 않기로 한 응답. 콘솔 기록은 서버의 로그 파일로도 가므로 내용을 남기지 않는다(#276).
+const UNLOGGED_REPLY = /\/system\/services\/logs(?:\?|$)/;
+
 // 인증·CSRF를 포함해 JSON API를 호출한다.
 export function api(path: string, options: RequestInit = {}): Promise<any> {
-  return requestApi(path, options, false).catch((error: unknown) => {
-    // 조회는 다시 해도 안전하므로 끊긴 응답이면 한 번 더 받는다.
-    if (error instanceof InterruptedResponseError && ["GET", "HEAD"].includes(options.method ?? "GET")) return requestApi(path, options, false);
+  return apiOn(activeFederationNodeId, path, options);
+}
+
+// 답을 얼마나 기다릴지 정한다. 본인 확인 창이 떠 있는 시간은 세지 않도록 요청 한 번마다 새로 잰다(#307).
+export interface ReplyLimit { slowMs: number; timeoutMs: number; onSlow?: () => void }
+export type ApiOptions = RequestInit & { replyLimit?: ReplyLimit };
+
+// 답이 늦으면 알리고, 너무 늦으면 요청을 끊는다. 답을 받으면 stop을 부른다.
+function watchReply(limit: ReplyLimit | undefined): { signal?: AbortSignal; stop: () => void } {
+  if (!limit) return { stop: () => undefined };
+  const controller = new AbortController();
+  const slow = setTimeout(() => limit.onSlow?.(), limit.slowMs);
+  const timeout = setTimeout(() => controller.abort(), limit.timeoutMs);
+  return { signal: controller.signal, stop: () => { clearTimeout(slow); clearTimeout(timeout); } };
+}
+
+// 지금 보고 있는 컴퓨터와 상관없이 정한 컴퓨터(null이면 메인)의 API를 호출한다(#297).
+export function apiOn(nodeId: string | null, path: string, options: ApiOptions = {}): Promise<any> {
+  return requestApi(path, options, false, nodeId).catch((error: unknown) => {
+    // 조회는 다시 해도 안전하므로 끊긴 응답이면 처음 보낸 컴퓨터에서 한 번 더 받는다.
+    if (error instanceof InterruptedResponseError && ["GET", "HEAD"].includes(options.method ?? "GET")) return requestApi(path, options, false, nodeId);
+    throw error;
+  });
+}
+
+// 관리 화면에서 정한 컴퓨터(null이면 메인)의 주소. apiOn과 달리 관리자 설정도 그 컴퓨터로 보낸다(#299).
+export function computerUrl(nodeId: string | null, path: string): string {
+  return nodeId ? `/api/federation/nodes/${encodeURIComponent(nodeId)}/api${path}` : `/api${path}`;
+}
+
+// 정한 컴퓨터의 관리 API를 호출한다. 이 기능을 모르는 이전 버전이면 무엇을 해야 하는지 알려 준다.
+export function manageApi(nodeId: string | null, path: string, options: RequestInit = {}): Promise<any> {
+  return requestApi(nodeId ? `/federation/nodes/${encodeURIComponent(nodeId)}/api${path}` : path, options, false, null).catch((error: unknown) => {
+    // 없는 주소에는 이유가 적히지 않는다. 이유가 있으면 지운 백업이나 끝난 터미널처럼 실제로 없는 것이다(#303).
+    if (nodeId && error instanceof ApiError && (error.status === 401 || error.message === "HTTP 404")) throw new ApiError(error.status === 401
+      ? t("이 컴퓨터의 WAM이 이 기능을 모르는 이전 버전이거나 연결이 해제됐습니다. 업데이트하거나 다시 연결해 주세요.")
+      : t("이 컴퓨터의 WAM이 이 기능을 모르는 이전 버전입니다. 업데이트해 주세요."), error.status);
     throw error;
   });
 }
 
 // 재인증 후 재시도는 1회만 하도록 retried로 구분한다. 재인증 가드는 라우트 실행 전에 막으므로 재시도해도 작업이 두 번 실행되지 않는다.
-async function requestApi(path: string, options: RequestInit, retried: boolean): Promise<any> {
+async function requestApi(path: string, options: ApiOptions, retried: boolean, nodeId: string | null = activeFederationNodeId): Promise<any> {
   const headers = new Headers(options.headers);
   if (options.body && !(options.body instanceof FormData)) headers.set("Content-Type", "application/json");
   if (options.method && !["GET", "HEAD"].includes(options.method)) headers.set("x-csrf-token", csrfToken);
   const method = options.method ?? "GET";
   const startedAt = Date.now();
   const requestBody = options.body instanceof FormData ? "[FormData]" : options.body ? maskForLog(options.body) : "";
+  const { replyLimit, ...init } = options;
+  const reply = watchReply(replyLimit);
   let response: Response;
   try {
-    response = await fetch(resolveApiUrl(path), { ...options, headers });
+    response = await fetch(resolveApiUrl(path, nodeId), { ...init, headers, ...(reply.signal ? { signal: reply.signal } : {}) });
   } catch (error) {
+    reply.stop();
     console.debug("[web-agent-manager:api]", method, path, "network-error", { ms: Date.now() - startedAt, in: requestBody, error: String(error) });
     throw error;
   }
   if (response.status === 204) {
+    reply.stop();
     console.debug("[web-agent-manager:api]", method, path, 204, { ms: Date.now() - startedAt, in: requestBody, out: "" });
     return null;
   }
@@ -120,43 +164,50 @@ async function requestApi(path: string, options: RequestInit, retried: boolean):
   const data = await response.text().then((text) => (text ? JSON.parse(text) : {})).catch(() => {
     if (response.ok) throw new InterruptedResponseError();
     return {};
-  });
-  console.debug("[web-agent-manager:api]", method, path, response.status, { ms: Date.now() - startedAt, in: requestBody, out: maskForLog(data) });
+  }).finally(reply.stop);
+  console.debug("[web-agent-manager:api]", method, path, response.status, { ms: Date.now() - startedAt, in: requestBody, out: UNLOGGED_REPLY.test(path) ? "[not logged]" : maskForLog(data) });
   if (!response.ok) {
-    const message = data.error || `HTTP ${response.status}`;
-    // 원격 WAM이 중계한 응답은 이 WAM의 세션·네트워크로 해결할 수 없으므로 전역 처리하지 않는다.
-    const upstream = response.headers.get("x-wam-federation-upstream") === "1";
-    if (response.status === 401 && !upstream) notifyAuthenticationRequired();
-    if (response.status === 426 && !upstream && typeof window !== "undefined") window.dispatchEvent(new Event(UPDATE_REQUIRED_EVENT));
-    if (response.status === 403 && !upstream) {
-      if (data.reauthRequired === true && !retried) {
-        if (await requestReauthentication(message)) return requestApi(path, options, true);
-      } else if (data.networkRestricted === true) void securityBlockHandler?.(data.mfaUnlocks === true ? "mfa" : "network", message);
-    }
-    throw new ApiError(message, response.status);
+    await handleFailure(response.status, response.headers.get(UPSTREAM_HEADER), data, retried);
+    return requestApi(path, options, true, nodeId);
   }
   return data;
 }
 
+// 연결된 컴퓨터가 직접 답한 것임을 알리는 응답 헤더
+const UPSTREAM_HEADER = "x-wam-federation-upstream";
+
+// 실패한 답을 판단한다. 로그인·필수 업데이트·차단 안내를 하고 오류를 던진다. 본인 확인을 마쳐 다시 보내도 되면 그냥 끝난다.
+// 보통 요청과 파일 올리기가 함께 쓴다.
+async function handleFailure(status: number, upstreamHeader: string | null, data: any, retried: boolean): Promise<void> {
+  const message = serverText(data) || `HTTP ${status}`;
+  // 원격 WAM이 중계한 응답은 이 WAM의 세션·네트워크로 해결할 수 없으므로 전역 처리하지 않는다.
+  const upstream = upstreamHeader === "1";
+  if (status === 401 && !upstream) notifyAuthenticationRequired();
+  if (status === 426 && !upstream && typeof window !== "undefined") window.dispatchEvent(new Event(UPDATE_REQUIRED_EVENT));
+  if (status === 403 && !upstream) {
+    if (data.reauthRequired === true && !retried) {
+      if (await requestReauthentication(message)) return;
+    } else if (data.networkRestricted === true) void securityBlockHandler?.(data.mfaUnlocks === true ? "mfa" : "network", message);
+  }
+  throw new ApiError(message, status, typeof data.error === "string" ? data.error : message, upstream);
+}
+
 // fetch는 업로드 진행률을 알려주지 않아 큰 파일은 진행 상황 없이 멈춘 것처럼 보인다.
 // XMLHttpRequest의 upload.onprogress로 퍼센트를 받아 onProgress에 전달한다.
-export function uploadFile(path: string, form: FormData, onProgress?: (fraction: number) => void): Promise<any> {
+export function uploadFile(path: string, form: FormData, onProgress?: (fraction: number) => void, nodeId: string | null = activeFederationNodeId, retried = false): Promise<any> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", resolveApiUrl(path));
+    xhr.open("POST", resolveApiUrl(path, nodeId));
     xhr.setRequestHeader("x-csrf-token", csrfToken);
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress?.(event.loaded / event.total);
     };
-    xhr.onerror = () => reject(new Error("네트워크 오류로 업로드에 실패했습니다."));
+    xhr.onerror = () => reject(new Error(t("네트워크 오류로 업로드에 실패했습니다.")));
     xhr.onload = () => {
       let data: any = {};
       try { data = xhr.responseText ? JSON.parse(xhr.responseText) : {}; } catch { /* 빈 응답 등은 무시 */ }
       if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-      else {
-        if (xhr.status === 401) notifyAuthenticationRequired();
-        reject(new ApiError(data.error || `HTTP ${xhr.status}`, xhr.status));
-      }
+      else handleFailure(xhr.status, xhr.getResponseHeader(UPSTREAM_HEADER), data, retried).then(() => uploadFile(path, form, onProgress, nodeId, true)).then(resolve, reject);
     };
     xhr.send(form);
   });

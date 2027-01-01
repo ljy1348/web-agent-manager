@@ -5,15 +5,21 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.WindowInsets;
 import android.view.ViewGroup;
@@ -50,6 +56,14 @@ public final class MainActivity extends Activity {
     private FloatingSettingsController settingsController;
     private PendingDownload pendingDownload;
     private boolean passedInitialResume;
+    // 기기 인증과 푸시 등록은 따로 성공하고 따로 실패한다(#379).
+    private final SyncSchedule trustSync = new SyncSchedule();
+    private final SyncSchedule pushSync = new SyncSchedule();
+    // 새 문서를 열었거나 로그인이 바뀐 뒤 나머지 일을 아직 하지 않았는지. 마지막으로 했을 때의 쿠키로 안다.
+    private String pageCookies = "";
+    private final Handler syncTimer = new Handler(Looper.getMainLooper());
+    private SyncSchedule.Done pushDone;
+    private boolean inForeground;
 
     // WebView와 서버 설정 버튼을 만들고 저장된 서버를 연다.
     @Override
@@ -182,19 +196,29 @@ public final class MainActivity extends Activity {
                 return openExternalWhenNeeded(Uri.parse(url));
             }
 
+            // 새 문서를 열 때만 불린다. 화면 안에서 주소만 바꾼 것과 구분한다.
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                trustSync.reset();
+                pushSync.reset();
+                pageCookies = "";
+            }
+
             // 로그인 뒤 쿠키가 생기면 앱 기기 인증·위젯·FCM 등록을 재시도한다.
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 if (!ServerConfig.isInsideServer(ServerConfig.getBaseUrl(MainActivity.this), url)) return;
-                CookieManager.getInstance().flush();
-                AppTrustManager.sync(MainActivity.this, (success, message) -> runOnUiThread(() -> {
-                    if (success && !isFinishing()) webView.reload();
-                }));
-                UsageWidgetProvider.requestRefresh(MainActivity.this);
-                PushRegistration.sync(MainActivity.this);
-                CrashReporter.flush(MainActivity.this);
-                requestNotificationPermissionIfNeeded();
+                String cookies = String.valueOf(CookieManager.getInstance().getCookie(url));
+                if (!cookies.equals(pageCookies)) {
+                    pageCookies = cookies;
+                    CookieManager.getInstance().flush();
+                    UsageWidgetProvider.requestRefresh(MainActivity.this);
+                    CrashReporter.flush(MainActivity.this);
+                    requestNotificationPermissionIfNeeded();
+                }
+                syncDevice();
             }
         });
         webView.setWebChromeClient(new WebChromeClient() {
@@ -217,6 +241,51 @@ public final class MainActivity extends Activity {
             }
         });
         webView.setDownloadListener(this::startDownload);
+    }
+
+    // 기기 인증과 푸시 등록 가운데 할 때가 된 것만 한다. 웹이 화면 안에서 주소를 바꿀 때마다 불려도 끝낸 것은 되풀이하지 않는다(#379).
+    private void syncDevice() {
+        String url = webView == null ? null : webView.getUrl();
+        if (url == null || !ServerConfig.isInsideServer(ServerConfig.getBaseUrl(this), url)) return;
+        String cookies = CookieManager.getInstance().getCookie(url);
+        long now = SystemClock.elapsedRealtime();
+        int trust = trustSync.start(cookies, now);
+        if (trust != 0) AppTrustManager.sync(this, new AppTrustManager.SyncListener() {
+            // 새로 로그인했으면 화면을 다시 연다. 뒤늦게 신뢰만 더해진 것이면 쓰던 글이 사라지지 않게 그대로 둔다.
+            @Override
+            public void applied(boolean signedIn) {
+                runOnUiThread(() -> { if (webView != null && !isFinishing() && (signedIn || !trustSync.retrying())) webView.reload(); });
+            }
+
+            @Override
+            public void finished(boolean ok) { finishSync(trustSync, trust, ok); }
+        });
+        int push = pushSync.start(cookies, now);
+        if (push != 0) {
+            pushDone = ok -> finishSync(pushSync, push, ok);
+            PushRegistration.sync(this, pushDone);
+        }
+        planSync();
+    }
+
+    // 등록 하나의 결과를 적고, 실패했으면 다시 할 때를 잡는다.
+    private void finishSync(SyncSchedule schedule, int attempt, boolean ok) {
+        runOnUiThread(() -> {
+            schedule.finish(attempt, ok, SystemClock.elapsedRealtime());
+            planSync();
+            // 기기 인증이나 알림 번호가 정해지면 휴대폰 조작의 상태도 서버에 맞춘다(#372).
+            if (ok) PhoneLink.register(this, PhoneControlService.enabled(this));
+        });
+    }
+
+    // 끝내지 못한 등록 가운데 가장 이른 때에 다시 한다. 화면이 뒤에 있으면 돌아왔을 때 확인한다.
+    private void planSync() {
+        syncTimer.removeCallbacksAndMessages(null);
+        if (!inForeground) return;
+        long now = SystemClock.elapsedRealtime();
+        long wait = Long.MAX_VALUE;
+        for (SyncSchedule schedule : new SyncSchedule[]{trustSync, pushSync}) if (schedule.unfinished()) wait = Math.min(wait, schedule.dueIn(now));
+        if (wait != Long.MAX_VALUE) syncTimer.postDelayed(this::syncDevice, wait);
     }
 
     // 동일 서버 링크는 WebView에 남기고 그 밖의 링크는 외부 앱으로 연다.
@@ -268,6 +337,34 @@ public final class MainActivity extends Activity {
         }
     }
 
+    // 채팅의 AI가 이 휴대폰을 조작하게 켜는 방법을 알린다. 앱이 스스로 켤 수 없어 사용자가 접근성 설정에서 켠다(#372).
+    private void showPhoneDialog() {
+        boolean trusted = AppTrustManager.hasRegistration(this);
+        String guide = PhoneControlService.enabled(this)
+                ? "켜져 있습니다. 채팅에서 시키면 AI가 이 휴대폰을 조작합니다. 끄려면 접근성 설정에서 'WAM 휴대폰 조작'을 끄세요."
+                : "채팅에서 시킨 AI가 이 휴대폰을 대신 조작하게 합니다. 다른 앱도 다루고, 결제와 카드 입력은 먼저 묻습니다.\n\n"
+                + "1. '접근성 설정'을 누르고 설치된 앱에서 'WAM 휴대폰 조작'을 켜세요.\n"
+                + (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ? "2. '제한된 설정'이라고 나오면 '앱 정보'를 누르고 오른쪽 위 메뉴에서 '제한된 설정 허용'을 고른 뒤 1번을 다시 하세요.\n" : "")
+                + "\n조작하는 동안 화면 위에 표시가 뜨고, 거기서 바로 멈출 수 있습니다.";
+        if (!trusted) guide = "먼저 앞 화면에서 '이 기기 앱 인증'을 눌러 관리자 계정에 등록하세요.\n\n" + guide;
+        new AlertDialog.Builder(this)
+                .setTitle("휴대폰 조작")
+                .setMessage(guide)
+                .setPositiveButton("접근성 설정", (target, which) -> openSettings(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
+                .setNeutralButton("앱 정보", (target, which) -> openSettings(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null))))
+                .setNegativeButton("닫기", null)
+                .show();
+    }
+
+    // 설정 화면이 없는 기기에서도 앱이 꺼지지 않게 한다.
+    private void openSettings(Intent intent) {
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException missing) {
+            Toast.makeText(this, "휴대폰 설정의 접근성에서 'WAM 휴대폰 조작'을 켜 주세요.", Toast.LENGTH_LONG).show();
+        }
+    }
+
     // 첫 실행 또는 설정 버튼에서 서버 주소 입력 대화상자를 연다.
     private void showServerDialog(boolean required) {
         EditText input = new EditText(this);
@@ -290,6 +387,11 @@ public final class MainActivity extends Activity {
         revokeTrustButton.setText("이 기기 인증 해제");
         revokeTrustButton.setEnabled(AppTrustManager.hasRegistration(this));
         wrapper.addView(revokeTrustButton, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        Button phoneButton = new Button(this);
+        phoneButton.setText(PhoneControlService.enabled(this) ? "휴대폰 조작: 켜짐" : "휴대폰 조작: 꺼짐");
+        phoneButton.setEnabled(!ServerConfig.getBaseUrl(this).isEmpty());
+        phoneButton.setOnClickListener(view -> showPhoneDialog());
+        wrapper.addView(phoneButton, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
                 .setTitle("web-agent-manager 서버")
                 .setMessage("내부망에서 관리자 로그인 후 기기를 인증하면 외부망에서도 내부망 기능을 사용할 수 있습니다.")
@@ -414,6 +516,8 @@ public final class MainActivity extends Activity {
     // 백그라운드에서 WebView 렌더와 JS 타이머를 멈춰 좀비 소켓·불필요 타이머를 줄인다.
     @Override
     protected void onPause() {
+        inForeground = false;
+        syncTimer.removeCallbacksAndMessages(null);
         if (webView != null) {
             webView.onPause();
             webView.pauseTimers();
@@ -425,15 +529,19 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        inForeground = true;
         if (webView == null) return;
         webView.resumeTimers();
         webView.onResume();
         // 첫 onResume은 최초 표시라 훅이 아직 없거나 방금 연 소켓을 즉시 교체할 수 있어 건너뛴다.
         if (!passedInitialResume) {
             passedInitialResume = true;
+            // 화면이 뜨기 전에 실패한 등록이 있으면 다시 할 때를 잡는다.
+            planSync();
             return;
         }
         webView.evaluateJavascript(FOREGROUND_RESUME_SCRIPT, null);
+        syncDevice();
     }
 
     // 화면이 활성화됐는데도 WebView가 멈춰 있으면 요청과 그리기가 묶여 흰 화면이 남는다. 창이 포커스를 얻을 때마다 다시 깨운다(#203).
@@ -448,6 +556,7 @@ public final class MainActivity extends Activity {
     // WebView 자원을 Activity 종료 시 해제한다.
     @Override
     protected void onDestroy() {
+        PushRegistration.forget(pushDone);
         if (webView != null) {
             webView.destroy();
             webView = null;

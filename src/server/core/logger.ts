@@ -2,8 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
+import { logDates } from "../../../electron/problem-report.cjs";
 import type { AuthenticatedRequest } from "./auth";
 import { readProductEnv } from "./config";
+import { phrase } from "../../shared/i18n";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -152,7 +154,8 @@ export function initServerLogging(dataDir: string): void {
 const CLIENT_HINT_HEADERS = ["cf-connecting-ip", "true-client-ip", "x-real-ip", "x-forwarded-for", "forwarded"];
 const MAX_HEADER_LOG_LENGTH = 200;
 // 감독 루프가 5초마다 부르는 헬스 체크는 하루 1.7만 줄을 차지해 기록하지 않는다(#107).
-const UNLOGGED_PATHS = new Set(["/health"]);
+// 휴대폰 조작은 몇십 초마다 다시 걸어 기다리므로 남기지 않는다(#372). 무엇을 시켰는지는 감사 기록에 있다.
+const UNLOGGED_PATHS = new Set(["/health", "/api/mobile/phone/next", "/api/mobile/phone/check", "/api/phones/relay/next", "/api/phones/relay/check", "/api/phones/relay/answer"]);
 
 // 상태 코드로 요청 로그 레벨을 정한다. 운영(info)에서도 모든 요청이 남도록 성공도 info다.
 export function requestLogLevel(status: number): LogLevel {
@@ -172,7 +175,9 @@ export function forwardedClientHint(headers: Record<string, string | string[] | 
 }
 
 // 로그에 남길 요청 주소. 대화 검색어는 사적인 내용이라 빼고, 연결된 컴퓨터를 거치는 주소도 똑같이 가린다(#162).
+// 감시 알림을 받는 주소는 그 자체가 비밀이라 뒤를 모두 가린다(#278).
 export function loggedPath(url: string): string {
+  if (/watch-hook/i.test(url)) return url.replace(/(watch-hook).*$/i, "$1/…");
   return /chats(?:\/|%2f)search/i.test(url) ? url.replace(/(chats(?:\/|%2f)search).*$/i, "$1?…") : url;
 }
 
@@ -262,8 +267,7 @@ export function parseLogQuery(query: Record<string, unknown>, today = new Date()
 // 디렉터리에 있는 해당 종류 로그의 날짜 목록을 최신순으로 돌려준다.
 export function listLogDates(directory: string, kind: LogKind): string[] {
   try {
-    const pattern = new RegExp(`^${kind}-(\\d{4}-\\d{2}-\\d{2})\\.log$`);
-    return fs.readdirSync(directory).map((name) => name.match(pattern)?.[1]).filter((date): date is string => !!date).sort().reverse();
+    return logDates(fs.readdirSync(directory), kind);
   } catch {
     return [];
   }
@@ -318,7 +322,7 @@ export async function readLogLines(directory: string, query: LogQuery): Promise<
 // 관리자용 서버·클라이언트 로그 조회 핸들러를 만든다. 연결 컴퓨터 로그도 federation 중계로 같은 경로를 쓴다.
 export function createLogReadHandler(): RequestHandler {
   return (request: Request, response: Response, next: NextFunction) => {
-    if (!logsDir) return response.status(503).json({ error: "로그 디렉터리가 준비되지 않았습니다." });
+    if (!logsDir) return response.status(503).json({ error: phrase("로그 디렉터리가 준비되지 않았습니다.") });
     readLogLines(logsDir, parseLogQuery(request.query as Record<string, unknown>)).then((result) => response.json(result)).catch(next);
   };
 }
