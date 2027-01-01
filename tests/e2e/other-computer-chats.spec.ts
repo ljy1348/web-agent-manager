@@ -255,6 +255,7 @@ test("이슈로 작업공간을 만드는 사이 컴퓨터를 바꾸면 다른 �
   await answered;
   await page.waitForTimeout(300);
   expect([made, prompts]).toEqual([0, 0]);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
 test("승인 요청 조회가 실패해도 다른 컴퓨터의 채팅은 보이고, 승인 요청은 다시 불러온다", async ({ page }) => {

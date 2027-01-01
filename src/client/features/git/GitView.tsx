@@ -12,12 +12,14 @@ import { createClientUuid } from "../../lib/client-uuid";
 import { enabledProviders } from "../../lib/providers";
 import { isNotRepository, isUncommittedWorkspace } from "../../lib/git-repository";
 import { NoRepositoryNotice } from "./NoRepositoryNotice";
+import { NameDialog } from "../../components/NameDialog";
 import type { Json } from "../../types";
 import { lastView, rememberView } from "../../lib/last-view";
 import { formatDate, serverLabel, t } from "../../lib/i18n";
 
 type GitTab = "repositories" | "diff" | "github";
 type GitHubPanel = "issues" | "pulls" | "actions";
+type WorktreeOptions = { branch: string; create: boolean; title: string };
 
 // 목록을 한 번에 불러오는 기본 개수. "더 보기"를 누를 때마다 이만큼씩 늘려서 다시 조회한다.
 // 서버도 같은 기본값을 쓰므로(git-routes.ts) 한쪽만 바꾸면 첫 조회와 더 보기 결과가 어긋난다.
@@ -462,6 +464,8 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   const [defaultBranch, setDefaultBranch] = useState("");
   const [commitRef, setCommitRef] = useState("");
   const [worktreeStatus, setWorktreeStatus] = useState("");
+  // 브랜치 이름을 묻는 중인 새 작업공간. 창을 연 때의 컴퓨터와 프로젝트를 함께 적어 둔다.
+  const [branchRequest, setBranchRequest] = useState<(WorktreeOptions & { nodeId: string | null; projectId: number }) | null>(null);
   // "더 보기"로 늘린 조회 개수. 커밋과 GitHub 각 탭이 따로 늘어난다.
   const [commitLimit, setCommitLimit] = useState(COMMIT_PAGE);
   const [githubLimits, setGithubLimits] = useState(GITHUB_PAGE);
@@ -860,24 +864,33 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
     }
     setWorktreeStatus("");
     if (getActiveFederationNode() !== startedOn || shownProject.current !== project.id) return;
-    await startWorktreeWork({ branch: suggested, create: !linked, title: `#${issue.number} ${issue.title ?? ""}`.trim() });
+    startWorktreeWork({ branch: suggested, create: !linked, title: `#${issue.number} ${issue.title ?? ""}`.trim() });
+  }
+
+  // 새 작업공간의 브랜치 이름을 묻는 창을 연다.
+  function startWorktreeWork(options: WorktreeOptions): void {
+    if (!project) return;
+    setWorktreeStatus("");
+    setBranchRequest({ ...options, nodeId: getActiveFederationNode(), projectId: project.id });
   }
 
   // 이슈·브랜치로 새 worktree와 전용 채팅을 만들어 그 작업으로 바로 넘어간다.
   // 현재 채팅이 다른 worktree에 묶여 있어도 새 채팅을 만들기 때문에 영향을 주지 않는다.
-  async function startWorktreeWork(options: { branch: string; create: boolean; title: string }): Promise<void> {
-    if (!project) return;
+  async function createWorktree(request: NonNullable<typeof branchRequest>, branch: string): Promise<void> {
+    // 창을 연 사이 컴퓨터나 프로젝트가 바뀌었으면 거기에 만들지 않는다(#308, #459).
+    if (getActiveFederationNode() !== request.nodeId || shownProject.current !== request.projectId) throw new Error(t("프로젝트나 컴퓨터가 바뀌어 만들지 않았습니다. 창을 닫고 다시 시도해 주세요."));
     const provider = worktreeChatProvider(chat, enabledProviders(providers));
-    const branch = window.prompt(t("새 작업공간에서 사용할 브랜치 이름"), options.branch)?.trim();
-    if (!branch) return;
     setWorktreeStatus(t("작업공간을 만드는 중…"));
     try {
-      await openNewChat("/chats/worktree", { projectId: project.id, provider, branch, create: options.create && branch === options.branch ? options.create : undefined, title: options.title });
-      setWorktreeStatus("");
-      await refreshChats();
+      await openNewChat("/chats/worktree", { projectId: request.projectId, provider, branch, create: request.create && branch === request.branch ? request.create : undefined, title: request.title });
     } catch (error: any) {
       setWorktreeStatus(error?.message || t("작업공간을 만들지 못했습니다."));
+      throw error;
     }
+    setWorktreeStatus("");
+    // 이미 만들었으므로 목록 갱신 실패로 창을 남기지 않는다(다시 누르면 또 만든다).
+    try { await refreshChats(); }
+    catch (error: any) { setWorktreeStatus(error?.message || t("작업공간을 만들지 못했습니다.")); }
   }
 
   // hunk 사이 감춰진 원본 줄을 펼칠 때 쓴다. 커밋 상세는 그 커밋 시점, 미커밋 diff는 작업 트리 기준이다.
@@ -958,7 +971,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
             {branches.map((item: Json) => <option key={`${item.remote ? "r" : "l"}:${item.name}`} value={item.name}>{item.name}{item.remote ? ` ${t("(원격)")}` : ""}</option>)}
           </select>
           {(workspacePath || commitRef) && <button type="button" onClick={() => { setWorkspacePath(""); setCommitRef(""); setSelectedCommit(null); setCommitDiff(""); }}>{t("기본값으로")}</button>}
-          {user?.role === "admin" && <button type="button" onClick={() => void startWorktreeWork({ branch: commitRef || "feature/new-work", create: !commitRef, title: commitRef ? t("{branch} 작업", { branch: commitRef }) : t("새 작업") })}>
+          {user?.role === "admin" && <button type="button" onClick={() => startWorktreeWork({ branch: commitRef || "feature/new-work", create: !commitRef, title: commitRef ? t("{branch} 작업", { branch: commitRef }) : t("새 작업") })}>
             {t("새 작업공간")}
           </button>}
           {user?.role === "admin" && workspacePath && !workspaces.find((item: Json) => item.path === workspacePath)?.main && <>
@@ -1004,5 +1017,13 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
       </main>
     </div>}
     {tab === "github" && project && <GitHubTab projectId={project.id} chatId={chat?.id} github={github} runsData={githubRuns} loadRuns={loadGithubRuns} loading={githubLoading} loaded={githubLoaded} load={load} loadMore={loadMoreGithub} diffMode={diffMode} setDiffMode={setDiffMode} onStartWork={startIssueWork} />}
+    {branchRequest && <NameDialog
+      title={t("새 작업공간")}
+      hint={t("새 작업공간에서 사용할 브랜치 이름")}
+      action={t("만들기")}
+      initial={branchRequest.branch}
+      onSubmit={(branch) => createWorktree(branchRequest, branch)}
+      onClose={() => setBranchRequest(null)}
+    />}
   </section>;
 }

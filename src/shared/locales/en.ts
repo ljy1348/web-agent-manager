@@ -4130,6 +4130,7 @@ export default {
   "프로젝트가 있는 컴퓨터에 연결하지 못했습니다. 켜져 있는지 확인해 주세요.": "Could not connect to the computer that has the project. Check that it is on.",
   "프로젝트가 있는 컴퓨터의 WAM을 업데이트해야 로그인을 받을 수 있습니다.": "Update WAM on the computer that has the project to receive sign-ins.",
   "프로젝트가 필요합니다.": "A project is required.",
+  "프로젝트나 컴퓨터가 바뀌어 만들지 않았습니다. 창을 닫고 다시 시도해 주세요.": "Nothing was created because the project or computer changed. Close this window and try again.",
   "프로젝트는 선택한 워크스페이스 바로 아래에 생성해야 합니다.": "The project must be created directly under the selected workspace.",
   "프로젝트를 고르면 그 컴퓨터의 채팅·파일·GitHub·지침·도구를 바로 엽니다. 상태와 설정은 관리에서 봅니다.": "Choose a project to open that computer's chats, files, GitHub, instructions and tools. Use Manage for its status and settings.",
   "프로젝트를 만들고 고칩니다.": "Create and edit projects.",

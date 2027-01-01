@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { CheckCircle2, KeyRound, LoaderCircle, Plus, Square, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import type { Json } from "../types";
+import { NameDialog } from "./NameDialog";
 import { AuthTerminal } from "../features/terminal/AuthTerminal";
 import { PROVIDER_EXCEPTIONS, PROVIDER_IDS, PROVIDER_LABELS } from "../../shared/providers";
 import { useDialogHistory } from "../lib/dialog-history";
@@ -25,6 +26,9 @@ export function CliAuthPanel({ open, user, socket, onClose, onRequireOpen, onPen
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const prompted = useRef(false);
+  // 계정 이름을 묻는 중인 공급자.
+  const [adding, setAdding] = useState<string | null>(null);
+  useEffect(() => { if (!open) setAdding(null); }, [open]);
 
   // 서버가 확인해 둔 CLI 인증 상태와 계정 슬롯 목록을 함께 읽는다.
   async function refresh(): Promise<void> {
@@ -83,20 +87,23 @@ export function CliAuthPanel({ open, user, socket, onClose, onRequireOpen, onPen
     await refresh();
   }
 
-  // 새 계정 슬롯을 만든다. 폴더만 준비되고 로그인은 이어서 사용자가 진행한다.
-  async function addAccount(provider: string): Promise<void> {
-    const label = window.prompt(t("추가할 {provider} 계정의 이름을 입력하세요 (예: 회사 계정)", { provider: LABELS[provider] }));
-    if (!label?.trim()) return;
+  // 새 계정 슬롯을 만들고 고른다. 폴더만 준비되고 로그인은 이어서 사용자가 진행한다.
+  async function addAccount(provider: string, label: string): Promise<void> {
     setError("");
     try {
-      const created = await api("/agent-accounts", { method: "POST", body: JSON.stringify({ provider, label: label.trim() }) });
+      const created = await api("/agent-accounts", { method: "POST", body: JSON.stringify({ provider, label }) });
       await refresh();
       setSelected(`${provider}:${created.account.id}`);
-      // 기본값은 기본 계정만 조회하므로, 추가한 계정이 대시보드에 안 나오는 이유를 알 수 있게 여기서 묻는다(#119).
-      if (usageScope === "default" && window.confirm(t("추가한 계정의 사용량도 대시보드에 표시할까요?\n\n나중에 이 창의 '사용량 조회'에서 바꿀 수 있습니다."))) await changeUsageScope("all");
     } catch (caught) {
+      // 이름 창에도 보이고, 뒤로 가기로 창을 닫았어도 이 패널에 남는다.
       setError(caught instanceof Error ? caught.message : t("계정을 추가하지 못했습니다."));
+      throw caught;
     }
+  }
+
+  // 기본값은 기본 계정만 조회하므로, 추가한 계정이 대시보드에 안 나오는 이유를 알 수 있게 여기서 묻는다(#119).
+  async function askUsageScope(): Promise<void> {
+    if (usageScope === "default" && window.confirm(t("추가한 계정의 사용량도 대시보드에 표시할까요?\n\n나중에 이 창의 '사용량 조회'에서 바꿀 수 있습니다."))) await changeUsageScope("all");
   }
 
   // 계정 슬롯을 지운다. 인증이 든 폴더까지 지울지는 따로 확인받는다(되돌릴 수 없음).
@@ -139,7 +146,7 @@ export function CliAuthPanel({ open, user, socket, onClose, onRequireOpen, onPen
           {CLI_ACCOUNT_PROVIDERS.filter((provider) => providers.some((entry) => entry.provider === provider)).map((provider) => <React.Fragment key={provider}>
             <div className="cli-auth-group">
               <span>{LABELS[provider]}</span>
-              {!SINGLE_ACCOUNT_PROVIDERS.has(provider) && <button type="button" className="icon-button" title={t("{provider} 계정 추가", { provider: LABELS[provider] })} aria-label={t("{provider} 계정 추가", { provider: LABELS[provider] })} onClick={() => void addAccount(provider)}><Plus size={14} /></button>}
+              {!SINGLE_ACCOUNT_PROVIDERS.has(provider) && <button type="button" className="icon-button" title={t("{provider} 계정 추가", { provider: LABELS[provider] })} aria-label={t("{provider} 계정 추가", { provider: LABELS[provider] })} onClick={() => setAdding(provider)}><Plus size={14} /></button>}
             </div>
             {providers.filter((entry) => entry.provider === provider).map((entry) => <button type="button" key={entry.key} className={selected === entry.key ? "active" : ""} onClick={() => setSelected(entry.key)}>
               <span>{serverLabel(entry.accountLabel) || LABELS[provider]}</span>
@@ -174,5 +181,14 @@ export function CliAuthPanel({ open, user, socket, onClose, onRequireOpen, onPen
         </main>
       </div>
     </section>
+    {adding && <NameDialog
+      title={t("{provider} 계정 추가", { provider: LABELS[adding] })}
+      hint={t("추가할 {provider} 계정의 이름을 입력하세요 (예: 회사 계정)", { provider: LABELS[adding] })}
+      action={t("추가")}
+      initial=""
+      onSubmit={(label) => addAccount(adding, label)}
+      onDone={() => void askUsageScope()}
+      onClose={() => setAdding(null)}
+    />}
   </div>, document.body);
 }

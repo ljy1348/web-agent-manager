@@ -13,7 +13,7 @@ import { bytes } from "../../lib/format";
 import { enabledProviders } from "../../lib/providers";
 import { saveUnlessChanged } from "../../lib/save-unless-changed";
 import type { Json } from "../../types";
-import { FileNameDialog } from "./FileNameDialog";
+import { NameDialog } from "../../components/NameDialog";
 import "./files-panel.css";
 import { formatDate, serverLabel, t } from "../../lib/i18n";
 
@@ -613,8 +613,9 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
         {editStatus && <p className="inline-status">{editStatus}</p>}
       </> : <p className="muted">{t("파일을 선택하면 형식에 맞는 미리보기가 표시됩니다.")}</p>}
     </aside>}</div>
-    {nameDialog && <FileNameDialog
+    {nameDialog && <NameDialog
       key={nameDialog.mode}
+      isPath
       title={nameDialog.mode === "file" ? t("새 파일") : nameDialog.mode === "folder" ? t("새 폴더") : t("이름 바꾸기·옮기기")}
       hint={nameDialog.mode === "move" ? t("경로의 폴더를 고치면 그 폴더로 옮깁니다") : t("{folder}에 만들 이름", { folder: directory || t("맨 위 폴더") })}
       action={nameDialog.mode === "move" ? t("바꾸기") : t("만들기")}
