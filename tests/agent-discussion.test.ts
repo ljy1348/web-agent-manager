@@ -113,6 +113,8 @@ function createHarness(reply: Reply, sendError?: (sent: Sent) => string | null):
     // 서버의 5초 주기 작업 한 번을 기다릴 수 있는 형태로 실행한다.
     tick: async () => {
       const internals = harness.bridge as unknown as { questions: DelegationQuestionService; discussions: DiscussionService };
+      // 주기 사이에 화면에서 한도를 확인할 시간이 지났다. Grok·agy는 그 뒤에야 무엇으로 끝났는지 정한다(#400).
+      database.prepare("UPDATE turn_results SET seen_at = '2000-01-01T00:00:00.000Z' WHERE state = 'checking'").run();
       await harness.bridge.settleOpenDelegations();
       await internals.questions.flush();
       await internals.discussions.advanceAll();

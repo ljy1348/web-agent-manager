@@ -404,9 +404,11 @@ describe("Slack에서 일 시키기", () => {
     const { fake, prompts, service, complete } = await setup("slack");
     fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME1", user: "UALLOW1", text: "길게 답해줘", ts: slackTs() }); await until(() => fake.sent().length === 1);
     const connection = (service as any).connections.get("slack"); const original = connection.send.bind(connection);
-    vi.spyOn(connection, "send").mockImplementation(async (...args: unknown[]) => { if (String(args[1]).includes("앞부분만 올렸습니다")) throw new Error("끊김"); return original(...args); });
-    await complete(prompts[0].chatId, "긴 답 ".repeat(2_000)); await settled(() => service.tick());
-    expect(fake.sent().filter((item) => String(item.body.text).includes("긴 답 긴 답"))).toHaveLength(1);
+    let notes = 0; vi.spyOn(connection, "send").mockImplementation(async (...args: unknown[]) => { if (String(args[1]).includes("앞부분만 올렸습니다")) { notes += 1; throw new Error("끊김"); } return original(...args); });
+    // 나눠 올릴 수 있는 길이를 넘겨야 안내가 붙는다.
+    const answer = "긴 답 ".repeat(6_000); const { parts, truncated } = splitText(answer, 3_500); expect(truncated).toBe(true);
+    await complete(prompts[0].chatId, answer); await settled(() => service.tick());
+    expect(notes).toBe(1); expect(fake.sent().filter((item) => String(item.body.text).includes("긴 답 긴 답"))).toHaveLength(parts.length);
   });
 
   it("Grok의 옛 대화에 같은 글이 있어도 이번 답만 올린다 (#359)", async () => {

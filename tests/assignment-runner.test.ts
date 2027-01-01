@@ -364,7 +364,8 @@ describe("연결된 컴퓨터에서 과제 확인 (#211)", () => {
     main.state.reply = (chatId) => chatId === 7 ? "했습니다\n상태: 진행" : "확인했습니다\n판정: 달성";
     pc.state.reply = () => "맥에서 실행했습니다\n판정: 달성";
     const { assignments } = main.bridge;
-    const run = async (done: () => boolean): Promise<void> => { for (let turn = 0; turn < 60 && !done(); turn += 1) { await main.bridge.settleOpenDelegations(); await assignments.advanceAll(); await new Promise((resolve) => setTimeout(resolve, 5)); } };
+    // 답을 마친 뒤 한도 안내가 덧붙는지 보는 시간(#400)은 지난 것으로 한다.
+    const run = async (done: () => boolean): Promise<void> => { for (let turn = 0; turn < 60 && !done(); turn += 1) { for (const side of [main, pc]) side.database.prepare("UPDATE turn_results SET seen_at = '2000-01-01T00:00:00.000Z' WHERE state = 'checking'").run(); await main.bridge.settleOpenDelegations(); await assignments.advanceAll(); await new Promise((resolve) => setTimeout(resolve, 5)); } };
     return { main, pc, link, assignments, run };
   }
 

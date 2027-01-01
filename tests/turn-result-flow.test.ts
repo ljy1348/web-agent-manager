@@ -195,8 +195,8 @@ describe("턴마다 보내는 완료 알림", () => {
     const now = new Date().toISOString(); t.messages[0].createdAt = now;
     // Claude와 Codex는 시각이 없는 기록이면 끝난 때도 읽은 때로 채운다.
     if (provider === "claude" || provider === "codex") t.messages[1].createdAt = now;
-    t.read(true, provider === "codex" ? { turnEndedAt: now } : {}); t.poll(6_000);
-    expect(requestResult(t.database, { id: 1, provider }, t.session(), 0).end?.state).toBe("answer");
+    const end = provider === "codex" ? { turnEndedAt: now } : {}; t.read(true, end); t.poll(6_000);
+    expect(requestResult(t.database, { id: 1, provider }, { ...t.session(), ...end }, 0).end?.state).toBe("answer");
     expect(t.results()).toEqual(["answer"]); expect(t.sent).toEqual(["task_completed"]);
   });
 

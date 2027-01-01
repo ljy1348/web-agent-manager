@@ -158,7 +158,7 @@ describe("나눠 맡기고 모으기", () => {
     await start([{ key: "a", computer: "local" }, { key: "b", computer: "local", dependsOn: ["a"] }]); await tick();
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       const { a } = await status(); expect(a).toMatchObject({ status: "running", attempt });
-      commit(main, a.chatId, `half-${attempt}.txt`, "하다 만 것"); main.finish(a.chatId, "먼저 보겠습니다", "API Error: 500"); await tick();
+      commit(main, a.chatId, `half-${attempt}.txt`, "하다 만 것"); main.finish(a.chatId, "먼저 보겠습니다", "API Error: 500"); later(3_000); await tick();
       expect((await status()).a.status).not.toBe("completed"); expect(main.state.stopped.includes(a.chatId)).toBe(attempt < 3); later(10 * 60_000); await tick();
     }
     const { a, b } = await status(); expect(a).toMatchObject({ status: "failed", error: expect.stringContaining("API Error: 500") }); expect(b.attempt).toBe(0);
