@@ -15,6 +15,7 @@ function presentationFor(eventType: string): { title: string; tags: string[]; pr
   if (eventType === "task_failed") return { title: "작업 오류", tags: ["warning"], priority: 4 };
   if (eventType === "approval_requested") return { title: "권한 요청", tags: ["warning"], priority: 4 };
   if (eventType === "approval_reminder") return { title: "권한 요청 곧 마감", tags: ["hourglass"], priority: 4 };
+  if (eventType === "approval_unused") return { title: "허용했지만 실행하지 않음", tags: ["warning"], priority: 4 };
   if (eventType === "goal_done") return { title: "목표 달성", tags: ["dart"], priority: 3 };
   if (eventType === "goal_stopped") return { title: "목표 반복 멈춤", tags: ["hand"], priority: 4 };
   if (eventType === "assignment_question") return { title: "과제 확인 필요", tags: ["question"], priority: 4 };

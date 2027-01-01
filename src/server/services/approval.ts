@@ -203,6 +203,7 @@ export class ApprovalService {
   private terminalLiveCheckHandler?: (chatId: number, requestType: string) => boolean;
   private planReviewReader?: (chatId: number) => PlanReview | null;
   private promptReader?: (chatId: number) => TerminalPrompt | null;
+  private resolvedHandler?: (chatId: number) => void;
   // 방금 옮기도록 허용한 폴더. 기록을 읽어 채팅의 작업 폴더가 바뀔 때까지 다시 묻지 않는다.
   private readonly movingTo = new Map<number, { folders: string[]; until: number }>();
   private worktreeFinder?: (chatId: number, folder: string) => Promise<string | null>;
@@ -237,6 +238,9 @@ export class ApprovalService {
     this.promptReader = readPrompt;
     this.planReviewReader = readPlan;
   }
+
+  // 승인이 어떻게든 끝난 뒤에 부를 곳을 잇는다. 승인이 떠 있어 미뤄 둔 글을 보내는 데 쓴다(#449).
+  setResolvedHandler(handler: (chatId: number) => void): void { this.resolvedHandler = handler; }
 
   // 같은 저장소의 다른 worktree를 찾고, 승인하면서 채팅을 그곳으로 옮기는 콜백을 등록한다(#267).
   setWorktreeHandlers(find: (chatId: number, folder: string) => Promise<string | null>, move: (chatId: number, folder: string, user: AuthUser) => Promise<unknown>): void {
@@ -671,6 +675,7 @@ export class ApprovalService {
     `).run(decidedBy, id);
     this.release(id, { decision: "decline", answer: "이미 완료되어 닫힌 요청입니다." });
     this.realtime.broadcast("approval_resolved", { id, decision: "dismiss", chatId });
+    this.resolvedHandler?.(chatId);
   }
 
   // Claude 턴 종료가 확인된 채팅의 남은 PermissionRequest 훅만 공급자 입력 없이 정리한다.
@@ -720,6 +725,7 @@ export class ApprovalService {
       this.terminalDecisionHandler?.(approval.chat_id, decision, approval.request_type, answer);
     }
     this.realtime.broadcast("approval_resolved", { id, decision, chatId: approval.chat_id });
+    this.resolvedHandler?.(approval.chat_id);
     return true;
   }
 

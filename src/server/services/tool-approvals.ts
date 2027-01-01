@@ -40,6 +40,8 @@ export interface Ticket {
   closed: boolean;
   // 다른 컴퓨터의 채팅이 부탁한 것이면, 그 채팅이 있는 컴퓨터가 글을 보낸다(#396).
   remote: boolean;
+  // 카드가 다른 컴퓨터에 떠 있으면 그쪽의 번호. 같은 카드를 다시 물을 수 있어 이 요청의 번호와 따로 둔다.
+  remoteId?: string;
   // 지금 답을 기다리는 도구 호출. 비어 있으면 AI는 이미 돌아갔다.
   settle: Array<() => void>;
 }
@@ -86,8 +88,11 @@ export class ToolApprovals {
   }
 
   // 다른 컴퓨터에 떠 있는 카드의 답을 여기에서 기다린다(#396). askedAt은 그쪽에 부탁한 때다. 그쪽의 카드보다 먼저 끝나지 않는다.
-  adopt(tool: ApprovalTool, chatId: number, id: string, askedAt: number): Ticket {
-    const ticket = this.tickets.get(id) ?? this.open(tool, chatId, {}, { id });
+  // 앞서 기다리던 것이 같은 카드이고 아직 답할 수 있을 때만 이어서 쓴다. 이미 끝난 물음이면 거두고 새로 묻는다.
+  adopt(tool: ApprovalTool, chatId: number, remoteId: string, askedAt: number, before: Ticket | null): Ticket {
+    const same = before?.remoteId === remoteId && this.isOpen(before);
+    if (before && !same) this.drop(before);
+    const ticket = before && same ? before : this.open(tool, chatId, { remoteId });
     Object.assign(ticket, { askedAt, waitedAt: Date.now(), expiresAt: Date.now() + APPROVAL_LIFE_MS });
     this.save(ticket);
     return ticket;
@@ -108,7 +113,8 @@ export class ToolApprovals {
   wait(ticket: Ticket, signal?: AbortSignal, ms = APPROVAL_WAIT_MS): Promise<void> {
     if (ticket.decision || ticket.closed) return Promise.resolve();
     const now = Date.now(); Object.assign(ticket, { askedAt: now, waitedAt: now, expiresAt: now + APPROVAL_LIFE_MS });
-    this.forget(ticket);
+    // 기다리는 중에 서버가 꺼져도 다시 켠 뒤에 알리도록 먼저 적는다.
+    this.save(ticket);
     return new Promise((resolve) => {
       const done = (): void => {
         clearTimeout(timer); signal?.removeEventListener("abort", left);
@@ -122,11 +128,20 @@ export class ToolApprovals {
     });
   }
 
+  // AI가 돌아간 뒤에 온 허용으로 이 채팅이 이어서 할 수 있는지 본다. 아니면 까닭을 던진다.
+  assertCanContinue(ticket: Ticket): void { this.late?.assertCanContinue(this.request(ticket)); }
+
+  // 다른 컴퓨터의 화면에서 이미 누른 허용을 쓰지 않았다고 알린다. 누른 사람은 허용된 것으로 알고 있다.
+  tellUnused(ticket: Ticket, why: unknown): void {
+    const reason = why instanceof Error ? why.message : String(why);
+    void this.notifications?.notify(`approval-unused:${ticket.id}`, "approval_unused", `허용했지만 실행하지 않았습니다. ${reason}`, { push: { title: "허용했지만 실행하지 않음", body: reason, chatId: ticket.chatId } }).catch(() => undefined);
+  }
+
   // 사용자의 답을 적는다. apply는 기록을 남기고 허용을 저장하거나 실행하는 일이다. 허용은 그것을 마쳐야 허용한 것이 되고, 거절은 먼저 막고 나서 적는다.
   // AI가 이미 돌아갔고 이어서 할 수 없으면(다른 말을 함, 멈춤, 지움, 꺼짐) 까닭을 던지고 아무것도 허용하지 않는다.
   answer(ticket: Ticket, allow: boolean, apply: () => void = () => undefined): void {
     const late = !ticket.settle.length && !ticket.remote;
-    if (allow && late) this.late?.assertCanContinue(this.request(ticket));
+    if (allow && late) this.assertCanContinue(ticket);
     if (allow) apply();
     const now = Date.now(); Object.assign(ticket, { decision: allow ? "allow" : "deny", decidedAt: now, expiresAt: now + APPROVAL_LIFE_MS });
     this.wake(ticket); this.forget(ticket);
@@ -147,7 +162,7 @@ export class ToolApprovals {
   reject(chatId: number, id: unknown, allow: boolean): never {
     const ticket = this.tickets.get(String(id));
     if (allow && ticket && ticket.chatId === chatId && !ticket.remote && !ticket.decision && !ticket.closed && !ticket.settle.length) {
-      this.late?.assertCanContinue(this.request(ticket));
+      this.assertCanContinue(ticket);
       this.shut(ticket);
       if (this.askAgain(ticket, "답이 늦었거나 그사이 상태가 바뀌어 실행하지 않았습니다.")) throw new TextError("시간이 지났거나 상태가 바뀌어 실행하지 않았습니다. AI에게 다시 묻게 했습니다.", {}, 409);
     }

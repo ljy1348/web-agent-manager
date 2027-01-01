@@ -7,7 +7,7 @@ import { createLogger } from "../core/logger";
 import { PROVIDER_LABELS } from "../core/provider-labels";
 import type { HistoryMessage, HistorySession, ProviderAdapter } from "../providers/provider";
 import type { AgentAccountService } from "./agent-accounts";
-import { approvalNotificationDetail, isExecutionPermission, PromptChangedError, type ApprovalService } from "./approval";
+import { approvalNotificationDetail, isExecutionPermission, type ApprovalService } from "./approval";
 import { messageText } from "./chat-continuation";
 import { createUserChat } from "./chat-creation";
 import type { ChatPromptQueueService } from "./chat-prompt-queue";
@@ -583,7 +583,7 @@ export class MessengerService implements Notifier {
     // 우리가 그 자리에 올린 버튼만 받는다. 다른 요청 ID를 넣거나 다른 메시지에서 승인할 수 없다.
     const sent = database.prepare("SELECT t.channel_id FROM messenger_approvals a JOIN messenger_threads t ON t.id = a.thread_ref WHERE a.approval_id = ? AND t.service = ? AND a.message_id = ? AND ? IN (t.channel_id, t.thread_id)")
       .get(approvalId, service, action.messageId, action.placeId) as { channel_id: string } | undefined;
-    const approval = database.prepare("SELECT chat_id, request_type, request_payload, status FROM approvals WHERE id = ?").get(approvalId) as { chat_id: number; request_type: string; request_payload: string; status: string } | undefined;
+    const approval = database.prepare("SELECT chat_id, request_type, request_payload, status, decision FROM approvals WHERE id = ?").get(approvalId) as { chat_id: number; request_type: string; request_payload: string; status: string; decision: string | null } | undefined;
     if (!sent || !approval) return action.close("이미 끝난 요청입니다.");
     if (!this.reachable(service, sent.channel_id)) return action.close(REMOVED_CHANNEL);
     const detail = approvalDetail(approval.request_type, JSON.parse(approval.request_payload) as Record<string, unknown>);
@@ -591,11 +591,19 @@ export class MessengerService implements Notifier {
     try {
       approvals.decide(approvalId, decision, user);
     } catch (error) {
-      // 그사이 화면의 요청이 바뀌었으면 새 요청을 따로 보내므로 이유만 알린다.
-      return action.close(`${error instanceof PromptChangedError ? error.message : "다른 곳에서 이미 처리한 요청입니다."}\n${detail.text}`);
+      // 누르기 전에 끝난 요청이면 무엇으로 끝났는지, 아니면 받지 못한 이유를 알린다.
+      const why = approval.status !== "pending" ? this.approvalEnded(approval.chat_id, approval.decision) : error instanceof TextError ? error.message : "다른 곳에서 이미 처리한 요청입니다.";
+      return action.close(`${why}\n${detail.text}`);
     }
     writeAudit(database, user.id, "approval.decide", "approval", approvalId, { decision, service, externalUserId: action.userId, chatId: approval.chat_id });
     await action.close(`${decision === "accept" ? "허용했습니다." : "거부했습니다."}\n${detail.text}`);
+  }
+
+  // 이미 끝난 권한 요청이 무엇으로 끝났는지 적는다. 제때 답하지 않은 것을 거부한 것으로 적지 않는다(#432).
+  private approvalEnded(chatId: number, decision: string | null): string {
+    if (decision === "expired") return `제때 답이 없어 실행하지 않았습니다. 이어서 하려면 WAM에서 다시 묻기를 눌러 주세요.\n${this.link(chatId)}`;
+    const result = decision === null ? "" : decision.startsWith("accept") ? "(허용)" : decision === "dismiss" ? "(닫힘)" : "(거부)";
+    return `권한 요청이 처리됐습니다${result}.`;
   }
 
   // 알림을 놓친 답, 보내지 못한 요청, 다른 곳에서 처리한 승인 버튼을 정리한다.
@@ -625,11 +633,11 @@ export class MessengerService implements Notifier {
         const idle = Boolean(chat && !chat.busy && !listOpenSourceDelegations(database, chatId).length);
         await this.deliverAnswer(chatId, (reply) => reply !== null && (idle || reply.later) && Date.now() - Date.parse(reply.endedAt) > ANSWER_FALLBACK_MS);
       }
-      const closed = database.prepare(`SELECT t.*, m.approval_id, m.message_id, a.decision FROM messenger_approvals m JOIN messenger_threads t ON t.id = m.thread_ref
-        LEFT JOIN approvals a ON a.id = m.approval_id WHERE a.id IS NULL OR a.status != 'pending'`).all() as Array<ThreadRow & { approval_id: string; message_id: string; decision: string | null }>;
+      const closed = database.prepare(`SELECT t.*, m.approval_id, m.message_id, a.decision, a.chat_id AS asked_by FROM messenger_approvals m JOIN messenger_threads t ON t.id = m.thread_ref
+        LEFT JOIN approvals a ON a.id = m.approval_id WHERE a.id IS NULL OR a.status != 'pending'`).all() as Array<ThreadRow & { approval_id: string; message_id: string; decision: string | null; asked_by: number | null }>;
       for (const item of closed) {
         database.prepare("DELETE FROM messenger_approvals WHERE approval_id = ? AND thread_ref = ?").run(item.approval_id, item.id);
-        await this.connections.get(item.service)?.replace({ channelId: item.channel_id, threadId: item.thread_id }, item.message_id, `권한 요청이 처리됐습니다${item.decision ? `(${item.decision.startsWith("accept") ? "허용" : "거부"})` : ""}.`).catch(() => undefined);
+        await this.connections.get(item.service)?.replace({ channelId: item.channel_id, threadId: item.thread_id }, item.message_id, this.approvalEnded(item.asked_by ?? item.chat_id, item.decision)).catch(() => undefined);
       }
       // 허용에서 뺀 채널에 남은 버튼을 지운다.
       const open = database.prepare("SELECT t.*, m.approval_id, m.message_id FROM messenger_approvals m JOIN messenger_threads t ON t.id = m.thread_ref").all() as Array<ThreadRow & { approval_id: string; message_id: string }>;

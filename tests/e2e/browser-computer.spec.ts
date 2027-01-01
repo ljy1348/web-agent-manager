@@ -11,7 +11,7 @@ const RUNNING = { ...IDLE, running: true, url: "http://localhost:3000/orders", s
 const SEAT = { chatId: 901, projectId: 1 };
 
 async function open(page: Page, width: number, options: { nodes?: Json[]; chosen?: string; pc?: Json; down?: string; delegated?: boolean } = {}) {
-  const log = { sent: [] as Json[], calls: [] as Array<{ to: string; method: string; path: string; body: Json }>, chosen: options.chosen ?? null as string | null, down: options.down ?? "", listDelay: 0, main: { projectId: 1, ...IDLE } as Json, pc: { projectId: SEAT.projectId, ...IDLE, ...options.pc } as Json, sockets: {} as Record<string, WebSocketRoute>, opened: [] as string[] };
+  const log = { sent: [] as Json[], calls: [] as Array<{ to: string; method: string; path: string; body: Json }>, chosen: options.chosen ?? null as string | null, down: options.down ?? "", refuse: "", listDelay: 0, main: { projectId: 1, ...IDLE } as Json, pc: { projectId: SEAT.projectId, ...IDLE, ...options.pc } as Json, sockets: {} as Record<string, WebSocketRoute>, opened: [] as string[] };
   const push = (to: "main" | "pc", state: Json): void => { log[to] = { projectId: 1, ...state }; log.sockets[to]?.send(JSON.stringify({ type: "browser_state", payload: log[to] })); };
   await page.setViewportSize({ width, height: width < 700 ? 844 : 900 });
   await page.routeWebSocket("**/ws**", (socket) => {
@@ -32,6 +32,11 @@ async function open(page: Page, width: number, options: { nodes?: Json[]; chosen
       if (log.down && wanted) return route.fulfill({ status: 502, json: { error: log.down } });
       if (method === "PUT") log.chosen = wanted;
       return route.fulfill({ json: { place: wanted ? { nodeId: wanted, name: NODES.find(({ id }) => id === wanted)!.name, ...SEAT } : { nodeId: null, name: null, chatId: 1, projectId: 1 } } });
+    }
+    // 메인은 이 채팅이 이어서 할 수 있는지 본 다음에 그 컴퓨터에 전한다(#449).
+    if (to === "main" && path === "/api/chats/1/browser-computer/approval") {
+      log.calls.push({ to, method, path, body }); if (log.refuse) return route.fulfill({ status: 409, json: { error: log.refuse } });
+      log.pc = { ...log.pc, approval: null }; return route.fulfill({ json: { browser: log.pc } });
     }
     const seat = to === "main" ? 1 : SEAT.chatId; const at = to === "main" ? "main" : "pc";
     if (path.startsWith(`/api/chats/${seat}/browser`)) {
@@ -153,10 +158,11 @@ test("새로 고른 컴퓨터가 꺼져 있으면 알리고 쓰던 곳을 그대
   const { log, toggle, panel, select } = await open(page, 390); await toggle.click(); log.down = "그 컴퓨터의 WAM을 업데이트해 주세요."; await select.selectOption("pc"); await expect(panel.getByRole("alert")).toHaveText(log.down); await expect(select).toHaveValue("");
 });
 
-test("다른 컴퓨터의 승인도 지금 채팅에 뜨고 그 컴퓨터로 답한다", async ({ page }) => {
+test("다른 컴퓨터의 승인도 지금 채팅에 뜨고 메인에 답하며, 이어서 할 수 없으면 까닭을 보인다", async ({ page }) => {
   const approval = { id: "a1", chatId: SEAT.chatId, sourceChatId: 1, chatTitle: "관리자 주문 화면 고치기 1", kind: "site", keep: true, site: "localhost", summary: "그 컴퓨터의 localhost 읽기" };
   const { log } = await open(page, 390, { chosen: "pc", pc: { ...RUNNING, approval } }); const card = page.getByText("그 컴퓨터의 localhost 읽기"); await expect(card).toBeVisible(); await expect(page.locator(".browser-request")).toContainText(`${PC}에서 켠 브라우저`); await expect(page.getByText("#901")).toHaveCount(0); await page.screenshot({ path: "artifacts/browserhost-approval-390.png" });
-  await page.getByRole("button", { name: "허용", exact: true }).first().click(); await expect(card).toHaveCount(0); expect(log.calls.find(({ path }) => path.endsWith("/approval"))).toMatchObject({ to: "pc", path: "/api/chats/901/browser/approval", body: { id: "a1", allow: true } });
+  const allow = page.getByRole("button", { name: "허용", exact: true }).first(); log.refuse = "그사이 이 채팅에 다른 말을 해서 이 요청은 이어서 하지 않습니다."; await allow.click(); await expect(page.locator(".browser-requests .browser-error")).toHaveText(log.refuse); await expect(card).toBeVisible();
+  log.refuse = ""; await allow.click(); await expect(card).toHaveCount(0); const answers = log.calls.filter(({ path }) => path.endsWith("/approval")); expect(answers).toHaveLength(2); expect(answers[1]).toMatchObject({ to: "main", path: "/api/chats/1/browser-computer/approval", body: { id: "a1", allow: true, keep: true, computer: "pc" } });
 });
 
 test("연결된 컴퓨터가 없으면 고르는 칸이 늘지 않는다", async ({ page }) => {

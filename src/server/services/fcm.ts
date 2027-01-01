@@ -38,6 +38,7 @@ export function fcmTitle(eventType: string): string {
   if (eventType === "task_failed") return "작업 오류";
   if (eventType === "approval_requested") return "권한 요청";
   if (eventType === "approval_reminder") return "권한 요청 곧 마감";
+  if (eventType === "approval_unused") return "허용했지만 실행하지 않음";
   if (eventType === "rate_limit_hit") return "사용량 한도 도달";
   if (eventType === "limit_handover") return "다른 곳에서 이어가는 중";
   if (eventType === "rate_limit_reset") return "사용량 한도 초기화";

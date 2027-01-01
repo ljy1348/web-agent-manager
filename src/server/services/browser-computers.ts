@@ -195,13 +195,20 @@ export class BrowserComputers {
       const { result: { approval, ...result } } = await send().catch((error: { statusCode?: number }) => { if (error.statusCode !== NO_SEAT) throw error; stay.seat = null; return send(); });
       // 그 컴퓨터에서 사용자가 답하면 여기에서 이 채팅에 알린다. 승인의 번호를 주지 않는 옛 버전이면 다시 부르라는 말만 전한다.
       if (result.status === "waiting_for_user" && typeof approval === "string" && !signal.aborted) {
-        if (stay.card && stay.card.id !== approval) this.approvals.drop(stay.card);
-        stay.card = this.approvals.adopt("browser", chat.id, approval, askedAt); stay.asked = false;
+        stay.card = this.approvals.adopt("browser", chat.id, approval, askedAt, stay.card); stay.asked = false;
         return { computer: computer.name, ...result, message: waitingText(computer.name) };
       }
       stay.asked = true;
       return { computer: computer.name, ...result };
     } finally { stay.running -= 1; }
+  }
+
+  // 다른 컴퓨터에 뜬 카드의 답을 이 채팅이 이어서 할 수 있는지 먼저 보고 그 컴퓨터에 전한다(#449). 할 수 없으면 까닭을 던지고 아무것도 허용하지 않는다.
+  async answer(chatId: number, computerId: unknown, { id, allow, keep }: { id?: unknown; allow?: unknown; keep?: unknown }): Promise<BrowserState> {
+    const computer = this.dependencies.findComputer(computerId); const chat = this.chat(chatId); const stay = this.stays.get(chatId);
+    if (allow === true && stay?.card && stay.card.remoteId === id && !stay.running) this.approvals.assertCanContinue(stay.card);
+    const { chatId: seat } = await this.seat(chat, computer);
+    return (await this.call<{ browser: BrowserState }>(computer, `/chats/${seat}/browser/approval`, "POST", { id, allow, ...(keep === undefined ? {} : { keep }) })).browser;
   }
 
   // 자동 허용이 바뀌었다. 이 컴퓨터에 적용한 뒤에 부른다. chatId가 없으면 전체 설정이 바뀐 것이다.
@@ -299,7 +306,7 @@ export class BrowserComputers {
         const { browser } = await this.call<{ browser: BrowserState }>(computer, `/chats/${seat.chatId}/browser`, "GET", undefined, REQUEST_TIMEOUT_MS, stay.cancel.signal);
         const { approval } = browser; open = approval?.id ?? "";
         if (!stay.running && stay.asks === asks && !stay.cancel.signal.aborted) this.follow(chatId, stay, browser);
-        const needed = (): boolean => open === approval?.id && (stay.running > 0 || stay.card?.id === open);
+        const needed = (): boolean => open === approval?.id && (stay.running > 0 || stay.card?.remoteId === open);
         if (!needed() || !approval || approval.chatId !== seat.chatId || stay.notified === approval.id) continue;
         await this.approvals.notify(`browser-approval:${approval.id}`, `브라우저 승인 필요: ${approval.summary}`, { push: { title: "브라우저 승인 필요", body: approval.summary, chatId }, stillNeeded: needed });
         stay.notified = approval.id;
@@ -311,15 +318,15 @@ export class BrowserComputers {
   private follow(chatId: number, stay: Stay, browser: BrowserState): void {
     const { card, asked } = stay; if (!card) return;
     stay.asked = false;
-    const answer = browser.answers?.find(({ id }) => id === card.id);
+    const answer = browser.answers?.find(({ id }) => id === card.remoteId);
     if (answer && !card.decision) {
-      try { this.approvals.answer(card, answer.allow); } catch {
-        // 그사이 다른 말을 했거나 채팅을 멈췄다. 그 컴퓨터에 남은 허용도 거둔다.
-        stay.card = null; this.approvals.drop(card); void this.clearCard(stay.node, stay.projectId, chatId);
+      try { this.approvals.answer(card, answer.allow); } catch (error) {
+        // 그 컴퓨터의 화면에서 눌렀는데 그사이 다른 말을 했거나 채팅을 멈췄다. 그 컴퓨터에 남은 허용도 거두고, 누른 사람에게 까닭을 알린다.
+        this.approvals.tellUnused(card, error); stay.card = null; this.approvals.drop(card); void this.clearCard(stay.node, stay.projectId, chatId);
       }
       return;
     }
-    if (answer || browser.approval?.id === card.id) return;
+    if (answer || browser.approval?.id === card.remoteId) return;
     stay.card = null;
     // AI가 답을 받아 갔거나, 사용자가 브라우저를 직접 쓰기로 했다.
     if (card.decision || asked || browser.paused) this.approvals.drop(card);

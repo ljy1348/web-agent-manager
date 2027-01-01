@@ -1,3 +1,4 @@
+import { TextError } from "../src/server/core/text-error";
 import { noteLimitSeen, recordTurnEnds } from "../src/server/services/turn-results";
 import fs from "node:fs";
 import http from "node:http";
@@ -487,6 +488,15 @@ describe("Slack에서 일 시키기", () => {
     database.prepare("UPDATE approvals SET status = 'declined', decision = 'decline' WHERE id = 'approval-0004'").run();
     await service.tick();
     expect(fake.calls.at(-1)).toMatchObject({ route: "/chat.update", body: { text: expect.stringContaining("거부") } });
+    // 제때 답하지 않은 것과 닫은 것은 거부한 것이 아니다(#432).
+    for (const [id, status, decision, text] of [["approval-0005", "expired", "expired", "제때 답이 없어"], ["approval-0006", "dismissed", "dismiss", "닫힘"]]) {
+      await ask(id, { tool_name: "Bash", tool_input: { command: "ls" } }); database.prepare("UPDATE approvals SET status = ?, decision = ? WHERE id = ?").run(status, decision, id); await service.tick();
+      expect(fake.calls.at(-1)).toMatchObject({ route: "/chat.update", body: { text: expect.stringContaining(text) } }); expect(fake.calls.at(-1)!.body.text).not.toContain("거부");
+    }
+    // 정리하기 전에 늦게 누르면 다른 곳에서 처리했다고 하지 않고, 받지 못한 이유를 그대로 알린다.
+    const press = async (id: string): Promise<string> => { const updates = (): any[] => fake.calls.filter((call) => call.route === "/chat.update"); const before = updates().length; click("UALLOW1", `wam:accept:${id}`); await until(() => updates().length > before); return updates().at(-1)!.body.text; };
+    await ask("approval-0007", { tool_name: "Bash", tool_input: { command: "ls" } }); database.prepare("UPDATE approvals SET status = 'expired', decision = 'expired' WHERE id = 'approval-0007'").run(); expect(await press("approval-0007")).toContain("제때 답이 없어");
+    await ask("approval-0008", { tool_name: "Bash", tool_input: { command: "ls" } }); decide.mockImplementationOnce(() => { throw new TextError("요청을 보낸 쪽과 연결이 끊겨 답을 전할 수 없습니다. 다시 물어 오면 그때 답해 주세요."); }); expect(await press("approval-0008")).toContain("연결이 끊겨");
   });
 
   it("허용에서 뺀 채널에 남은 버튼으로는 승인할 수 없고, 버튼도 지운다", async () => {

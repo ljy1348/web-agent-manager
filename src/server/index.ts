@@ -391,7 +391,7 @@ async function main(): Promise<void> {
       const { decision, expired } = await approvals.handleOutsideAccess(chat.provider, chatId, { tool_name: MOVE_CHAT_TOOL, tool_input: { path: folder }, outside: [folder] });
       return expired ? "expired" : decision === "deny" ? "declined" : "allowed";
     },
-    notifyAgent: (chatId, text) => { chatPromptQueue.enqueue(chatId, text, null); },
+    notifyAgent: (chatId, text) => { chatPromptQueue.enqueue(chatId, text, null); chatPromptQueue.scheduleDrain(chatId); },
   });
   approvals.setWorktreeHandlers(async (chatId, folder) => {
     const chat = database.prepare("SELECT project_id AS projectId FROM chats WHERE id = ?").get(chatId) as { projectId: number } | undefined;
@@ -578,6 +578,8 @@ async function main(): Promise<void> {
   });
   // 늦은 답을 채팅에 보내 이어서 하게 한다(#432, #449).
   const lateAnswers = new LateAnswerService(database, chatPromptQueue);
+  // 쉬는 채팅은 승인이 끝나도 쉰다는 신호가 다시 오지 않아, 미뤄 둔 글을 여기에서 보낸다.
+  approvals.setResolvedHandler((chatId) => chatPromptQueue.scheduleDrain(chatId));
   approvals.setLateAnswers(lateAnswers); toolApprovals.connect(lateAnswers);
   const conversationBranches = new ConversationBranchService(database, adapters, accounts, sessions, historyCache, realtime);
   const chatSearch = new ChatSearchService(database, config.dataDir, config.rootDir,

@@ -14,6 +14,7 @@ import { ClaudeAdapter } from "../src/server/providers/claude";
 import { CodexAdapter } from "../src/server/providers/codex";
 import { GrokAdapter } from "../src/server/providers/grok";
 import type { ProviderAdapter } from "../src/server/providers/provider";
+import { lateAnswerKit } from "./late-answer-kit";
 
 // 테스트마다 격리된 임시 데이터 디렉터리로 실제 스키마를 그대로 생성한다.
 function createTestDatabase(): AppDatabase {
@@ -48,6 +49,18 @@ describe("ApprovalService.handleClaudeHook 중복 방지", () => {
       return (database.prepare("SELECT user_wrote_at AS at FROM chats WHERE id = ?").get(chatId) as { at: number }).at;
     };
     expect(await wrote("하나")).toBe(0); expect(await wrote("둘", "이어서 해")).toBeGreaterThan(0);
+  });
+
+  it("쉬는 채팅에서 승인이 떠 있어 미뤄 둔 글을, 승인에 답하거나 카드를 닫으면 보낸다 (#449)", async () => {
+    const database = createTestDatabase(); const chatId = createChat(database); const user = { id: 1, username: "admin", role: "admin" } as const; const kit = lateAnswerKit(database);
+    const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), { notify: async () => undefined }); service.setResolvedHandler((id) => kit.queue.scheduleDrain(id, 5));
+    try {
+      for (const [index, finish] of [(id: string) => service.decide(id, "accept", user), (id: string) => service.dismiss(id, user)].entries()) {
+        service.createTerminalApproval(chatId, "codex", `Allow command? echo ${index}`, "permission", true); const { id } = database.prepare("SELECT id FROM approvals WHERE status = 'pending'").get() as { id: string };
+        const queued = kit.queue.enqueue(chatId, `미뤄 둔 글 ${index}`, null); const status = (): unknown => database.prepare("SELECT status FROM chat_prompt_queue WHERE id = ?").pluck().get(queued.id);
+        await kit.queue.drainNext(chatId); expect(status()).toBe("queued"); finish(id); await vi.waitFor(() => expect(status()).toBe("sent"));
+      }
+    } finally { kit.close(); }
   });
 
   it("같은 채팅에 같은 tool_name+tool_input의 재시도 훅이 오면 새 승인을 만들지 않고 기존 요청에 합류한다", async () => {

@@ -53,6 +53,11 @@ describe("도구 승인의 늦은 답 (#449)", () => {
     const job = await left(w, "computer"); w.sent.length = 0; w.tools.answer(job, true); await pass(); expect(w.sent[0].text).toContain(job.id);
   });
 
+  it("AI가 아직 기다리는 중에 서버가 꺼졌어도, 다시 켜면 없어졌다고 알린다", async () => {
+    const w = world(); void w.tools.wait(w.tools.open("browser", 1, {})); await pass(3_000); w.tools.close(); const again = w.start(); again.askLost(); await pass();
+    expect(w.sent).toEqual([{ chatId: 1, text: expect.stringContaining("서버가 다시 켜져") }]); expect(w.rows()).toBe(0);
+  });
+
   it("기다림이 끝나는 바로 그때 답해도 호출과 글 가운데 하나로만 전한다", async () => {
     const w = world();
     const before = w.tools.open("browser", 1, {}); const first = call(w, before); await pass(APPROVAL_WAIT_MS - 1); w.tools.answer(before, true); await pass(1); expect(await first).toBe("allow"); await pass(); expect(w.sent).toEqual([]);

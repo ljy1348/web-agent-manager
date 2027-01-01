@@ -22,6 +22,8 @@ export function createBrowserComputerRouter(computers: BrowserComputers, seats: 
     if (computer !== null && typeof computer !== "string") throw new TextError("브라우저를 열 컴퓨터를 골라 주세요.");
     return { place: await computers.choose(chatOf(request), computer, request.authUser!.id) };
   }));
+  // 다른 컴퓨터에 뜬 승인 카드의 답(#449). 이 채팅이 이어서 할 수 있는지 여기에서 본 다음에 그 컴퓨터에 전한다.
+  router.post("/chats/:id/browser-computer/approval", requireAdmin, requireNonTemporarySession, handle(async (request) => ({ browser: await computers.answer(chatOf(request), request.body?.computer, request.body ?? {}) })));
 
   // 아래는 연결된 메인만 부른다. 메인의 채팅이 쓰는 자리에만 쓸 수 있다.
   const lend = (run: (request: AuthenticatedRequest, response: Response) => unknown) => handle((request, response) => {

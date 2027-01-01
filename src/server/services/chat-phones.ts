@@ -7,7 +7,7 @@ import { readCliPromptSettings } from "./cli-prompt-automation";
 import { PHONE_IDLE_MS, type PhoneHub } from "./phone-hub";
 import { CLOCK, commandOf, hiddenBoxes, isOwnScreen, isSecret, labelOf, pressOf, sameAim, samePress, siteShown, snapshot, typesFirst, type ActCommand, type Press } from "./phone-screen";
 import { isReadOnlyChat } from "./project-profile-launch";
-import { APPROVAL_LIFE_MS, ToolApprovals, waitingText, type Ticket } from "./tool-approvals";
+import { ToolApprovals, waitingText, type Ticket } from "./tool-approvals";
 
 const STOPPED = { status: "stopped", message: "사용자가 휴대폰 조작을 멈췄습니다. 더 조작하지 말고 사용자의 다음 말을 기다리세요." };
 const DENIED = { status: "denied", message: "사용자가 거절했습니다. 다른 방법으로 우회하지 말고 사용자에게 물어보세요." };
@@ -143,10 +143,11 @@ export class ChatPhoneService {
   private moved(link: Link): void { if (link.approval && link.approval.packageName === link.screen?.package) link.approval.moved = true; }
 
   // 앞서 결제로 물은 그 단추인지. 기다리거나 거절당한 AI가 결제라고 밝히지 않고 다시 눌러도 결제로 본다. 허용받아 누른 것을 확인했거나, 마지막으로 묻거나 거절한 뒤에 사용자가 새로 시켰으면 잊는다.
+  // 시간으로는 잊지 않는다. 카드의 시간이 다 된 뒤에 잊으면 묻지 않고 누르게 된다.
   private isAsked({ chatId, asked, approval, screen }: Link, command: ActCommand): boolean {
     const press = pressOf(command, screen, true); if (press?.kind !== "payment") return false;
-    const key = askedKey(press); const at = asked.get(key) ?? 0; const now = Date.now();
-    return approval?.press.kind === "payment" && this.stands(approval) && askedKey(approval.press) === key || now - at < APPROVAL_LIFE_MS && this.wroteAt(chatId) < at;
+    const key = askedKey(press); const at = asked.get(key);
+    return approval?.press.kind === "payment" && this.stands(approval) && askedKey(approval.press) === key || at !== undefined && this.wroteAt(chatId) < at;
   }
 
   // 아직 살아 있는 요청인지. 거절한 뒤에 사용자가 새로 시켰으면 다시 묻는다. 허용은 "허용했어"라고 쓰는 일이 있어 그대로 둔다.

@@ -68,9 +68,15 @@ export function BrowserRequests({ place, state, onState }: { place: BrowserPlace
   const fresh = useFreshCard(approval?.id);
   useEffect(() => { setError(""); setAnswer(""); }, [approval?.id, dialog?.id, dialog?.message]);
   if (!approval && !dialog) return null;
-  const post = async (path: string, body: Record<string, unknown>, target = chatId): Promise<void> => {
+  const send = async (node: string | null, path: string, body: Record<string, unknown>): Promise<void> => {
     setBusy(true); setError("");
-    try { onState((await apiOn(nodeId, `/chats/${target}/browser/${path}`, { method: "POST", body: JSON.stringify(body) })).browser); } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
+    try { onState((await apiOn(node, path, { method: "POST", body: JSON.stringify(body) })).browser); } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
+  };
+  const post = (path: string, body: Record<string, unknown>, target = chatId): Promise<void> => send(nodeId, `/chats/${target}/browser/${path}`, body);
+  // 이 채팅이 빌린 자리의 카드면 물은 채팅은 메인에 있다. 이어서 할 수 있는지 메인이 먼저 봐야, 못 하면 까닭을 바로 보인다(#449). 다른 자리의 카드는 어느 WAM의 채팅인지 모르므로 그 컴퓨터에 바로 답한다.
+  const decide = (card: NonNullable<BrowserState["approval"]>, allow: boolean): void => {
+    const body = { id: card.id, allow, ...(allow && card.keep ? { keep: true } : {}) };
+    void (nodeId && card.chatId === chatId && card.sourceChatId ? send(null, `/chats/${card.sourceChatId}/browser-computer/approval`, { ...body, computer: nodeId }) : post("approval", body, card.chatId));
   };
   return <div className="browser-requests" role="alert">
     {dialog && <div key={dialog.id} className="browser-request"><p><b>{t("페이지의 확인창")}</b><span>{dialog.message}</span></p>
@@ -78,7 +84,7 @@ export function BrowserRequests({ place, state, onState }: { place: BrowserPlace
       <div>{dialog.type !== "alert" && <button type="button" disabled={busy} onClick={() => void post("dialog", { id: dialog.id, accept: false })}>{t("취소")}</button>}<button type="button" className="primary" disabled={busy} onClick={() => void post("dialog", { id: dialog.id, accept: true, text: answer })}>{t("확인")}</button></div>
     </div>}
     {approval && <div key={approval.id} className="browser-request"><p><b>{approval.kind === "site" ? t("AI가 이 사이트를 쓰려고 합니다") : t("AI가 결제하려고 합니다")}</b>{place.name && <small>{t("{name}에서 켠 브라우저", { name: place.name })}</small>}{approval.chatId !== chatId && <em>{t("다른 채팅의 요청: {chat}", { chat: `#${approval.sourceChatId ?? approval.chatId} ${approval.chatTitle ?? ""}`.trim() })}</em>}<span>{serverLabel(approval.summary, approval.summaryText)}</span><small>{approval.kind === "site" ? approval.keep ? t("허용하면 이 채팅은 {site}을(를) 묻지 않고 읽고 조작합니다. 브라우저를 다시 켜도 계속되며, 채팅 설정에서 거둘 수 있습니다.", { site: approval.site }) : state?.attached ? t("허용하면 연결을 끊을 때까지 {site}을(를) 읽고 조작합니다.", { site: approval.site }) : t("허용하면 브라우저를 끌 때까지 {site}을(를) 읽고 조작합니다.", { site: approval.site }) : approval.lasting ? t("허용하면 브라우저를 끌 때까지 {site}에 카드 정보를 넣습니다.", { site: approval.site }) : t("{site}에서 이번 한 번만 허용합니다.", { site: approval.site })}</small></p>
-      <div><button type="button" disabled={busy || fresh} onClick={() => void post("approval", { id: approval.id, allow: false }, approval.chatId)}>{t("거절")}</button><button type="button" className="primary" disabled={busy || fresh} onClick={() => void post("approval", { id: approval.id, allow: true, ...(approval.keep ? { keep: true } : {}) }, approval.chatId)}>{t("허용")}</button></div>
+      <div><button type="button" disabled={busy || fresh} onClick={() => decide(approval, false)}>{t("거절")}</button><button type="button" className="primary" disabled={busy || fresh} onClick={() => decide(approval, true)}>{t("허용")}</button></div>
     </div>}
     {error && <p className="browser-error">{error}</p>}
   </div>;

@@ -298,8 +298,10 @@ describe("브라우저를 켤 컴퓨터 고르기 (#396)", () => {
   }, 60_000);
 
   it.skipIf(!executable)("다른 컴퓨터에서도 결제는 지금 채팅에 묻고, 결제까지 자동 허용하면 묻지 않는다", async () => {
-    const { call, answer, card, computers, setting } = await connect(); await computers.choose(1, "pc", 1); await setting("sites", true); const url = await page();
-    const shown = await call("open", { url }); const target = ref(shown.content, "결제하기"); const paying = call("act", { action: "click", ref: target }); expect(await card()).toMatchObject({ kind: "action", sourceChatId: 1 }); await answer(); expect(await paying).toMatchObject({ title: "결제됨" });
+    const { call, card, computers, setting, ui } = await connect(); await computers.choose(1, "pc", 1); await setting("sites", true); const url = await page();
+    const shown = await call("open", { url }); const target = ref(shown.content, "결제하기"); const paying = call("act", { action: "click", ref: target }); const asked = await card(); expect(asked).toMatchObject({ kind: "action", sourceChatId: 1 });
+    // 화면은 카드가 뜬 컴퓨터가 아니라 물은 채팅이 있는 메인에 답한다(#449).
+    expect(await ui("/chats/1/browser-computer/approval", { computer: "pc", id: asked.id, allow: true })).toMatchObject({ browser: { approval: null } }); expect(await paying).toMatchObject({ title: "결제됨" });
     const next = await call("open", { url }); await setting("auto", true); expect(await call("act", { action: "click", ref: ref(next.content, "결제하기") })).toMatchObject({ title: "결제됨" });
   }, 90_000);
 

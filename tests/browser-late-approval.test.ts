@@ -22,8 +22,10 @@ function world() {
   closers.push(() => { database.close(); fs.rmSync(root, { recursive: true, force: true }); });
   database.exec("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin'); INSERT INTO projects(id, name, path) VALUES (1, 'p', '/tmp/p')");
   database.exec("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (1, 1, 'codex', 't1', 'running', 'a'), (2, 1, 'grok', 't2', 'running', 'b')");
-  const kit = lateAnswerKit(database); closers.push(kit.close); const approvals = new ToolApprovals(database); approvals.connect(kit.late); closers.push(() => approvals.close());
-  return { ...kit, root, database, approvals, vault: new CredentialVault(database, root) };
+  const kit = lateAnswerKit(database); closers.push(kit.close); const notices: Array<{ event: string; text: string }> = [];
+  // 서버를 다시 켠 것처럼 새로 만들 수 있다.
+  const createApprovals = (): ToolApprovals => { const made = new ToolApprovals(database, { notify: async (_id, event, text) => { notices.push({ event, text }); } }); made.connect(kit.late); closers.push(() => made.close()); return made; };
+  return { ...kit, root, database, notices, createApprovals, approvals: createApprovals(), vault: new CredentialVault(database, root) };
 }
 
 // 크롬을 켜지 않고 열린 브라우저 하나를 흉내 낸다. 누르는 것은 askUser가 null을 준 횟수로 본다.
@@ -88,13 +90,15 @@ describe("다른 컴퓨터 브라우저의 늦은 답 (#396, #449)", () => {
       calls.push(`${method} ${route}`); const body = route.endsWith("/browser-seats") ? { seat: { projectId: 9, chatId: 99 } } : route.endsWith("/browser/agent") ? { result: far.result } : route.endsWith("/browser") ? { browser: far.browser } : {};
       return { status: 200, contentType: "application/json", body: Buffer.from(JSON.stringify(body)) };
     };
-    const computers = new BrowserComputers({
-      database: w.database, federation: { request, get: () => ({ id: "pc", name: "home-pc", access: "full" }) } as never, findComputer: () => ({ id: "pc", name: "home-pc" }), changed: () => undefined, approvals: w.approvals,
+    const create = (approvals: ToolApprovals): BrowserComputers => { const made = new BrowserComputers({
+      database: w.database, federation: { request, get: () => ({ id: "pc", name: "home-pc", access: "full" }) } as never, findComputer: () => ({ id: "pc", name: "home-pc" }), changed: () => undefined, approvals,
       browser: { allowance: () => ({ auto: false, sites: false }), assertCanAct: () => undefined, assertAddress: () => undefined, remoteOwnUrls: () => [], clearApproval: () => undefined } as never,
-    });
-    closers.push(() => computers.close()); await computers.choose(1, "pc", 1);
+    }); closers.push(() => made.close()); return made; };
+    let computers = create(w.approvals); let { approvals } = w; await computers.choose(1, "pc", 1);
     const read = (): Promise<any> => computers.agent(1, "read", {}, async () => { throw new Error("여기서 열면 안 된다"); });
-    return { ...w, far, calls, computers, read };
+    // 메인의 WAM만 다시 켠다. 그 컴퓨터의 카드는 그대로 떠 있다.
+    const restart = async (): Promise<void> => { computers.close(); approvals.close(); approvals = w.createApprovals(); computers = create(approvals); approvals.askLost(); await pass(5_000); };
+    return { ...w, far, calls, read, restart, answer: (allow: boolean) => computers.answer(1, "pc", { id: "card", allow }) };
   }
 
   it("AI가 돌아간 뒤 그 컴퓨터에서 허용하면 이 채팅에 한 번만 알린다", async () => {
@@ -112,6 +116,23 @@ describe("다른 컴퓨터 브라우저의 늦은 답 (#396, #449)", () => {
   it("그사이 사용자가 다른 말을 했으면 이어서 하지 않고 그 컴퓨터의 허용도 거둔다", async () => {
     const w = await remote(); await w.read(); await pass(MINUTE); w.database.prepare("UPDATE chats SET user_wrote_at = ? WHERE id = 1").run(Date.now()); w.calls.length = 0;
     w.far.browser = { approval: null, running: true, answers: [{ id: "card", allow: true }] }; await pass(MINUTE); expect(w.sent).toEqual([]); expect(w.calls).toContain("POST /chats/browser-seats/leave");
+    // 그 컴퓨터의 화면에서 누른 사람은 허용된 것으로 알고 있으므로 까닭을 알린다.
+    expect(w.notices.filter(({ event }) => event === "approval_unused")).toEqual([{ event: "approval_unused", text: expect.stringContaining("다른 말을 해서") }]);
+  });
+
+  it("메인의 화면에서 답하면 이어서 할 수 있는지 먼저 보고, 할 수 없으면 그 컴퓨터에 전하지 않고 까닭을 보인다", async () => {
+    const w = await remote(); await w.read(); await pass(MINUTE); w.calls.length = 0; await w.answer(true); expect(w.calls).toContain("POST /chats/99/browser/approval");
+    w.database.prepare("UPDATE chats SET user_wrote_at = ? WHERE id = 1").run(Date.now()); w.calls.length = 0;
+    await expect(w.answer(true)).rejects.toThrow("다른 말을 해서"); expect(w.calls).not.toContain("POST /chats/99/browser/approval");
+    // 거절은 언제나 전한다.
+    await w.answer(false); expect(w.calls).toContain("POST /chats/99/browser/approval");
+  });
+
+  it.each([[true, "허용했습니다"], [false, "거절했습니다"]])("메인을 다시 켠 뒤 같은 카드를 다시 물으면, 그 카드의 답(허용 %s)을 한 번 알린다", async (allow, text) => {
+    const w = await remote(); await w.read(); await pass(MINUTE); await w.restart(); expect(w.sent).toEqual([{ chatId: 1, text: expect.stringContaining("서버가 다시 켜져") }]);
+    expect(await w.read()).toMatchObject({ status: "waiting_for_user" }); await pass(MINUTE); expect(w.sent).toHaveLength(1);
+    w.far.browser = { approval: null, running: true, answers: [{ id: "card", allow }] }; await pass(MINUTE); expect(w.sent).toHaveLength(2); expect(w.sent[1].text).toContain(text);
+    await pass(5 * MINUTE); expect(w.sent).toHaveLength(2); expect(w.notices.filter(({ event }) => event === "approval_unused")).toEqual([]);
   });
 
   it("승인의 번호를 주지 않는 옛 버전이면 전처럼 다시 부르라고만 한다", async () => {

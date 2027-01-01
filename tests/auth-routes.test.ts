@@ -319,6 +319,8 @@ describe("인증 라우트 보안", () => {
     "POST /chats/1/grants/revoke",
     // 브라우저를 켤 컴퓨터 고르기는 이미 관리 권한으로 연결한 컴퓨터 안에서 고르는 일이다. 아래 다섯은 메인이 스스로 보낸 요청만 받고, 화면이 중계로 부르면 거절한다(#396).
     "PUT /chats/1/browser-computer", "POST /chats/browser-seats", "POST /chats/browser-seats/release", "POST /chats/browser-seats/leave", "PUT /chats/1/browser/allowance", "POST /chats/1/browser/agent",
+    // 다른 컴퓨터에 뜬 승인 카드에 답하는 것은 이 컴퓨터의 카드(POST /chats/1/browser/approval)에 답하는 것과 같다(#449).
+    "POST /chats/1/browser-computer/approval",
     // 에이전트에게 일을 시키고 멈추는 평소 작업. 채팅 입력과 같은 권한이다.
     "POST /projects", "POST /folders", "POST /projects/1/profile-draft", "POST /github/projects", "POST /chats/1/terminal-snapshots", "POST /session-backups/1/restore", "POST /chats", "POST /chats/worktree",
     "POST /chats/1/model", "POST /chats/1/rename", "POST /chats/1/attachments", "POST /chats/1/start", "POST /chats/1/stop", "POST /chats/1/queue/1/interrupt-send", "POST /chats/1/cli-queue/send-now",
