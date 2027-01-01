@@ -760,12 +760,13 @@ function claudePermissionBlock(lines: string[]): { text: string; cut: boolean; a
 
 // Claude 작업 폴더 신뢰 2지선다("Yes, I trust this folder")가 지금 화면 맨 아래에 떠 있으면 그 선택지 줄 번호를 돌려준다.
 // 공통 푸터가 마지막 줄 근처에 있고 그 바로 위에 선택지가 있어야 해서, 대화·도구 출력에 같은 문구가 섞여도 오탐하지 않는다.
+// 훅 등이 든 저장소의 폴더면 선택지 끝에 "and its repository"가 붙고, 경고가 늘어 제목이 선택지에서 멀어진다(2.1.352 실측).
 function claudeWorkspaceTrustPromptIndex(lines: string[]): number {
   const footerIndex = lastMatchIndex(lines, /^\s*Enter to confirm\s*·\s*Esc to cancel\s*$/i);
   if (footerIndex < 0 || footerIndex < lines.length - 3) return -1;
-  const yesIndex = lastMatchIndex(lines, /^\s*[›❯>]?\s*Yes, I trust this folder\s*$/i);
+  const yesIndex = lastMatchIndex(lines, /^\s*[›❯>]?\s*Yes, I trust this folder(?: and its repository)?\s*$/i);
   if (yesIndex < 0 || yesIndex > footerIndex || footerIndex - yesIndex > 4) return -1;
-  const head = lines.slice(Math.max(0, yesIndex - 14), yesIndex).join("\n");
+  const head = lines.slice(0, yesIndex).join("\n");
   return /Quick safety check|trust this folder|Accessing workspace/i.test(head) ? yesIndex : -1;
 }
 
@@ -1263,7 +1264,11 @@ export class ClaudeAdapter implements ProviderAdapter {
     // 최신 Claude(2.1.28x)의 작업 폴더 신뢰 확인은 "Enter y/n:" 대신 번호 없는 2지선다다. 기본 커서가
     // "No, exit"라 이 화면에 메시지를 보내며 Enter를 치면 Claude가 그대로 종료됐다(실측, 오류 없이 조용히 실패).
     // Codex와 같은 trust_directory로 감지해 승인 카드를 띄운다. 선택지와 공통 푸터가 화면 맨 아래에 있을 때만 본다.
-    if (claudeWorkspaceTrustPromptIndex(lines) >= 0) return { requestType: "trust_directory", summary: tailText.trim() };
+    if (claudeWorkspaceTrustPromptIndex(lines) >= 0) {
+      // 어느 폴더를 왜 묻는지 카드에서 다 보이게 제목부터 담는다.
+      const title = lastMatchIndex(lines, /^\s*Accessing workspace:/i);
+      return { requestType: "trust_directory", summary: title < 0 ? tailText.trim() : lines.slice(title).join("\n").trim() };
+    }
     const resumeFooterIndex = Math.max(lastMatchIndex(lines, /Enter selection \[1-3\]/i), lastMatchIndex(lines, /Enter to confirm\s*·\s*Esc to cancel/i));
     if (resumeFooterIndex >= 0 && staleIndex < resumeFooterIndex && /Resume from summary/i.test(tailText)) {
       return { requestType: "resume_session_prompt", summary: tailText.trim() };
