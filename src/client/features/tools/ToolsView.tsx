@@ -51,6 +51,9 @@ function parseJsonField(value: string, label: string): Record<string, string> | 
 }
 
 // MCP 서버 추가·수정·삭제·활성화 조작을 담당하는 편집 폼이다.
+// 실행 인자를 한 줄로 보인다.
+const argsText = (args: unknown): string => Array.isArray(args) ? args.join(" ") : "";
+
 function McpEditor({ provider, project, selected, creating, reload, cancelCreate }: { provider: Provider; project: Json | null; selected: Json | null; creating: boolean; reload: () => Promise<void>; cancelCreate: () => void }): React.ReactElement {
   const config = selected?.details?.config || {};
   const [name, setName] = useState("");
@@ -68,7 +71,7 @@ function McpEditor({ provider, project, selected, creating, reload, cancelCreate
     setName(creating ? "" : selected?.name || "");
     setTransport(String(config.type || config.transport || (config.url ? "http" : "stdio")));
     setCommand(String(config.command || ""));
-    setArgs(Array.isArray(config.args) ? config.args.join(" ") : "");
+    setArgs(argsText(config.args));
     setCwd(String(config.cwd || ""));
     setUrl(String(config.url || ""));
     setEnv("");
@@ -86,7 +89,8 @@ function McpEditor({ provider, project, selected, creating, reload, cancelCreate
         name,
         transport,
         command,
-        args: args.split(/\s+/).map((item) => item.trim()).filter(Boolean),
+        // 고치지 않았으면 받은 그대로 보낸다. 다시 나누면 띄어쓰기가 든 인자가 갈라진다.
+        args: args === argsText(config.args) && Array.isArray(config.args) ? config.args : args.split(/\s+/).map((item) => item.trim()).filter(Boolean),
         cwd,
         url,
         enabled,

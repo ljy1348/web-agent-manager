@@ -8,7 +8,8 @@ import { loadConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { SlackNotifier } from "../src/server/services/slack";
-import { createToolRouter, tomlServerBlock } from "../src/server/routes/tool-routes";
+import { createToolRouter } from "../src/server/routes/tool-routes";
+import { tomlServerBlock } from "../src/server/services/toml-mcp";
 import { mode } from "./support/platform";
 
 function fixture(): { dataDir: string; database: AppDatabase; vault: CredentialVault; config: ReturnType<typeof loadConfig> } {

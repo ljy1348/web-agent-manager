@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { tomlServerBlock } from "../src/server/routes/tool-routes";
+import { tomlServerBlock } from "../src/server/services/toml-mcp";
 
 const roots: string[] = [];
 const secret = "wam-real-cli-secret-must-not-print";

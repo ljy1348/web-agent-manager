@@ -449,6 +449,7 @@ export default {
   "chrome://extensions를 열고 개발자 모드를 켠 뒤, 압축해제된 확장 프로그램을 로드합니다에서 푼 폴더를 고릅니다.": "Open chrome://extensions, turn on Developer mode, click Load unpacked and choose the unzipped folder.",
   "claude.ai remote control에서 세션을 이어갈 수 있게 합니다. Alias: /rc": "Let you continue this session from claude.ai remote control. Alias: /rc",
   "clone 대상 경로가 비어 있지 않습니다.": "The clone target path is not empty.",
+  "config.toml에 읽지 못하는 줄이 있어 바꾸지 않았습니다. 파일을 먼저 고쳐주세요.": "config.toml has a line that could not be read, so nothing was changed. Fix the file first.",
   "computer: \"auto\"는 work(작업 종류와 난이도)와 함께 새 작업에만 쓸 수 있습니다.": "computer: \"auto\" can only be used for a new task, together with work (task type and difficulty).",
   "credential vault 데이터에 필요한 key가 백업에 없습니다.": "The backup does not have the key needed for credential vault data.",
   "danger-full-access profile은 승인을 끌 수 없습니다.": "Approvals can't be turned off in a danger-full-access profile.",

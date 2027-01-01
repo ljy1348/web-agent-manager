@@ -449,6 +449,7 @@ export default {
   "chrome://extensions를 열고 개발자 모드를 켠 뒤, 압축해제된 확장 프로그램을 로드합니다에서 푼 폴더를 고릅니다.": "chrome://extensions を開いてデベロッパー モードをオンにし、「パッケージ化されていない拡張機能を読み込む」で解凍したフォルダを選びます。",
   "claude.ai remote control에서 세션을 이어갈 수 있게 합니다. Alias: /rc": "claude.aiのremote controlでセッションを続けられるようにします。Alias: /rc",
   "clone 대상 경로가 비어 있지 않습니다.": "clone先のパスが空ではありません。",
+  "config.toml에 읽지 못하는 줄이 있어 바꾸지 않았습니다. 파일을 먼저 고쳐주세요.": "config.tomlに読み取れない行があるため、変更しませんでした。先にファイルを直してください。",
   "computer: \"auto\"는 work(작업 종류와 난이도)와 함께 새 작업에만 쓸 수 있습니다.": "computer: \"auto\"は、work（作業の種類と難易度）と一緒に新しい作業にだけ使えます。",
   "credential vault 데이터에 필요한 key가 백업에 없습니다.": "credential vaultのデータに必要なkeyがバックアップにありません。",
   "danger-full-access profile은 승인을 끌 수 없습니다.": "danger-full-accessのprofileでは承認をオフにできません。",

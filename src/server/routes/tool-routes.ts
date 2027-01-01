@@ -11,10 +11,11 @@ import type { AppDatabase } from "../core/database";
 import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
 import { writeAudit } from "../core/audit";
-import { resolveProjectPath } from "./helpers";
+import { resolveProjectPath, writeFileAtomic } from "./helpers";
 import { promptCommandKind } from "../../shared/prompt-input";
 import { isProvider, PROVIDER_IDS, PROVIDER_INFO, type Provider } from "../../shared/providers";
 import { readAntigravityMcp, updateAntigravityMcp } from "../services/antigravity-mcp";
+import { putTomlServer, readTomlMcpServers, removeTomlServerBlock, setTomlServerEnabled, type TomlMcpProvider, type TomlMcpServer } from "../services/toml-mcp";
 import { CredentialVault, type McpSecretReferences } from "../services/credential-vault";
 import { TextError } from "../core/text-error";
 import { phrase } from "../../shared/i18n";
@@ -516,7 +517,7 @@ function parseJsonMap(value: unknown, label: string): Record<string, string> | u
 
 // 문자열 또는 배열 입력을 MCP args 문자열 배열로 정규화한다.
 function parseStringList(value: unknown): string[] {
-  if (Array.isArray(value)) return value.map((item) => String(item)).filter(Boolean);
+  if (Array.isArray(value)) return value.map((item) => String(item));
   if (typeof value === "string") return value.split(/\s+/).map((item) => item.trim()).filter(Boolean);
   return [];
 }
@@ -607,125 +608,6 @@ function toggleClaudeMcp(database: AppDatabase, projectId: number | undefined, n
   throw new TextError("Claude MCP는 공식 설정에서 enabled 토글을 지원하지 않습니다. 삭제 후 필요할 때 다시 추가하세요.");
 }
 
-// Codex와 Grok은 사용자 설정 파일 형식(`config.toml`의 `[mcp_servers.<이름>]` 블록)이 같아
-// 읽기·쓰기 로직을 공급자 인자로 공유한다. Claude만 JSON(`~/.claude.json`)이라 별도 경로다.
-type TomlMcpProvider = "codex" | "grok";
-
-export interface TomlMcpServer {
-  name: string;
-  command?: string;
-  args?: string[];
-  cwd?: string;
-  url?: string;
-  enabled?: boolean;
-  env?: Record<string, string>;
-  headers?: Record<string, string>;
-  envVars?: string[];
-  envHttpHeaders?: Record<string, string>;
-}
-
-// 단순 TOML 문자열 값을 내부 문자열로 복원한다.
-function unquoteToml(value: string): string {
-  return value.trim().replace(/^"|"$/g, "").replace(/\\"/g, "\"");
-}
-
-// MCP TOML 블록에 쓸 문자열 값을 이스케이프한다.
-function quoteToml(value: string): string {
-  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, "\\\"")}"`;
-}
-
-// 단순 TOML 문자열 배열을 args 배열로 파싱한다.
-function parseTomlArray(value: string): string[] {
-  const body = value.trim().replace(/^\[/, "").replace(/\]$/, "");
-  if (!body.trim()) return [];
-  return body.split(",").map((item) => unquoteToml(item.trim())).filter(Boolean);
-}
-
-// 단순 TOML inline table을 문자열 key/value 맵으로 파싱한다.
-function parseTomlInlineMap(value: string): Record<string, string> {
-  const body = value.trim().replace(/^\{/, "").replace(/\}$/, "");
-  const result: Record<string, string> = {};
-  if (!body.trim()) return result;
-  for (const part of body.split(",")) {
-    const [key, ...rest] = part.split("=");
-    if (!key || !rest.length) continue;
-    result[key.trim().replace(/^"|"$/g, "")] = unquoteToml(rest.join("=").trim());
-  }
-  return result;
-}
-
-// config.toml에서 mcp_servers 블록들을 추출한다.
-// HTTP 헤더 키 이름이 공급자마다 다르다(실측: Codex `http_headers`, Grok `headers`). 쓰기는 대상
-// 공급자 문법을 따르고, 읽기는 어느 쪽 파일이 오든 깨지지 않게 둘 다 받는다.
-function headerKey(provider: TomlMcpProvider): "http_headers" | "headers" {
-  return provider === "grok" ? "headers" : "http_headers";
-}
-
-// `[mcp_servers.<이름>]`과 `[mcp_servers.<이름>.env|headers|http_headers]`를 구분한다. 예전 정규식은
-// 이름 부분이 `.`을 포함할 수 있어(따옴표 없는 이름) 서브테이블 접미사까지 이름으로 삼켰다 — 실측:
-// 우리 자동 연동이 쓰는 `grok mcp add -e ...`가 남기는 `[mcp_servers.web-agent-manager.env]`가
-// `web-agent-manager.env`라는 유령 서버로 목록에 올라왔다.
-function parseMcpSectionName(raw: string): { name: string; subtable: "env" | "headers" | null } {
-  const quoted = raw.match(/^"([^"]*)"(?:\.(env|headers|http_headers))?$/);
-  if (quoted) return { name: quoted[1], subtable: !quoted[2] ? null : quoted[2] === "env" ? "env" : "headers" };
-  const suffixed = raw.match(/^(.+)\.(env|headers|http_headers)$/);
-  if (suffixed) return { name: suffixed[1], subtable: suffixed[2] === "env" ? "env" : "headers" };
-  return { name: raw, subtable: null };
-}
-
-export function readTomlMcpServers(text: string): TomlMcpServer[] {
-  const lines = text.split("\n");
-  const servers: TomlMcpServer[] = [];
-  let current: TomlMcpServer | null = null;
-  let currentSubtable: "env" | "headers" | null = null;
-  // CLI가 쓴 여러 줄 배열을 이어 붙이기 위한 버퍼. 실측: `grok mcp add`(와 codex)는 긴 명령의 args를
-  // 한 줄이 아니라 여러 줄로 쓴다. 한 줄만 읽으면 args가 빈 배열이 되고, 그 상태로 도구 화면에서
-  // 저장·토글하면 블록을 다시 쓰면서 실행 인자가 통째로 사라진다.
-  let pendingKey: string | null = null;
-  let pendingValue = "";
-  for (const line of lines) {
-    if (pendingKey && current) {
-      pendingValue += line.trim();
-      if (line.includes("]")) {
-        if (pendingKey === "args") current.args = parseTomlArray(pendingValue);
-        pendingKey = null;
-        pendingValue = "";
-      }
-      continue;
-    }
-    const section = line.match(/^\s*\[mcp_servers\.(.+)\]\s*$/);
-    if (section) {
-      const { name, subtable } = parseMcpSectionName(section[1].trim());
-      current = servers.find((item) => item.name === name) ?? { name };
-      if (!servers.includes(current)) servers.push(current);
-      currentSubtable = subtable;
-      continue;
-    }
-    if (!current || /^\s*(#|$)/.test(line)) continue;
-    const match = line.match(/^\s*([A-Za-z0-9_-]+)\s*=\s*(.+?)\s*$/);
-    if (!match) continue;
-    const key = match[1];
-    const value = match[2];
-    if (currentSubtable === "env") { current.env = { ...(current.env ?? {}), [key]: unquoteToml(value) }; continue; }
-    if (currentSubtable === "headers") { current.headers = { ...(current.headers ?? {}), [key]: unquoteToml(value) }; continue; }
-    if (key === "command") current.command = unquoteToml(value);
-    if (key === "cwd") current.cwd = unquoteToml(value);
-    if (key === "url") current.url = unquoteToml(value);
-    if (key === "enabled") current.enabled = value.trim() !== "false";
-    if (key === "args") {
-      // 여는 대괄호만 있고 닫히지 않았으면 다음 줄부터 이어 읽는다.
-      if (value.includes("[") && !value.includes("]")) { pendingKey = "args"; pendingValue = value.trim(); continue; }
-      current.args = parseTomlArray(value);
-    }
-    if (key === "env") current.env = parseTomlInlineMap(value);
-    if (key === "env_vars") current.envVars = parseTomlArray(value);
-    if (key === "env_http_headers") current.envHttpHeaders = parseTomlInlineMap(value);
-    // inline 표기도 공급자에 따라 키 이름이 달라 둘 다 받는다.
-    if (key === "http_headers" || key === "headers") current.headers = parseTomlInlineMap(value);
-  }
-  return servers;
-}
-
 // 공급자 사용자 설정 파일 경로를 만들고 상위 디렉터리를 보장한다.
 function tomlConfigFile(provider: TomlMcpProvider): string {
   const dir = provider === "grok" ? path.join(os.homedir(), ".grok") : codexHomeDir;
@@ -733,75 +615,38 @@ function tomlConfigFile(provider: TomlMcpProvider): string {
   return path.join(dir, "config.toml");
 }
 
-// MCP 서버 설정 하나를 TOML 블록으로 직렬화한다.
-export function tomlServerBlock(server: TomlMcpServer, provider: TomlMcpProvider = "codex"): string {
-  const lines = [`[mcp_servers.${quoteToml(server.name)}]`];
-  if (server.url) lines.push(`url = ${quoteToml(server.url)}`);
-  if (server.command) lines.push(`command = ${quoteToml(server.command)}`);
-  if (server.args?.length) lines.push(`args = [${server.args.map(quoteToml).join(", ")}]`);
-  if (server.cwd) lines.push(`cwd = ${quoteToml(server.cwd)}`);
-  if (server.enabled === false) lines.push("enabled = false");
-  if (server.env && Object.keys(server.env).length) lines.push(`env = { ${Object.entries(server.env).map(([key, value]) => `${key} = ${quoteToml(value)}`).join(", ")} }`);
-  if (server.headers && Object.keys(server.headers).length) lines.push(`${headerKey(provider)} = { ${Object.entries(server.headers).map(([key, value]) => `${key} = ${quoteToml(value)}`).join(", ")} }`);
-  if (server.envVars?.length) lines.push(`env_vars = [${server.envVars.map(quoteToml).join(", ")}]`);
-  if (server.envHttpHeaders && Object.keys(server.envHttpHeaders).length) lines.push(`env_http_headers = { ${Object.entries(server.envHttpHeaders).map(([key, value]) => `${quoteToml(key)} = ${quoteToml(value)}`).join(", ")} }`);
-  return lines.join("\n");
+// 공급자 config.toml을 읽어 고친 결과를 저장한다. 링크로 관리하는 파일이면 링크를 두고 실제 파일을 바꾼다.
+function editTomlConfig(provider: TomlMcpProvider, change: (text: string) => string): void {
+  const file = tomlConfigFile(provider);
+  const target = fs.existsSync(file) ? fs.realpathSync(file) : file;
+  const text = fs.existsSync(target) ? fs.readFileSync(target, "utf8") : "";
+  const next = change(text);
+  if (next !== text) writeFileAtomic(target, next);
 }
 
-// 기존 MCP 서버 블록을 이름 기준으로 제거한다.
-export function removeTomlServerBlock(text: string, name: string): string {
-  const lines: string[] = [];
-  let skipping = false;
-  for (const line of text.split("\n")) {
-    const section = line.match(/^\s*\[mcp_servers\.(.+)\]\s*$/);
-    if (section && parseMcpSectionName(section[1].trim()).name === name) {
-      skipping = true;
-      continue;
-    }
-    if (skipping && /^\s*\[/.test(line)) skipping = false;
-    if (!skipping) lines.push(line);
-  }
-  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
-}
-
-// 공급자 config.toml에 MCP 서버 설정을 추가하거나 갱신한다.
+// 공급자 config.toml에 MCP 서버를 추가하거나 달라진 항목만 고친다. Codex와 Grok은 형식이 같아 함께 쓴다.
 function writeTomlMcp(provider: TomlMcpProvider, input: McpInput, replaceName?: string, secretReferences?: McpSecretReferences): void {
-  const file = tomlConfigFile(provider);
-  const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-  const existing = readTomlMcpServers(text).find((server) => server.name === (replaceName ?? input.name));
-  const server: TomlMcpServer = {
-    name: replaceName ?? input.name,
-    command: input.transport === "stdio" ? input.command : undefined,
-    args: input.args,
-    cwd: input.cwd,
-    url: input.transport !== "stdio" ? input.url : undefined,
-    enabled: input.enabled,
-    env: secretReferences && Object.prototype.hasOwnProperty.call(secretReferences, "env") ? secretReferences.env : input.env ?? existing?.env,
-    headers: secretReferences && Object.prototype.hasOwnProperty.call(secretReferences, "headers") ? secretReferences.headers : input.headers ?? existing?.headers,
-    envVars: secretReferences && Object.prototype.hasOwnProperty.call(secretReferences, "envVars") ? secretReferences.envVars : existing?.envVars,
-    envHttpHeaders: secretReferences && Object.prototype.hasOwnProperty.call(secretReferences, "envHttpHeaders") ? secretReferences.envHttpHeaders : existing?.envHttpHeaders,
-  };
-  if (!server.command && !server.url) throw new TextError("MCP에는 command 또는 URL이 필요합니다.");
-  const without = removeTomlServerBlock(text, server.name);
-  fs.writeFileSync(file, `${without ? `${without}\n\n` : ""}${tomlServerBlock(server, provider)}\n`, { mode: 0o600 });
-}
-
-// 공급자 config.toml에서 MCP 서버 설정을 삭제한다.
-function deleteTomlMcp(provider: TomlMcpProvider, name: string): void {
-  const file = tomlConfigFile(provider);
-  const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-  fs.writeFileSync(file, `${removeTomlServerBlock(text, name)}\n`, { mode: 0o600 });
-}
-
-// 공급자 MCP 서버의 enabled 플래그를 갱신한다.
-function toggleTomlMcp(provider: TomlMcpProvider, name: string, enabled: boolean): void {
-  const file = tomlConfigFile(provider);
-  const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-  const server = readTomlMcpServers(text).find((item) => item.name === name);
-  if (!server) throw new TextError("MCP 서버를 찾을 수 없습니다.");
-  server.enabled = enabled;
-  const without = removeTomlServerBlock(text, name);
-  fs.writeFileSync(file, `${without ? `${without}\n\n` : ""}${tomlServerBlock(server, provider)}\n`, { mode: 0o600 });
+  const name = replaceName ?? input.name;
+  const stdio = input.transport === "stdio";
+  if (!(stdio ? input.command : input.url)) throw new TextError("MCP에는 command 또는 URL이 필요합니다.");
+  editTomlConfig(provider, (text) => {
+    const existing = readTomlMcpServers(text).find((server) => server.name === name);
+    // 비밀값을 보관함으로 옮겼으면 그 참조를, 아니면 새로 적은 값을 쓴다. 둘 다 없으면 지금 값을 둔다.
+    const secret = <Key extends keyof McpSecretReferences & keyof TomlMcpServer>(key: Key, written?: TomlMcpServer[Key]): TomlMcpServer[Key] =>
+      secretReferences && Object.hasOwn(secretReferences, key) ? secretReferences[key] as TomlMcpServer[Key] : written ?? existing?.[key];
+    return putTomlServer(text, {
+      name,
+      command: stdio ? input.command : undefined,
+      args: stdio ? input.args : undefined,
+      cwd: stdio ? input.cwd : undefined,
+      url: stdio ? undefined : input.url,
+      enabled: input.enabled,
+      env: secret("env", input.env),
+      headers: secret("headers", input.headers),
+      envVars: secret("envVars"),
+      envHttpHeaders: secret("envHttpHeaders"),
+    }, provider);
+  });
 }
 
 // 짧은 표로 관리하는 내장 명령을 도구 목록 형식으로 바꾼다.
@@ -965,7 +810,7 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
         const { disabled: _disabled, ...rest } = server;
         return enabled ? rest : { ...rest, disabled: true };
       });
-      else toggleTomlMcp(provider as TomlMcpProvider, name, enabled);
+      else editTomlConfig(provider as TomlMcpProvider, (text) => setTomlServerEnabled(text, name, enabled));
       writeAudit(database, request.authUser!.id, "mcp.toggle", "mcp", `${provider}:${name}`, { provider, projectId: Number.isInteger(projectId) ? projectId : null, enabled });
       response.json({ saved: true });
     } catch (error) {
@@ -983,7 +828,7 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
       database.transaction(() => {
         if (provider === "claude") deleteClaudeMcp(database, validProjectId, name);
         else if (provider === "antigravity") updateAntigravityMcp(name, () => null);
-        else deleteTomlMcp(provider as TomlMcpProvider, name);
+        else editTomlConfig(provider as TomlMcpProvider, (text) => removeTomlServerBlock(text, name));
         if (credentialVault && provider !== "antigravity" && (validProjectId || provider !== "claude")) credentialVault.removeMcpServer(provider, validProjectId ?? null, name);
       })();
       writeAudit(database, request.authUser!.id, "mcp.delete", "mcp", `${provider}:${name}`, { provider, projectId: Number.isInteger(projectId) ? projectId : null });
