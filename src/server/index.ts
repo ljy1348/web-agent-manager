@@ -583,7 +583,7 @@ async function main(): Promise<void> {
   app.use("/api", createFederationRouter(database, federation, pushEvents, keepaliveOwner));
   const computerAssist = new ComputerAssistService({
     database, adapters, accounts, sessions, queue: chatPromptQueue, projectless: () => projectlessProject(database, config),
-    readSummary: localSummary, readProcesses: () => metrics.snapshot().latest?.processes ?? [],
+    readSummary: localSummary, readProcesses: () => metrics.processes(),
   });
   const systemSecurity = new SystemSecurityService(database, config);
   const hostServices = new HostServicesService({ database, history: new MetricHistory(database, metrics), openPorts: () => systemSecurity.openPorts(), container: runsInContainer() });

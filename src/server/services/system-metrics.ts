@@ -237,6 +237,7 @@ export class SystemMetricsService {
   private timer?: NodeJS.Timeout;
   private collecting = false;
   private processesStale = false;
+  private allProcesses: SystemSnapshot["processes"] = [];
   private latest?: SystemSnapshot;
   private summaryDisks: SummaryDisk[] = [];
   private readonly recent: SystemSnapshot[] = [];
@@ -269,6 +270,9 @@ export class SystemMetricsService {
   snapshot(): { latest: SystemSnapshot | null; recent: SystemSnapshot[] } {
     return { latest: this.latest ?? null, recent: this.recent };
   }
+
+  // 이름을 가리지 않은 모든 프로그램. 화면 목록은 AI와 관련된 것만 보이지만, 부하의 원인을 찾을 때는 디비나 브라우저도 봐야 한다(#434).
+  processes(): SystemSnapshot["processes"] { return this.allProcesses; }
 
   // 전체 현황에 보여줄 디스크. 중복 연결과 읽기 전용 이미지를 뺀 목록이다(#271).
   disks(): SummaryDisk[] {
@@ -316,8 +320,7 @@ export class SystemMetricsService {
         const pidToChat = linkProcessesToChats(processResult.list, chats, this.runtime.panePids());
         // 채팅 매핑을 먼저 확정한 뒤 남은 프로세스에서 시스템을 골라야 채팅 소속이 시스템으로 흡수되지 않는다.
         const systemPids = classifySystemProcesses(processResult.list, new Set(pidToChat.keys()), this.serverPid);
-        processSnapshot = processResult.list
-          .filter((process) => /^(codex|claude|grok|agy|node|tmux)/i.test(process.name))
+        this.allProcesses = processResult.list
           // systeminformation의 memRss는 KiB 단위인데 화면은 바이트로 포맷해 실제보다 1024배 작게
           // 보였다(claude 421MB가 0.4MB로 표시됨, 2026-08-06 확인) — 여기서 바이트로 맞춰 내보낸다.
           .map((process) => {
@@ -331,6 +334,7 @@ export class SystemMetricsService {
               group: processGroup(chat, systemPids.has(process.pid)),
             };
           });
+        processSnapshot = this.allProcesses.filter((process) => /^(codex|claude|grok|agy|node|tmux)/i.test(process.name));
         this.lastProcessCollectionAt = collectedAt;
       }
       if (diskResult) {

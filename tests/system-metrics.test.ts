@@ -28,6 +28,7 @@ function runtime(calls: Record<string, number>): SystemMetricsRuntime {
     processes: async () => { hit("process"); return { list: [
       { pid: 10, parentPid: 1, name: "node", cpu: 3, memRss: 1000 },
       { pid: 11, parentPid: 10, name: "grok", cpu: 4, memRss: 2000 },
+      { pid: 12, parentPid: 1, name: "postgres", cpu: 1, memRss: 9000 },
     ] }; },
     panePids: () => { hit("pane"); return new Map(); },
     uptime: () => { hit("uptime"); return 123; },
@@ -166,6 +167,9 @@ describe("시스템 지표 수집 주기", () => {
       expect.objectContaining({ pid: 10, memory: 1000 * 1024 }),
       expect.objectContaining({ pid: 11, name: "grok", memory: 2000 * 1024 }),
     ]));
+
+    // 화면 목록은 AI와 관련된 것만이지만, 문제의 원인을 찾을 때는 모든 프로그램을 본다(#434).
+    expect(service.processes().length).toBeGreaterThan(service.snapshot().latest!.processes.length); expect(service.processes().map(({ name }) => name)).toContain("postgres");
 
     // 터미널을 끄면 1분을 기다리지 않고 프로세스 목록만 바로 다시 읽어 알린다(#235). 수집 중에 겹친 요청도 빠뜨리지 않는다.
     await Promise.all([service.refreshProcesses(), service.refreshProcesses()]);
