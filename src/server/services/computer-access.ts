@@ -1,11 +1,13 @@
 import crypto from "node:crypto";
 import type { WebSocket } from "ws";
-import type { ShellApproval } from "../../shared/shells";
+import type { ComputerWork, ShellApproval } from "../../shared/shells";
 import { writeAudit } from "../core/audit";
 import type { AppDatabase } from "../core/database";
+import { isLocalBuild, parsePreview } from "../core/update-policy";
 import { ChatGrants } from "./chat-grants";
 import type { FederationService } from "./federation";
 import { isReadOnlyChat } from "./project-profile-launch";
+import type { UpdateStatus } from "./self-update";
 import { RESULT_LIFE_MS, SentCommands } from "./sent-commands";
 import { maskSecrets } from "./shared-memory";
 import { TerminalScreen } from "./terminal-screen";
@@ -13,6 +15,10 @@ import { APPROVAL_LIFE_MS, ToolApprovals, type Ticket } from "./tool-approvals";
 import { TextError } from "../core/text-error";
 
 const REQUEST_TIMEOUT_MS = 20_000;
+// 그 컴퓨터가 공개 목록을 인터넷에서 다시 읽는 시간(20초)보다 길게 둔다.
+const CHECK_TIMEOUT_MS = 40_000;
+// 업데이트하는 컴퓨터는 꺼졌다 켜지므로 이 시간까지는 답이 없어도 다시 시작하는 중으로 본다. 화면(RemoteUpdate)과 같다.
+const RESTART_LIMIT_MS = 15 * 60_000;
 // 실행할 자리가 없으면 이 간격으로 다시 본다.
 const SLOT_RETRY_MS = 5_000;
 const MAX_DELIVERED = 100;
@@ -36,14 +42,20 @@ const SCROLLBACK = 10_000;
 const QUIET_MS = 700;
 const READY_MS = 15_000;
 
-export const COMPUTER_VIEWS = ["status", "chats", "screen", "messages", "log", "activity"] as const;
+export const COMPUTER_VIEWS = ["status", "chats", "screen", "messages", "log", "activity", "update"] as const;
 type Result = Record<string, unknown>;
 interface Computer { id: string; name: string }
+// 사용자가 허용할 업데이트. 카드에 보인 지금 버전(from)이 바뀌었으면 설치하지 않는다(#463).
+interface UpdateJob { from: string; to: string; stop: boolean }
+// 메인이 그 컴퓨터에 마지막으로 시킨 업데이트. resultAt은 시키기 전에 있던 결과의 시각이다.
+interface SentUpdate { id: number; from: string; to: string; resultAt: string | null; startedAt: number }
+// 그 컴퓨터가 답했지만 거절했다. 연결되지 않은 것과 구별한다.
+class RefusedError extends Error {}
 // 다른 컴퓨터의 채팅에서 에이전트에게 알려 줄 값만 고른다.
 const chatView = (chat: Result): Result => ({ id: chat.id, projectId: chat.project_id, provider: chat.provider, title: maskSecrets(String(chat.title ?? "")).slice(0, 200), status: chat.status, busy: Boolean(chat.busy), model: chat.model, updatedAt: chat.updated_at });
 // 답이 부른 쪽으로 나간 뒤에 할 일을 맡긴다. 답을 보내지 못하면 하지 않는다.
 export type WhenSent = (run: () => void) => void;
-interface Job { approval: ShellApproval; ticket: Ticket | null; computer: Computer; command: string; chatId: number; chat: number; folder: string; seconds: number; signature: string; state: "waiting" | "queued" | "running" | "done"; expiresAt: number; grant: number | null; delivered: boolean; promised: boolean; callers: number; live: boolean; since: number; ranAt: number | null; output: () => { text: string; omitted?: number }; result: Result | null; finished: Promise<void>; finish: (result: Result) => void }
+interface Job { approval: ShellApproval; ticket: Ticket | null; computer: Computer; command: string; chatId: number; chat: number; folder: string; seconds: number; signature: string; state: "waiting" | "queued" | "running" | "done"; expiresAt: number; grant: number | null; delivered: boolean; promised: boolean; callers: number; live: boolean; since: number; ranAt: number | null; output: () => { text: string; omitted?: number }; result: Result | null; finished: Promise<void>; finish: (result: Result) => void; update?: UpdateJob }
 // ticket은 사용자에게 물은 요청(계속 허용해 둔 것이면 null), expiresAt은 결과를 두는 때, grant는 계속 허용한 것으로 실행할 때 그 허용의 번호(이번 한 번만 허용했으면 null), delivered는 결과를 받아 간 요청이 있는지, promised는 나중에 다시 부르라고 답한 적이 있는지, callers는 지금 기다리는 요청 수, live는 요청할 때 채팅이 살아 있었는지, since는 그때까지의 감사 기록 번호, ranAt은 실행을 시작한 때다.
 // 명령을 받은 순간에 잡아 두고 실행하기 바로 앞에서 견주는 것
 type Asked = Pick<Job, "chatId" | "computer" | "grant" | "live" | "since">;
@@ -138,6 +150,7 @@ export class ComputerAccessService {
     const computer = this.dependencies.findComputer(params.computer);
     const view = COMPUTER_VIEWS.find((item) => item === params.view);
     if (!view) throw new Error(`view는 ${COMPUTER_VIEWS.join(", ")} 중 하나입니다.`);
+    if (view === "update") return { computer: computer.name, view, content: maskSecrets(JSON.stringify(await this.updateView(computer), null, 1)) };
     const chat = Number(params.chatId);
     if ((view === "screen" || view === "messages") && !(Number.isInteger(chat) && chat > 0)) throw new Error("그 컴퓨터의 채팅 번호(chatId)를 넣어 주세요.");
     if (view === "screen" || view === "messages") await this.activeChat(computer, chat);
@@ -161,10 +174,7 @@ export class ComputerAccessService {
   // 그 컴퓨터에서 명령을 실행하고 결과를 받는다. 처음에는 사용자가 허용해야 한다. 한 채팅의 여러 에이전트가 함께 쓸 수 있고, 결과를 전하지 못한 명령은 다시 실행하지 않는다(#363).
   // whenSent가 없으면 답을 돌려주는 것으로 전한 것이다.
   async command(chatId: number, params: Record<string, unknown>, signal?: AbortSignal, whenSent: WhenSent = (run) => run()): Promise<Result> {
-    const { database } = this.dependencies;
-    if (!Number.isInteger(chatId) || chatId < 1) throw new Error("요청한 채팅을 확인할 수 없습니다.");
-    if (isReadOnlyChat(database, chatId)) throw new Error("읽기 전용 채팅은 다른 컴퓨터에 명령할 수 없습니다.");
-    this.sweep();
+    this.assertMayCommand(chatId); this.sweep();
     // 작업 번호를 주면 그 명령의 결과만 준다. 결과가 없어졌어도 새로 실행하지 않는다.
     if (params.job !== undefined) {
       const job = this.jobs.get(String(params.job));
@@ -183,16 +193,11 @@ export class ComputerAccessService {
     const seconds = Math.min(MAX_SECONDS, Math.max(1, Number(params.timeoutSeconds) || DEFAULT_SECONDS));
     const signature = JSON.stringify([computer.id, chat, command]);
     // 그 컴퓨터에 묻는 사이 바뀐 것을 처음부터 그랬던 것으로 보지 않게, 받은 순간의 허용과 채팅 상태를 먼저 잡는다(#387).
-    const asked: Asked = { chatId, computer, grant: this.grants.find(chatId, "computer", computer.id), live: this.isLive(chatId), since: this.lastAudit() };
+    const asked = this.ask(chatId, computer);
     if (signal?.aborted) throw new Error("도구의 연결이 끊겨 실행하지 않았습니다.");
-    // 번호 없이 온 같은 요청은, 그 명령이 아직 끝나지 않았거나 결과를 아무도 받지 못했을 때만 앞의 것으로 본다.
-    const find = (): Job | undefined => [...this.jobs.values()].find((job) => job.chatId === chatId && job.signature === signature && !job.delivered && !(job.ticket && this.approvals.overruled(job.ticket)));
-    let job = find();
-    if (job) {
-      const { ranAt } = job; const done = job.state === "done"; const result = await this.deliver(job, signal, whenSent);
-      // 이 요청이 오기 전에 끝나 있던 결과다. 새로 실행한 것으로 알지 않게 밝힌다.
-      return done && ranAt ? { ...result, note: `${Math.round((Date.now() - ranAt) / 60_000)}분 전에 실행한 같은 명령의 결과이며 다시 실행하지 않았습니다. 새로 실행하려면 한 번 더 부르세요.` } : result;
-    } else {
+    let job = this.pending(chatId, signature);
+    if (job) return this.repeat(job, signal, whenSent);
+    else {
       // 서버가 다시 켜지기 전에 보냈는데 결과를 전하지 못한 명령이다. 이미 실행되었을 수 있어 바로 되풀이하지 않는다.
       // 들어온 때 바로 보므로, 이 말이 나가기 전에 들어온 같은 요청은 모두 이 답을 받고 알고 다시 보낸 것만 실행된다.
       const left = this.sent.unanswered(chatId, signature);
@@ -204,19 +209,66 @@ export class ComputerAccessService {
       const target = await this.target(computer, chat);
       if (signal?.aborted) throw new Error("도구의 연결이 끊겨 실행하지 않았습니다.");
       // 확인하는 사이 같은 채팅의 다른 요청이 먼저 들어왔으면 처음부터 다시 본다.
-      if (find()) return this.command(chatId, params, signal, whenSent);
+      if (this.pending(chatId, signature)) return this.command(chatId, params, signal, whenSent);
       this.assertWanted(asked);
       job = this.enqueue({ ...asked, command, chat: target.chat, folder: target.folder, seconds, signature }, target.place);
-      // 받은 뒤에 처음 허용한 것은, 카드를 띄우고 기다리던 명령과 같이 이 명령에도 쓴다.
-      const grant = asked.grant ?? this.grants.find(chatId, "computer", computer.id);
-      if (grant !== null) this.run(job, grant);
-      else {
-        job.ticket = this.approvals.open("computer", chatId, {}, { id: job.approval.id });
-        this.dependencies.changed(chatId);
-        this.approvals.announce(job.ticket, "computer-command", `${computer.name}에서 명령 실행 승인 필요`, "다른 컴퓨터 명령 승인 필요", `${computer.name}: ${maskSecrets(command).slice(0, 100)}`);
-      }
+      this.submit(job);
     }
     return this.deliver(job, signal, whenSent);
+  }
+
+  // 그 컴퓨터가 스스로 내놓은 버전의 설치를 시작한다(#463). 명령과 같은 카드와 허용을 쓴다. 파일을 받아 확인하고 바꾸는 일은 그 컴퓨터가 한다.
+  // 설치가 시작되면 바로 돌아오며, 새 버전으로 바뀌었는지는 view update로 본다.
+  async update(chatId: number, params: Record<string, unknown>, signal?: AbortSignal, whenSent: WhenSent = (run) => run()): Promise<Result> {
+    this.assertMayCommand(chatId); this.sweep();
+    const computer = this.dependencies.findComputer(params.computer);
+    const to = String(params.version ?? "").trim().replace(/^v/, ""); const stop = params.stopRunningChats === true;
+    const signature = JSON.stringify(["update", computer.id, to, stop]); const asked = this.ask(chatId, computer);
+    const before = this.pending(chatId, signature); if (before) return this.repeat(before, signal, whenSent);
+    const plan = await this.planUpdate(computer, to, stop);
+    if (plan.answer) return plan.answer;
+    if (signal?.aborted) throw new Error("도구의 연결이 끊겨 실행하지 않았습니다.");
+    if (this.pending(chatId, signature)) return this.update(chatId, params, signal, whenSent);
+    this.assertWanted(asked);
+    const { current: from, restartStopsChats } = plan.status;
+    const job = this.enqueue({ ...asked, command: `v${from} → v${to}`, chat: 0, folder: "", seconds: 0, signature }, "");
+    job.update = { from, to, stop }; job.approval.update = { source: sourceOf(to), stopsChats: restartStopsChats, working: plan.working };
+    this.submit(job);
+    return this.deliver(job, signal, whenSent);
+  }
+
+  // 명령과 업데이트를 부탁할 수 있는 채팅인지 본다.
+  private assertMayCommand(chatId: number): void {
+    if (!Number.isInteger(chatId) || chatId < 1) throw new Error("요청한 채팅을 확인할 수 없습니다.");
+    if (isReadOnlyChat(this.dependencies.database, chatId)) throw new Error("읽기 전용 채팅은 다른 컴퓨터에 명령할 수 없습니다.");
+  }
+
+  // 요청을 받은 순간의 허용과 채팅 상태를 잡는다.
+  private ask(chatId: number, computer: Computer): Asked { return { chatId, computer, grant: this.grants.find(chatId, "computer", computer.id), live: this.isLive(chatId), since: this.lastAudit() }; }
+
+  // 번호 없이 온 같은 요청은, 그 명령이 아직 끝나지 않았거나 결과를 아무도 받지 못했을 때만 앞의 것으로 본다.
+  private pending(chatId: number, signature: string): Job | undefined {
+    return [...this.jobs.values()].find((job) => job.chatId === chatId && job.signature === signature && !job.delivered && !(job.ticket && this.approvals.overruled(job.ticket)));
+  }
+
+  // 같은 요청이 또 왔을 때 앞의 것의 결과를 준다.
+  private async repeat(job: Job, signal: AbortSignal | undefined, whenSent: WhenSent): Promise<Result> {
+    const { ranAt } = job; const done = job.state === "done"; const result = await this.deliver(job, signal, whenSent);
+    // 이 요청이 오기 전에 끝나 있던 결과다. 새로 실행한 것으로 알지 않게 밝힌다.
+    return done && ranAt ? { ...result, note: `${Math.round((Date.now() - ranAt) / 60_000)}분 전에 실행한 같은 ${job.update ? "업데이트" : "명령"}의 결과이며 다시 실행하지 않았습니다. 새로 실행하려면 한 번 더 부르세요.` } : result;
+  }
+
+  // 계속 허용한 컴퓨터면 바로 실행하고, 아니면 승인 카드를 띄운다.
+  private submit(job: Job): void {
+    const { chatId, computer, update } = job;
+    // 받은 뒤에 처음 허용한 것은, 카드를 띄우고 기다리던 명령과 같이 이 명령에도 쓴다.
+    const grant = job.grant ?? this.grants.find(chatId, "computer", computer.id);
+    if (grant !== null) { this.run(job, grant); return; }
+    job.ticket = this.approvals.open(update ? "update" : "computer", chatId, {}, { id: job.approval.id });
+    this.dependencies.changed(chatId);
+    const detail = `${computer.name}: ${maskSecrets(job.command).slice(0, 100)}`;
+    if (update) this.approvals.announce(job.ticket, "computer-update", `${computer.name}의 WAM 업데이트 승인 필요`, "다른 컴퓨터 업데이트 승인 필요", detail);
+    else this.approvals.announce(job.ticket, "computer-command", `${computer.name}에서 명령 실행 승인 필요`, "다른 컴퓨터 명령 승인 필요", detail);
   }
 
   // 채팅에 띄울 승인 요청. 여럿이면 먼저 온 것부터 하나씩 보인다.
@@ -242,7 +294,7 @@ export class ComputerAccessService {
   decide(chatId: number, requestId: unknown, decision: "deny" | "once" | "always", userId: number): boolean {
     const all = this.waiting(chatId); const job = all.find((item) => item.ticket.id === requestId);
     if (!job) { const known = this.jobs.get(String(requestId)); return known?.chatId === chatId ? this.approvals.reject(chatId, requestId, decision !== "deny") : false; }
-    const record = (): void => writeAudit(this.dependencies.database, userId, "computer.command_approval", "chat", String(chatId), { computer: job.computer.name, decision });
+    const record = (): void => writeAudit(this.dependencies.database, userId, "computer.command_approval", "chat", String(chatId), { computer: job.computer.name, decision, ...(job.update && { update: job.update.to }) });
     if (decision === "deny") this.approvals.answer(job.ticket, false, () => { this.end(job, { status: "denied", message: "사용자가 거절했습니다. 다른 방법으로 우회하지 말고 사용자에게 물어보세요." }); record(); });
     else if (decision === "once") this.approvals.answer(job.ticket, true, () => { record(); this.run(job, null); });
     else {
@@ -274,7 +326,10 @@ export class ComputerAccessService {
 
   // 허용된 명령을 그 컴퓨터의 차례에 넣는다.
   private run(job: Job, grant: number | null): void {
-    job.grant = grant; job.state = "queued"; this.laneOf(job.computer.id).queue.push(job); this.dependencies.changed(job.chatId);
+    job.grant = grant;
+    // 업데이트는 그 컴퓨터를 다시 시작하므로 앞선 명령이 끝나기를 기다리는 줄에 세우지 않는다. 명령이 있는지는 시작할 때 본다.
+    if (job.update) { this.dependencies.changed(job.chatId); void this.start(job); return; }
+    job.state = "queued"; this.laneOf(job.computer.id).queue.push(job); this.dependencies.changed(job.chatId);
     void this.advance(job.computer);
   }
 
@@ -290,13 +345,93 @@ export class ComputerAccessService {
         const job = lane.queue.shift()!;
         // 차례를 기다리다 그만둔 명령이다.
         if (job.state !== "queued") continue;
-        lane.running += 1; job.state = "running";
-        void this.perform(job).then((result) => this.end(job, result), (error: unknown) => this.end(job, { status: "failed", message: error instanceof Error ? error.message : String(error) }))
-          .finally(() => { lane.running -= 1; void this.advance(computer); });
+        lane.running += 1;
+        void this.start(job).finally(() => { lane.running -= 1; void this.advance(computer); });
       }
     } finally { lane.advancing = false; }
     // 잠깐 바빠서 자리가 없던 것일 수 있다.
     if (lane.queue.length) { lane.retry = setTimeout(() => void this.advance(computer), SLOT_RETRY_MS); lane.retry.unref(); }
+  }
+
+  // 실행하고 결과를 적는다.
+  private start(job: Job): Promise<void> {
+    job.state = "running";
+    return (job.update ? this.install(job, job.update) : this.perform(job)).then((result) => this.end(job, result), (error: unknown) => this.end(job, { status: "failed", message: error instanceof Error ? error.message : String(error) }));
+  }
+
+  // 그 컴퓨터의 버전과 설치 상태를 읽는다.
+  private async updateStatus(computer: Computer): Promise<UpdateStatus> { return await this.call(computer, "/admin/updates") as unknown as UpdateStatus; }
+
+  // 메인이 이 컴퓨터에 마지막으로 시킨 업데이트. 감사 기록에서 찾으므로 메인을 다시 켜도 안다.
+  private sentUpdate(computer: Computer): SentUpdate | null {
+    const row = this.dependencies.database.prepare("SELECT id, details, unixepoch(created_at) AS at FROM audit_logs WHERE action = 'computer.update' AND json_extract(details, '$.computerId') = ? ORDER BY id DESC LIMIT 1").get(computer.id) as { id: number; details: string; at: number } | undefined;
+    return row ? { ...JSON.parse(row.details) as Pick<SentUpdate, "from" | "to" | "resultAt">, id: row.id, startedAt: row.at * 1_000 } : null;
+  }
+
+  // 업데이트를 시킨 컴퓨터가 잠시 답하지 않는 것이면 그 업데이트를 준다. 거절했거나 시킨 지 오래됐으면 오류를 그대로 던진다.
+  private restarting(computer: Computer, error: unknown): SentUpdate {
+    const sent = this.sentUpdate(computer);
+    if (error instanceof RefusedError || (error instanceof TextError && error.statusCode < 500) || !sent || Date.now() - sent.startedAt > RESTART_LIMIT_MS) throw error;
+    return sent;
+  }
+
+  // 그 컴퓨터에서 지금 작업 중인 채팅과, 메인이 실행 중인 명령
+  private async workingOn(computer: Computer, status: UpdateStatus): Promise<ComputerWork[]> {
+    const commands = [...this.jobs.values()].filter((job) => job.computer.id === computer.id && !job.update && (job.state === "running" || job.state === "queued")).map((job): ComputerWork => ({ kind: "command", name: maskSecrets(job.command).slice(0, 100) }));
+    if (!status.busy) return commands;
+    // 필수 업데이트가 있는 컴퓨터는 업데이트 말고는 모두 거절한다. 그때는 이름 없이 작업 중이라고만 알린다.
+    const body = await this.call(computer, "/chats?scope=active").catch((error: unknown): Result => { if (error instanceof RefusedError) return {}; throw error; });
+    const chats = (body.chats as Result[] ?? []).filter((chat) => chat.busy && ["starting", "running", "resuming"].includes(String(chat.status)))
+      .map((chat): ComputerWork => ({ kind: "chat", name: maskSecrets(`#${chat.id} ${chat.title ?? ""}${chat.project_name ? ` · ${chat.project_name}` : ""}`).slice(0, 200) }));
+    return [...chats.length ? chats : [{ kind: "other", name: "" } as const], ...commands];
+  }
+
+  // view update의 내용. 메인이 시킨 업데이트가 있으면 어떻게 됐는지도 함께 준다.
+  private async updateView(computer: Computer): Promise<Result> {
+    let status: UpdateStatus;
+    try { status = await this.updateStatus(computer); } catch (error) {
+      const { from, to } = this.restarting(computer, error);
+      return { state: "restarting", from, to, message: `v${to}(으)로 바꾸며 다시 시작하는 중이라 답하지 않습니다. 잠시 뒤 다시 보세요.` };
+    }
+    const { current, canInstall, checkedAt, checkError, progress, installError, lastResult, restartStopsChats } = status;
+    return { current, ...outcome(status, this.sentUpdate(computer)), offers: offersOf(status), canInstall, checkedAt, checkError, progress, installError, lastResult, restartStopsChats, working: await this.workingOn(computer, status) };
+  }
+
+  // 설치해도 되는지 본다. 설치하지 않을 것이면 그 까닭을 answer로 준다. 카드를 띄우기 전과 설치하기 바로 앞에서 모두 부른다.
+  private async planUpdate(computer: Computer, to: string, stop: boolean): Promise<{ answer: Result } | { answer?: undefined; status: UpdateStatus; working: ComputerWork[] }> {
+    const answer = (status: string, message: string, more: Result = {}): { answer: Result } => ({ answer: { status, computer: computer.name, ...more, message } });
+    let status: UpdateStatus;
+    try { status = await this.updateStatus(computer); } catch (error) { return answer("already_updating", `v${this.restarting(computer, error).to}(으)로 바꾸며 다시 시작하는 중입니다. 새로 설치하지 않았습니다. computer_read의 view update로 확인하세요.`); }
+    if (status.progress) return answer("already_updating", `이미 v${status.progress.version}(으)로 업데이트하고 있습니다. 새로 설치하지 않았습니다. computer_read의 view update로 확인하세요.`);
+    if (status.current === to) return answer("already_installed", `이미 v${to}입니다.`);
+    if (!status.canInstall) throw new Error(`${computer.name}은(는) 여기서 업데이트할 수 없는 방식으로 설치돼 있습니다(${status.installKind}). 그 컴퓨터에서 직접 업데이트해야 합니다.`);
+    // 그 컴퓨터는 공개 목록을 6시간마다 읽으므로, 방금 나온 버전이면 목록을 다시 읽게 한다.
+    if (!offersOf(status).some((offer) => offer.version === to)) status = await this.call(computer, "/admin/updates/check", "POST", {}, CHECK_TIMEOUT_MS) as unknown as UpdateStatus;
+    const offers = offersOf(status);
+    if (!offers.some((offer) => offer.version === to)) throw new Error(`${computer.name}에서 설치할 수 있는 버전이 아닙니다. 지금 ${status.current}, 설치할 수 있는 버전: ${offers.map((offer) => `${offer.version}(${offer.source})`).join(", ") || "없음"}${status.checkError ? `. 새 버전을 확인하지 못했습니다: ${status.checkError}` : ""}`);
+    const working = await this.workingOn(computer, status);
+    if (working.length && !stop) return answer("busy", `그 컴퓨터에서 작업 중인 것이 있어 설치하지 않았습니다. 끝나기를 기다리거나, 사용자가 멈춰도 된다고 하면 stopRunningChats를 true로 부르세요. ${status.restartStopsChats ? "그 컴퓨터는 다시 시작하면 실행 중인 채팅이 모두 꺼집니다." : "그 컴퓨터의 채팅은 다시 시작해도 유지되지만 실행 중인 명령은 끊깁니다."}`, { working });
+    return { status, working };
+  }
+
+  // 허용된 업데이트를 시작한다. 기다리는 사이 바뀐 것이 있는지 다시 본다.
+  private async install(job: Job, { from, to, stop }: UpdateJob): Promise<Result> {
+    const { computer, chatId } = job; const plan = await this.planUpdate(computer, to, stop);
+    if (plan.answer) return plan.answer;
+    const { current, lastResult } = plan.status;
+    if (current !== from) throw new Error(`승인을 기다리는 동안 그 컴퓨터의 버전이 v${current}(으)로 바뀌어 설치하지 않았습니다. 다시 요청하세요.`);
+    // 두 번 요청한 것 가운데 하나가 이미 시작됐다. 이전 버전으로 되돌아온 뒤여도 말없이 또 설치하지 않는다.
+    if ((this.sentUpdate(computer)?.id ?? 0) > job.since) return { status: "already_started", computer: computer.name, message: "이 요청을 기다리는 동안 이 컴퓨터의 업데이트를 이미 한 번 시작해, 다시 설치하지 않았습니다. computer_read의 view update로 결과를 먼저 확인하세요." };
+    this.assertWanted(job);
+    writeAudit(this.dependencies.database, null, "computer.update", "chat", String(chatId), { computer: computer.name, computerId: computer.id, from, to, stopRunningChats: stop, resultAt: lastResult?.at ?? null });
+    job.ranAt = Date.now();
+    try { await this.call(computer, "/admin/updates/install", "POST", { version: to }); } catch (error) {
+      // 답만 잃었거나 같은 때 다른 곳에서 먼저 눌렀을 수 있다. 다시 보내지 않고 그 컴퓨터의 상태로 가른다.
+      const now = await this.updateStatus(computer).catch(() => null);
+      if (!now) return { status: "unknown", computer: computer.name, from, to, message: "설치를 시작했는지 확인하지 못했습니다. 다시 요청하지 말고 computer_read의 view update로 확인하세요." };
+      if (now.progress?.version !== to) throw error;
+    }
+    return { status: "started", computer: computer.name, from, to, message: "설치를 시작했습니다. 내려받고 다시 시작하는 데 몇 분 걸립니다. 새 버전으로 바뀌었는지 computer_read의 view update로 확인하세요." };
   }
 
   // 차례가 된 명령을 기록하고 실행한다. 기다리는 사이 사용자가 채팅을 멈추거나 지웠으면 실행하지 않는다.
@@ -340,7 +475,8 @@ export class ComputerAccessService {
       // 답이 나간 뒤에야 전한 것으로 본다. 그 앞에서 서버가 꺼지면 기록이 남아 다시 실행하지 않는다.
       if (result === job.result) { whenSent(() => { this.sent.forget(job.approval.id); job.delivered = true; }); return result; }
       job.promised = true;
-      return { ...result, job: job.approval.id };
+      // 업데이트는 번호 없이 같은 요청을 다시 불러 결과를 받는다.
+      return job.update ? result : { ...result, job: job.approval.id };
     }
     // 도구의 연결이 끊겼다. 다시 오겠다는 요청도 기다리는 요청도 없고 아직 시작하지 않았으면 없던 일로 한다.
     if (job.state === "queued" && !job.callers && !job.promised) { this.end(job, { status: "stopped", message: "도구의 연결이 끊겨 실행하지 않았습니다." }); this.jobs.delete(job.approval.id); }
@@ -353,18 +489,21 @@ export class ComputerAccessService {
       const timer = setTimeout(done, ms); signal?.addEventListener("abort", done, { once: true }); void job.finished.then(done);
     });
     if (job.state === "waiting" && job.ticket) await this.approvals.wait(job.ticket, signal);
+    const { update } = job;
+    if (update && job.state === "waiting") return { status: "waiting_for_user", message: `${job.computer.name}을(를) 업데이트하려면 사용자의 허용이 필요합니다. 사용자에게 채팅의 승인 카드를 확인해 달라고 알리고 차례를 마치세요. 사용자가 답하면 이 채팅에 새 메시지로 알립니다.` };
     if (job.state === "waiting") return { status: "waiting_for_user", message: `${job.computer.name}에서 명령을 실행하려면 사용자의 허용이 필요합니다. 사용자에게 채팅의 승인 카드를 확인해 달라고 알리고 차례를 마치세요. 사용자가 답하면 이 채팅에 새 메시지로 알립니다. 결과는 이 답의 job을 넣어 불러 받습니다.` };
     if (job.state !== "done") await wait(RESULT_WAIT_MS);
     if (job.state === "queued") return { status: "running", computer: job.computer.name, output: "", message: "그 컴퓨터에서 앞선 명령들이 끝나기를 기다리고 있습니다. 이 답의 job을 넣어 다시 부르면 이어서 기다립니다." };
+    if (update && !job.result) return { status: "starting", computer: job.computer.name, message: "아직 설치를 시작하는 중입니다. 같은 요청을 다시 부르면 이어서 기다리며, 두 번 설치하지 않습니다." };
     if (!job.result) { const { message: cut = "", ...output } = partial(job); return { status: "running", computer: job.computer.name, ...output, message: `아직 실행 중입니다. 이 답의 job을 넣어 다시 부르면 이어서 기다리며, 다시 실행하지 않습니다. ${cut}`.trim() }; }
     return job.result;
   }
 
-  private async call(computer: Computer, path: string, method = "GET", data: object = {}): Promise<Result> {
-    const reply = await this.dependencies.federation.request(computer.id, path, method, method === "GET" ? undefined : data, REQUEST_TIMEOUT_MS);
+  private async call(computer: Computer, path: string, method = "GET", data: object = {}, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Result> {
+    const reply = await this.dependencies.federation.request(computer.id, path, method, method === "GET" ? undefined : data, timeoutMs);
     let body: Result = {};
     try { body = JSON.parse(Buffer.from(reply.body).toString("utf8")) as Result; } catch { /* 옛 버전이나 중간 서버의 답 */ }
-    if (reply.status >= 300 || !reply.contentType.includes("json")) throw new Error(`${computer.name}: ${String(body.error ?? `요청이 실패했습니다(${reply.status}). 그 컴퓨터의 WAM이 이 기능을 모르는 옛 버전일 수 있습니다.`)}`);
+    if (reply.status >= 300 || !reply.contentType.includes("json")) throw new (reply.status >= 500 ? Error : RefusedError)(`${computer.name}: ${String(body.error ?? `요청이 실패했습니다(${reply.status}). 그 컴퓨터의 WAM이 이 기능을 모르는 옛 버전일 수 있습니다.`)}`);
     return body;
   }
 
@@ -470,6 +609,25 @@ export class ComputerAccessService {
       if (!shut && result && result.status !== "done") Object.assign(result, { status: "unknown", message: "터미널을 닫지 못해 명령이 아직 돌고 있을 수 있습니다. 상태를 다시 확인해 주세요." });
     }
   }
+}
+
+// 정식, 프리뷰, 그 컴퓨터에서 만든 앱 가운데 무엇인지
+function sourceOf(version: string): "official" | "preview" | "local" { return isLocalBuild(version) ? "local" : parsePreview(version) ? "preview" : "official"; }
+
+// 그 컴퓨터가 지금 설치할 수 있다고 내놓은 버전
+function offersOf({ choices, preview, localBuilds }: UpdateStatus): Array<{ version: string; source: string }> {
+  return [...new Set([...choices.map((choice) => choice.version), preview?.version, localBuilds?.version])].filter((version): version is string => Boolean(version)).map((version) => ({ version, source: sourceOf(version) }));
+}
+
+// 메인이 시킨 업데이트가 어떻게 됐는지 그 컴퓨터의 상태로 가른다. 두 컴퓨터의 시계가 다를 수 있어 결과의 시각은 시키기 전의 것과 다른지만 본다.
+function outcome({ current, progress, installError, lastResult }: UpdateStatus, sent: SentUpdate | null): Result {
+  if (progress) return { state: "installing", message: `v${progress.version} 설치가 진행 중입니다(${progress.step}).` };
+  if (!sent) return { state: "idle" };
+  const { from, to } = sent;
+  if (current === to) return { state: "updated", message: `v${to}(으)로 바뀌어 실행 중입니다.` };
+  if (current !== from) return { state: "idle" };
+  if (lastResult?.to === to && !lastResult.ok && lastResult.at !== sent.resultAt) return { state: "reverted", message: `v${to}(으)로 바꾸지 못해 이전 버전으로 돌아왔습니다: ${lastResult.error ?? ""}` };
+  return { state: "failed", message: `v${to}(으)로 바뀌지 않았고 이전 버전이 실행 중입니다. ${installError ? `까닭: ${installError}` : "까닭은 남아 있지 않습니다. view log로 그 컴퓨터의 기록을 보세요."}` };
 }
 
 // 아직 끝나지 않은 명령의 지금까지의 결과.

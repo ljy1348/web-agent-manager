@@ -121,7 +121,7 @@ interface AgentBridgeDependencies {
   // 사용자가 로그인해 둔 WAM 브라우저를 에이전트가 이어서 쓰게 한다(#289).
   browser?: Pick<ChatBrowserService, "agentOpen" | "agentRead" | "agentAct" | "assertCanAct">;
   shells?: Pick<ChatShellService, "agentRead" | "agentWrite">;
-  computerAccess?: Pick<ComputerAccessService, "read" | "command" | "chats" | "context">;
+  computerAccess?: Pick<ComputerAccessService, "read" | "command" | "update" | "chats" | "context">;
   phones?: Pick<ChatPhoneService, "agentList" | "agentRead" | "agentAct">;
   deviceTests?: Pick<DeviceTestService, "agentRun" | "agentStatus">;
   testAccess?: Pick<TestAccessService, "create" | "finish" | "browserChat">;
@@ -482,6 +482,7 @@ export class AgentBridge {
       case "terminal.read": return this.shells().agentRead(Number(params.sourceChatId), params);
       case "computer.read": return this.computerAccess().read(params);
       case "computer.command": return this.computerAccess().command(Number(params.sourceChatId), params, signal, whenSent);
+      case "computer.update": return this.computerAccess().update(Number(params.sourceChatId), params, signal, whenSent);
       case "phone.list": return this.phones().agentList(Number(params.sourceChatId));
       case "phone.read": return this.phones().agentRead(Number(params.sourceChatId), params, signal);
       case "phone.act": return this.phones().agentAct(Number(params.sourceChatId), params, signal);

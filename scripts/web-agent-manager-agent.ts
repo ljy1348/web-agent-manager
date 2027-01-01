@@ -510,7 +510,7 @@ const TOOL_DEFINITIONS = [
       type: "object",
       properties: {
         computer: { type: "string", minLength: 1, maxLength: 80, description: "컴퓨터 이름(web_agent_manager_list_computers)." },
-        view: { type: "string", enum: ["status", "chats", "screen", "messages", "log", "activity"], description: "status는 CPU·메모리·디스크, chats는 열린 채팅, screen은 채팅 터미널의 지금 화면, messages는 채팅의 대화, log는 WAM 서버 기록, activity는 누가 무엇을 했는지입니다." },
+        view: { type: "string", enum: ["status", "chats", "screen", "messages", "log", "activity", "update"], description: "status는 CPU·메모리·디스크, chats는 열린 채팅, screen은 채팅 터미널의 지금 화면, messages는 채팅의 대화, log는 WAM 서버 기록, activity는 누가 무엇을 했는지, update는 WAM의 지금 버전과 설치할 수 있는 버전(정식·프리뷰·그 컴퓨터에서 만든 것), 업데이트의 진행과 결과, 지금 작업 중인 채팅입니다." },
         chatId: { type: "integer", minimum: 1, description: "screen과 messages에서 볼 그 컴퓨터의 채팅 번호." },
         search: { type: "string", maxLength: 200, description: "log와 activity에서 찾을 말." },
         date: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "log의 날짜(UTC). 기본 오늘." },
@@ -534,6 +534,20 @@ const TOOL_DEFINITIONS = [
         job: { type: "string", minLength: 1, maxLength: 80, description: "앞서 받은 작업 번호. 넣으면 새로 실행하지 않고 그 명령의 결과를 받습니다. computer와 command는 앞과 같게 적습니다." },
       },
       required: ["computer", "command"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "web_agent_manager_computer_update",
+    description: "연결된 다른 컴퓨터의 WAM을 업데이트합니다. 사용자가 시킨 때에만 씁니다. 그 컴퓨터가 스스로 내놓은 버전만 되며, 먼저 web_agent_manager_computer_read의 view update로 확인합니다. 방금 나온 버전은 목록에 아직 없어도 부르면 그 컴퓨터가 목록을 다시 읽습니다. web_agent_manager_computer_command와 같은 허용을 쓰며, status가 waiting_for_user면 사용자에게 알리고 차례를 마칩니다. 작업 중인 채팅이나 명령이 있으면 busy와 함께 목록을 주고 설치하지 않습니다. 설치가 시작되면 바로 돌아오므로, 몇 분 뒤 view update에서 updated(바뀜), restarting(다시 시작하는 중), reverted(이전 버전으로 돌아옴), failed를 확인합니다. 여러 번 불러도 두 번 설치하지 않습니다.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        computer: { type: "string", minLength: 1, maxLength: 80, description: "컴퓨터 이름(web_agent_manager_list_computers)." },
+        version: { type: "string", minLength: 1, maxLength: 80, description: "설치할 버전. view update의 offers에 있는 그대로 적습니다." },
+        stopRunningChats: { type: "boolean", description: "작업 중인 채팅과 명령이 멈춰도 설치할지. 사용자가 그래도 된다고 한 때에만 true로 합니다. 기본 false." },
+      },
+      required: ["computer", "version"],
       additionalProperties: false,
     },
   },
@@ -604,6 +618,7 @@ const TOOL_METHODS: Record<string, string> = {
   web_agent_manager_terminal_write: "terminal.write",
   web_agent_manager_computer_read: "computer.read",
   web_agent_manager_computer_command: "computer.command",
+  web_agent_manager_computer_update: "computer.update",
 };
 
 // 새·기존 환경변수와 설치·소스 경로 후보에서 실행 중인 web-agent-manager Unix 소켓을 찾는다.
