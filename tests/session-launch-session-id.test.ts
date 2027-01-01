@@ -302,7 +302,7 @@ describe("SessionManager 새 세션 ID 예약", () => {
     const { accounts, database, manager, chatId, setStoredHistory } = buildManager("codex", false); const work = accounts.create("codex", "work").id;
     setStoredHistory("first"); manager.assignAccount(chatId, work, user);
     // 첫 계정에 적어 둔 대화가 있는데 채팅이 그 계정의 새 대화를 갖게 된 상태다.
-    database.prepare("UPDATE chats SET account_id = ?").run(accounts.defaultAccount("codex").id); setStoredHistory("later");
+    database.exec("UPDATE chat_account_sessions SET saved_at = '2026-01-01T00:00:00.000Z'"); database.prepare("UPDATE chats SET account_id = ?").run(accounts.defaultAccount("codex").id); setStoredHistory("later");
     expect(manager.assignAccount(chatId, work, user)).toEqual({ resumed: false, lost: false });
     expect(manager.assignAccount(chatId, null, user)).toEqual({ resumed: true, lost: false }); expect(database.prepare("SELECT provider_session_id FROM chats").pluck().get()).toBe("later");
     // 앞의 대화도 이 채팅의 것으로 남아 있다.
