@@ -37,8 +37,8 @@ const HIDDEN_STEP_TYPES = new Set(["EPHEMERAL_MESSAGE", "SYSTEM_MESSAGE", "CONVE
 const RULE_LINE_PATTERN = /^\s*─{8,}\s*$/;
 // 응답 생성 중 입력창 위에 뜨는 점자 스피너 줄("⣽  Generating...").
 const SPINNER_LINE_PATTERN = /^\s*[⠀-⣿]\s+\S/;
-// 메뉴·승인·자동완성 화면의 조작 안내. 이 안내가 있으면 맨 아래 "esc to cancel"은 작업 중이 아니라 메뉴 닫기다(실측).
-const MENU_HINT_PATTERN = /↑\/↓ Navigate|tab Complete|enter Select|enter Confirm|esc Go Back/;
+// 메뉴·승인·자동완성 화면의 조작 안내. 1.6.7부터 "↑/↓ navigate"처럼 소문자로 나와 이 파일의 조작 안내는 모두 대소문자를 가리지 않고 찾는다(#412). 이 안내가 있으면 맨 아래 "esc to cancel"은 작업 중이 아니라 메뉴 닫기다(실측).
+const MENU_HINT_PATTERN = /↑\/↓ Navigate|tab Complete|enter Select|enter Confirm|esc Go Back/i;
 // agy의 질문 제목("Question 2/3: …").
 const QUESTION_TITLE_PATTERN = /^\s*Question \d+\/\d+:/;
 // 승인 선택지 한 줄("> 1. Yes, run command" / "  4. No, cancel").
@@ -421,7 +421,7 @@ function trustPrompt(lines: string[]): { yes: number; no: number } | null {
   const no = tail.findIndex((line) => /^\s*(?:>\s*)?No, exit\s*$/.test(line));
   if (yes < 0 || no !== yes + 1) return null;
   if (!tail.slice(0, yes).some((line) => /Do you trust the contents of this project\?/.test(line))) return null;
-  if (!tail.slice(no).some((line) => /enter Confirm/.test(line))) return null;
+  if (!tail.slice(no).some((line) => /enter Confirm/i.test(line))) return null;
   return { yes: offset + yes, no: offset + no };
 }
 
@@ -435,7 +435,7 @@ const QUOTA_OPTION_PATTERN = /^\s*(?:>\s*)?(?:Not now|Wait until quota resets\b.
 function quotaLimitPrompt(lines: string[]): { summary: string } | null {
   // 키 안내 줄 아래에는 오른쪽 정렬 상태줄이 한 줄 더 올 수 있다(Rewind 메뉴 실측과 같은 배치).
   for (let footer = lines.length - 1; footer >= Math.max(0, lines.length - 4); footer -= 1) {
-    if (!/↑\/↓ Navigate/.test(lines[footer]) || !/esc Close/.test(lines[footer])) continue;
+    if (!/↑\/↓ Navigate/i.test(lines[footer]) || !/esc Close/i.test(lines[footer])) continue;
     let top = footer - 1;
     while (top >= Math.max(0, footer - 20) && !RULE_LINE_PATTERN.test(lines[top])) top -= 1;
     const modal = lines.slice(top + 1, footer);
@@ -465,8 +465,8 @@ const AGY_ONCE_CHOICES = new Map([
 // Yes와 No 선택지가 모두 있거나 "Question N/M:" 제목이 있으면 답을 기다리는 화면으로 본다(#225).
 function approvalPrompt(lines: string[]): { footer: number; options: ApprovalHintOption[]; multiSelect: boolean; once: string | null; title: string } | null {
   for (let footer = lines.length - 1; footer >= Math.max(0, lines.length - 4); footer -= 1) {
-    if (!/↑\/↓ Navigate/.test(lines[footer])) continue;
-    const knownFooter = /tab Amend|enter (?:Select|Confirm)/.test(lines[footer]);
+    if (!/↑\/↓ Navigate/i.test(lines[footer])) continue;
+    const knownFooter = /tab Amend|enter (?:Select|Confirm)/i.test(lines[footer]);
     const options: ApprovalHintOption[] = [];
     let multiSelect = false;
     for (let i = footer - 1; i >= Math.max(0, footer - 32); i--) {

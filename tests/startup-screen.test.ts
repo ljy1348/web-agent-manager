@@ -40,6 +40,8 @@ describe("CLI 첫 실행 화면 (#258)", () => {
   it("agy의 색 고르기와 약관 동의를 구분한다", () => {
     expect(adapters.agy.readStartupBlocker(AGY_COLOR)).toBe("setup");
     expect(adapters.agy.readStartupBlocker(AGY_TERMS)).toBe("terms");
+    // 1.6.7은 조작 안내를 소문자로 쓴다(#412).
+    expect(adapters.agy.readStartupBlocker(AGY_COLOR.replace(/↑.*/g, (line) => line.toLowerCase()))).toBe("setup");
   });
 
   it("대화에 같은 화면이 인용돼 있으면 첫 실행 화면으로 보지 않는다", () => {

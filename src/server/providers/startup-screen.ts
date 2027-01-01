@@ -39,7 +39,7 @@ const STARTUP_SCREENS: Record<Provider, StartupScreens> = {
       { kind: "terms", title: /^Terms of Service & Data Use/ },
       { kind: "setup", title: /^Choose your color scheme:/ },
     ],
-    footer: /\b(?:Navigate|Select|Confirm|Toggle|Continue|Retry|Sign in with SSO)\b/,
+    footer: /\b(?:Navigate|Select|Confirm|Toggle|Continue|Retry|Sign in with SSO)\b/i,
   },
 };
 

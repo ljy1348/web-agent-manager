@@ -262,6 +262,21 @@ describe("Antigravity TUI 화면 판정 (agy 1.5.32 실측)", () => {
     expect(adapter.resolveApprovalInput("accept", "tool_permission_prompt", screen("ready"))).toBeNull();
   });
 
+  it("조작 안내가 소문자로 바뀐 1.6.7에서도 승인·메뉴·신뢰 확인을 알아본다 (#412)", () => {
+    const approval = screen("approval-1.6.7");
+    expect(approval).toContain("↑/↓ navigate · tab amend");
+    expect(adapter.detectApproval(approval)).toMatchObject({ requestType: "tool_permission_prompt", executionPermission: true, summary: expect.stringContaining("git log --oneline") });
+    expect([adapter.isBusy(approval), adapter.isReady(approval)]).toEqual([false, false]);
+    expect((["accept", "acceptForSession", "decline"] as const).map((decision) => adapter.resolveApprovalInput(decision, "tool_permission_prompt", approval))).toEqual(["1", "2", "4"]);
+    // 다른 화면은 1.6.4의 실제 화면에서 조작 안내만 소문자로 바꿔 견준다.
+    const lower = (name: string): string => screen(name).split("\n").map((line) => /[↑↓]/.test(line) ? line.toLowerCase() : line).join("\n");
+    for (const name of ["approval", "approval-collapsed", "model-menu", "slash-menu", "trust"]) {
+      const [now, before] = [lower(name), screen(name)]; expect(now, name).not.toBe(before);
+      const read = (output: string): unknown[] => [adapter.isBusy(output), adapter.isReady(output), adapter.detectApproval(output)?.requestType, adapter.resolveApprovalInput("accept", "tool_permission_prompt", output)];
+      expect(read(now), name).toEqual(read(before));
+    }
+  });
+
   it("긴 명령의 줄바꿈과 파일·MCP 승인에서 일회 허용만 고르고 일반 질문·권한 상승은 제외한다", () => {
     const wrapped = screen("approval").replace("in this conversation", "in this\n  conversation").replace("Persist to", "Persist\n  to");
     expect(adapter.detectApproval(wrapped)?.executionPermission).toBe(true);
