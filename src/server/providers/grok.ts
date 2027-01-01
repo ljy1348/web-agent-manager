@@ -377,6 +377,7 @@ function parseGrokHistory(directory: string): HistorySession | null {
     model: typeof summary?.current_model_id === "string" ? summary.current_model_id : null,
     ...currentGrokTurn(turnEvents, messages.filter((message) => message.role === "user").length),
     pastTurnEnds: promptTimes.length ? pastGrokTurnEnds(turnEvents.ends, messages) : [],
+    askedTimesUnknown: !promptTimes.length,
     ...readGrokBackgroundWork(updates),
     tokenEvents,
     displayTitle: generatedTitle || sessionSummary || null,

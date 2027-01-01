@@ -122,6 +122,8 @@ export interface HistorySession {
   turnFailed?: boolean;
   // 끝을 세션에만 남기는 공급자가, 다음 질문이 이어진 턴마다 남긴 끝(#400). 끝을 메시지로 남기는 Claude에는 없다.
   pastTurnEnds?: PastTurnEnd[];
+  // 기록에 질문한 때가 없어 메시지에 읽은 때를 적었는지. 그러면 질문과 턴의 끝을 시각으로 견줄 수 없다(#359).
+  askedTimesUnknown?: boolean;
   // 대화가 아니라 `codex exec` 같은 한 번짜리 명령으로 실행한 기록인지(#201).
   commandRun?: boolean;
   // 턴이 끝나도 뒤에서 계속 도는 서브 에이전트 가운데 종료 기록이 아직 없는 것과, 가장 최근에 하나가 끝난 시각(#108).

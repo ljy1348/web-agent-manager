@@ -7,7 +7,7 @@ import { supportsFeature } from "../../shared/providers";
 
 type Outcome = "answer" | "error" | "stopped" | "limit";
 export interface TurnMessage { id: string; role: string; kind: string; content: string; createdAt: string; usageLimit?: boolean }
-export interface TurnSession<T extends TurnMessage = TurnMessage> { messages: T[]; limitNotice?: string | null; turnEndedAt?: string | null; turnInterrupted?: boolean; turnFailed?: boolean; pastTurnEnds?: PastTurnEnd[] }
+export interface TurnSession<T extends TurnMessage = TurnMessage> { messages: T[]; limitNotice?: string | null; turnEndedAt?: string | null; turnInterrupted?: boolean; turnFailed?: boolean; pastTurnEnds?: PastTurnEnd[]; askedTimesUnknown?: boolean }
 export interface TurnResult {
   chat_id: number;
   ended_at: string;
@@ -193,7 +193,8 @@ function syncTurns(database: AppDatabase, chat: { id: number; provider: string }
     const end = recordedEnd(part, last ? session : passed ?? null);
     if (!end || (!last && (passed ? passed.turnEndedAt === seenEnd : range.question + 1 + end.index < from))) continue;
     // 새 질문보다 이른 세션의 표시는 앞 질문의 것이다. 그 끝은 앞 질문의 자리에서 읽는다.
-    if (last && asked && Date.parse(end.at) < Date.parse(asked.createdAt) && !part.some((message) => message.createdAt === end.at)) continue;
+    // 질문한 때를 모르는 기록은 읽은 때가 적혀 늘 끝보다 늦으므로 견주지 않는다. 앞 질문의 끝은 saveEnd가 이미 적은 줄로 가린다.
+    if (last && asked && !session.askedTimesUnknown && Date.parse(end.at) < Date.parse(asked.createdAt) && !part.some((message) => message.createdAt === end.at)) continue;
     range.recorded = saveEnd(database, chat, messages, range, end);
   }
   return ranges;
