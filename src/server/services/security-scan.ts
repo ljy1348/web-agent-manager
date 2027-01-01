@@ -677,9 +677,9 @@ export class SecurityScanService {
       else if (result.verdict === "false") Object.assign(finding, { status: "false", retest: null, evidence: result.evidence || finding.reply });
       else Object.assign(finding, { retest: result.verdict, retestNote: result.evidence, disputes: finding.disputes + (finding.disputed && result.verdict === "open" ? 1 : 0) });
     }
-    // 고치다가 새로 생긴 문제도 목록에 넣어 이어서 해결한다.
+    // 고치다가 새로 생긴 문제도 목록에 넣어 이어서 해결한다. 같은 파일의 다른 줄에 생긴 것은 제목이 같아도 다른 문제다.
     if (row.phase === "retest") for (const item of parseFindings(response)?.findings ?? []) {
-      if (!findings.some((other) => other.title === item.title && other.file === item.file)) findings.push({ ...item, id: findings.length + 1, status: "unconfirmed", evidence: phrase("고친 뒤 다시 확인하다가 찾았습니다."), ...FRESH, retest: "open" });
+      if (!findings.some((other) => other.title === item.title && other.file === item.file && other.line === item.line)) findings.push({ ...item, id: findings.length + 1, status: "unconfirmed", evidence: phrase("고친 뒤 다시 확인하다가 찾았습니다."), ...FRESH, retest: "open" });
     }
     return true;
   }

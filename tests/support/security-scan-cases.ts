@@ -1046,6 +1046,16 @@ export function securityScanCases(part: number): void {
       expect(notify).toHaveBeenCalledTimes(1);
     });
 
+    it("고치다가 같은 파일의 다른 줄에 같은 이름의 문제가 새로 생기면 따로 적어 이어서 고친다 (#433)", async () => {
+      const { round, prompts, latest } = await repeating(1);
+      // 이미 아는 문제를 그대로 다시 적은 것은 늘리지 않는다.
+      await round({ results: [{ id: 1, verdict: "fixed" }] }, { results: [{ id: 1, verdict: "fixed" }], findings: [finding("문제1", { line: 1 }), finding("문제1", { line: 80 }), finding("문제1", { line: 80 })] });
+      expect(latest()).toMatchObject({ status: "running", phase: "fix", round: 2, findings: [{ id: 1, line: 1, retest: "fixed" }, { id: 2, line: 80, retest: "fixing" }] }); expect(latest().findings).toHaveLength(2);
+      expect(prompts[1]).toContain("\"line\": 80");
+      await round({ results: [{ id: 2, verdict: "fixed" }] }, { results: [{ id: 2, verdict: "fixed" }], findings: [] });
+      expect(latest()).toMatchObject({ status: "done", detail: "막은 것을 확인한 취약점은 2개입니다. 남은 취약점이 없습니다." });
+    });
+
     it("의견이 두 번 갈리거나 사용자가 할 일이면 그 항목만 멈추고, 사용자가 문제 아님으로 정할 수 있다 (#215)", async () => {
       const { round, prompts, latest, service } = await repeating(2);
       const answer = { results: [{ id: 1, verdict: "rejected", evidence: "내부에서만 씀" }, { id: 2, verdict: "blocked", evidence: "키를 새로 발급해야 함" }] };
