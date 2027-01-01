@@ -1230,9 +1230,9 @@ export function securityScanCases(part: number): void {
     });
 
     it("빠진 곳 없이 본 검사에 이어지지 않는 '최근 변경' 검사는, 다 마쳤어도 다음 검사의 기준이 되지 않는다 (#433)", async () => {
-      const { work, world, database, requests, start, reply, latest } = setup(16); const head = (): string => git(work, "rev-parse", "HEAD");
+      const { work, world, database, service, requests, start, reply, latest } = setup(16); const head = (): string => git(work, "rev-parse", "HEAD");
       // 전체 검사에서 둘째 분야를 보지 못했다.
-      const first = head(); await start(); await reply(1, MAP); await reply(2, json({ findings: [] })); world.states.set([...world.states.keys()][2], { status: "failed" }); await world.service.advanceAll(); await world.service.advanceAll(); expect(latest()).toMatchObject({ status: "done" });
+      const first = head(); await start(); await reply(1, MAP); await reply(2, json({ findings: [] })); world.states.set([...world.states.keys()][2], { status: "failed" }); await service.advanceAll(); await service.advanceAll(); expect(latest()).toMatchObject({ status: "done" });
       git(work, "checkout", "-qb", "feat"); commit(work, "src/b.ts", "새 코드"); world.now += 60_000; await start({ scope: "recent", depth: "quick" }); expect(latest().settings).toMatchObject({ base: first }); await reply(requests.length, json({ findings: [] })); expect(latest().status).toBe("done");
       commit(work, "src/c.ts", "더 새 코드"); world.now += 60_000; await start({ scope: "recent", depth: "quick" }); expect(latest().settings).toMatchObject({ base: first }); await reply(requests.length, json({ findings: [] }));
       // 이전 버전이 이어 본 검사 없이 기준으로 적어 둔 것도 쓰지 않는다.
