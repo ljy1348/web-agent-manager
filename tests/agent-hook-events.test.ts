@@ -329,7 +329,7 @@ describe("Grok 전역 훅(#96)", () => {
 
   it("다섯 이벤트를 브리지 command 훅으로 만들고, 설치는 0600이며 같은 내용이면 다시 쓰지 않는다", () => {
     const runtime = prepareRuntimeFiles({ ...loadConfig(), dataDir: makeDataDir(), port: 14999 });
-    expect(Object.keys(runtime.grokHooks.hooks)).toEqual(["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "StopCancelled", "PreToolUse"]);
+    expect(Object.keys(runtime.grokHooks.hooks)).toEqual(["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "StopCancelled", "PostCompact", "PreToolUse"]);
     const handler = (runtime.grokHooks.hooks.Stop[0] as { hooks: Array<{ type: string; command: string; timeout: number }> }).hooks[0];
     expect(handler).toMatchObject({ type: "command", timeout: 10 });
     expect(handler.command).toContain("hook-event-bridge");

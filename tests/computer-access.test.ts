@@ -155,7 +155,8 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     const request = { computer: "윈도우", command: windows ? "Add-Content 횟수 'x'; '했음'" : "echo x >> 횟수; echo 했음" };
     const refused = service.command(1, request); await vi.waitFor(() => expect(service.approval(1)?.place).toBe(`a · ${path.join(pc.root, "작업 폴더")} · #1 멈춘 채팅`)); await approve("deny"); expect(await refused).toMatchObject({ status: "denied" }); expect(fs.existsSync(file)).toBe(false);
     const gone = new AbortController(); const lost = service.command(1, request, gone.signal); await approve(); gone.abort(); await lost;
-    await vi.waitFor(() => expect(fs.existsSync(file)).toBe(true)); await new Promise((resolve) => setTimeout(resolve, 3_000));
+    // 끊긴 요청은 바로 돌아오고, 명령은 터미널이 두 번 조용해진 뒤(1.4초 이상)에 들어간다.
+    await vi.waitFor(() => expect(fs.existsSync(file)).toBe(true), 20_000); await new Promise((resolve) => setTimeout(resolve, 3_000));
     // 그사이 끝난 결과는 앞서 보낸 명령의 것이라고 밝힌다.
     expect(await service.command(1, request)).toMatchObject({ status: "done", output: "했음", note: expect.stringContaining("다시 실행하지 않았습니다") }); expect(fs.readFileSync(file, "utf8").trim()).toBe("x");
     await expect(service.command(1, { ...request, command: "echo \u202eabc" })).rejects.toThrow("보이지 않는"); await expect(service.command(0, request)).rejects.toThrow("확인할 수 없습니다");
