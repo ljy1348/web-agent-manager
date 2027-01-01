@@ -12,6 +12,7 @@ import { assertNonSensitiveRelativePath, getProjectPath, resolveNonSensitiveProj
 import { assertGitBranch, type GitWorkspaceInfo, type GitWorkspaceService } from "../services/git-workspaces";
 import type { ChatMoveService } from "../services/chat-move";
 import { GitDataCache } from "../services/git-cache";
+import { commitFiles } from "../services/commit-selection";
 import { GitHunkReviewService, type HunkDecision } from "../services/git-hunk-review";
 import { GithubAutoMergeService } from "../services/github-auto-merge";
 import { TextError } from "../core/text-error";
@@ -538,10 +539,9 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const message = String(request.body?.message ?? "").trim();
       if (!files.length || !message || message.length > 500) throw new TextError("커밋 파일과 메시지가 필요합니다.");
       for (const file of files) resolveProjectPath(cwd, file, false);
-      await run("git", [LITERAL_PATHS, "add", "--", ...files], cwd);
-      const output = await run("git", ["commit", "-m", message], cwd);
+      const { output, left } = await commitFiles(cwd, files, message);
       writeAudit(database, request.authUser!.id, "git.commit", "project", projectId, { files, message });
-      response.json({ output });
+      response.json({ output, left });
     } catch (error) {
       next(error);
     }

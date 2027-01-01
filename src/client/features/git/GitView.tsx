@@ -672,10 +672,10 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   }
 
   // 쓰기 작업을 실행하고 성공 시 저장소 상태를 다시 읽는다.
-  async function mutate(path: string, body: Json): Promise<void> {
-    if (!project) return;
-    try { await api(`/projects/${project.id}${path}`, { method: "POST", body: JSON.stringify(chatBody(body, chat?.id)) }); await load(); }
-    catch (error) { window.alert(error instanceof Error ? error.message : t("작업 실패")); }
+  async function mutate(path: string, body: Json): Promise<Json | null> {
+    if (!project) return null;
+    try { const result = await api(`/projects/${project.id}${path}`, { method: "POST", body: JSON.stringify(chatBody(body, chat?.id)) }); await load(); return result ?? null; }
+    catch (error) { window.alert(error instanceof Error ? error.message : t("작업 실패")); return null; }
   }
 
   function reviewHunk(path: string, index: number): { id: string; fileHash: string } | null {
@@ -736,8 +736,9 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   // 현재 선택한 파일 목록을 한 번에 커밋한다.
   async function commitSelected(): Promise<void> {
     if (!selectedFiles.length || !commitMessage.trim()) return;
-    await mutate("/git/commit", { files: selectedFiles, message: commitMessage.trim() });
+    const result = await mutate("/git/commit", { files: selectedFiles, message: commitMessage.trim() });
     setCommitMessage("");
+    if (result?.left?.length) window.alert(t("승인하지 않은 변경은 커밋하지 않고 남겨 두었습니다: {files}", { files: result.left.join(", ") }));
   }
 
   // 선택한 파일·폴더의 커밋되지 않은 변경을 되돌린다. 커밋 손실과 같은 급으로 되돌릴 수 없어 먼저 확인받는다.
