@@ -3,6 +3,7 @@ import { ExternalLink, RotateCcw, Square } from "lucide-react";
 import { api } from "../api";
 import type { Json } from "../types";
 import { ApprovalCard } from "./ApprovalCard";
+import { needsAnswer } from "../lib/approvals";
 import { serverLabel, serverList, t, tLabel } from "../lib/i18n";
 
 // 나눈 작업 하나의 상태를 배지 문구와 색으로 바꾼다.
@@ -68,8 +69,8 @@ export function OrchestrationCard({ item, approvals, decide, onOpenChat, onChang
     <div className="subagent-item-meta"><span>{t("{count}개 중 {done}개 완료", { count: tasks.length, done })}</span>{item.branch && <span className="subagent-tag mono">{item.branch}</span>}</div>
     <ol className="orchestration-tasks">
       {tasks.map((task) => {
-        const taskApprovals = task.nodeId ? [] : approvals.filter((approval) => approval.status === "pending" && Number(approval.chat_id) === Number(task.chatId));
-        const state = orchestrationTaskActivity(task, tasks, taskApprovals.length > 0);
+        const taskApprovals = task.nodeId ? [] : approvals.filter((approval) => needsAnswer(approval) && Number(approval.chat_id) === Number(task.chatId));
+        const state = orchestrationTaskActivity(task, tasks, taskApprovals.some((approval) => approval.status === "pending"));
         const before = (task.dependsOn as string[]).map((key) => tasks.find((other) => other.key === key)?.title ?? key);
         return <li key={task.key}>
           <div className="orchestration-task-head"><strong>{task.title}</strong><span className={`activity-chip ${state.className}`}>{state.label}</span></div>

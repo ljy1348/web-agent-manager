@@ -317,10 +317,12 @@ describe("인증 라우트 보안", () => {
   const ORDINARY_ADMIN_ROUTES = new Set([
     // 허용을 거두는 것은 권한을 줄이는 일이라 다시 확인하지 않는다(#387).
     "POST /chats/1/grants/revoke",
+    // 브라우저를 켤 컴퓨터 고르기는 이미 관리 권한으로 연결한 컴퓨터 안에서 고르는 일이다. 아래 다섯은 메인이 스스로 보낸 요청만 받고, 화면이 중계로 부르면 거절한다(#396).
+    "PUT /chats/1/browser-computer", "POST /chats/browser-seats", "POST /chats/browser-seats/release", "POST /chats/browser-seats/leave", "PUT /chats/1/browser/allowance", "POST /chats/1/browser/agent",
     // 에이전트에게 일을 시키고 멈추는 평소 작업. 채팅 입력과 같은 권한이다.
     "POST /projects", "POST /folders", "POST /projects/1/profile-draft", "POST /github/projects", "POST /chats/1/terminal-snapshots", "POST /session-backups/1/restore", "POST /chats", "POST /chats/worktree",
     "POST /chats/1/model", "POST /chats/1/rename", "POST /chats/1/attachments", "POST /chats/1/start", "POST /chats/1/stop", "POST /chats/1/queue/1/interrupt-send", "POST /chats/1/cli-queue/send-now",
-    "POST /chats/1/interrupt", "POST /chats/1/mode-cycle", "POST /chats/1/fork", "POST /chats/1/continue", "POST /chats/1/rewind", "POST /chats/1/backup", "PUT /chats/1/account", "PUT /chats/1/limit-handover",
+    "POST /chats/1/interrupt", "POST /chats/1/mode-cycle", "POST /chats/1/fork", "POST /chats/1/continue", "POST /chats/1/continuation", "POST /chats/continue", "POST /chats/continue/projects", "POST /chats/1/rewind", "POST /chats/1/backup", "PUT /chats/1/account", "PUT /chats/1/limit-handover",
     "PUT /chats/1/pr-watch", "POST /chats/1/assignment", "POST /chats/1/assignment/resume", "POST /chats/1/goal", "PUT /chats/1/orchestration", "POST /chats/1/orchestration/computers/1", "POST /orchestrations/1/act", "POST /orchestrations/1/answer",
     "POST /agent-delegations", "POST /chats/1/subagents/discussions/1/continue", "POST /chats/1/subagents/discussions/1/pause",
     "POST /chats/1/security-scan", "POST /chats/1/security-scan/fix", "POST /chats/1/security-scan/retest", "POST /chats/1/security-scan/dismiss",
@@ -346,7 +348,9 @@ describe("인증 라우트 보안", () => {
     // 채팅과 권한 요청의 답. 쓸 때마다 확인 창이 뜨지 않게 사용자가 이대로 두기로 정했다.
     "POST /chats/1/messages", "PATCH /chats/1/queue/1", "POST /chats/1/queue/1/send-now", "POST /prompt-commands/1/reconcile", "POST /approvals/1/decision",
     // 연결된 컴퓨터의 토큰으로 온 요청만 받는 경로.
-    "POST /usage/keepalive-owner", "POST /agent-delegations/capacity", "POST /agent-delegations/external", "POST /agent-delegations/external/cancel", "POST /agent-delegations/external/1/answer", "POST /agent-delegations/bundles/1/chunks/1",
+    "POST /usage/keepalive-owner", "POST /agent-delegations/capacity", "POST /agent-delegations/external", "POST /agent-delegations/external/cancel", "POST /agent-delegations/external/1/answer", "POST /agent-delegations/bundles/1/chunks/1", "POST /phones/relay/next", "POST /phones/relay/check", "POST /phones/relay/stopped", "POST /phones/relay/answer",
+    // 기기 서명으로 등록한 휴대폰의 앱이 스스로 부르는 경로(#372).
+    "POST /mobile/phone/register", "POST /mobile/phone/next", "POST /mobile/phone/check", "POST /mobile/phone/stopped",
   ]);
 
   it("관리자가 무언가를 바꾸는 API는 모두 본인 확인 목록이나 예외 목록에 있다", () => {
@@ -359,7 +363,7 @@ describe("인증 라우트 보안", () => {
     expect(undecided).toEqual([]);
     const known = new Set(routes.map(({ method, route }) => `${method} ${route}`));
     expect([...ORDINARY_ADMIN_ROUTES].filter((route) => !known.has(route) || requiresRecentReauthentication(route.split(" ")[0], route.split(" ")[1]))).toEqual([]);
-    for (const [method, route] of [["PUT", "/admin/cli-prompt-settings"], ["PUT", "/instructions"], ["POST", "/prompt-schedules/1/run"], ["PUT", "/admin/ntfy-settings"], ["PUT", "/admin/work-routing"], ["PUT", "/admin/review-models"], ["PUT", "/admin/test-access"], ["PUT", "/chats/1/review-models"], ["PUT", "/chats/1/outside-access"], ["PUT", "/chats/1/browser-auto"], ["PUT", "/chats/1/browser-sites"], ["PUT", "/usage/claude/keychain"], ["PUT", "/federation/nodes/n/api/instructions"]]) {
+    for (const [method, route] of [["PUT", "/admin/cli-prompt-settings"], ["PUT", "/instructions"], ["POST", "/prompt-schedules/1/run"], ["PUT", "/admin/ntfy-settings"], ["PUT", "/admin/work-routing"], ["PUT", "/admin/review-models"], ["PUT", "/admin/test-access"], ["PUT", "/chats/1/review-models"], ["PUT", "/chats/1/outside-access"], ["PUT", "/chats/1/browser-auto"], ["PUT", "/chats/1/browser-sites"], ["PUT", "/chats/1/phone-auto"], ["PUT", "/usage/claude/keychain"], ["PUT", "/federation/nodes/n/api/instructions"]]) {
       expect(requiresRecentReauthentication(method, route), route).toBe(true);
     }
   });

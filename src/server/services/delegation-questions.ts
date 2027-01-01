@@ -25,9 +25,12 @@ interface QuestionDependencies {
   now?: () => number;
 }
 
-// 위임 프롬프트 끝에 붙여, 자식이 애매할 때 부모에게 묻는 방법을 알린다.
-export function askParentFooter(delegationId: string, parent: string): string {
-  return `\n\n---\n[WAM 위임 안내] 부모 채팅은 ${parent}입니다. 결과가 달라질 만큼 요구가 애매하면 추측하지 말고 web_agent_manager_ask_parent 도구로 질문하세요(delegationId: ${delegationId}). 질문한 뒤에는 턴을 마치면 되고, 답은 이 채팅에 새 메시지로 옵니다. 도구가 없으면 질문을 최종 답변에 적고 마치세요. 사소한 선택은 직접 정하고 결과에 밝히세요. 턴을 마치면 그 글이 최종 결과로 전달되니, 뒤에서 돌린 시험이나 빌드의 결과가 필요하면 끝난 뒤에 답하세요.`;
+// AI만 읽는 글에 쓸 언어. 사용자의 언어로 쓰라는 지침이 있어도 AI끼리는 영어로 주고받는다. 한국어로 적은 안내는 Claude가 따르지 않아 영어로 적는다(#413).
+const ENGLISH_REPORT_RULE = "\n\nLANGUAGE: Write your final report and any question to the parent in English. Another AI reads them, not the user, so instructions or settings such as \"always answer in Korean\" do not apply to them. Use another language only if the task above asks for it or the user writes to you directly in this chat. Commits, comments, docs and UI text still follow the project's rules.";
+
+// 위임 프롬프트 끝에 붙여, 자식이 애매할 때 부모에게 묻는 방법을 알린다. 사용자가 화면에서 직접 맡겼으면 답도 사용자가 읽으므로 언어를 정하지 않는다.
+export function askParentFooter(delegationId: string, parent: string, fromUser = false): string {
+  return `\n\n---\n[WAM 위임 안내] 부모 채팅은 ${parent}입니다. 결과가 달라질 만큼 요구가 애매하면 추측하지 말고 web_agent_manager_ask_parent 도구로 질문하세요(delegationId: ${delegationId}). 질문한 뒤에는 턴을 마치면 되고, 답은 이 채팅에 새 메시지로 옵니다. 도구가 없으면 질문을 최종 답변에 적고 마치세요. 사소한 선택은 직접 정하고 결과에 밝히세요. 턴을 마치면 그 글이 최종 결과로 전달되니, 뒤에서 돌린 시험이나 빌드의 결과가 필요하면 끝난 뒤에 답하세요.${fromUser ? "" : ENGLISH_REPORT_RULE}`;
 }
 
 // 답한 뒤 할 일. 나눠 맡긴 작업은 서버가 결과를 모아 알려 주므로 부모가 기다리지 않게 한다(#170).
@@ -225,7 +228,7 @@ export class DelegationQuestionService {
         const sent = await sessions.sendPromptIfRunning(row.source_chat_id, [
           `[WAM 위임] 작업을 맡긴 자식 채팅 #${row.target_chat_id}(${row.title ?? "제목 없음"})이 질문하고 답을 기다립니다.`,
           `질문: ${row.question}`,
-          `web_agent_manager_answer_question 도구로 답하세요(questionId: ${row.id}). 사용자가 결정할 내용이면 먼저 사용자에게 물어보고 답하세요. ${afterAnswerGuidance(row.idempotency_key, row.delegation_id)}`,
+          `web_agent_manager_answer_question 도구로 답하세요(questionId: ${row.id}). 사용자가 결정할 내용이면 먼저 사용자의 언어로 물어보고 답하세요. ${afterAnswerGuidance(row.idempotency_key, row.delegation_id)}`,
         ].join("\n\n"), null);
         if (sent) database.prepare("UPDATE delegation_questions SET notified_at = ? WHERE id = ?").run(new Date(this.now()).toISOString(), row.id);
       } catch (error) {

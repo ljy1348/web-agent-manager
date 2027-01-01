@@ -9,6 +9,7 @@ import { createClientUuid } from "../lib/client-uuid";
 import { MessageBody } from "../lib/attachments";
 import { compactProviderLabel } from "../lib/providers";
 import { ApprovalCard } from "./ApprovalCard";
+import { needsAnswer } from "../lib/approvals";
 import { DiscussionView, discussionRounds } from "./DiscussionView";
 import { OrchestrationCard, orchestrationActivity, orchestrationTaskActivity } from "./OrchestrationCard";
 import { locale, serverLabel, serverList, t, tLabel } from "../lib/i18n";
@@ -417,7 +418,7 @@ export function SubagentManager({
   const remoteWorkingCount = visibleRemote.filter((item) => remoteDelegationActivity(item).className === "working").length;
   const orchestrationTasks = visibleOrchestrations.flatMap((item) => (item.tasks as Json[]).map((task) => ({ task, state: orchestrationTaskActivity(task, item.tasks) })));
   const workingCount = nativeWorkingCount + delegationWorkingCount + discussionWorkingCount + remoteWorkingCount + orchestrationTasks.filter(({ state }) => state.className === "working").length;
-  const pendingApprovalCount = (chatId: number): number => approvals.filter((item) => item.status === "pending" && Number(item.chat_id) === Number(chatId)).length;
+  const pendingApprovalCount = (chatId: number): number => approvals.filter((item) => needsAnswer(item) && Number(item.chat_id) === Number(chatId)).length;
   const attentionCount = visibleDelegations.filter((item) => delegationActivity(item).className === "error" || pendingApprovalCount(item.target_chat_id) > 0).length
     + visibleDiscussions.filter((item) => item.status === "failed" || (item.participants as Json[]).some((participant) => pendingApprovalCount(participant.chat_id) > 0)).length
     + visibleRemote.filter((item) => remoteDelegationActivity(item).className === "error").length
@@ -475,8 +476,8 @@ export function SubagentManager({
   }
 
   function renderDelegationItem(item: Json): React.ReactElement {
-    const itemApprovals = approvals.filter((approval) => approval.status === "pending" && Number(approval.chat_id) === Number(item.target_chat_id));
-    const activity = itemApprovals.length ? { label: t("권한 요청"), className: "needs-approval" } : delegationActivity(item);
+    const itemApprovals = approvals.filter((approval) => needsAnswer(approval) && Number(approval.chat_id) === Number(item.target_chat_id));
+    const activity = itemApprovals.some((approval) => approval.status === "pending") ? { label: t("권한 요청"), className: "needs-approval" } : delegationActivity(item);
     const stopped = ["stopped", "error"].includes(item.target_status);
     const acting = actingChatId === item.target_chat_id;
     const nestedNative = (item.target_native_subagents || []) as NativeSubagentSummary[];
@@ -568,8 +569,8 @@ export function SubagentManager({
   // 토론 하나를 카드 하나로 묶어 주제·라운드·종료 이유와 참가자별 상태를 보여준다.
   function renderDiscussionItem(item: Json): React.ReactElement {
     const participants = item.participants as Json[];
-    const itemApprovals = approvals.filter((approval) => approval.status === "pending" && participants.some((participant) => participant.chat_id && Number(participant.chat_id) === Number(approval.chat_id)));
-    const activity = itemApprovals.length ? { label: t("권한 요청"), className: "needs-approval" } : discussionActivity(item);
+    const itemApprovals = approvals.filter((approval) => needsAnswer(approval) && participants.some((participant) => participant.chat_id && Number(participant.chat_id) === Number(approval.chat_id)));
+    const activity = itemApprovals.some((approval) => approval.status === "pending") ? { label: t("권한 요청"), className: "needs-approval" } : discussionActivity(item);
     return <article className={`subagent-item discussion ${activity.className}`} key={item.id}>
       <div className="subagent-item-head">
         <div className="subagent-item-identity">

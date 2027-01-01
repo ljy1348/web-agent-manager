@@ -2,16 +2,19 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Ellipsis, Globe, Hand, Plus, RotateCw, X } from "lucide-react";
 import type { BrowserInput, BrowserPick, BrowserState } from "../../../shared/browser";
 import type { MirrorPiece } from "../../../shared/browser-mirror";
-import { api, resolveApiUrl } from "../../api";
+import type { BrowserPlace } from "../../../shared/browser-seat";
+import { apiOn, resolveApiUrl } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { LinkState } from "../../components/LinkState";
 import { sendScreen, useScreenLink, widenLink } from "../../lib/direct-socket";
 import { FrameCanvas } from "./frame-canvas";
 import { canMirror, PageView, type FrameWant } from "./page-view";
 import { Glide } from "./glide";
+import { useFreshCard } from "../../lib/fresh-card";
 import { language, serverLabel, t } from "../../lib/i18n";
 import { BrowserAppCard, BrowserAppStatus, needsBrowserApp, useBrowserApp } from "./BrowserAppCard";
 import { BrowserImportDialog } from "./BrowserImportDialog";
+import { BrowserComputerName, BrowserComputerSelect, BrowserLost, type BrowserView } from "./browser-place";
 import { BrowserPickForm, BrowserProblemList, BrowserSizeSelect, BrowserTools, type AskInChat } from "./BrowserTools";
 import "./browser-panel.css";
 
@@ -23,53 +26,59 @@ type Shot = Frame & { chatId: number; id?: number };
 interface Frame { data: string | Uint8Array; width: number; height: number; scrollY?: number; page?: string }
 
 // 채팅의 브라우저 상태를 받아 온다. 같은 프로젝트의 다른 채팅에서 바뀐 것도 함께 반영한다(#288).
-export function useChatBrowser(chatId: number | undefined, projectId: number | undefined, socket: WebSocket | null, enabled: boolean): { state: BrowserState | null; setState: (state: BrowserState) => void } {
-  const [state, setState] = useState<BrowserState | null>(null);
-  // 늦게 온 답이 그 사이 옮겨 간 다른 프로젝트의 화면을 덮지 않게 한다.
-  const shown = useRef(projectId);
-  shown.current = projectId;
-  const apply = useRef((next: BrowserState): void => { if (next?.projectId === shown.current) setState(next); }).current;
+export function useChatBrowser(place: BrowserPlace | null, socket: WebSocket | null, enabled: boolean): { state: BrowserState | null; setState: (state: BrowserState) => void } {
+  const { nodeId = null, chatId, projectId } = place ?? {};
+  // 프로젝트의 번호는 컴퓨터마다 따로라 같은 번호가 있을 수 있다. 어느 컴퓨터의 것인지 함께 적는다(#396).
+  const key = `${nodeId ?? ""} ${projectId}`;
+  const [held, setHeld] = useState<{ key: string; state: BrowserState } | null>(null);
+  // 늦게 온 답이 그 사이 옮겨 간 다른 프로젝트나 컴퓨터의 화면을 덮지 않게 한다.
+  const shown = useRef(key);
+  shown.current = key;
+  const setState = (next: BrowserState): void => { if (next?.projectId === projectId && shown.current === key) setHeld({ key, state: next }); };
   // 연결만 바뀌면 비우지 않는다. 비우면 화면을 새로 만들어 쓰던 칸을 잃는다.
-  useEffect(() => setState(null), [chatId, projectId, enabled]);
+  useEffect(() => setHeld(null), [chatId, key, enabled]);
   useEffect(() => {
     if (!enabled || !chatId || !projectId) return;
     let active = true;
     let received = false;
+    const show = setState;
     // 브라우저 기능이 없는 옛 버전의 컴퓨터에서는 단추만 보이고, 열 때 이유를 알린다.
-    void api(`/chats/${chatId}/browser`).then((data) => { if (active && !received && data?.browser) apply(data.browser); }).catch(() => undefined);
+    void apiOn(nodeId, `/chats/${chatId}/browser`).then((data) => { if (active && !received && data?.browser) show(data.browser); }).catch(() => undefined);
     const receive = (event: MessageEvent): void => {
       if (typeof event.data !== "string" || !event.data.startsWith('{"type":"browser_state"')) return;
       const { payload } = JSON.parse(event.data) as { payload: BrowserState };
-      if (payload.projectId === projectId) { received = true; setState(payload); }
+      if (payload.projectId === projectId) { received = true; show(payload); }
     };
     socket?.addEventListener("message", receive);
     return () => { active = false; socket?.removeEventListener("message", receive); };
-  }, [chatId, projectId, socket, enabled]);
-  return { state: state?.projectId === projectId ? state : null, setState: apply };
+  }, [chatId, key, socket, enabled]);
+  return { state: held?.key === key ? held.state : null, setState };
 }
 
 function message(error: unknown): string { return error instanceof Error ? error.message : t("요청을 처리하지 못했습니다."); }
 
 // 에이전트가 기다리는 승인과 페이지의 확인창. 패널을 닫아 두어도 채팅 위에 보인다(#289).
-export function BrowserRequests({ chatId, state, onState }: { chatId: number; state: BrowserState | null; onState: (state: BrowserState) => void }): React.ReactElement | null {
+export function BrowserRequests({ place, state, onState }: { place: BrowserPlace; state: BrowserState | null; onState: (state: BrowserState) => void }): React.ReactElement | null {
+  const { nodeId, chatId } = place;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [answer, setAnswer] = useState("");
   const approval = state?.approval ?? null;
   const dialog = state?.dialog ?? null;
+  const fresh = useFreshCard(approval?.id);
   useEffect(() => { setError(""); setAnswer(""); }, [approval?.id, dialog?.id, dialog?.message]);
   if (!approval && !dialog) return null;
   const post = async (path: string, body: Record<string, unknown>, target = chatId): Promise<void> => {
     setBusy(true); setError("");
-    try { onState((await api(`/chats/${target}/browser/${path}`, { method: "POST", body: JSON.stringify(body) })).browser); } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
+    try { onState((await apiOn(nodeId, `/chats/${target}/browser/${path}`, { method: "POST", body: JSON.stringify(body) })).browser); } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
   };
   return <div className="browser-requests" role="alert">
     {dialog && <div key={dialog.id} className="browser-request"><p><b>{t("페이지의 확인창")}</b><span>{dialog.message}</span></p>
       {dialog.type === "prompt" && <input aria-label={t("답")} value={answer} onChange={(event) => setAnswer(event.target.value)} />}
       <div>{dialog.type !== "alert" && <button type="button" disabled={busy} onClick={() => void post("dialog", { id: dialog.id, accept: false })}>{t("취소")}</button>}<button type="button" className="primary" disabled={busy} onClick={() => void post("dialog", { id: dialog.id, accept: true, text: answer })}>{t("확인")}</button></div>
     </div>}
-    {approval && <div key={approval.id} className="browser-request"><p><b>{approval.kind === "site" ? t("AI가 이 사이트를 쓰려고 합니다") : t("AI가 결제하려고 합니다")}</b>{approval.chatId !== chatId && <em>{t("다른 채팅의 요청: {chat}", { chat: `#${approval.chatId} ${approval.chatTitle ?? ""}`.trim() })}</em>}<span>{serverLabel(approval.summary, approval.summaryText)}</span><small>{approval.kind === "site" ? approval.keep ? t("허용하면 이 채팅은 {site}을(를) 묻지 않고 읽고 조작합니다. 브라우저를 다시 켜도 계속되며, 채팅 설정에서 거둘 수 있습니다.", { site: approval.site }) : state?.attached ? t("허용하면 연결을 끊을 때까지 {site}을(를) 읽고 조작합니다.", { site: approval.site }) : t("허용하면 브라우저를 끌 때까지 {site}을(를) 읽고 조작합니다.", { site: approval.site }) : approval.lasting ? t("허용하면 브라우저를 끌 때까지 {site}에 카드 정보를 넣습니다.", { site: approval.site }) : t("{site}에서 이번 한 번만 허용합니다.", { site: approval.site })}</small></p>
-      <div><button type="button" disabled={busy} onClick={() => void post("approval", { id: approval.id, allow: false }, approval.chatId)}>{t("거절")}</button><button type="button" className="primary" disabled={busy} onClick={() => void post("approval", { id: approval.id, allow: true, ...(approval.keep ? { keep: true } : {}) }, approval.chatId)}>{t("허용")}</button></div>
+    {approval && <div key={approval.id} className="browser-request"><p><b>{approval.kind === "site" ? t("AI가 이 사이트를 쓰려고 합니다") : t("AI가 결제하려고 합니다")}</b>{place.name && <small>{t("{name}에서 켠 브라우저", { name: place.name })}</small>}{approval.chatId !== chatId && <em>{t("다른 채팅의 요청: {chat}", { chat: `#${approval.sourceChatId ?? approval.chatId} ${approval.chatTitle ?? ""}`.trim() })}</em>}<span>{serverLabel(approval.summary, approval.summaryText)}</span><small>{approval.kind === "site" ? approval.keep ? t("허용하면 이 채팅은 {site}을(를) 묻지 않고 읽고 조작합니다. 브라우저를 다시 켜도 계속되며, 채팅 설정에서 거둘 수 있습니다.", { site: approval.site }) : state?.attached ? t("허용하면 연결을 끊을 때까지 {site}을(를) 읽고 조작합니다.", { site: approval.site }) : t("허용하면 브라우저를 끌 때까지 {site}을(를) 읽고 조작합니다.", { site: approval.site }) : approval.lasting ? t("허용하면 브라우저를 끌 때까지 {site}에 카드 정보를 넣습니다.", { site: approval.site }) : t("{site}에서 이번 한 번만 허용합니다.", { site: approval.site })}</small></p>
+      <div><button type="button" disabled={busy || fresh} onClick={() => void post("approval", { id: approval.id, allow: false }, approval.chatId)}>{t("거절")}</button><button type="button" className="primary" disabled={busy || fresh} onClick={() => void post("approval", { id: approval.id, allow: true, ...(approval.keep ? { keep: true } : {}) }, approval.chatId)}>{t("허용")}</button></div>
     </div>}
     {error && <p className="browser-error">{error}</p>}
   </div>;
@@ -99,7 +108,7 @@ const readFast = (): boolean => { try { return window.localStorage.getItem(FAST_
 const saveFast = (on: boolean): void => { try { if (on) window.localStorage.setItem(FAST_KEY, "1"); else window.localStorage.removeItem(FAST_KEY); } catch { /* 저장하지 못해도 이번 화면에서는 바뀐다. */ } };
 
 // blank는 아직 아무것도 열지 않았을 때 흰 화면 대신 보일 안내다. direct면 원격 페이지를 이 기기에서 직접 그린다(#376). 고를 때와 고른 자리를 보일 때는 자리가 정확한 장면을 쓴다.
-function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, opening, agent, direct, fingers, blank, onPick, marked }: { chatId: number; socket: WebSocket | null; typing: boolean; onTyping: (open: boolean) => void; renewing: boolean; opening: boolean; agent: boolean; direct: boolean; fingers: boolean; blank?: React.ReactNode; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
+function BrowserScreen({ nodeId, chatId, socket: main, typing, onTyping, renewing, opening, agent, direct, fingers, blank, onPick, marked }: { nodeId: string | null; chatId: number; socket: WebSocket | null; typing: boolean; onTyping: (open: boolean) => void; renewing: boolean; opening: boolean; agent: boolean; direct: boolean; fingers: boolean; blank?: React.ReactNode; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
   // AI의 조작은 짧게 여러 번 이어진다. 그때마다 깜박이지 않게 끝난 뒤에도 잠깐 남겨 둔다.
   const [byAgent, setByAgent] = useState(agent);
   useEffect(() => { if (agent) { setByAgent(true); return; } const timer = window.setTimeout(() => setByAgent(false), AGENT_LINGER_MS); return () => window.clearTimeout(timer); }, [agent]);
@@ -141,7 +150,7 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, openi
     if (!direct || !pages.current) return;
     const outside = (): HTMLElement | null => touchScreen() ? touchKeys.current : keyboard.current;
     const page = view.current = new PageView({
-      host: pages.current, title: t("브라우저 화면"), assetUrl: (name) => new URL(resolveApiUrl(`/chats/${chatId}/browser/asset/${name}`), window.location.href).href,
+      host: pages.current, title: t("브라우저 화면"), assetUrl: (name) => new URL(resolveApiUrl(`/chats/${chatId}/browser/asset/${name}`, nodeId), window.location.href).href,
       send: (value) => sendScreen(latest.current.main, { ...value, chatId }), onShow: setReady, onWant: setWant, onSize: (next) => setFrame((current) => current?.width === next.width && current.height === next.height ? current : next),
       outside, onRich: (rich) => {
         if (rich) { const at = outside(); if (at) at.focus({ preventScroll: true }); else { opened.current = true; latest.current.onTyping(true); } }
@@ -383,7 +392,24 @@ function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, openi
 }
 
 // 채팅 옆에 두는 브라우저. 사용자가 로그인하면 에이전트가 같은 화면에서 이어서 일한다(#288).
-export function BrowserPanel({ chatId, projectId, projectName, state, onState, socket, onClose, onAsk, floating }: { chatId: number; projectId: number; projectName: string; state: BrowserState | null; onState: (state: BrowserState) => void; socket: WebSocket | null; onClose: () => void; onAsk: AskInChat; floating: boolean }): React.ReactElement {
+interface PanelProps { view: BrowserView; projectName: string; state: BrowserState | null; onState: (state: BrowserState) => void; onClose: () => void; onAsk: AskInChat; floating: boolean }
+export function BrowserPanel(props: PanelProps): React.ReactElement {
+  const { view, floating, onClose } = props; const { place } = view;
+  // 컴퓨터를 바꾸면 주소, 고른 자리, 오류를 모두 새로 만든다.
+  if (place) return <OpenPanel key={`${place.nodeId} ${place.chatId}`} {...props} place={place} />;
+  return <aside className={`browser-panel${floating ? " floating" : ""}`} role={floating ? "dialog" : undefined} aria-modal={floating || undefined} aria-label={t("브라우저")}>
+    <div className="browser-bar browser-bar-waiting"><b>{t("브라우저")}</b><button type="button" className="icon-button" aria-label={t("브라우저 닫기")} title={t("브라우저 닫기")} onClick={onClose}><X size={19} aria-hidden="true" /></button></div>
+    <div className="browser-empty"><Globe size={28} aria-hidden="true" />
+      {view.error ? <p className="browser-place-error" role="alert">{view.error}</p> : <b>{t("컴퓨터에 연결하는 중…")}</b>}
+      {view.error && !view.elsewhere && <button type="button" disabled={view.saving} onClick={view.retry}>{t("다시 시도")}</button>}
+      <BrowserComputerSelect view={view} />
+    </div>
+  </aside>;
+}
+
+function OpenPanel({ view, place, projectName, state, onState, onClose, onAsk, floating }: PanelProps & { place: BrowserPlace }): React.ReactElement {
+  const { nodeId, chatId, projectId, name: computer } = place; const { socket } = view;
+  const api = (path: string, options?: RequestInit): Promise<any> => apiOn(nodeId, path, options);
   const [address, setAddress] = useState(state?.url ?? "");
   const [editing, setEditing] = useState(false);
   const [typing, setTyping] = useState(false);
@@ -398,7 +424,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   const [fast, setFast] = useState(readFast);
   const [bookmarks, setBookmarks] = useState<Array<{ title: string; url: string }>>([]);
   const running = Boolean(state?.running);
-  const { app, known, change } = useBrowserApp(chatId);
+  const { app, known, change } = useBrowserApp(nodeId, chatId);
   // 전용 브라우저를 받을지 고르기 전에 연 주소. 다 받으면 연다(#355).
   const [pending, setPending] = useState<string | null>(null);
   const [skipped, setSkipped] = useState(false);
@@ -456,7 +482,8 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   const unused = running && !state!.url && state!.tabs.length < 2;
   const empty = <div className="browser-empty"><Globe size={28} aria-hidden="true" />
     <b>{busy ? t("브라우저를 켜는 중…") : t("주소를 입력해 브라우저를 여세요")}</b>
-    <p>{t("여기서 로그인하면 AI가 이어서 작업합니다. 만든 화면은 localhost 주소로 볼 수 있습니다.")}</p>
+    <p>{computer ? t("여기서 로그인하면 AI가 이어서 작업합니다. localhost는 {name}을(를) 뜻하고, 로그인도 그 컴퓨터에만 남습니다.", { name: computer }) : t("여기서 로그인하면 AI가 이어서 작업합니다. 만든 화면은 localhost 주소로 볼 수 있습니다.")}</p>
+    {!running && !view.elsewhere && <BrowserComputerSelect view={view} />}
   </div>;
   return <aside className={`browser-panel${floating ? " floating" : ""}`} role={floating ? "dialog" : undefined} aria-modal={floating || undefined} aria-label={t("브라우저")}>
     <div className="browser-bar">
@@ -469,6 +496,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
       {running && <button type="button" className="icon-button" aria-label={t("직접 조작")} title={state!.paused ? t("AI가 다시 쓸 수 있게 하기") : t("AI의 조작을 멈추고 직접 쓰기")} aria-pressed={state!.paused} onClick={() => void command(state!.paused ? "resume" : "pause")}><Hand size={17} aria-hidden="true" /></button>}
       <ActionMenu label={t("브라우저 메뉴")} trigger={<><Ellipsis size={18} aria-hidden="true" />{running && <LinkState socket={socket} />}</>}>
         {running && <LinkState socket={socket} />}
+        <BrowserComputerSelect view={view} />
         {running && state!.device && <BrowserSizeSelect mine={touchKind()} byAgent={Boolean(state!.deviceByAgent)} device={state!.device} onDevice={(device) => void run("command", { command: "device", device })} />}
         {running && canMirror() && <button type="button" onClick={() => { saveFast(!direct); setFast(!direct); }}>{direct ? t("원래 화면으로 보기") : t("빠른 화면으로 보기 (시험 중)")}</button>}
         {running && !attached && state!.site && <button type="button" onClick={mark}>{state!.signedIn ? t("로그인한 사이트 표시 지우기") : t("로그인한 사이트로 표시")}</button>}
@@ -480,23 +508,27 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
       </ActionMenu>
       <button type="button" className="icon-button" aria-label={t("브라우저 닫기")} title={t("브라우저 닫기")} onClick={onClose}><X size={19} aria-hidden="true" /></button>
     </div>
-    {importing && <BrowserImportDialog projectId={projectId} projectName={projectName} onClose={() => setImporting(false)} />}
-    {running && <div className="browser-row"><div className="browser-tabs">{state!.tabs.map((tab) => <span key={tab.index} className={tab.active ? "active" : undefined}>
+    {importing && <BrowserImportDialog nodeId={nodeId} projectId={projectId} projectName={projectName} onClose={() => setImporting(false)} />}
+    {running && <div className="browser-row"><BrowserComputerName name={computer} /><div className="browser-tabs">{state!.tabs.map((tab) => <span key={tab.index} className={tab.active ? "active" : undefined}>
       <button type="button" aria-pressed={tab.active} onClick={() => void command("selectTab", tab.index)}>{serverLabel(tab.label)}</button>
       {state!.tabs.length > 1 && <button type="button" aria-label={t("{name} 탭 닫기", { name: serverLabel(tab.label) })} onClick={() => void command("closeTab", tab.index)}><X size={13} aria-hidden="true" /></button>}
     </span>)}<button type="button" className="browser-new-tab" aria-label={t("새 탭")} title={t("새 탭")} disabled={busy} onClick={() => void command("newTab").then(() => addressInput.current?.focus())}><Plus size={16} aria-hidden="true" /></button></div>
       {/* 옛 버전의 컴퓨터는 요소 고르기를 모르고 크기도 알리지 않는다. */}
       <BrowserTools problems={state!.problems ?? 0} showProblems={showProblems} onProblems={() => setShowProblems(!showProblems)} picking={picking} onPick={state!.device ? () => { setPicked(null); setPicking(!picking); } : undefined} typing={typing} onType={touchScreen() ? () => setTyping(!typing) : undefined} />
     </div>}
+    {view.error && <p className="browser-error" role="alert">{view.error}</p>}
     {(error || state?.notice) && <p className="browser-error" role="status">{error || serverLabel(state?.notice)}</p>}
     {app && <BrowserAppStatus app={app} running={running} choosing={choosing} switched={switched} onDownload={() => void changeApp({ download: true })} />}
     {running && state!.paused && <p className="browser-status" role="status">{t("직접 조작 중입니다. AI는 이 브라우저를 쓰지 않습니다.")}</p>}
     {running && !error && marked !== "" && marked === state!.site && <p className="browser-status" role="status">{state!.signedIn ? t("이제 AI가 {site}을(를) 읽기 전에 묻습니다.", { site: marked }) : t("{site}의 로그인 표시를 지웠습니다.", { site: marked })}</p>}
-    {waiting && <p className="browser-status" role="status">{t("이 채팅이 도는 컴퓨터의 {name}에 허용을 묻는 창이 떴으면 허용해 주세요.", { name: waiting })}</p>}
+    {waiting && <p className="browser-status" role="status">{computer ? t("{computer}의 {name}에 허용을 묻는 창이 떴으면 허용해 주세요.", { computer, name: waiting }) : t("이 채팅이 도는 컴퓨터의 {name}에 허용을 묻는 창이 떴으면 허용해 주세요.", { name: waiting })}</p>}
     {attached && <p className="browser-status" role="status">{t("쓰던 {name}에 연결했습니다. AI는 여기서 연 탭만 보고, 사이트마다 먼저 묻습니다.", { name: attached })}</p>}
     {picking && <p className="browser-status" role="status">{t("고칠 곳을 누르세요. 페이지는 눌리지 않습니다.")}</p>}
-    {running && showProblems && Boolean(state!.problems) && <BrowserProblemList chatId={chatId} url={state!.url} count={state!.problems!} onAsk={ask} />}
-    {floating && <BrowserRequests chatId={chatId} state={state} onState={onState} />}
-    {running ? <><BrowserScreen chatId={chatId} socket={socket} typing={typing} onTyping={setTyping} direct={direct} fingers={Boolean(state!.touch)} blank={unused ? empty : undefined} renewing={Boolean(state!.renewing)} opening={Boolean(state!.opening)} agent={!state!.paused && state!.agentChatId !== null} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : choosing ? <BrowserAppCard app={app!} onDownload={() => { setPending(pending ?? address); void changeApp({ download: true }); }} onSkip={useOther} /> : empty}
+    {running && showProblems && Boolean(state!.problems) && <BrowserProblemList nodeId={nodeId} chatId={chatId} url={state!.url} count={state!.problems!} onAsk={ask} />}
+    {floating && <BrowserRequests place={place} state={state} onState={onState} />}
+    <div className="browser-body">
+      {running ? <><BrowserScreen nodeId={nodeId} chatId={chatId} socket={socket} typing={typing} onTyping={setTyping} direct={direct} fingers={Boolean(state!.touch)} blank={unused ? empty : undefined} renewing={Boolean(state!.renewing)} opening={Boolean(state!.opening)} agent={!state!.paused && state!.agentChatId !== null} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : choosing ? <BrowserAppCard app={app!} onDownload={() => { setPending(pending ?? address); void changeApp({ download: true }); }} onSkip={useOther} /> : empty}
+      <BrowserLost view={view} name={computer} />
+    </div>
   </aside>;
 }

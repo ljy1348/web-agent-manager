@@ -41,6 +41,7 @@ export const ORCHESTRATION_RULE = `# WAM 오케스트레이션이 켜져 있습�
 - 따로 할 수 있는 부분이 둘 이상이고 각각 시간이 걸리면 web_agent_manager_start_orchestration으로 나눠 맡기세요. 하나만 맡길 때는 web_agent_manager_delegate를 씁니다.
 - 구현·조사·시험을 나눌 때 CLI에 들어 있는 하위 에이전트(Agent, Task 등)를 대신 쓰지 마세요. 그것은 자기 공급자의 한도만 씁니다.
 - 빠진 컴퓨터가 있다고 나오면 이유를 사용자에게 알리세요. 저장소가 없는 것이면 web_agent_manager_add_project로 등록할 수 있습니다.
+- LANGUAGE: Write the tasks you hand over in English even if your instructions say to use another language, because another AI reads them. Talk to the user in the user's language.
 - 금방 끝나는 일은 직접 하세요.`;
 
 // 네 공급자가 함께 따르는 규칙과 결정을 저장한다(#165). 채팅을 시작할 때 공급자마다 맞는 방법으로 넘긴다.

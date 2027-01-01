@@ -9,6 +9,7 @@ import { ClaudeAdapter } from "../src/server/providers/claude";
 import { parseLimitResetTime, RateLimitResumeService } from "../src/server/services/rate-limit-resume";
 import { SessionManager } from "../src/server/services/session-manager";
 import { parseReviewModels, WorkRouter } from "../src/server/services/work-router";
+import { noteLimitSeen } from "../src/server/services/turn-results";
 
 const SOL = { provider: "codex", model: "gpt-6.2-sol", effort: "high" } as const;
 const OPUS = { provider: "claude", model: "alias:opus", effort: null } as const;
@@ -98,6 +99,7 @@ describe("코드 리뷰 모델", () => {
     // 고친 뒤 같은 리뷰어에게 이어서 시킨 요청에서 한도가 끝난다.
     const again = await delegate({ targetChatId: child, idempotencyKey: "r2" });
     database.prepare("INSERT INTO rate_limit_waits(chat_id, provider, resume_after) VALUES (?, 'codex', NULL)").run(child);
+    noteLimitSeen(database, child, "한도");
     expect(await status(again.delegation.id)).toMatchObject({ delegation: { status: "failed", error: expect.stringContaining("한도가 끝나") } });
     expect(database.prepare("SELECT COUNT(*) AS count FROM rate_limit_waits").get()).toEqual({ count: 0 });
     // 사용량 조회가 아직 80%로 남아 있어도, 같은 키로 다시 맡겨도 같은 모델을 다시 고르지 않는다.
@@ -175,11 +177,13 @@ describe("코드 리뷰 모델", () => {
     // 턴이 끝난 직후에는 화면에서 한도를 찾을 때까지 기다린다.
     expect(await bridge.settleOpenDelegations()).toBe(0);
     database.prepare("INSERT INTO rate_limit_waits(chat_id, provider) VALUES (?, ?)").run(child, provider);
+    noteLimitSeen(database, child, "한도");
     vi.useFakeTimers({ now: start + 10 * 60_000, toFake: ["Date"] });
     try {
       expect(await bridge.settleOpenDelegations()).toBe(0);
       // 사용자가 직접 이어서 끝냈으면 대기 목록이 남아 있어도 완료다.
-      history = { turnEndedAt: new Date(start + 5 * 60_000).toISOString(), messages: [...history.messages as unknown[], say("user", "text", "계속"), say("assistant", "message", "끝냈습니다.")] };
+      history = { turnEndedAt: new Date().toISOString(), messages: [...history.messages as unknown[], say("user", "text", "계속"), say("assistant", "message", "끝냈습니다.")] };
+      expect(await bridge.settleOpenDelegations()).toBe(0); vi.setSystemTime(Date.now() + 6_000);
       expect(await bridge.settleOpenDelegations()).toBe(1);
       expect(await wait(delegation.id)).toMatchObject({ result: { response: "끝냈습니다." } });
       // 이미 끝난 작업에 남은 대기로 "계속"을 보내지 않는다.
@@ -194,12 +198,21 @@ describe("코드 리뷰 모델", () => {
     const child = Number(delegation.target_chat_id); const at = new Date(Date.now() - 10_000).toISOString();
     database.prepare("UPDATE chats SET provider = ?, history_file = '/x', last_user_activity_at = NULL WHERE id = ?").run(reviewer ? "codex" : "grok", child);
     const say = (role: string, content: string) => ({ id: content, role, kind: "text", content, createdAt: at });
-    history = { turnEndedAt: at, messages: [say("user", promptOf(delegation.id)), say("assistant", "관련 파일을 확인하겠습니다.")] };
+    history = { turnEndedAt: at, limitNotice: reviewer ? "한도" : null, messages: [say("user", promptOf(delegation.id)), say("assistant", "관련 파일을 확인하겠습니다.")] };
     database.prepare("INSERT INTO rate_limit_waits(chat_id, provider, resume_after) VALUES (?, 'codex', '2020-01-01T00:00:00.000Z')").run(child);
+    noteLimitSeen(database, child, "한도");
     const resumed: number[] = [];
     // 전송이 거절돼도 멈춘 사실은 남아 있어야 한다.
     const service = new RateLimitResumeService(database, { sendPromptIfRunning: async (id: number, _text: string, _user: null, allowed: () => boolean) => { if (allowed()) resumed.push(id); return false; } } as never, { notify: async () => undefined }, { broadcast: () => undefined } as never, [], (id) => bridge.settleChat(id));
-    await (service as unknown as { tick(): Promise<void> }).tick();
+    const timer = service as unknown as { tick(): Promise<void> };
+    await timer.tick();
+    if (!reviewer) {
+      // Grok의 한도가 화면으로 확인되기 전에는 대기를 소비하지 않는다.
+      expect(resumed).toEqual([]);
+      expect(database.prepare("SELECT chat_id FROM rate_limit_waits").all()).toEqual([{ chat_id: child }]);
+      database.prepare("UPDATE turn_results SET seen_at = '2000-01-01T00:00:00.000Z' WHERE chat_id = ? AND state = 'checking'").run(child);
+      await timer.tick();
+    }
     expect(resumed).toEqual(reviewer ? [] : [child]);
     expect(database.prepare("SELECT COUNT(*) AS count FROM rate_limit_waits").get()).toEqual({ count: 0 });
     expect(await bridge.settleOpenDelegations()).toBe(0);
@@ -214,6 +227,7 @@ describe("코드 리뷰 모델", () => {
     const start = Date.now(); const hour = 60 * 60_000;
     history = limited("codex", promptOf(delegation.id), new Date(start).toISOString());
     database.prepare("INSERT INTO rate_limit_waits(chat_id, provider) VALUES (?, 'codex')").run(child);
+    noteLimitSeen(database, child, "한도");
     const account = (database.prepare("SELECT id FROM agent_accounts WHERE provider = 'codex'").get() as { id: number }).id;
     const settleAt = async (at: number) => { vi.setSystemTime(at); return await bridge.settleOpenDelegations(); };
     const usage = (remainingPercent: number, reset: number) => database.prepare("INSERT OR REPLACE INTO usage_status(provider, account_id, remaining_percent, reset_at) VALUES ('codex', ?, ?, ?)").run(account, remainingPercent, new Date(start + reset * hour).toISOString());
@@ -245,14 +259,15 @@ describe("코드 리뷰 모델", () => {
     const child = Number(delegation.target_chat_id);
     database.prepare("UPDATE chats SET provider = ?, history_file = '/x' WHERE id = ?").run(provider, child);
     const start = Date.now(); let time = start;
-    // Claude는 턴의 끝을 메시지로, 나머지는 끝난 시각으로 남긴다.
-    const messages: unknown[] = []; let endedAt: string | null = null;
-    const say = (role: string, content: string, end = false) => {
-      messages.push({ id: `m${messages.length}`, role, kind: end && provider === "claude" ? "turn_end" : "text", content, createdAt: new Date(time).toISOString() });
-      endedAt = end && provider !== "claude" ? new Date(time).toISOString() : null; history = { messages: [...messages], turnEndedAt: endedAt };
+    // Claude는 턴의 끝과 한도를 메시지로, Codex는 세션에, Grok과 agy는 끝난 시각만 남기고 한도는 화면에만 알린다.
+    const messages: unknown[] = []; let endedAt: string | null = null; const notice = "You've hit your weekly limit · resets Dec 31, 7am";
+    const say = (role: string, content: string, end: "turn_end" | "turn_error" | null = null) => {
+      messages.push({ id: `m${messages.length}`, role, kind: end && provider === "claude" ? end : "text", content, createdAt: new Date(time).toISOString() });
+      endedAt = end && provider !== "claude" ? new Date(time).toISOString() : null; history = { messages: [...messages], turnEndedAt: endedAt, limitNotice: end === "turn_error" && provider === "codex" ? notice : null };
     };
-    say("user", promptOf(delegation.id)); say("assistant", "관련 파일을 확인하겠습니다.", true);
+    say("user", promptOf(delegation.id)); say("assistant", "관련 파일을 확인하겠습니다.", provider === "claude" ? null : "turn_error"); if (provider === "claude") say("assistant", notice, "turn_error");
     database.prepare("INSERT INTO rate_limit_waits(chat_id, provider) VALUES (?, ?)").run(child, provider);
+    noteLimitSeen(database, child, "한도");
     vi.useFakeTimers({ now: start, toFake: ["Date"] });
     const settleAt = async (minutes: number) => { time = start + minutes * 60_000; vi.setSystemTime(time); return await bridge.settleOpenDelegations(); };
     try {
@@ -261,8 +276,8 @@ describe("코드 리뷰 모델", () => {
       expect(await settleAt(11)).toBe(0);
       say("user", "계속");
       expect(await settleAt(12)).toBe(0);
-      say("assistant", "끝냈습니다.", true);
-      expect(await settleAt(13)).toBe(1);
+      say("assistant", "끝냈습니다.", "turn_end");
+      expect(await settleAt(13) + await settleAt(14)).toBe(1);
       expect(await wait(delegation.id)).toMatchObject({ result: { response: "끝냈습니다." } });
       expect(database.prepare("SELECT COUNT(*) AS count FROM rate_limit_waits").get()).toEqual({ count: 0 });
     } finally { vi.useRealTimers(); }
@@ -279,6 +294,7 @@ describe("코드 리뷰 모델", () => {
   it("리뷰 모델로 고르지 않은 위임은 전처럼 한도가 풀리기를 기다린다", async () => {
     const sentNow = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, projectId: 1, prompt: "구현", provider: "codex", createNew: true, idempotencyKey: "i1" } }) as any;
     database.prepare("INSERT INTO rate_limit_waits(chat_id, provider) VALUES (?, 'codex')").run(sentNow.delegation.target_chat_id);
+    noteLimitSeen(database, sentNow.delegation.target_chat_id, "한도");
     expect(await bridge.execute({ method: "delegation.wait", params: { delegationId: sentNow.delegation.id, timeoutSeconds: 1 } })).toMatchObject({ timedOut: true });
     expect(database.prepare("SELECT COUNT(*) AS count FROM rate_limit_waits").get()).toEqual({ count: 1 });
   });

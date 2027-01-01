@@ -298,6 +298,7 @@ export function createAgentDelegationRouter(
           parentDelegationId: request.body?.parentDelegationId,
           idempotencyKey: request.body?.idempotencyKey,
           createNew: request.body?.createNew === true,
+          fromUser: true,
           ...(typeof request.body?.computer === "string" && request.body.computer ? { computer: request.body.computer } : {}),
           ...(request.body?.work ? { work: request.body.work } : {}),
         },

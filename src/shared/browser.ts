@@ -45,6 +45,8 @@ export function withoutQueries(text: string): string {
 export interface BrowserApproval {
   id: string;
   chatId: number;
+  // 다른 컴퓨터의 채팅이 쓰는 브라우저면, 사용자가 아는 그 채팅의 번호(#396)
+  sourceChatId?: number;
   // 같은 프로젝트의 다른 채팅에서도 누구의 요청인지 알 수 있게 보여준다(#308).
   chatTitle?: string;
   // site는 그 사이트를 이어서 허용하고, action은 이번 한 번만 허용한다.
@@ -71,6 +73,8 @@ export interface BrowserState {
   paused: boolean;
   agentChatId: number | null;
   approval: BrowserApproval | null;
+  // 다른 컴퓨터의 채팅이 부탁한 승인에 사용자가 답했고 AI가 아직 받아 가지 않은 것. 옛 버전의 컴퓨터는 보내지 않는다(#449).
+  answers?: Array<{ id: string; allow: boolean }>;
   dialog: { id?: string; type: string; message: string } | null;
   notice: string | null;
   // 옛 버전의 컴퓨터는 아래 둘을 보내지 않는다(#292).

@@ -154,7 +154,8 @@ export function initServerLogging(dataDir: string): void {
 const CLIENT_HINT_HEADERS = ["cf-connecting-ip", "true-client-ip", "x-real-ip", "x-forwarded-for", "forwarded"];
 const MAX_HEADER_LOG_LENGTH = 200;
 // 감독 루프가 5초마다 부르는 헬스 체크는 하루 1.7만 줄을 차지해 기록하지 않는다(#107).
-const UNLOGGED_PATHS = new Set(["/health"]);
+// 휴대폰 조작은 몇십 초마다 다시 걸어 기다리므로 남기지 않는다(#372). 무엇을 시켰는지는 감사 기록에 있다.
+const UNLOGGED_PATHS = new Set(["/health", "/api/mobile/phone/next", "/api/mobile/phone/check", "/api/phones/relay/next", "/api/phones/relay/check", "/api/phones/relay/answer"]);
 
 // 상태 코드로 요청 로그 레벨을 정한다. 운영(info)에서도 모든 요청이 남도록 성공도 info다.
 export function requestLogLevel(status: number): LogLevel {

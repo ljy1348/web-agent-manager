@@ -3,6 +3,7 @@ import path from "node:path";
 import { Router } from "express";
 import { requireAdmin, requireNonTemporarySession } from "../core/auth";
 import type { AppDatabase } from "../core/database";
+import { SEAT_PROJECT } from "../../shared/browser-seat";
 import type { TerminalDiagnosticSnapshot } from "../services/session-manager";
 
 const AUDIT_PAGE_SIZE = 50;
@@ -58,7 +59,7 @@ export function createComputerManageRouter(database: AppDatabase, options: { dat
       const folders = [];
       for (const name of DATA_FOLDERS) folders.push({ name, ...await folderSize(path.join(options.dataDir, name)) });
       response.json({
-        counts: { projects: count("SELECT COUNT(*) AS count FROM projects WHERE active = 1"), chats: count("SELECT COUNT(*) AS count FROM chats"), auditLogs: count("SELECT COUNT(*) AS count FROM audit_logs") },
+        counts: { projects: count("SELECT COUNT(*) AS count FROM projects WHERE active = 1"), chats: count(`SELECT COUNT(*) AS count FROM chats WHERE project_id NOT IN (SELECT id FROM projects WHERE active = ${SEAT_PROJECT})`), auditLogs: count("SELECT COUNT(*) AS count FROM audit_logs") },
         databaseBytes, folders,
       });
     } catch (error) { next(error); }

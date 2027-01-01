@@ -16,6 +16,11 @@ import { projectProfileLaunch } from "./project-profile-launch";
 import { sessionPermissions } from "../../shared/approval-detail";
 import { TextError } from "../core/text-error";
 import { phrase } from "../../shared/i18n";
+import { createLogger } from "../core/logger";
+import type { HookCall } from "./hook-call";
+import type { LateAnswerService, LateRequest, LateState } from "./late-answers";
+
+const log = createLogger("approval");
 
 interface ClaudeHookRequest {
   session_id?: string;
@@ -28,6 +33,29 @@ interface ClaudeHookRequest {
 }
 
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
+// 기다리는 시간이 지난 것은 사용자의 결정이 아니므로 거부와 따로 둔다(#432).
+type ApprovalOutcome = ApprovalDecision | "expired";
+interface Reply { decision: ApprovalOutcome; answer?: string }
+
+// 답을 듣는 곳 하나. startedAt이 null이면 시간을 두지 않고 기다린다. limit은 그곳이 더 기다리지 못하는 때다(밀리초).
+interface Waiter { resolve: (reply: Reply) => void; startedAt: number | null; limit: number }
+// 카드 하나를 기다리는 곳들. 연결이 모두 끊기면 비고, goneAt은 그때다.
+interface Wait { waiters: Waiter[]; reminded: boolean; goneAt: number }
+
+const CHECK_WAITS_MS = 15_000;
+// 훅이 스스로 끝내기 전에 답이 없었다고 먼저 알린다. 살펴보는 간격보다 길어야 한다.
+const HOOK_MARGIN_MS = 20_000;
+// 연결이 끊긴 훅이 다시 물어 오기를 기다리는 시간. 지나면 카드를 닫는다.
+const GONE_GRACE_MS = 60_000;
+const REMIND_BEFORE_MS = 10 * 60_000;
+
+// 답이 없어 실행하지 않았을 때 AI에게 알리는 글. 거부한 것으로 알면 다시 물을 일도 그만둔다.
+const NO_ANSWER = "사용자의 답이 아직 없습니다. 거부한 것이 아니지만 허용한 것도 아니어서 실행하지 않았습니다. 다른 방법으로 우회하지 말고, 이 허락 없이 할 수 있는 일만 마친 뒤 무엇을 기다리는지 적고 턴을 끝내세요. 사용자가 돌아와 다시 묻기를 누르면 글이 옵니다.";
+
+// 허용하지 않은 까닭을 AI에게 알릴 글로 바꾼다.
+function refusal({ decision, answer }: Reply, declined = "사용자가 권한을 거부했습니다.", cancelled = "사용자가 작업을 취소했습니다."): string {
+  return decision === "expired" ? NO_ANSWER : answer || (decision === "cancel" ? cancelled : declined);
+}
 
 // 질문·계획 전환도 같은 훅으로 오므로 실행 권한을 요청하는 호출만 허용한다.
 export function isExecutionPermission(input: ClaudeHookRequest): boolean {
@@ -166,7 +194,9 @@ export class ApprovalService {
   // id 하나에 대기자가 여럿일 수 있다 — 같은 tool 호출의 훅 요청이 재시도로 두 번 들어오면(네트워크
   // 순간 오류 등) 새 승인을 또 만들지 않고 기존 요청에 합류시키는데, 그 각각의 훅 호출이 자기 나름의
   // HTTP 응답을 기다리고 있으므로 결정 하나로 전부 응답해줘야 한다.
-  private readonly waiting = new Map<string, Array<(decision: ApprovalDecision, answer?: string) => void>>();
+  private readonly waiting = new Map<string, Wait>();
+  private watching?: NodeJS.Timeout;
+  private lateAnswers?: LateAnswerService;
   private terminalDecisionHandler?: (chatId: number, decision: ApprovalDecision, requestType: string, answer?: string) => void;
   // 터미널 스크래핑 기반 승인(Codex, Claude confirm_yn 등)이 지금도 실제로 화면에 떠 있는지 재확인하는 콜백.
   // dismiss()가 "이미 지나간 요청"인지 판단할 때만 쓰고, 결과에 따라 실제 키 입력은 절대 보내지 않는다.
@@ -183,7 +213,16 @@ export class ApprovalService {
     private readonly database: AppDatabase,
     private readonly realtime: RealtimeHub,
     private readonly notifications: Notifier,
-  ) {}
+  ) {
+    // 서버가 꺼지면서 답을 들을 곳을 잃은 카드. 훅이 다시 물어 오지 않으면 닫는다.
+    const lost = database.prepare(`SELECT id FROM approvals WHERE status = 'pending'
+      AND (request_type LIKE 'app_server_%' OR request_type = 'permission' AND CASE WHEN json_valid(request_payload) THEN json_extract(request_payload, '$.tool_name') END IS NOT NULL)`).all() as Array<{ id: string }>;
+    for (const { id } of lost) this.waiting.set(id, { waiters: [], reminded: false, goneAt: Date.now() });
+    this.watchWaits();
+  }
+
+  // 답이 늦은 요청을 채팅이 다시 묻게 하는 곳을 연결한다(#432).
+  setLateAnswers(service: LateAnswerService): void { this.lateAnswers = service; }
 
   // Codex PTY 승인 결정을 전달할 콜백을 등록한다.
   setTerminalDecisionHandler(handler: (chatId: number, decision: ApprovalDecision, requestType: string, answer?: string) => void): void {
@@ -206,7 +245,7 @@ export class ApprovalService {
   }
 
   // 작업 폴더 밖을 건드리는 도구 호출을 자동 승인과 상관없이 사용자에게 묻는다(#268). 네 공급자의 훅이 답을 기다린다.
-  async handleOutsideAccess(provider: Provider, chatId: number, input: OutsideRequest): Promise<{ decision?: "allow" | "deny"; reason?: string }> {
+  async handleOutsideAccess(provider: Provider, chatId: number, input: OutsideRequest, hook: HookCall = {}): Promise<{ decision?: "allow" | "deny"; reason?: string; expired?: true }> {
     if (!readCliPromptSettings(this.database).askOutside) return {};
     const chat = this.database.prepare(`SELECT COALESCE(c.worktree_path, p.path) AS workspace, p.path AS project, p.id AS projectId, c.preset_config_json AS profile, c.allow_outside AS allowOutside FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ? AND c.provider = ?`)
       .get(chatId, provider) as { workspace: string; project: string; projectId: number; profile: string | null; allowOutside: number } | undefined;
@@ -231,12 +270,13 @@ export class ApprovalService {
       ...(worktree ? { worktree } : {}),
       summary: `${moving ? "작업 폴더를 옮깁니다." : "작업 폴더 밖의 파일에 접근합니다."}\n${outside.join("\n")}`,
     };
-    const { decision, answer } = await this.awaitHookDecision(provider, chatId, payload, true);
-    if (decision === "accept" || decision === "acceptForSession") {
+    const reply = await this.awaitHookDecision(provider, chatId, payload, hook, true);
+    if (reply.decision === "accept" || reply.decision === "acceptForSession") {
       if (moving) this.movingTo.set(chatId, { folders: outside, until: Date.now() + MOVE_GRACE_MS });
       return { decision: "allow" };
     }
-    return { decision: "deny", reason: answer || "사용자가 작업 폴더 밖의 접근을 거부했습니다. 다른 방법으로 우회하지 말고 작업 폴더 안에서 진행하거나 사용자에게 물어보세요." };
+    const declined = "사용자가 작업 폴더 밖의 접근을 거부했습니다. 다른 방법으로 우회하지 말고 작업 폴더 안에서 진행하거나 사용자에게 물어보세요.";
+    return { decision: "deny", reason: refusal(reply, declined, declined), ...(reply.decision === "expired" ? { expired: true as const } : {}) };
   }
 
   // 이미 허락된 폴더: 공용 기억, 권한 프로필의 추가 쓰기 폴더, 토론 참가자가 검토할 원본 채팅의 작업 폴더.
@@ -278,7 +318,7 @@ export class ApprovalService {
       const same = requestType === "plan_sidebar_review" && existing.request_type === requestType
         ? cardPlan(existing.request_payload) === extraPayload?.plan : samePrompt(existing, { requestType, summary });
       // 훅이 답을 기다리는 요청은 화면이 아니라 훅으로 답하므로 그대로 둔다.
-      if (same || this.waiting.has(existing.id)) return existing.id;
+      if (same || this.waiting.get(existing.id)?.waiters.length) return existing.id;
       // 옛 카드가 보여준 요청은 끝났고 새 요청이 떠 있으므로, 키를 보내지 않고 옛 카드만 닫는다(#116).
       this.closeWithoutInput(existing.id, chatId, null);
     }
@@ -297,31 +337,29 @@ export class ApprovalService {
   // 순간 오류 등으로 재시도되면 CLI가 hook을 다시 호출하는데, 그때마다 새 승인을 만들면 사람이 볼
   // 카드가 중복으로 뜨고(실제로 겪음) 어느 쪽에 답해야 실제로 진행되는지 헷갈린다. 같은 채팅에 같은
   // tool_name+tool_input의 pending 요청이 이미 있으면 새로 만들지 않고 그 요청에 합류한다.
-  async handleClaudeHook(input: ClaudeHookRequest, chatId: number): Promise<Record<string, unknown>> {
+  async handleClaudeHook(input: ClaudeHookRequest, chatId: number, hook: HookCall = {}): Promise<Record<string, unknown>> {
     if (!this.isChatOf("claude", chatId)) return this.denyClaude("연결된 웹 채팅을 찾지 못했습니다.", false);
-    const { decision, answer } = await this.awaitHookDecision("claude", chatId, input);
-    if (decision === "accept") return this.allowClaude();
-    if (decision === "acceptForSession") return this.allowClaudeForSession(input.permission_suggestions);
+    const reply = await this.awaitHookDecision("claude", chatId, input, hook);
+    if (reply.decision === "accept") return this.allowClaude();
+    if (reply.decision === "acceptForSession") return this.allowClaudeForSession(input.permission_suggestions);
     // AskUserQuestion처럼 실제 선택·답변이 필요한 도구는 decline의 message에 그 답을 그대로 실어
     // 보내면, 터미널 조작 없이도 Claude가 자연어 피드백으로 읽고 답변받은 것처럼 이어갈 수 있다.
-    return this.denyClaude(answer || (decision === "cancel" ? "사용자가 작업을 취소했습니다." : "사용자가 권한을 거부했습니다."), decision === "cancel");
+    return this.denyClaude(refusal(reply), reply.decision === "cancel");
   }
 
   // Codex PermissionRequest 훅을 웹 승인으로 전환한다(#95). Codex 출력은 allow/deny뿐이라 세션 허용도
   // 1회 허용으로 보낸다(웹 카드도 Codex에는 세션 허용 버튼을 두지 않는다). 채팅을 못 찾으면 거부하지 않고
   // 결정 없이 돌려줘 Codex 기본 승인 화면(기존 화면 감지 경로)으로 넘어가게 한다.
-  async handleCodexHook(input: ClaudeHookRequest, chatId: number): Promise<Record<string, unknown>> {
+  async handleCodexHook(input: ClaudeHookRequest, chatId: number, hook: HookCall = {}): Promise<Record<string, unknown>> {
     if (!this.isChatOf("codex", chatId)) return {};
-    const { decision, answer } = await this.awaitHookDecision("codex", chatId, input);
-    const behavior = decision === "accept" || decision === "acceptForSession" ? { behavior: "allow" } : {
-      behavior: "deny",
-      message: answer || (decision === "cancel" ? "사용자가 작업을 취소했습니다." : "사용자가 권한을 거부했습니다."),
-    };
+    const reply = await this.awaitHookDecision("codex", chatId, input, hook);
+    const behavior = reply.decision === "accept" || reply.decision === "acceptForSession" ? { behavior: "allow" } : { behavior: "deny", message: refusal(reply) };
     return { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: behavior } };
   }
 
   // app-server가 보낸 구조화 승인 요청을 기존 웹 승인 원장·결정 API에 연결한다. 훅 승인과 같이 실행할 내용을
-  // 카드에 보여주고, 내용을 받지 못한 요청은 허용할 수 없게 표시한다.
+  // 카드에 보여주고, 내용을 받지 못한 요청은 허용할 수 없게 표시한다. app-server는 답을 시간 없이 기다리고,
+  // 답에 까닭을 적을 칸이 없어 시간이 지난 것과 거부를 가를 수 없으므로 시간을 두지 않는다(#432).
   async awaitCodexAppServerDecision(request: CodexStructuredApprovalRequest): Promise<CodexStructuredApprovalDecision> {
     const chat = this.database.prepare(`
       SELECT id FROM chats WHERE id = ? AND provider = 'codex' AND provider_session_id = ?
@@ -336,16 +374,8 @@ export class ApprovalService {
       availableDecisions: request.availableDecisions,
       ...(request.detail ? { detail: request.detail } : { incomplete: true }),
     });
-    const duplicate = this.database.prepare(`
-      SELECT id FROM approvals
-      WHERE chat_id = ? AND provider = 'codex' AND request_type = ? AND status = 'pending' AND request_payload = ?
-    `).get(request.chatId, requestType, payload) as { id: string } | undefined;
-    const id = duplicate?.id ?? crypto.randomUUID();
-    if (!duplicate) {
-      this.database.prepare(`
-        INSERT INTO approvals(id, chat_id, provider, request_type, request_payload)
-        VALUES (?, ?, 'codex', ?, ?)
-      `).run(id, request.chatId, requestType, payload);
+    const { id, created } = this.openCard(request.chatId, "codex", requestType, payload);
+    if (created) {
       if (!request.manualOnly && request.availableDecisions.includes("accept") && (request.requestType === "command_execution" || request.requestType === "file_change")
         && readCliPromptSettings(this.database).autoApprove) {
         this.finalizeApproval(id, "accept", null, undefined, false);
@@ -353,17 +383,8 @@ export class ApprovalService {
       }
       this.publish(id, request.chatId, "codex", requestType, { summary: request.requestType });
     }
-    return new Promise<CodexStructuredApprovalDecision>((resolve) => {
-      if (!duplicate) {
-        const timeout = setTimeout(() => this.finalizeApproval(id, "decline", null, undefined, false), 9 * 60 * 1000);
-        timeout.unref();
-        this.waiting.set(id, [(decision) => { clearTimeout(timeout); resolve(decision); }]);
-      } else {
-        const waiters = this.waiting.get(id);
-        if (!waiters) { resolve("decline"); return; }
-        waiters.push((decision) => resolve(decision));
-      }
-    });
+    const { decision } = await this.waitFor(id, null);
+    return decision === "expired" ? "decline" : decision;
   }
 
   // Codex app-server의 item/tool/requestUserInput 질문을 웹 질문 카드로 연결하고 공식 응답 형식으로 돌려준다.
@@ -383,19 +404,9 @@ export class ApprovalService {
       summary,
     };
     const payload = JSON.stringify(payloadObj);
-    const duplicate = this.database.prepare(`
-      SELECT id FROM approvals
-      WHERE chat_id = ? AND provider = 'codex' AND request_type = ? AND status = 'pending' AND request_payload = ?
-    `).get(request.chatId, requestType, payload) as { id: string } | undefined;
-    const id = duplicate?.id ?? crypto.randomUUID();
-    if (!duplicate) {
-      this.database.prepare(`
-        INSERT INTO approvals(id, chat_id, provider, request_type, request_payload)
-        VALUES (?, ?, 'codex', ?, ?)
-      `).run(id, request.chatId, requestType, payload);
-      this.publish(id, request.chatId, "codex", requestType, payloadObj);
-    }
-    const parseAnswers = (decision: ApprovalDecision, rawAnswer?: string): CodexStructuredUserInputResponse => {
+    const { id, created } = this.openCard(request.chatId, "codex", requestType, payload);
+    if (created) this.publish(id, request.chatId, "codex", requestType, payloadObj);
+    const parseAnswers = ({ decision, answer: rawAnswer }: Reply): CodexStructuredUserInputResponse => {
       if (decision !== "accept" && decision !== "acceptForSession") return { answers: {} };
       if (!rawAnswer) return { answers: {} };
       try {
@@ -419,61 +430,123 @@ export class ApprovalService {
       }
       return { answers: {} };
     };
-    return new Promise<CodexStructuredUserInputResponse>((resolve) => {
-      if (!duplicate) {
-        const timeout = setTimeout(() => this.finalizeApproval(id, "decline", null, undefined, false), 9 * 60 * 1000);
-        timeout.unref();
-        this.waiting.set(id, [(decision, replyText) => { clearTimeout(timeout); resolve(parseAnswers(decision, replyText)); }]);
-      } else {
-        const waiters = this.waiting.get(id);
-        if (!waiters) { resolve({ answers: {} }); return; }
-        waiters.push((decision, replyText) => resolve(parseAnswers(decision, replyText)));
-      }
-    });
+    return parseAnswers(await this.waitFor(id, null));
   }
 
   // 훅 승인 요청을 저장·알리고 사람의 결정을 기다린다. 같은 tool 호출의 재시도는 기존 요청에 합류한다.
-  private async awaitHookDecision(provider: Provider, chatId: number, input: ClaudeHookRequest, alwaysAsk = false): Promise<{ decision: ApprovalDecision; answer?: string }> {
-    const duplicate = this.database.prepare(`
-      SELECT id FROM approvals WHERE chat_id = ? AND provider = ? AND request_type = 'permission' AND status = 'pending' AND request_payload = ?
-    `).get(chatId, provider, JSON.stringify(input)) as { id: string } | undefined;
-    const id = duplicate?.id ?? crypto.randomUUID();
-    if (!duplicate) {
-      this.database.prepare(`
-        INSERT INTO approvals(id, chat_id, provider, request_type, request_payload)
-        VALUES (?, ?, ?, 'permission', ?)
-      `).run(id, chatId, provider, JSON.stringify(input));
+  private async awaitHookDecision(provider: Provider, chatId: number, input: ClaudeHookRequest, hook: HookCall, alwaysAsk = false): Promise<Reply> {
+    const { id, created } = this.openCard(chatId, provider, "permission", JSON.stringify(input), hook.startedAt);
+    if (created) {
       if (!alwaysAsk && isExecutionPermission(input) && readCliPromptSettings(this.database).autoApprove) {
         this.finalizeApproval(id, "accept", null, undefined, false);
         return { decision: "accept" };
       }
       this.publish(id, chatId, provider, "permission", input);
     }
-    return new Promise<{ decision: ApprovalDecision; answer?: string }>((resolve) => {
-      // 9분간 응답이 없으면 Claude에는 거부로 응답한다. finalizeApproval을 그대로 타야 DB·웹 화면에도
-      // "처리 완료"가 반영되어, 응답 없이 방치된 요청이 승인 목록에 영원히 pending으로 남지 않는다
-      // (시스템이 자동으로 정리한 것이므로 decided_by는 비워둔다). 합류한 재시도는 별도 타이머 없이
-      // 원래 요청의 타이머·결정을 그대로 따른다.
-      // 서버가 다시 시작돼 대기자가 없어진 카드는, 폴더 밖 확인처럼 훅이 다시 물어 오면 이어서 기다린다.
-      if (!duplicate || alwaysAsk && !this.waiting.has(id)) {
-        const timeout = setTimeout(() => this.finalizeApproval(id, "decline", null, undefined, false), 9 * 60 * 1000);
-        timeout.unref();
-        this.waiting.set(id, [(value, replyText) => { clearTimeout(timeout); resolve({ decision: value, answer: replyText }); }]);
-      } else {
-        const waiters = this.waiting.get(id);
-        if (!waiters) { resolve({ decision: "decline", answer: "이미 처리된 요청입니다." }); return; }
-        waiters.push((value, replyText) => resolve({ decision: value, answer: replyText }));
-      }
+    return this.waitFor(id, hook);
+  }
+
+  // 같은 요청의 카드가 떠 있으면 그 카드를, 없으면 새로 만들어 돌려준다. startedAt은 물어 온 훅이 시작한 때다.
+  private openCard(chatId: number, provider: Provider, requestType: string, payload: string, startedAt?: number): { id: string; created: boolean } {
+    const open = this.database.prepare(`
+      SELECT id, created_at FROM approvals WHERE chat_id = ? AND provider = ? AND request_type = ? AND status = 'pending' AND request_payload = ?
+    `).get(chatId, provider, requestType, payload) as { id: string; created_at: string } | undefined;
+    if (open) {
+      // 답을 들을 곳을 잃은 카드는 그 카드를 띄운 훅이 다시 물어 온 것일 때만 이어 쓴다. 뒤에 새로 물은 것이면 새 카드로 다시 알린다.
+      const again = this.waiting.get(open.id)?.waiters.length || !startedAt || startedAt <= Date.parse(`${open.created_at.replace(" ", "T")}Z`) + 1_000;
+      if (again) return { id: open.id, created: false };
+      this.closeWithoutInput(open.id, chatId, null);
+    }
+    const id = crypto.randomUUID();
+    this.database.prepare("INSERT INTO approvals(id, chat_id, provider, request_type, request_payload) VALUES (?, ?, ?, ?, ?)").run(id, chatId, provider, requestType, payload);
+    return { id, created: true };
+  }
+
+  // 카드의 답을 기다린다. 훅이면 정한 시간이나 훅의 한도까지만, 훅이 아니면(null) 답할 때까지 기다린다.
+  private waitFor(id: string, hook: HookCall | null): Promise<Reply> {
+    return new Promise((resolve) => {
+      const waiter: Waiter = { resolve, startedAt: hook && (hook.startedAt ?? Date.now()), limit: (hook?.deadline ?? Infinity) - HOOK_MARGIN_MS };
+      const wait = this.waiting.get(id) ?? { waiters: [], reminded: false, goneAt: 0 };
+      this.waiting.set(id, wait);
+      wait.waiters.push(waiter);
+      // 사용자가 CLI에서 멈추거나 직접 답하면 훅이 먼저 끝난다. 그대로 두면 지나간 카드가 대기열을 막는다.
+      const leave = (): void => { wait.waiters = wait.waiters.filter((item) => item !== waiter); wait.goneAt = Date.now(); };
+      if (hook?.signal?.aborted) leave(); else hook?.signal?.addEventListener("abort", leave, { once: true });
+      this.watchWaits();
     });
+  }
+
+  // 이 카드를 언제까지 기다리는지 계산한다. 시간을 두지 않는 카드는 Infinity다.
+  private deadline(wait: Wait): number {
+    const limit = readCliPromptSettings(this.database).approvalWaitMinutes * 60_000;
+    return Math.min(...wait.waiters.map((item) => item.startedAt === null ? Infinity : Math.min(item.startedAt + limit, item.limit)));
+  }
+
+  // 기다리는 카드가 있는 동안 주기적으로 살펴본다. 카드마다 타이머를 두지 않아 컴퓨터가 잠들었다 깨거나 설정을 바꿔도 맞다.
+  private watchWaits(): void {
+    if (this.watching || !this.waiting.size) return;
+    this.watching = setInterval(() => {
+      // 서버가 꺼지며 DB를 닫은 뒤에는 볼 것이 없다.
+      const ids = this.database.open ? [...this.waiting.keys()] : [];
+      for (const id of ids) {
+        try { this.checkWait(id); } catch (error) { log.warn("approval_wait_check_failed", { id, error: error instanceof Error ? error.message : String(error) }); }
+      }
+      if (!ids.length) { clearInterval(this.watching); this.watching = undefined; }
+    }, CHECK_WAITS_MS);
+    this.watching.unref();
+  }
+
+  // 시간이 다 된 카드는 답 없음으로 끝내고, 얼마 남지 않았으면 한 번 더 알린다. 들을 곳이 없어진 카드는 닫는다.
+  private checkWait(id: string): void {
+    const wait = this.waiting.get(id)!;
+    const now = Date.now();
+    if (!wait.waiters.length) {
+      if (now - wait.goneAt < GONE_GRACE_MS) return;
+      const card = this.database.prepare("SELECT chat_id FROM approvals WHERE id = ? AND status = 'pending'").get(id) as { chat_id: number } | undefined;
+      if (card) this.closeWithoutInput(id, card.chat_id, null); else this.waiting.delete(id);
+      return;
+    }
+    const deadline = this.deadline(wait);
+    if (now >= deadline) { this.finalizeApproval(id, "expired", null, undefined, false); return; }
+    const startedAt = Math.min(...wait.waiters.map((item) => item.startedAt ?? Infinity));
+    if (wait.reminded || now < deadline - Math.min(REMIND_BEFORE_MS, (deadline - startedAt) / 2)) return;
+    wait.reminded = true;
+    const card = this.database.prepare("SELECT chat_id, provider, request_type, request_payload FROM approvals WHERE id = ? AND status = 'pending'").get(id) as { chat_id: number; provider: string; request_type: string; request_payload: string } | undefined;
+    if (card) this.announce(id, card.chat_id, card.provider, card.request_type, JSON.parse(card.request_payload), Math.max(1, Math.round((deadline - now) / 60_000)));
+  }
+
+  // 카드에 함께 보여줄 것: 언제까지 기다리는지, 시간이 지난 요청이면 다시 물을 수 있는지.
+  progress(card: { id: string; chat_id: number; status: string; resolved_at: string | null }): { expires_at?: string; late_state?: LateState } {
+    if (card.status === "expired") return { late_state: this.lateAnswers?.state(this.lateRequest(card)) ?? "closed" };
+    const wait = card.status === "pending" ? this.waiting.get(card.id) : undefined;
+    const deadline = wait ? this.deadline(wait) : Infinity;
+    return Number.isFinite(deadline) ? { expires_at: new Date(deadline).toISOString() } : {};
+  }
+
+  // 시간이 지나 실행하지 않은 요청을 채팅이 다시 묻게 한다(#432). 옛 요청을 허용하는 것이 아니다.
+  askAgain(id: string, user: AuthUser): void {
+    assertAdmin(user);
+    const card = this.database.prepare("SELECT id, chat_id, request_payload, resolved_at FROM approvals WHERE id = ? AND status = 'expired'").get(id) as { id: string; chat_id: number; request_payload: string; resolved_at: string } | undefined;
+    if (!card || !this.lateAnswers) throw new TextError("답을 기다리는 시간이 지난 요청이 아닙니다.");
+    const tool = String((JSON.parse(card.request_payload) as { tool_name?: unknown }).tool_name ?? "").replace(/\s+/g, " ").slice(0, 80);
+    this.lateAnswers.continueChat(this.lateRequest(card), `[WAM] 앞에서 사용자에게 물은 요청(${tool})은 제때 답을 받지 못해 실행하지 않았습니다. 사용자가 돌아와 다시 물어 달라고 했습니다. 이 글은 허용이 아닙니다. 그 사이 달라진 것이 없는지 먼저 보고, 아직 필요하면 같은 요청을 다시 해서 사용자의 답을 기다리세요. 필요 없어졌으면 그 까닭을 알려 주세요.`);
+  }
+
+  // 시간이 지난 카드를 늦은 답 서비스가 쓰는 모양으로 바꾼다.
+  private lateRequest(card: { id: string; chat_id: number; resolved_at: string | null }): LateRequest {
+    return { kind: "approval", id: card.id, chatId: card.chat_id, since: card.resolved_at! };
   }
 
   // 인증된 사용자의 승인 결정을 저장하고 대기 중인 공급자에 전달한다.
   decide(id: string, decision: ApprovalDecision, user: AuthUser, answer?: string): void {
     assertAdmin(user);
+    this.assertHeard(id);
     if (decision === "accept" || decision === "acceptForSession") this.assertComplete(id);
     this.assertPlanUnchanged(id);
     this.assertPromptUnchanged(id);
     if (!this.finalizeApproval(id, decision, user.id, answer, true)) throw new TextError("처리 가능한 승인 요청이 아닙니다.");
+    // 질문에 글로 답한 것도 사용자가 말한 것이라 멈춘 휴대폰 조작을 이어서 한다(#372).
+    if (answer) this.database.prepare("UPDATE chats SET user_wrote_at = MAX(user_wrote_at, ?) WHERE id = (SELECT chat_id FROM approvals WHERE id = ?)").run(Date.now(), id);
     if (decision === "acceptForSession") this.rememberFolders(id, user.id);
   }
 
@@ -502,6 +575,12 @@ export class ApprovalService {
     const waiting = enabled ? this.database.prepare("SELECT id, request_payload FROM approvals WHERE chat_id = ? AND status = 'pending'").all(chatId) as Array<{ id: string; request_payload: string }> : [];
     for (const card of waiting) if (isFolderAccess(card.request_payload)) this.finalizeApproval(card.id, "accept", user.id, undefined, true);
     return { enabled };
+  }
+
+  // 늦은 답이나 들을 곳이 없는 답은 받지 않는다. 받으면 실행되지 않은 일을 허용한 것으로 알게 된다(#432).
+  private assertHeard(id: string): void {
+    if (this.database.prepare("SELECT 1 FROM approvals WHERE id = ? AND status = 'expired'").get(id)) throw new TextError("답을 기다리는 시간이 지나 실행하지 않은 요청입니다. 이어서 하려면 다시 묻기를 눌러 주세요.", {}, 409);
+    if (this.waiting.get(id)?.waiters.length === 0) throw new TextError("요청을 보낸 쪽과 연결이 끊겨 답을 전할 수 없습니다. 다시 물어 오면 그때 답해 주세요.", {}, 409);
   }
 
   // 일부만 보여준 요청은 내용을 모르고 허용하는 셈이라 받지 않는다.
@@ -540,7 +619,7 @@ export class ApprovalService {
   // 실제로 이 요청의 응답을 기다리는 중이면(훅이 대기 중이거나 터미널에 프롬프트가 떠 있으면) 조용히
   // 목록에서만 지우지 않고 "거부" 결정으로 전달해 즉시 풀어준다.
   // 예전에는 이 경우 에러를 던져 닫기를 막았는데, AskUserQuestion처럼 답변 전송과 닫기밖에 없는 카드에서는
-  // 사용자가 답을 하지 않으려 할 때 빠져나갈 방법이 아예 없어 훅 9분 타임아웃까지 갇혔다(실제로 겪음).
+  // 사용자가 답을 하지 않으려 할 때 빠져나갈 방법이 아예 없어 훅이 시간이 다 될 때까지 갇혔다(실제로 겪음).
   // "취소"(cancel)가 아니라 "거부"(decline)를 쓰는 것이 중요하다 — cancel은 훅에 interrupt=true로 나가
   // 진행 중인 턴 자체를 중단시키고 터미널에는 Esc를 보내므로, 질문 하나를 닫았을 뿐인데 작업 전체가
   // 취소돼버린다. decline은 그 요청만 거부하고 작업은 이어가게 한다.
@@ -562,6 +641,8 @@ export class ApprovalService {
       busy: number;
       chat_progressed: number;
     } | undefined;
+    // 시간이 지난 카드는 더 전할 곳이 없으므로 목록에서만 지운다.
+    if (approval?.status === "expired") { this.closeWithoutInput(id, approval.chat_id, user.id); return; }
     if (!approval || approval.status !== "pending") throw new TextError("처리 가능한 승인 요청이 아닙니다.");
     // PermissionRequest 훅(Claude·Codex)은 공급자 고유 훅 경로라 어댑터 TUI 추상화 대상이 아니다.
     // 요청 이후 기록이 갱신되고 busy까지 내려간 경우만 연결 유실 잔여 상태로 본다. 훅 생성 직후 기록
@@ -581,14 +662,14 @@ export class ApprovalService {
       return;
     }
     this.closeWithoutInput(id, approval.chat_id, user.id);
-    this.releaseHookWaiters(id, "이미 완료되어 닫힌 요청입니다.");
   }
 
-  // 터미널에 아무 키도 보내지 않고 카드만 닫는다.
+  // 터미널에 아무 키도 보내지 않고 카드만 닫는다. 기다리던 훅이 있으면 거부로 끝낸다.
   private closeWithoutInput(id: string, chatId: number, decidedBy: number | null): void {
     this.database.prepare(`
       UPDATE approvals SET status = 'dismissed', decision = 'dismiss', decided_by = ?, resolved_at = CURRENT_TIMESTAMP WHERE id = ?
     `).run(decidedBy, id);
+    this.release(id, { decision: "decline", answer: "이미 완료되어 닫힌 요청입니다." });
     this.realtime.broadcast("approval_resolved", { id, decision: "dismiss", chatId });
   }
 
@@ -603,24 +684,25 @@ export class ApprovalService {
   }
 
   // 터미널·프로세스가 사라진 채팅에 남은 pending 승인을 전부 정리한다. 그대로 두면 대상이 없어진 요청이
-  // 승인 목록에 계속 남아 사용자가 매번 지나간 요청을 걸러봐야 하는 문제가 있었다.
-  closeChatApprovals(chatId: number, message: string): void {
-    const rows = this.database.prepare("SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending'").all(chatId) as { id: string }[];
+  // 승인 목록에 계속 남아 사용자가 매번 지나간 요청을 걸러봐야 하는 문제가 있었다. kind를 주면 그 이름으로 시작하는 유형만 정리한다.
+  closeChatApprovals(chatId: number, message: string, kind = ""): void {
+    const rows = this.database.prepare("SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending' AND substr(request_type, 1, length(?)) = ?").all(chatId, kind, kind) as { id: string }[];
     for (const row of rows) this.finalizeApproval(row.id, "decline", null, message, false);
   }
 
-  // 끊어진 Claude 훅 HTTP Promise를 거부 응답으로 끝내 메모리 대기자를 남기지 않는다.
-  private releaseHookWaiters(id: string, message: string): void {
-    const waiters = this.waiting.get(id);
-    if (!waiters) return;
-    for (const waiter of waiters) waiter("decline", message);
+  // 이 카드를 기다리던 곳에 모두 답하고 대기 목록에서 뺀다. 기다리던 곳이 있었는지 돌려준다.
+  private release(id: string, reply: Reply): boolean {
+    const wait = this.waiting.get(id);
     this.waiting.delete(id);
+    // 재시도로 합류한 대기자가 있으면 전부 같은 결정으로 응답해야, 그중 어느 훅 HTTP 호출도 응답 없이 매달려 있지 않는다.
+    for (const waiter of wait?.waiters ?? []) waiter.resolve(reply);
+    return Boolean(wait);
   }
 
-  // 승인 요청을 실제로 종료 처리하는 단일 경로. decide()·9분 타임아웃·프로세스 종료 정리가 모두 여기를
+  // 승인 요청을 실제로 종료 처리하는 단일 경로. decide()·기다리는 시간이 지난 것·프로세스 종료 정리가 모두 여기를
   // 거치게 해, DB 갱신·훅 대기 해제·터미널 키 입력·웹 알림이 어디서 호출되든 항상 같이 일어나게 한다.
   // notifyTerminal=false면 터미널에 실제로 키를 보내지 않는다(프로세스가 이미 사라진 경우 등).
-  private finalizeApproval(id: string, decision: ApprovalDecision, decidedBy: number | null, answer: string | undefined, notifyTerminal: boolean): boolean {
+  private finalizeApproval(id: string, decision: ApprovalOutcome, decidedBy: number | null, answer: string | undefined, notifyTerminal: boolean): boolean {
     const approval = this.database.prepare("SELECT chat_id, provider, request_type, status FROM approvals WHERE id = ?").get(id) as {
       chat_id: number;
       provider: Provider;
@@ -630,16 +712,11 @@ export class ApprovalService {
     if (!approval || approval.status !== "pending") return false;
     this.database.prepare(`
       UPDATE approvals SET status = ?, decision = ?, decided_by = ?, resolved_at = CURRENT_TIMESTAMP WHERE id = ?
-    `).run(decision === "accept" || decision === "acceptForSession" ? "accepted" : "declined", decision, decidedBy, id);
-    const waiters = this.waiting.get(id);
+    `).run(decision === "expired" ? "expired" : decision === "accept" || decision === "acceptForSession" ? "accepted" : "declined", decision, decidedBy, id);
+    if (decision === "expired") writeAudit(this.database, null, "approval.expire", "approval", id, { chatId: approval.chat_id });
     // PermissionRequest 훅(Claude·Codex)은 공급자 고유 훅 경로라 어댑터 TUI 추상화 대상이 아니다.
     // 훅 대기자가 있으면 키 입력 대신 대기 중인 훅 응답으로 결정을 돌려준다.
-    if (waiters) {
-      // 재시도로 합류한 대기자가 있으면 전부 같은 결정으로 응답해야, 그중 어느 훅 HTTP 호출도
-      // 응답 없이 매달려 있지 않는다.
-      for (const waiter of waiters) waiter(decision, answer);
-      this.waiting.delete(id);
-    } else if (notifyTerminal) {
+    if (!this.release(id, { decision, answer }) && notifyTerminal && decision !== "expired") {
       this.terminalDecisionHandler?.(approval.chat_id, decision, approval.request_type, answer);
     }
     this.realtime.broadcast("approval_resolved", { id, decision, chatId: approval.chat_id });
@@ -654,26 +731,31 @@ export class ApprovalService {
 
   // 승인 요청을 웹과 등록된 알림 채널에 알린다.
   private publish(id: string, chatId: number, provider: string, requestType: string, payload: unknown, notify = true): void {
-    const detail = approvalNotificationDetail(requestType, payload);
     // payload에는 도구 이름과 인자(경로 등)가 그대로 들어간다. 임시 세션은 HTTP 승인 목록도 빈
     // 배열로 받으므로 이 채널도 같이 닫는다. approval_resolved는 id·decision·chatId뿐이라 제외하지 않는다.
     this.realtime.broadcast("approval_requested", { id, chatId, provider, requestType, payload }, { skipTemporary: true });
-    if (!notify) return;
+    if (notify) this.announce(id, chatId, provider, requestType, payload);
+  }
+
+  // 답을 기다리는 요청을 알림 채널에 보낸다. minutesLeft를 주면 곧 시간이 다 된다고 한 번 더 알리는 것이다(#432).
+  private announce(id: string, chatId: number, provider: string, requestType: string, payload: unknown, minutesLeft?: number): void {
+    const detail = approvalNotificationDetail(requestType, payload);
     // 앱 푸시는 누르면 그 채팅으로 가도록 채팅 번호를 싣고, 작업 완료 푸시와 같은 "#번호 · 제목" 형식을 쓴다(#150).
     const chatTitle = (this.database.prepare("SELECT title FROM chats WHERE id = ?").get(chatId) as { title: string | null } | undefined)?.title;
     // 위임 자식 채팅은 채팅 목록에 없어 앱이 바로 열지 못하므로, 승인 카드가 함께 보이는 부모 채팅으로 이동시킨다.
     const delegationSource = (this.database.prepare(`SELECT source_chat_id AS sourceChatId FROM delegations
       WHERE target_chat_id = ? ORDER BY created_at DESC LIMIT 1`).get(chatId) as { sourceChatId: number } | undefined)?.sourceChatId;
     const push = {
-      title: `권한 요청 · #${chatId} · ${chatTitle || "제목 없음"}`,
+      title: `${minutesLeft ? `권한 요청 ${minutesLeft}분 남음` : "권한 요청"} · #${chatId} · ${chatTitle || "제목 없음"}`,
       body: `${PROVIDER_LABELS[provider] ?? provider}${delegationSource ? ` · 위임(부모 #${delegationSource})` : ""} · ${detail || "승인이 필요합니다."}`,
       chatId: delegationSource ?? chatId,
     };
     void this.notifications.notify(
-      `approval:${id}`,
-      "approval_requested",
-      `권한 승인이 필요합니다.\n공급자: ${provider}\n채팅 ID: ${chatId}${detail ? `\n요청: ${detail}` : ""}\n${this.config.publicUrl}/?chat=${chatId}`,
-      { push },
+      `${minutesLeft ? "approval-reminder" : "approval"}:${id}`,
+      minutesLeft ? "approval_reminder" : "approval_requested",
+      `${minutesLeft ? `권한 요청을 ${minutesLeft}분 뒤까지만 기다립니다. 그때까지 답이 없으면 실행하지 않습니다.` : "권한 승인이 필요합니다."}\n공급자: ${provider}\n채팅 ID: ${chatId}${detail ? `\n요청: ${detail}` : ""}\n${this.config.publicUrl}/?chat=${chatId}`,
+      // 전송에 실패해 다시 보낼 때, 그 사이 답한 요청은 알리지 않는다.
+      { push, stillNeeded: () => this.database.prepare("SELECT 1 FROM approvals WHERE id = ? AND status = 'pending'").get(id) !== undefined },
     );
   }
 

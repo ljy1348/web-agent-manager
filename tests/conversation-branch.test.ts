@@ -343,11 +343,7 @@ describe("ConversationBranchService (네이티브 Fork · Rewind)", () => {
       VALUES (?, 'codex', 'fork-thread', 'web_agent_manager_chat_frk', 'stopped', '분기', ?, 0)
     `).run(env.projectId, forkFile).lastInsertRowid);
 
-    const accounts = {
-      resolveForChat: () => null,
-      cliConfigDir: () => codexHome,
-    } as unknown as AgentAccountService;
-    const backups = new SessionBackupService(env.config, env.database, [adapter], env.historyCache, accounts);
+    const backups = new SessionBackupService(env.config, env.database, [adapter], env.historyCache, env.accounts);
 
     // 1) 분기 채팅 백업은 history_base 의존 없이 자립형 JSONL로 저장된다.
     const backup = backups.backupChat(forkChatId, env.user.id);

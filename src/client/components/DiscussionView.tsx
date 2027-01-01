@@ -4,6 +4,7 @@ import { api } from "../api";
 import type { Json } from "../types";
 import { MessageBody } from "../lib/attachments";
 import { ApprovalCard } from "./ApprovalCard";
+import { needsAnswer } from "../lib/approvals";
 import { t, tLabel } from "../lib/i18n";
 
 const POLL_MS = 3_000;
@@ -155,7 +156,7 @@ export function DiscussionView({ chatId, discussionId, activity, approvals, deci
             {turn.open_issues != null && <span className="subagent-tag">{t("남은 쟁점 {count}", { count: turn.open_issues })}</span>}</>;
           if (turn.status === "done") return <Speech key={`${round}-${turn.seat}`} className={`seat-${turn.seat % 6}`} head={head} content={turn.content || ""} />;
           // 권한 요청에 막힌 참가자를 '작성 중'으로만 보여주면 이유를 모른 채 기다리게 된다.
-          const asking = approvals.filter((item) => item.status === "pending" && participant?.chat_id && Number(item.chat_id) === Number(participant.chat_id));
+          const asking = approvals.filter((item) => needsAnswer(item) && participant?.chat_id && Number(item.chat_id) === Number(participant.chat_id));
           return <article key={`${round}-${turn.seat}`} className={`discussion-speech seat-${turn.seat % 6}`}>
             <div className="discussion-speech-head">{head}</div>
             {turn.status === "pending" && asking.length > 0 ? asking.map((item) => <ApprovalCard key={item.id} item={item} decide={decide} />) : turn.status === "pending" && running

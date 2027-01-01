@@ -16,6 +16,8 @@ import { ChatDetailPanel, DETAIL_PANEL_DOCKED_QUERY, useMediaQuery } from "./Cha
 import { useDetailTab } from "./detail-tabs";
 import { ToolSteps } from "./ToolSteps";
 import { BrowserPanel, BrowserRequests, useChatBrowser } from "../browser/BrowserPanel";
+import { PhoneRequests, useChatPhone } from "../phone/ChatPhone";
+import { useBrowserView } from "../browser/browser-place";
 import { ShellPanel, ShellRequests, useChatShells } from "../shell/ShellPanel";
 import { FilesView, type FileTarget } from "../files/FilesView";
 import { LimitHandoverNotice } from "./LimitHandover";
@@ -23,7 +25,7 @@ import { TerminalPanel } from "../terminal/TerminalPanel";
 import { OpenElsewhereNotice } from "./OpenElsewhereNotice";
 import { automaticMessage, splitMessageContent, withoutCliQueued, withoutToolDetails, withToolStepRows, type ToolStepRow } from "../../message-display";
 import { byLastRequest, byRecentChat } from "../../lib/chat-order";
-import { chatActivity } from "../../lib/approvals";
+import { chatActivity, needsAnswer } from "../../lib/approvals";
 import { ApprovalCard } from "../../components/ApprovalCard";
 import { formatUsageResetAt, usageResetNote, selectSummaryUsageWindow, usageWindows } from "../../lib/format";
 import { MessageBody } from "../../lib/attachments";
@@ -43,7 +45,8 @@ import { useTextHold } from "../../lib/text-hold";
 import { effectiveChatViewMode } from "../../lib/chat-view-mode";
 import { preloadDetail } from "../../lib/detail-views";
 import { useDialogHistory } from "../../lib/dialog-history";
-import { compactProviderLabel, enabledProviders } from "../../lib/providers";
+import type { ContinueComputer } from "../../lib/continue-chat";
+import { accountTargets, compactProviderLabel, enabledProviders, type AccountTarget } from "../../lib/providers";
 import { locale, serverLabel, t, tLabel } from "../../lib/i18n";
 import { stopChatTerminal } from "../../lib/stop-chat";
 
@@ -240,7 +243,7 @@ const NEW_REPLY_NOTICE_MS = 10_000;
 export interface ChatListState { scrollTop: number; collapsed: Record<string, boolean> }
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading", onRetryPick, catchUp, onRetryCatchUp, user, temporary = false, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, projectElsewhere = [], attentionCount = 0, onOpenAttention, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, openNewChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, listState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onLinkFileLine, onOpenChat, onOpenSearchResult, searchPlaces, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
+export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading", onRetryPick, catchUp, onRetryCatchUp, user, temporary = false, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, projectElsewhere = [], attentionCount = 0, onOpenAttention, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, openNewChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, listState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onLinkFileLine, onOpenChat, onOpenSearchResult, searchPlaces, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computers = [], computerProjectGroups, connectedComputers = [], onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   // 채팅을 보내고 멈추는 것은 관리자만 한다.
   const viewOnly = user?.role !== "admin";
   const draftKey = selectedChat?.id ? `${activeNodeId ?? ""}:${selectedChat.id}` : "";
@@ -313,7 +316,8 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
   // 임시로 로그인한 관리자는 서버가 브라우저와 명령 터미널을 열어 주지 않는다.
   const canOperate = user?.role === "admin" && !temporary;
   // 브라우저는 넓은 화면에서 상세 정보 자리에 나란히 두고, 좁은 화면에서는 전체 화면으로 연다(#288).
-  const browser = useChatBrowser(selectedChat?.id, project?.id, socket, canOperate);
+  const browserView = useBrowserView(selectedChat, socket, connectedComputers, canOperate, refreshChats);
+  const browser = useChatBrowser(browserView.place, browserView.socket, canOperate);
   const [browserOpen, setBrowserOpen] = useState(false);
   const browserDocked = useMediaQuery("(min-width: 1100px)");
   const dismissBrowser = useDialogHistory(browserOpen && !browserDocked, () => setBrowserOpen(false), "chat-browser");
@@ -321,6 +325,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
   const browserVisible = browserOpen && Boolean(selectedChat) && canOperate;
   // 채팅 옆 터미널도 같은 자리를 쓴다(#313).
   const shells = useChatShells(selectedChat?.id, project?.id, socket, canOperate);
+  const phoneUse = useChatPhone(selectedChat?.id, Boolean(selectedChat?.busy), socket, canOperate);
   const [shellOpen, setShellOpen] = useState(false);
   const dismissShell = useDialogHistory(shellOpen && !browserDocked, () => setShellOpen(false), "chat-shell");
   const closeShell = (): void => { if (browserDocked) setShellOpen(false); else dismissShell(); };
@@ -615,7 +620,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
 
   // 위임으로 만든 자식 채팅은 채팅 목록에서 빠지므로, 목록이 아니라 승인이 속한 프로젝트(chat_project_id)나
   // 지금 연 채팅으로 거른다. 목록 기준이면 자식 채팅의 승인이 자식·부모 화면 모두에서 사라졌다(#150).
-  const pendingApprovals = approvals.filter((item: Json) => item.status === "pending" && (
+  const pendingApprovals = approvals.filter((item: Json) => needsAnswer(item) && (
     projectChatIds.has(item.chat_id)
     || (project?.id != null && Number(item.chat_project_id) === Number(project.id))
     || item.chat_id === selectedChat?.id
@@ -636,20 +641,16 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
     : "";
   const providerList = Array.isArray(providers) ? providers : [];
   const providerMeta = (provider: string | null | undefined): Json => providerList.find((item: Json) => item.id === provider) || { id: provider, label: provider, usageWindowId: "session", usageWindowLabels: {}, supportsPermissionMode: false };
-  // 새 채팅 만들기 선택지. 인증 계정이 하나뿐인 공급자는 지금까지처럼 버튼 하나("+ Claude")로 두고,
-  // 계정이 여럿이면 계정별로 나눠 어떤 인증으로 시작할지 고를 수 있게 한다.
   const accountList: Json[] = Array.isArray(accounts) ? accounts : [];
-  const [continuing, setContinuing] = useState(false);
+  // 이어하기 창을 연 채팅의 번호. 다른 채팅으로 바뀌면 그 채팅에 창이 뜨지 않고, 돌아와도 다시 뜨지 않는다(#406).
+  const [continuing, setContinuing] = useState<number | null>(null);
+  useEffect(() => { setContinuing(null); }, [selectedChat?.id]);
+  // 이 채팅을 이어갈 수 있는 다른 컴퓨터(#406).
+  const otherComputers: ContinueComputer[] = computers.length ? [{ id: null, name: MAIN_COMPUTER }, ...computers].filter((item) => item.id !== activeNodeId) : [];
   const [searchOpen, setSearchOpen] = useState(false);
-  type CreateTarget = { key: string; provider: string; accountId: number | null; label: string; shortLabel: string };
-  const createTargets: CreateTarget[] = enabledProviders(providerList).flatMap((provider: Json): CreateTarget[] => {
-    const own = accountList.filter((account: Json) => account.provider === provider.id);
-    const shortName = compactProviderLabel(provider.id, provider.label);
-    if (own.length < 2) return [{ key: provider.id, provider: provider.id, accountId: null, label: provider.label, shortLabel: shortName }];
-    return own.map((account: Json) => ({ key: `${provider.id}:${account.id}`, provider: provider.id, accountId: account.id as number, label: `${provider.label} · ${tLabel(account.label)}`, shortLabel: `${shortName} · ${tLabel(account.label)}` }));
-  });
+  const createTargets = accountTargets(providerList, accountList);
   // 지금 쓰는 계정은 맨 뒤로 보내 다른 계정이 먼저 골라지게 한다.
-  const usesCurrentAccount = (target: CreateTarget): boolean => target.provider === selectedChat?.provider && (target.accountId === null || target.accountId === (selectedChat?.account_id ?? accountList.find((account: Json) => account.provider === target.provider && account.is_default)?.id));
+  const usesCurrentAccount = (target: AccountTarget): boolean => target.provider === selectedChat?.provider && (target.accountId === null || target.accountId === (selectedChat?.account_id ?? accountList.find((account: Json) => account.provider === target.provider && account.is_default)?.id));
   const continueTargets = [...createTargets].sort((left, right) => Number(usesCurrentAccount(left)) - Number(usesCurrentAccount(right)));
   const accountLabel = (chat: Json | null): string => {
     const account = accountList.find((item: Json) => item.id === chat?.account_id);
@@ -1546,7 +1547,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
           setBranching(true);
           void forkChat(selectedChat.id).catch((error: any) => window.alert(error?.message || t("대화 분기에 실패했습니다."))).finally(() => setBranching(false));
         }}>{branching ? t("분기 중…") : t("대화 분기")}</button>}
-        {user?.role === "admin" && continueChat && continueTargets.length > 0 && selectedChat.provider_session_id && <button type="button" disabled={busy} title={t("지난 대화를 정리해 다른 계정이나 공급자의 새 채팅으로 이어갑니다")} onClick={() => setContinuing(true)}>{t("다른 계정·공급자로 이어하기")}</button>}
+        {user?.role === "admin" && continueChat && (continueTargets.length > 0 || otherComputers.length > 0) && selectedChat.provider_session_id && <button type="button" disabled={busy} title={t("지난 대화를 정리해 새 채팅으로 이어갑니다")} onClick={() => setContinuing(selectedChat.id)}>{otherComputers.length ? t("다른 컴퓨터·계정으로 이어하기") : t("다른 계정·공급자로 이어하기")}</button>}
         {user?.role === "admin" && rewindChat && !structuredChat && selectedProvider.rewindTuiTrigger && selectedChat.provider_session_id && <button type="button" disabled={busy || rewinding} title={selectedProvider.rewindTuiTrigger === "slash_rewind" ? t("Claude 네이티브 /rewind 체크포인트 선택기를 터미널에서 엽니다") : t("Antigravity 네이티브 되감기 피커(Esc×2)를 터미널에서 엽니다")} onClick={() => {
           setRewinding(true);
           void rewindChat(selectedChat.id, { mode: "tui" }).catch((error: any) => window.alert(error?.message || t("되감기 피커를 열지 못했습니다."))).finally(() => setRewinding(false));
@@ -1610,8 +1611,8 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
       {!!sessionBackups?.length && <button className="backup-toggle" aria-pressed={showBackups} onClick={() => setShowBackups((open) => !open)}>{showBackups ? t("백업 목록 숨기기") : t("백업 목록 보기 ({count})", { count: sessionBackups.length })}</button>}
       {showBackups && !!sessionBackups?.length && <div className="backup-list"><h4>{t("백업")}</h4>{sessionBackups.map((backup: Json) => <article className="backup-item" key={backup.id}><b>{backup.auto ? `${t("[자동]")} ` : ""}{backup.title}</b><span>{providerMeta(backup.provider).label} · {formatBackupTime(backup.backedUpAt)}</span><div className="backup-item-actions"><button disabled={backup.chatExists} onClick={() => void handleRestore(backup.id)}>{backup.chatExists ? t("복원됨") : t("복원")}</button><button className="danger" onClick={() => void handleDeleteBackup(backup.id)}>{t("삭제")}</button></div></article>)}</div>}
     </aside>
-    {searchOpen && <ChatSearchDialog project={project ? { id: project.id, name: project.name } : null} places={searchPlaces} providerLabel={(id) => providerMeta(id).label} onClose={() => setSearchOpen(false)} onOpen={(chatId, messageId, nodeId) => { setMenuOpen(false); void onOpenSearchResult(chatId, messageId, nodeId); }} />}
-    {continuing && selectedChat && continueChat && <ContinueChatDialog targets={continueTargets} onClose={() => setContinuing(false)} onContinue={(target, instruction) => continueChat(selectedChat.id, { provider: target.provider, accountId: target.accountId, instruction })} />}
+    {searchOpen && <ChatSearchDialog project={project ? { id: project.id, name: project.name } : null} places={searchPlaces} providerLabel={(id) => providerMeta(id).label} onClose={() => setSearchOpen(false)} onOpen={(chatId, messageId, nodeId) => { setMenuOpen(false); void onOpenSearchResult(chatId, messageId, nodeId); }} onRestore={(id, nodeId) => restoreBackup(id, nodeId, false)} />}
+    {selectedChat && continuing === selectedChat.id && continueChat && <ContinueChatDialog key={selectedChat.id} source={{ nodeId: activeNodeId ?? null, computer: activeNodeId ? activeComputerName || t("원격 컴퓨터") : MAIN_COMPUTER, chatId: selectedChat.id, provider: selectedChat.provider }} targets={continueTargets} computers={otherComputers} onClose={() => setContinuing(null)} onContinue={(target, instruction, place, idempotencyKey) => continueChat(selectedChat.id, { provider: target.provider, accountId: target.accountId, instruction, idempotencyKey }, place)} />}
     <div className={`workspace${terminalMode ? " terminal-mode" : ""}`}><div className="workspace-head"><div className="workspace-head-leading"><button type="button" className="mobile-menu-button" aria-label={t("메뉴 열기")} aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><Menu size={22} aria-hidden="true" /></button>{attentionCount > 0 && <button type="button" className="mobile-attention" aria-haspopup="dialog" aria-label={t("다른 채팅의 답변 필요 {count}개", { count: attentionCount })} onClick={onOpenAttention}>{attentionCount}</button>}<button type="button" className="icon-button tablet-sidebar-toggle" aria-label={tabletSidebarCollapsed ? t("채팅 목록 펼치기") : t("채팅 목록 접기")} title={tabletSidebarCollapsed ? t("채팅 목록 펼치기") : t("채팅 목록 접기")} aria-expanded={!tabletSidebarCollapsed} onClick={() => setTabletSidebarCollapsed((value) => !value)}>{tabletSidebarCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}</button></div><div>
       {editingTitle
         ? <form className="title-edit" onSubmit={(event) => { event.preventDefault(); void submitRename(); }}>
@@ -1647,8 +1648,9 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
         </ActionMenu>
       </div>}</div>
       {sessionActionStatus && !menuOpen && <div className="session-action-status" role="status">{sessionActionStatus}</div>}
-      {selectedChat && canOperate && <BrowserRequests chatId={Number(selectedChat.id)} state={browser.state} onState={browser.setState} />}
+      {selectedChat && canOperate && browserView.place && <BrowserRequests place={browserView.place} state={browser.state} onState={browser.setState} />}
       {selectedChat && canOperate && <ShellRequests chatId={Number(selectedChat.id)} state={shells.state} onState={shells.setState} />}
+      {selectedChat && canOperate && <PhoneRequests chatId={Number(selectedChat.id)} state={phoneUse.state} onState={phoneUse.setState} />}
       {missingInstructions(selectedChat).length > 0 && <div className="workspace-validation needs-review" role="status">
         <strong>{t("지침 파일 없음")}</strong>
         <span>{t("프로젝트에 있는 {files} 파일이 이 작업공간에 없어 에이전트가 읽지 못합니다.", { files: missingInstructions(selectedChat).join(", ") })}</span>
@@ -1797,7 +1799,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
       </div>}
     </div>
     {!phone && <PaneResizers side={sidePane} />}
-    {browserVisible && <BrowserPanel key={selectedChat.id} chatId={Number(selectedChat.id)} projectId={Number(selectedChat.project_id)} projectName={project?.name ?? ""} state={browser.state} onState={browser.setState} socket={socket} onClose={closeBrowser} floating={!browserDocked}
+    {browserVisible && <BrowserPanel key={selectedChat.id} view={browserView} projectName={project?.name ?? ""} state={browser.state} onState={browser.setState} onClose={closeBrowser} floating={!browserDocked}
       onAsk={(text, image) => { setDraft((current) => prependDraft(current, text)); if (image) void uploadAttachments([image]); if (browserDocked) textarea.current?.focus(); else closeBrowser(); }} />}
     {shellVisible && <ShellPanel key={`shell:${selectedChat.id}`} chat={selectedChat} state={shells.state} onState={shells.setState} socket={socket} onClose={closeShell} floating={!browserDocked}
       onAsk={(number) => { setDraft((current) => prependDraft(current, t("WAM 터미널 {number}번 화면을 확인해 줘.", { number }))); if (browserDocked) textarea.current?.focus(); else closeShell(); }} />}

@@ -22,6 +22,8 @@ import { setTerminalBackend } from "../src/server/services/direct-terminal";
 import { authenticateFederationAgent, createFederationAgentToken, FederationService } from "../src/server/services/federation";
 import { TerminalScreen } from "../src/server/services/terminal-screen";
 import { RealtimeHub } from "../src/server/services/realtime";
+import type { ToolApprovals } from "../src/server/services/tool-approvals";
+import { lateAnswerKit } from "./late-answer-kit";
 
 const windows = process.platform === "win32"; const hasTmux = spawnSync("tmux", ["-V"]).status === 0;
 const cleanups: Array<() => void | Promise<void>> = [];
@@ -48,7 +50,7 @@ function folder(): { root: string; config: AppConfig; database: ReturnType<typeo
 
 // 실제 HTTP와 웹소켓으로 이은 두 대. 다른 컴퓨터는 지금 있는 API만 쓴다.
 async function connect(access = "full", heartbeat?: { intervalMs: number; timeoutMs: number }) {
-  const pc = folder(); const moved = { path: "" }; const machine: { cpu?: object; memory: object } = { memory: { available: 64 * 1024 ** 3 } }; const app = express(); const server = http.createServer(app);
+  const pc = folder(); const moved = { path: "" }; const inactiveRead = vi.fn(); const machine: { cpu?: object; memory: object } = { memory: { available: 64 * 1024 ** 3 } }; const app = express(); const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)); const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const realtime = new RealtimeHub(server, pc.database, url, heartbeat);
   const shells = new ChatShellService({ database: pc.database, transport: realtime, capacity: () => ({ cpuCores: 2 }) }); realtime.setShellHandlers(shells);
@@ -56,6 +58,9 @@ async function connect(access = "full", heartbeat?: { intervalMs: number; timeou
   app.get("/api/chats", (_request, response) => response.json({ chats: [{ id: 1, title: "멈춘 채팅", project_name: "a", provider: "codex", status: "running", busy: 1, last_error: null, secret: "x" }] }));
   app.get("/api/system/summary", (_request, response) => response.json(machine));
   app.get("/api/chats/1", (_request, response) => response.json({ chat: { id: 1, project_id: 1, title: "멈춘 채팅", worktree_path: null } }));
+  app.get("/api/chats/99", (_request, response) => response.json({ chat: { id: 99, project_id: 999, title: "비활성 프로젝트 채팅", worktree_path: null } }));
+  app.get("/api/chats/99/messages", (_request, response) => { inactiveRead("messages"); response.json({ messages: [{ id: "1", role: "user", kind: "text", content: "비밀", createdAt: "2026-12-23T00:00:00Z" }], hasMore: false }); });
+  app.get("/api/chats/99/terminal-screen", (_request, response) => { inactiveRead("screen"); response.json({ screen: "비밀 화면" }); });
   app.get("/api/projects", (_request, response) => response.json({ projects: [{ id: 1, name: "a", path: moved.path || path.join(pc.root, "작업 폴더") }] }));
   app.get("/api/chats/1/terminal-screen", (_request, response) => response.json({ screen: `The 'gpt' model is not supported\nTOKEN=ghp_${"a1".repeat(18)}\nQUJDREVGRw==\r\n-----END OPENSSH PRIVATE KEY-----` }));
   app.get("/api/logs/server", (request, response) => response.json({ lines: [`찾은 말 ${request.query.q}, ${request.query.date}`] }));
@@ -66,7 +71,7 @@ async function connect(access = "full", heartbeat?: { intervalMs: number; timeou
   const changed = vi.fn();
   const service = new ComputerAccessService({ database: main.database, federation, changed, findComputer: () => ({ id: "pc", name: "윈도우" }) });
   const approve = async (decision: "deny" | "once" | "always" = "once"): Promise<void> => { await vi.waitFor(() => expect(service.approval(1)).not.toBeNull()); service.decide(1, service.approval(1)!.id, decision, 1); };
-  return { pc, moved, machine, main, shells, federation, service, changed, approve };
+  return { pc, moved, inactiveRead, machine, main, shells, federation, service, changed, approve };
 }
 
 describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
@@ -77,6 +82,14 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     expect((await service.read({ computer: "윈도우", view: "log", search: "update&x=1", date: "2026-12-29" })).content).toContain("찾은 말 update&x=1, 2026-12-29");
     await expect(service.read({ computer: "윈도우", view: "screen" })).rejects.toThrow("채팅 번호"); await expect(service.read({ computer: "윈도우", view: "../x" })).rejects.toThrow("view는");
     await expect(service.read({ computer: "윈도우", view: "activity" })).rejects.toThrow("윈도우:");
+  });
+
+  it("활성 프로젝트 목록에 없는 채팅은 원격 대화와 화면을 읽지 못한다 (#407)", async () => {
+    const { service, inactiveRead } = await connect();
+    await expect(service.context({ computer: "윈도우", chatId: 99 })).rejects.toThrow("채팅을 찾을 수 없습니다");
+    await expect(service.read({ computer: "윈도우", view: "messages", chatId: 99 })).rejects.toThrow("채팅을 찾을 수 없습니다");
+    await expect(service.read({ computer: "윈도우", view: "screen", chatId: 99 })).rejects.toThrow("채팅을 찾을 수 없습니다");
+    expect(inactiveRead).not.toHaveBeenCalled();
   });
 
   for (const backend of ["direct", "tmux"] as const) it.skipIf(backend === "tmux" && (!hasTmux || windows))(`허용하면 명령을 실행해 결과와 끝난 값을 주고, 연 터미널은 닫는다 (${backend})`, async () => {
@@ -280,6 +293,18 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     const [kept] = jobs.values(); for (let index = 0; index < 150; index += 1) jobs.set(`옛 ${index}`, { ...kept!, delivered: true } as never); await expect(service.command(1, { ...request, job })).rejects.toThrow("이미 실행되었을 수"); expect(jobs.size).toBeLessThanOrEqual(101);
     // 결과를 받은 뒤 번호 없이 부르면 새로 실행한다.
     expect(await service.command(1, request)).toMatchObject({ status: "done" }); expect(fs.readFileSync(file, "utf8").trim().split(/\s+/)).toEqual(["x", "x"]);
+  }, 60_000);
+
+  it("AI가 돌아간 뒤 허용하면 그 명령을 한 번만 실행하고 작업 번호를 채팅에 알린다 (#449)", async () => {
+    const { service, main, pc } = await connect(); setTerminalBackend("direct"); const file = path.join(pc.root, "작업 폴더", "횟수"); const kit = lateAnswerKit(main.database); cleanups.push(kit.close);
+    const approvals = (service as unknown as { approvals: ToolApprovals }).approvals; approvals.connect(kit.late); cleanups.push(() => approvals.close()); const wait = vi.spyOn(approvals, "wait");
+    const request = { computer: "윈도우", command: windows ? "Add-Content 횟수 'x'; '했음'" : "echo x >> 횟수; echo 했음" };
+    wait.mockResolvedValueOnce(undefined); const { job, message } = await service.command(1, request); expect(message).toContain("새 메시지"); service.decide(1, job, "once", 1);
+    await vi.waitFor(() => expect(kit.sent).toEqual([{ chatId: 1, text: expect.stringContaining(String(job)) }]), { timeout: 5_000 });
+    expect(await service.command(1, { ...request, job })).toMatchObject({ status: "done", output: "했음" }); expect(() => service.decide(1, job, "once", 1)).toThrow("이미 끝난"); expect(fs.readFileSync(file, "utf8").trim()).toBe("x");
+    // 사용자가 다른 말을 했으면 실행하지 않고 카드를 둔다.
+    wait.mockResolvedValueOnce(undefined); const moved = await service.command(1, request); main.database.prepare("UPDATE chats SET user_wrote_at = ? WHERE id = 1").run(Date.now() + 1_000);
+    expect(() => service.decide(1, moved.job, "once", 1)).toThrow("다른 말을 해서"); expect(service.approval(1)?.id).toBe(moved.job); expect(fs.readFileSync(file, "utf8").trim()).toBe("x"); expect(kit.sent).toHaveLength(1);
   }, 60_000);
 
   it("차례를 기다리는 동안 채팅을 멈추거나 도구가 끊기면 시작하지 않고, 기록에 실패해도 다음 명령은 돈다 (#363)", async () => {

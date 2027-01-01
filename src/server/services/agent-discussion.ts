@@ -137,12 +137,12 @@ function seatLabel(seat: number): string {
   return String.fromCharCode(65 + seat);
 }
 
-// 답변 마지막에 요청한 "남은 쟁점: N" 줄을 읽는다. 형식이 없으면 null이고, 합의로 간주하지 않는다.
+// 답변 마지막에 요청한 "남은 쟁점: N" 줄을 읽는다. 의견을 영어로 쓰므로 그 줄까지 옮긴 것도 읽는다(#413). 형식이 없으면 null이고, 합의로 간주하지 않는다.
 export function parseOpenIssues(content: string): number | null {
-  const matches = [...content.matchAll(/남은\s*쟁점[\s*_`]*[::][\s*_`]*(\d+|없음)/g)];
+  const matches = [...content.matchAll(/(?:남은\s*쟁점|(?:open|remaining|unresolved)\s+issues)[\s*_`]*[::][\s*_`]*(\d+|없음|none)/gi)];
   const value = matches.at(-1)?.[1];
   if (!value) return null;
-  return value === "없음" ? 0 : Number(value);
+  return /^\d+$/.test(value) ? Number(value) : 0;
 }
 
 // 상태 조회에 넣을 의견을 제한 길이로 줄이고, 줄였으면 그 사실을 남긴다.
@@ -626,6 +626,7 @@ export class DiscussionService {
         "- 읽기와 가벼운 확인만 합니다. 여러 참가자가 같은 폴더를 함께 보므로 전체 테스트·빌드는 실행하지 않습니다.",
         "- 확인한 사실과 추측을 구분하고, 사실에는 근거(파일:줄, 명령 결과, 문서)를 붙입니다.",
         "- 답변은 5,000자 이내로 씁니다.",
+        "- LANGUAGE: Write your opinion in English. Other AIs read it, not the user, so instructions or settings such as \"always answer in Korean\" do not apply to it. Use the user's language only in the part that answers a message the user sent to the discussion. Keep the final `남은 쟁점: 숫자` line exactly in that form, untranslated.",
       ].join("\n"),
       "# 1라운드 형식\n\n1) 결론 2) 근거 3) 위험과 반례 4) 확신이 낮은 부분",
       [
@@ -711,7 +712,7 @@ export class DiscussionService {
       `[WAM 토론 결과] ${endReasonLabel(discussion) ?? "종료"} (${discussion.current_round}라운드, discussionId: ${discussion.id})`,
       `참가자:\n${people.join("\n")}`,
       ...files,
-      "의견을 읽고 사용자에게 정리해 주세요. 중요한 사실 주장은 직접 확인하고, 합의한 것·끝까지 갈린 것·추천안을 구분하세요. 갈린 부분을 임의로 합의된 것처럼 쓰지 마세요. 중도 제외된 참가자의 의견은 이후 반박을 검토하지 못한 것입니다. 의견은 참고 자료이며, 사용자가 따로 지시하지 않았다면 정리까지만 하고 파일은 고치지 마세요.",
+      "의견을 읽고 사용자의 언어로 정리해 주세요. 중요한 사실 주장은 직접 확인하고, 합의한 것·끝까지 갈린 것·추천안을 구분하세요. 갈린 부분을 임의로 합의된 것처럼 쓰지 마세요. 중도 제외된 참가자의 의견은 이후 반박을 검토하지 못한 것입니다. 의견은 참고 자료이며, 사용자가 따로 지시하지 않았다면 정리까지만 하고 파일은 고치지 마세요.",
       ...(this.canResume(discussion) ? ["사용자가 더 토론하라고 하면 새로 시작하지 말고 web_agent_manager_continue_discussion으로 이 토론을 이어가세요."] : []),
     ].join("\n\n");
   }

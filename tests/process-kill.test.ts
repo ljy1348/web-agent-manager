@@ -9,6 +9,7 @@ import type { SystemMetricsService } from "../src/server/services/system-metrics
 import type { SlackNotifier } from "../src/server/services/slack";
 import type { NtfyNotifier } from "../src/server/services/ntfy";
 import { createOperationsRouter } from "../src/server/routes/operations-routes";
+import { CliUpdateService } from "../src/server/services/cli-updates";
 import { CodexAdapter } from "../src/server/providers/codex";
 import { ClaudeAdapter } from "../src/server/providers/claude";
 import type { ProviderAdapter } from "../src/server/providers/provider";
@@ -50,7 +51,7 @@ function buildApp(
     adapters,
     { settings: () => ({ enabled: true, timeoutHours: 24 }) } as unknown as IdleChatReaper,
     readVersion,
-    runCliUpdate,
+    new CliUpdateService(adapters, usageMonitor, readVersion, runCliUpdate),
     codexShadow as never,
   ));
   // 실제 서버(index.ts)와 같은 오류 처리 규약: 던져진 Error 메시지를 400으로 변환한다.

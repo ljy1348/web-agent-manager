@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiOn } from "./api";
-import { chatActivity } from "./lib/approvals";
+import { chatActivity, needsAnswer } from "./lib/approvals";
 import type { ChatActivity, Json } from "./types";
 import { t } from "./lib/i18n";
 
@@ -51,7 +51,7 @@ export function useOtherComputerChats(computers: Array<{ id: string; name: strin
           if (active) answer.current(id);
           const approvals = await apiOn(id, "/approvals").then((data) => data.approvals as Json[] || [], () => null);
           nextAt.set(id, approvals ? 0 : Date.now() + RETRY_AFTER_FAILURE_MS);
-          const pending = approvals?.filter((item) => item.status === "pending");
+          const pending = approvals?.filter(needsAnswer);
           // 받지 못한 것은 없는 것으로 보지 않고 마지막으로 본 것을 둔다(#388).
           if (active) setByComputer((current) => ({ ...current, [id ?? ""]: { chats: chatData.chats || [], pending: pending ?? current[id ?? ""]?.pending ?? [] } }));
         }).catch(() => { nextAt.set(id, Date.now() + RETRY_AFTER_FAILURE_MS); });

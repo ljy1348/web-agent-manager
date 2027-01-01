@@ -9,7 +9,7 @@ import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { SlackNotifier } from "../src/server/services/slack";
 import { createToolRouter } from "../src/server/routes/tool-routes";
-import { tomlServerBlock } from "../src/server/services/toml-mcp";
+import { changeTomlServer } from "../src/server/services/toml-mcp";
 import { mode } from "./support/platform";
 
 function fixture(): { dataDir: string; database: AppDatabase; vault: CredentialVault; config: ReturnType<typeof loadConfig> } {
@@ -77,13 +77,14 @@ describe("WAM credential vault", () => {
     const codexHttp = vault.replaceMcpSecrets("codex", projectId, "http-api", undefined, { Authorization: "Bearer codex-secret" });
     expect(claude.env?.API_KEY).toMatch(/^\$\{WAM_VAULT_/);
     expect(grok.headers?.Authorization).toMatch(/^\$\{WAM_VAULT_/);
-    expect(codexStdio.envVars).toEqual(["API_KEY"]);
-    expect(codexHttp.envHttpHeaders?.Authorization).toMatch(/^WAM_VAULT_/);
+    expect(codexStdio.env).toEqual({ API_KEY: "API_KEY" });
+    expect(codexHttp.headers?.Authorization).toMatch(/^WAM_VAULT_/);
 
-    const stdioBlock = tomlServerBlock({ name: "stdio-api", command: "node", envVars: codexStdio.envVars }, "codex");
-    const httpBlock = tomlServerBlock({ name: "http-api", url: "https://example.com/mcp", envHttpHeaders: codexHttp.envHttpHeaders }, "codex");
-    expect(stdioBlock).toContain('env_vars = ["API_KEY"]');
-    expect(httpBlock).toContain("env_http_headers");
+    // 설정 파일에는 값 대신 Codex의 공식 참조 항목만 적는다.
+    const stdioBlock = changeTomlServer("", "stdio-api", { command: "node", ...codexStdio, referenced: true }, "codex");
+    const httpBlock = changeTomlServer("", "http-api", { url: "https://example.com/mcp", ...codexHttp, referenced: true }, "codex");
+    expect(stdioBlock).toBe('[mcp_servers."stdio-api"]\ncommand = "node"\nenv_vars = ["API_KEY"]\n');
+    expect(httpBlock).toContain("env_http_headers = { Authorization = \"WAM_VAULT_");
     expect(`${stdioBlock}${httpBlock}`).not.toContain("codex-secret");
 
     // 새로 적지 않은 종류는 돌려주지 않아, 설정 파일의 그 항목을 건드리지 않게 한다(#399).
@@ -94,6 +95,11 @@ describe("WAM credential vault", () => {
     vault.withMcpEnvironment("claude", projectId, "test:launch", (value) => { environment = { ...value }; });
     expect(Object.values(environment)).toContain("claude-secret");
     expect(Object.values(environment)).not.toContain("codex-secret");
+    expect(vault.withMcpEnvironment("codex", projectId, "test:launch", (value) => Object.values(value))).toEqual(expect.arrayContaining(["codex-secret", "Bearer codex-secret"]));
+
+    // null은 지우라는 뜻이다. 다른 종류와 다른 서버의 값은 남는다.
+    expect(vault.replaceMcpSecrets("claude", projectId, "api", null, undefined)).toEqual({ env: null });
+    expect(vault.withMcpEnvironment("claude", projectId, "test:launch", (value) => Object.values(value))).toEqual(["Bearer claude-secret"]);
   });
 
   it("Codex stdio의 같은 env 이름이 서로 다른 비밀을 요구하면 실행 전에 거부한다", () => {

@@ -1,6 +1,6 @@
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
-import type { NotificationPresentation, Notifier } from "./notifier";
+import { isTemporaryStatus, neverArrived, SEND_TIMEOUT_MS, SendLater, type NotificationPresentation, type Notifier } from "./notifier";
 import { CredentialVault } from "./credential-vault";
 
 interface SlackSettingsRow {
@@ -40,13 +40,15 @@ export class SlackNotifier implements Notifier {
       VALUES (?, ?, ?, 'sending', 1)
       ON CONFLICT(event_id) DO UPDATE SET status = 'sending', attempts = attempts + 1, updated_at = CURRENT_TIMESTAMP
     `).run(eventId, eventType, channelId);
+    let status = 0;
     const send = async (botToken: string): Promise<void> => {
       const response = await fetch("https://slack.com/api/chat.postMessage", {
         method: "POST",
         headers: { Authorization: `Bearer ${botToken}`, "Content-Type": "application/json; charset=utf-8" },
         body: JSON.stringify({ channel: channelId, text: presentation?.title ? `*${presentation.title}*\n${text}` : text, unfurl_links: false, unfurl_media: false }),
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
       });
+      status = response.status;
       const result = await response.json() as { ok?: boolean; error?: string; ts?: string };
       if (!response.ok || !result.ok) throw new Error(result.error ?? `HTTP ${response.status}`);
       this.database.prepare(`
@@ -62,6 +64,7 @@ export class SlackNotifier implements Notifier {
         UPDATE notification_deliveries SET status = 'failed', last_error = ?, updated_at = CURRENT_TIMESTAMP
         WHERE event_id = ?
       `).run(error instanceof Error ? error.message : "Slack 전송 실패", eventId);
+      if (status ? isTemporaryStatus(status) : neverArrived(error)) throw new SendLater("Slack 전송 실패");
     }
   }
 

@@ -16,7 +16,6 @@ import android.graphics.Path;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -30,13 +29,13 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
-import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Pattern;
 
 // 채팅에서 시킨 AI가 이 휴대폰의 화면을 읽고 조작하는 접근성 서비스(#372). 사용자가 접근성 설정에서 직접 켜야 한다.
 // 조작하는 동안 표시를 띄우고, 사용자가 만지면 기다리고, 멈추기를 누르면 바로 그만둔다. 잠긴 화면은 풀지 않는다.
@@ -50,11 +49,18 @@ public final class PhoneControlService extends AccessibilityService {
     private static final long SETTLE_LIMIT_MS = 4_000;
     private static final long WAKE_WAIT_MS = 30_000;
     private static final int EVENTS = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED | AccessibilityEvent.TYPE_WINDOWS_CHANGED | AccessibilityEvent.TYPE_VIEW_SCROLLED;
-    // WAM의 승인 단추와 자동 허용 스위치. AI가 자기 요청을 스스로 허용하지 못하게 한다.
-    private static final Pattern GRANT = Pattern.compile("허용|승인|allow|approve|許可|承認|允许|批准", Pattern.CASE_INSENSITIVE);
 
     private static volatile PhoneControlService running;
     private static volatile long wokenAt;
+
+    // 휴대폰에서 멈춘 채팅과 그때
+    private static final class Stop {
+        final String server;
+        final JSONObject by;
+        final long at;
+
+        Stop(String server, JSONObject by, long at) { this.server = server; this.by = by; this.at = at; }
+    }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable rest = this::rest;
@@ -62,10 +68,15 @@ public final class PhoneControlService extends AccessibilityService {
     private PhoneBar bar;
     private PhoneLink link;
     private BroadcastReceiver screenReceiver;
-    // 지금 쓰는 채팅과, 사용자가 멈춘 채팅
+    // 지금 쓰는 채팅과, 사용자가 휴대폰에서 멈춘 채팅마다 멈춘 것. 서버가 받았다고 할 때까지 남긴다.
     private volatile String user = "";
-    private volatile String stoppedUser;
+    private final ConcurrentHashMap<String, Stop> stops = new ConcurrentHashMap<>();
+    private volatile JSONObject by;
     private volatile long stoppedAt;
+    // 하던 일을 그만두라는 표시. 서버가 멈춘 것을 알게 돼 stops에서 지워도 하던 일은 끝까지 그만둔다.
+    private volatile boolean halted;
+    // 이번 일에서 확인을 마치고 조작을 시작했는지
+    private boolean acted;
     private volatile long touchedAt;
     private volatile long changedAt;
     private volatile long ownTouchUntil;
@@ -155,20 +166,28 @@ public final class PhoneControlService extends AccessibilityService {
         JSONObject reply = new JSONObject();
         try {
             if ("release".equals(request.optString("type"))) { rest(); return reply.put("status", "ok"); }
+            // 접근성을 끄는 중이면 표시 창을 띄울 수 없다.
+            if (running != this) return reply.put("status", "failed").put("message", "휴대폰 조작이 꺼지는 중입니다.");
             JSONObject by = request.optJSONObject("by");
+            this.by = by;
+            halted = false;
+            acted = false;
             user = by == null ? "" : by.optString("computer") + " " + by.optInt("chatId");
-            // 다른 채팅이 시킨 것이면 앞의 멈춤과 상관없다.
-            if (stoppedUser != null && !stoppedUser.equals(user)) stoppedUser = null;
+            // 앞서 알리지 못한 멈추기가 있으면 먼저 알린다. 그 뒤에 사용자가 다시 시킨 일인지는 서버가 안다.
+            Stop untold = stops.get(user);
+            if (untold != null) tell(user, untold);
             check();
             openScreen();
             use(by == null ? "" : by.optString("title"));
             waitForUser();
             if ("act".equals(request.optString("type"))) act(request);
             reply.put("status", "ok");
-            answerScreen(reply, request.optBoolean("screenshot"));
+            if (request.optBoolean("screenshot")) answerPicture(reply, request.optJSONArray("hide"));
+            else reply.put("screen", screen.read(displaySize()));
         } catch (StoppedException stopped) {
-            stoppedUser = null;
-            reply = new JSONObject().put("status", "stopped").put("agoMs", SystemClock.elapsedRealtime() - stoppedAt);
+            // 서버가 받았다고 할 때까지 멈춘 것을 지우지 않는다. 이 답은 늦으면 버려진다.
+            Stop stop = stops.get(user);
+            reply = new JSONObject().put("status", "stopped").put("agoMs", SystemClock.elapsedRealtime() - (stop == null ? stoppedAt : stop.at));
         } catch (ReplyException refused) {
             reply = new JSONObject().put("status", refused.status);
             if (refused.getMessage() != null) reply.put("message", refused.getMessage());
@@ -176,16 +195,31 @@ public final class PhoneControlService extends AccessibilityService {
         } catch (Exception error) {
             reply = new JSONObject().put("status", "failed").put("message", "휴대폰에서 오류가 났습니다: " + error.getClass().getSimpleName());
         }
+        if ("act".equals(request.optString("type"))) reply.put("acted", acted);
         return reply;
     }
 
-    // 사용자가 멈추기를 눌렀다. 서버에는 다음 요청의 답으로 알린다.
+    // 사용자가 멈추기를 눌렀다. 서버에 바로 알리고, 알리지 못하면 다음 요청의 답으로 알린다.
     private void stopByUser() {
-        stoppedAt = SystemClock.elapsedRealtime();
-        stoppedUser = user;
+        String stopped = user;
+        JSONObject chat = by;
+        long at = SystemClock.elapsedRealtime();
+        stoppedAt = at;
+        halted = true;
+        Stop stop = new Stop(link.server(), chat, at);
+        stops.put(stopped, stop);
+        link.tellStop(() -> tell(stopped, stop));
         bar.showStopped();
         main.removeCallbacks(rest);
         main.postDelayed(rest, 2_000);
+    }
+
+    // 멈춘 것을 서버에 알리고, 받았으면 지운다.
+    private boolean tell(String user, Stop stop) {
+        if (stops.get(user) != stop) return true;
+        if (stop.by != null && !link.stopped(stop.server, stop.by, stop.at)) return false;
+        stops.remove(user, stop);
+        return true;
     }
 
     // 다 썼다. 표시를 거두고, 배터리를 쓰지 않게 화면 변화도 더 받지 않는다.
@@ -211,7 +245,7 @@ public final class PhoneControlService extends AccessibilityService {
         setServiceInfo(info);
     }
 
-    private void check() throws StoppedException { if (stoppedUser != null) throw new StoppedException(); }
+    private void check() throws StoppedException { if (halted || stops.containsKey(user)) throw new StoppedException(); }
 
     // 잠겨 있으면 풀지 않고 알린다. 꺼져 있기만 하면 켠다.
     @SuppressLint("WakelockTimeout")
@@ -256,11 +290,12 @@ public final class PhoneControlService extends AccessibilityService {
 
     private void act(JSONObject request) throws Exception {
         String action = request.optString("action");
+        boolean allowed = confirm(request, action);
+        acted = true;
         if ("back".equals(action)) press(GLOBAL_ACTION_BACK);
         else if ("home".equals(action)) press(GLOBAL_ACTION_HOME);
         else if ("recents".equals(action)) press(GLOBAL_ACTION_RECENTS);
         else {
-            if (!screen.sameApp()) throw new ReplyException("changed", null);
             Target at = target(request.optJSONObject("at"));
             Target to = target(request.optJSONObject("to"));
             switch (action) {
@@ -268,11 +303,35 @@ public final class PhoneControlService extends AccessibilityService {
                 case "long_press": longPress(at); break;
                 case "drag": drag(at.point, to.point); break;
                 case "swipe": swipe(at, request.optString("direction")); break;
-                case "type": type(at, request.optString("text"), request.optBoolean("submit")); break;
+                case "type": type(at, request.optString("text"), request.optBoolean("submit"), allowed); break;
                 default: throw new ReplyException("failed", "이 앱이 모르는 조작입니다. 사용자에게 앱을 새 버전으로 바꾸어 달라고 알리세요.");
             }
         }
         settle();
+    }
+
+    // 누르기 바로 앞에 지금 화면을 서버에 보내 해도 되는지 묻는다. 무엇을 물어야 하고 무엇을 허용했는지는 서버만 안다.
+    // 묻는 사이에 화면이 바뀌었거나 사용자가 만졌으면 다시 묻는다. 여기서 changed로 끝나면 아무것도 누르지 않은 것이다.
+    // 결제를 허용한 것이면(clock) true다.
+    private boolean confirm(JSONObject request, String action) throws Exception {
+        boolean aims = request.has("at");
+        boolean free = "swipe".equals(action) && request.getJSONObject("at").optString("ref").isEmpty();
+        for (int turn = 0; turn < 5; turn++) {
+            waitForUser();
+            long asked = SystemClock.elapsedRealtime();
+            JSONObject seen = aims ? screen.read(displaySize()) : null;
+            JSONObject verdict = link.check(request.optString("id"), seen);
+            check();
+            if (verdict == null) throw new ReplyException("failed", "서버에 확인받지 못해 누르지 않았습니다. 휴대폰의 인터넷이 느리거나 끊겼을 수 있습니다. 잠시 뒤 다시 하세요.");
+            if (!verdict.optBoolean("go")) break;
+            if (touchedAt > asked) continue;
+            if (seen == null || PhoneScreen.same(seen, screen.read(displaySize()), verdict.optString("clock"), free ? null : request.optJSONObject("at"), request.optJSONObject("to"))) {
+                // 다시 읽는 사이에 멈췄으면 누르지 않는다.
+                check();
+                return verdict.has("clock");
+            }
+        }
+        throw new ReplyException("changed", null);
     }
 
     private void press(int global) throws Exception { if (!performGlobalAction(global)) throw new ReplyException("failed", null); }
@@ -285,7 +344,7 @@ public final class PhoneControlService extends AccessibilityService {
         Target(AccessibilityNodeInfo node, Point point, boolean byRef) { this.node = node; this.point = point; this.byRef = byRef; }
     }
 
-    // 서버가 고른 것이 지금도 그대로 있는지 확인하고 찾는다. WAM의 승인 단추면 하지 않는다.
+    // 방금 읽고 확인받은 화면에서 찾는다.
     private Target target(JSONObject value) throws Exception {
         if (value == null) return null;
         String ref = value.optString("ref");
@@ -294,33 +353,21 @@ public final class PhoneControlService extends AccessibilityService {
             Point point = screen.toScreen(value.optDouble("x"), value.optDouble("y"));
             target = new Target(screen.at(point), point, false);
         } else {
-            AccessibilityNodeInfo node = screen.find(ref, value.optString("name"));
+            AccessibilityNodeInfo node = screen.find(ref);
             Rect box = node == null ? new Rect() : screen.boxOf(node);
             if (box.isEmpty()) throw new ReplyException("changed", null);
             target = new Target(node, new Point(box.centerX(), box.centerY()), true);
         }
-        if (target.node != null && GRANT.matcher(PhoneScreen.nameOf(target.node)).find() && showsWam()) {
-            throw new ReplyException("refused", "WAM의 승인과 자동 허용은 사용자가 직접 눌러야 합니다. 사용자에게 알리세요.");
-        }
         return target;
-    }
-
-    // WAM 앱이거나, 브라우저로 연 WAM인지. 주소창은 굴리면 숨으므로 페이지의 제목으로도 본다.
-    private boolean showsWam() {
-        if (getPackageName().equals(screen.shownPackage())) return true;
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        String host = Uri.parse(ServerConfig.getBaseUrl(this)).getHost();
-        return root != null && (says(root, "web-agent-manager") || host != null && says(root, host));
-    }
-
-    private static boolean says(AccessibilityNodeInfo root, String text) {
-        List<AccessibilityNodeInfo> found = root.findAccessibilityNodeInfosByText(text);
-        return found != null && !found.isEmpty();
     }
 
     private void tap(Target at) throws Exception {
         // 표시나 키보드에 가려도 되게, 단추면 누르라고 바로 시킨다. 자리만 준 것은 그 자리를 누른다.
-        if (at.byRef && at.node.isClickable() && at.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return;
+        // 단추가 받지 않았을 때 말없이 그 자리를 누르면 위에 겹친 다른 것이 눌릴 수 있다.
+        if (at.byRef && at.node.isClickable()) {
+            if (!at.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) throw new ReplyException("failed", "이 단추는 번호로 눌리지 않습니다. 화면을 다시 읽고 x, y로 누르세요.");
+            return;
+        }
         gesture(point(at.point), 60);
     }
 
@@ -335,35 +382,19 @@ public final class PhoneControlService extends AccessibilityService {
         Point middle = at != null && !at.byRef ? at.point : new Point(box.centerX(), box.centerY());
         int dx = "left".equals(direction) ? -1 : "right".equals(direction) ? 1 : 0;
         int dy = "up".equals(direction) ? -1 : "down".equals(direction) ? 1 : 0;
-        int reachX = box.width() * 3 / 10;
-        int reachY = box.height() * 3 / 10;
-        // 화면 끝에서 시작하면 안드로이드의 뒤로 가기나 알림 창이 되므로 안쪽에서만 움직인다.
-        Point from = inside(middle.x - dx * reachX, middle.y - dy * reachY);
-        Point to = inside(middle.x + dx * reachX, middle.y + dy * reachY);
-        gesture(line(from, to), 250);
+        int shortest = Math.round(48 * getResources().getDisplayMetrics().density);
+        int[] line = PhoneScreen.flick(middle.x, middle.y, box.width() * 3 / 10, box.height() * 3 / 10, dx, dy, screen.display().width(), screen.display().height(), shortest);
+        gesture(line(new Point(line[0], line[1]), new Point(line[2], line[3])), 250);
     }
 
-    private Point inside(int x, int y) {
-        Rect display = screen.display();
-        int edgeX = display.width() / 12;
-        int edgeY = display.height() / 12;
-        return new Point(Math.max(edgeX, Math.min(display.width() - edgeX, x)), Math.max(edgeY, Math.min(display.height() - edgeY, y)));
-    }
-
-    // 칸의 글을 바꾼다. 자리만 준 것이면 눌러서 글을 받는 칸을 찾는다.
-    private void type(Target at, String text, boolean submit) throws Exception {
+    // 칸의 글을 바꾼다. 칸이 아니면 누르지 않는다. 결제를 허용한 것이면(written) 글은 이미 들어 있으므로, 사용자가 본 그대로 확인만 누른다.
+    private void type(Target at, String text, boolean submit, boolean written) throws Exception {
         AccessibilityNodeInfo field = at.node;
-        if (field == null || !field.isEditable()) {
-            tap(at);
-            pause(700);
-            AccessibilityNodeInfo root = getRootInActiveWindow();
-            field = root == null ? null : root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-        }
-        if (field == null) throw new ReplyException("failed", "글을 넣을 칸을 찾지 못했습니다.");
+        if (field == null || !field.isEditable()) throw new ReplyException("failed", "글을 넣을 칸을 찾지 못했습니다.");
         field.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         Bundle value = new Bundle();
         value.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-        if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, value)) throw new ReplyException("failed", "이 칸에는 글을 넣지 못했습니다. 화면의 키보드를 눌러 보세요.");
+        if (!written && !field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, value)) throw new ReplyException("failed", "이 칸에는 글을 넣지 못했습니다. 화면의 키보드를 눌러 보세요.");
         if (!submit) return;
         pause(300);
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId())) {
@@ -377,7 +408,8 @@ public final class PhoneControlService extends AccessibilityService {
         touch(bounds(from, to), () -> {
             GestureDescription.StrokeDescription hold = new GestureDescription.StrokeDescription(point(from), 0, 700, true);
             send(hold);
-            GestureDescription.StrokeDescription move = hold.continueStroke(line(from, to), 0, 700, true);
+            // 이어지는 손짓은 앞 손짓이 끝난 자리에서 시작해야 한다. 한 점만 달라도 안드로이드가 거둔다. point는 오른쪽 옆 점에서 끝난다.
+            GestureDescription.StrokeDescription move = hold.continueStroke(line(new Point(from.x + 1, from.y), to), 0, 700, true);
             send(move);
             send(move.continueStroke(point(to), 0, 200, false));
         });
@@ -415,12 +447,12 @@ public final class PhoneControlService extends AccessibilityService {
 
     // 멈추기 표시에 닿지 않게 비켜 두고 손짓을 보낸다. 그동안의 손길은 사용자의 것으로 보지 않는다.
     private void touch(Rect area, Strokes strokes) throws Exception {
-        bar.letThrough(area, true);
         try {
+            if (bar.giveWay(area)) pause(100);
             strokes.send();
         } finally {
             ownTouchUntil = SystemClock.uptimeMillis() + 300;
-            bar.letThrough(area, false);
+            bar.comeBack();
         }
     }
 
@@ -454,13 +486,21 @@ public final class PhoneControlService extends AccessibilityService {
         return size;
     }
 
-    // 지금 화면의 글을 담고, 시켰으면 사진도 담는다. 사진은 이 답에만 싣고 휴대폰에 남기지 않는다.
-    private void answerScreen(JSONObject reply, boolean screenshot) throws Exception {
-        reply.put("screen", screen.read(displaySize()));
-        if (!screenshot) return;
+    // 지금 화면의 글과 사진을 담는다. 가릴 자리(hide)는 서버가 정한다. 찍는 사이에 칸이 움직였으면 다시 찍는다. 사진은 이 답에만 싣고 휴대폰에 남기지 않는다.
+    private void answerPicture(JSONObject reply, JSONArray hide) throws Exception {
+        JSONObject before = screen.read(displaySize());
+        reply.put("screen", before);
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) { reply.put("message", "안드로이드 11부터 화면 사진을 볼 수 있습니다."); return; }
-        Bitmap picture = capture();
+        Bitmap picture = null;
+        for (int turn = 0; turn < 3 && picture == null; turn++) {
+            picture = capture();
+            JSONObject after = screen.read(displaySize());
+            reply.put("screen", after);
+            if (picture == null) break;
+            if (!PhoneScreen.fields(before).equals(PhoneScreen.fields(after))) { picture.recycle(); picture = null; before = after; if (turn == 2) throw new ReplyException("failed", "화면이 계속 움직여 사진을 찍지 못했습니다. 글로 읽어 보세요."); }
+        }
         if (picture == null || PhonePicture.isBlank(picture)) { reply.put("imageBlocked", true); return; }
+        picture = PhonePicture.hide(picture, hide, screen.shown(), screen.scale());
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         picture.compress(Bitmap.CompressFormat.JPEG, 75, bytes);
         picture.recycle();

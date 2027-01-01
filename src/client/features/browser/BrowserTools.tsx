@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { CircleAlert, Keyboard, MousePointerClick } from "lucide-react";
 import { withoutQuery, type BrowserDevice, type BrowserPick, type BrowserProblem } from "../../../shared/browser";
-import { api } from "../../api";
+import { apiOn } from "../../api";
 import { t } from "../../lib/i18n";
 
 // 채팅 입력창에 넣을 글과 캡처. 보내는 것은 사용자가 확인한 뒤에 한다.
@@ -29,12 +29,12 @@ export function BrowserTools({ problems, showProblems, onProblems, picking, onPi
 }
 
 // 지금 화면에서 난 오류를 보여주고 채팅으로 보낸다.
-export function BrowserProblemList({ chatId, url, count, onAsk }: { chatId: number; url: string; count: number; onAsk: AskInChat }): React.ReactElement {
+export function BrowserProblemList({ nodeId, chatId, url, count, onAsk }: { nodeId: string | null; chatId: number; url: string; count: number; onAsk: AskInChat }): React.ReactElement {
   const [problems, setProblems] = useState<BrowserProblem[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
     let active = true;
-    void api(`/chats/${chatId}/browser/problems`).then((data) => { if (active) { setProblems(data.problems); setError(""); } }).catch((caught: unknown) => { if (active) setError(caught instanceof Error ? caught.message : t("요청을 처리하지 못했습니다.")); });
+    void apiOn(nodeId, `/chats/${chatId}/browser/problems`).then((data) => { if (active) { setProblems(data.problems); setError(""); } }).catch((caught: unknown) => { if (active) setError(caught instanceof Error ? caught.message : t("요청을 처리하지 못했습니다.")); });
     return () => { active = false; };
   }, [chatId, url, count]);
   return <section className="browser-problems" aria-label={t("화면 오류")}>

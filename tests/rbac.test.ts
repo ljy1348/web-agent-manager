@@ -60,14 +60,14 @@ describe("RBAC 가드", () => {
     app.use(createOperationsRouter({} as AppDatabase, approvals, {} as never, {} as never, {} as never, {} as never, [], {} as never));
     const baseUrl = await serve(app);
 
-    const decisions = ["accept", "acceptForSession", "decline", "cancel", "dismiss"];
+    const decisions = ["accept", "acceptForSession", "decline", "cancel", "dismiss", "askAgain"];
     const responses = await Promise.all(decisions.map((decision) => fetch(`${baseUrl}/approvals/approval-1/decision`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ decision }),
     })));
 
-    expect(responses.map((response) => response.status)).toEqual([403, 403, 403, 403, 403]);
+    expect(responses.map((response) => response.status)).toEqual(decisions.map(() => 403));
     expect(decide).not.toHaveBeenCalled();
     expect(dismiss).not.toHaveBeenCalled();
     if (!temporary) return;
@@ -167,7 +167,7 @@ describe("RBAC 가드", () => {
     expect(await send("user")).toEqual([403, 403, 403, 403, 403]);
     expect(sendPrompt).not.toHaveBeenCalled();
     expect(await send("admin")).toEqual([202]);
-    expect(sendPrompt).toHaveBeenCalledWith(7, "안녕", { id: 1, username: "admin", role: "admin" });
+    expect(sendPrompt).toHaveBeenCalledWith(7, "안녕", { id: 1, username: "admin", role: "admin" }, { writtenAt: expect.any(Number) });
   });
 
   it("일반 사용자의 WebSocket 터미널 구독·raw 입력·리사이즈를 거부한다", async () => {

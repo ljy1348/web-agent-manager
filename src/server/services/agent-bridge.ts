@@ -1,3 +1,4 @@
+import type { ChatPhoneService } from "./chat-phones";
 import type { TestAccessService } from "./test-access";
 import { PROVIDER_IDS, supportsFeature } from "../../shared/providers";
 import crypto from "node:crypto";
@@ -13,7 +14,7 @@ import type { HistoryMessage, HistorySession, ModelOptions, ProviderAdapter } fr
 import type { AuthUser, Provider } from "../../shared/types";
 import type { HistoryCache } from "./history-cache";
 import type { SessionManager } from "./session-manager";
-import { endedByLimit, isLimitStillPending, isRateLimitRecovered, parseLimitResetTime, recoveryWindow } from "./rate-limit-resume";
+import { isLimitStillPending, isRateLimitRecovered, parseLimitResetTime, recoveryWindow } from "./rate-limit-resume";
 import { parseUsageResetMoment } from "./usage-reset-notifier";
 import { launchModelLabel, resolveLaunchModel, type LaunchModel } from "./launch-model";
 import { assertProviderEnabled, isProviderEnabled } from "./provider-preferences";
@@ -34,7 +35,8 @@ import { buildAssignmentTranscript } from "./assignment-transcript";
 import { writeChatAttachment } from "./chat-prompt";
 import { GoalLoopService } from "./goal-loop";
 import { SecurityScanService } from "./security-scan";
-import { ComputerUnreachableError, isUnreachable, OUTDATED_COMPUTER, turnFailure, interruptedAt, sinceInterrupt, turnOutcome, placeOptions, type TurnOutcome, type VerificationRequest } from "./verification-tasks";
+import { ComputerUnreachableError, isUnreachable, OUTDATED_COMPUTER, placeOptions, type TurnOutcome, type VerificationRequest } from "./verification-tasks";
+import { hasUnsettledTurns, lastAnswer, recordTurnEnds, requestResult, type RequestResult } from "./turn-results";
 import type { DockerState } from "../../shared/work-routing";
 import { cleanDockerLeftovers, localDockerState } from "./docker";
 import { createProjectlessWorkspace } from "./projectless";
@@ -45,7 +47,8 @@ import { BACKGROUND_FOLLOW_UP_MS, BACKGROUND_HOLD_MS, listOpenSourceDelegations 
 import { assertTaskBranch, ExternalTaskWorkspaces } from "./task-workspaces";
 import type { ChatCallerRegistry } from "./chat-caller";
 import { ChatGrants } from "./chat-grants";
-import type { ChatBrowserService } from "./chat-browser";
+import type { AgentBrowserResult, ChatBrowserService } from "./chat-browser";
+import type { BrowserComputers } from "./browser-computers";
 import type { ChatShellService } from "./chat-shells";
 import type { ComputerAccessService, WhenSent } from "./computer-access";
 import { awaitsDeviceTests, type DeviceTestService } from "./device-tests";
@@ -67,9 +70,6 @@ const UNKNOWN_REVIEW_LIMIT_MS = 60 * 60_000;
 // 풀릴 시각(모르면 멈춘 시각)에서 이만큼 지나도 이어지지 않으면 한도로 멈춘 위임을 끝낸다. 가장 긴 주간 한도보다 오래 기다리지 않는다.
 const LIMIT_RECOVERY_GRACE_MS = 60 * 60_000;
 const MAX_LIMIT_WAIT_MS = 8 * 24 * 60 * 60_000;
-// 한도를 화면에만 알리는 공급자는 턴이 끝난 뒤 화면에서 찾을 때까지 결과를 확정하지 않는다.
-const LIMIT_SCREEN_DELAY_MS = 5_000;
-const LIMIT_SCREEN_SLACK_MS = 60_000;
 const MAX_DELEGATION_TIMEOUT_SECONDS = 900;
 // 아무도 결과를 묻지 않는 fire-and-forget 위임이 completed_at 없이 남지 않도록 열린 기록만 주기 확정한다.
 const DELEGATION_SETTLE_INTERVAL_MS = 5_000;
@@ -121,9 +121,11 @@ interface AgentBridgeDependencies {
   // 사용자가 로그인해 둔 WAM 브라우저를 에이전트가 이어서 쓰게 한다(#289).
   browser?: Pick<ChatBrowserService, "agentOpen" | "agentRead" | "agentAct" | "assertCanAct">;
   shells?: Pick<ChatShellService, "agentRead" | "agentWrite">;
-  computerAccess?: Pick<ComputerAccessService, "read" | "command">;
+  computerAccess?: Pick<ComputerAccessService, "read" | "command" | "chats" | "context">;
+  phones?: Pick<ChatPhoneService, "agentList" | "agentRead" | "agentAct">;
   deviceTests?: Pick<DeviceTestService, "agentRun" | "agentStatus">;
   testAccess?: Pick<TestAccessService, "create" | "finish" | "browserChat">;
+  browserComputers?: Pick<BrowserComputers, "agent">;
   socketPath: string;
   // 취약점 검사가 고쳐 둔 글의 지문에 섞을 비밀키. 없으면 실행할 때마다 새로 만든다.
   scanSecret?: () => Buffer;
@@ -157,7 +159,6 @@ interface BridgeDelegation {
   error: string | null;
   created_at: string;
   baseline_message_count: number;
-  baseline_turn_end: string | null;
   result_json: string | null;
   completed_at: string | null;
   limit_state: string | null;
@@ -165,8 +166,8 @@ interface BridgeDelegation {
   automatic: number;
 }
 
-// 한도로 멈춘 지점(마지막 메시지와 턴 종료 시각), 멈춘 시각, 풀릴 시각. 이 지점 뒤에 나온 것만 이어서 한 일로 본다(#316).
-interface LimitStop { messageId: string | null; turnEndedAt: string | null; at: string; resetAt: string | null }
+// 한도로 멈춘 턴이 끝난 때(turn_results의 줄)와, 지금까지 알게 된 풀리는 시각(#316).
+interface LimitStop { at: string; resetAt: string | null }
 
 // ISO 시각 가운데 가장 늦은 것
 function latest(...times: Array<string | null>): string | null {
@@ -433,7 +434,7 @@ export class AgentBridge {
       if (request.method === "delegation.wait" || request.method === "delegation.send_wait") {
         const timeoutSeconds = Math.min(MAX_DELEGATION_TIMEOUT_SECONDS, Math.max(1, Number.isFinite(requestedTimeout) ? requestedTimeout : DEFAULT_DELEGATION_TIMEOUT_SECONDS));
         socket.setTimeout((timeoutSeconds + 5) * 1000, () => socket.destroy());
-      } else if (this.wantsRemote(request.params ?? {}) || request.params?.work || request.method.startsWith("orchestration.") || request.method.startsWith("browser.") || request.method.startsWith("terminal.") || request.method === "tests.run") {
+      } else if (this.wantsRemote(request.params ?? {}) || request.params?.work || request.method.startsWith("orchestration.") || request.method.startsWith("browser.") || request.method.startsWith("terminal.") || request.method.startsWith("phone.") || request.method === "tests.run") {
         // 다른 컴퓨터의 상태를 묻고 새 채팅의 CLI가 뜰 때까지 기다린다(#168, #169).
         socket.setTimeout(REMOTE_SEND_TIMEOUT_MS + 10_000, () => socket.destroy());
       }
@@ -462,15 +463,15 @@ export class AgentBridge {
     switch (request.method) {
       case "ping": return { ready: true };
       case "projects.list": return this.wantsRemote(params) && this.dependencies.remote ? this.dependencies.remote.projects(params) : this.listProjects();
-      case "chats.list": return this.listChats(params);
+      case "chats.list": return this.wantsRemote(params) ? this.computerAccess().chats(params, this.projectNameHere(params)) : this.listChats(params);
       case "models.list": return this.wantsRemote(params) && this.dependencies.remote ? this.dependencies.remote.models(params) : this.listModels(params);
-      case "context.get": return this.getContext(params);
+      case "context.get": return this.wantsRemote(params) ? this.computerAccess().context(params, this.projectNameHere(params)) : this.getContext(params);
       case "context.snapshot": return this.createSnapshot(params);
       case "computers.list": return placeOptions({ computers: async () => await this.dependencies.remote?.computers() ?? [], docker: (place) => this.dockerAt(place) });
       case "chat.move": return this.moveChat(params);
-      case "browser.open": return this.browser().agentOpen(this.browserChat(params), params.url);
-      case "browser.read": return this.browser().agentRead(this.browserChat(params), params.screenshot);
-      case "browser.act": return this.browser().agentAct(this.browserChat(params), params);
+      case "browser.open": return this.browse("open", params, (chatId, gone) => this.browser().agentOpen(chatId, params.url, gone), signal);
+      case "browser.read": return this.browse("read", params, (chatId, gone) => this.browser().agentRead(chatId, params.screenshot, gone), signal);
+      case "browser.act": return this.browse("act", params, (chatId, gone) => this.browser().agentAct(chatId, params, gone), signal);
       case "tests.run": return this.tests().agentRun(Number(params.sourceChatId), params.computers, signal);
       case "tests.status": return this.tests().agentStatus(Number(params.sourceChatId));
       case "tests.access": {
@@ -481,6 +482,9 @@ export class AgentBridge {
       case "terminal.read": return this.shells().agentRead(Number(params.sourceChatId), params);
       case "computer.read": return this.computerAccess().read(params);
       case "computer.command": return this.computerAccess().command(Number(params.sourceChatId), params, signal, whenSent);
+      case "phone.list": return this.phones().agentList(Number(params.sourceChatId));
+      case "phone.read": return this.phones().agentRead(Number(params.sourceChatId), params, signal);
+      case "phone.act": return this.phones().agentAct(Number(params.sourceChatId), params, signal);
       case "terminal.write": return this.shells().agentWrite(Number(params.sourceChatId), params, signal);
       case "memory.save": return this.memory().remember(params, this.memoryChat(params));
       case "memory.list": return { memories: this.memory().list(this.memoryChat(params).project_id) };
@@ -507,6 +511,11 @@ export class AgentBridge {
     return this.dependencies.browser;
   }
 
+  private phones(): NonNullable<AgentBridgeDependencies["phones"]> {
+    if (!this.dependencies.phones) throw new Error("이 서버에서는 휴대폰을 쓸 수 없습니다.");
+    return this.dependencies.phones;
+  }
+
   private computerAccess(): NonNullable<AgentBridgeDependencies["computerAccess"]> {
     if (!this.dependencies.computerAccess) throw new Error("이 서버에서는 다른 컴퓨터를 직접 볼 수 없습니다.");
     return this.dependencies.computerAccess;
@@ -520,6 +529,14 @@ export class AgentBridge {
   private tests(): NonNullable<AgentBridgeDependencies["deviceTests"]> {
     if (!this.dependencies.deviceTests) throw new Error("이 서버에서는 연결된 컴퓨터에서 시험할 수 없습니다.");
     return this.dependencies.deviceTests;
+  }
+
+  // 채팅에서 고른 컴퓨터의 브라우저를 쓴다(#396). 시험용 브라우저는 늘 이 컴퓨터에 있다. 도구가 기다리다 끊으면(gone) 아직 하지 않은 조작은 하지 않는다.
+  private async browse(method: "open" | "read" | "act", params: Record<string, unknown>, here: (chatId: number, gone?: AbortSignal) => Promise<AgentBrowserResult>, gone?: AbortSignal): Promise<AgentBrowserResult> {
+    const chatId = this.browserChat(params); const { browserComputers } = this.dependencies;
+    if (params.testBrowser === true && method === "open" && params.computer !== undefined) throw new Error("시험용 브라우저는 다른 컴퓨터에서 열 수 없습니다.");
+    if (params.testBrowser === true || !browserComputers) return here(chatId, gone);
+    return browserComputers.agent(chatId, method, params, (signal) => here(chatId, signal), gone);
   }
 
   // 보통은 부른 채팅의 브라우저를 쓰고, 실기기 시험 중이면 시험용 브라우저를 고를 수 있다(#371).
@@ -545,7 +562,12 @@ export class AgentBridge {
     return { ...result, message: result.state === "moved" ? "이미 이 폴더에서 일하고 있습니다." : "예약했습니다. 이제 턴을 마치세요. 뒤에서 도는 작업까지 끝나면 사용자에게 묻고, 허용하면 CLI를 새 폴더에서 다시 켠 뒤 새 메시지로 알립니다." };
   }
 
-  // 다른 컴퓨터를 지정한 위임인지 본다.
+  // 부른 곳의 프로젝트 이름. 다른 컴퓨터의 채팅을 볼 때 프로젝트를 정하지 않으면 이 이름으로 찾는다(#407).
+  private projectNameHere(params: Record<string, unknown>): string | undefined {
+    try { return this.resolveProject({ sourceChatId: params.sourceChatId, cwd: params.cwd }).name; } catch { return undefined; }
+  }
+
+  // 다른 컴퓨터를 지정한 요청인지 본다.
   private wantsRemote(params: Record<string, unknown>): boolean {
     return typeof params.computer === "string" && params.computer.trim() !== "";
   }
@@ -673,12 +695,17 @@ export class AgentBridge {
       if (!remote || !federation) throw new TextError("이 서버에서는 다른 컴퓨터에서 확인할 수 없습니다.");
       const context = { sourceChatId: chatId, depth: this.resolveDelegationLineage(null, chatId).depth + 1, project: database.prepare("SELECT p.id, p.name, p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { id: number; name: string; path: string } };
       if (targetChatId || database.prepare("SELECT 1 FROM remote_delegations WHERE idempotency_key = ?").get(key)) return remote.send({ ...params, computer: place }, { ...context, noQuestions: true, valid });
-      const deliver = async () => federation.request(place, "/agent-delegations/workspaces/receive", "POST", { branch, ...await sendBundle(federation, place, bundleFile, () => valid?.() === false) }, unpackTimeout(bundleFile, WORKSPACE_TIMEOUT_MS));
+      let sent = false; // 코드를 나눠 받았으면 옛 버전이 아니다.
+      const deliver = async () => {
+        const code = await sendBundle(federation, place, bundleFile, () => valid?.() === false); sent = "upload" in code;
+        return federation.request(place, "/agent-delegations/workspaces/receive", "POST", { branch, ...code }, unpackTimeout(bundleFile, WORKSPACE_TIMEOUT_MS));
+      };
       const reply = await deliver()
         .catch((error: unknown) => { throw isUnreachable(error) ? new ComputerUnreachableError("그 컴퓨터와 연결이 끊겨 코드를 보내지 못했습니다.", { cause: error }) : error; });
       const received = readJson<{ folder?: string; error?: string }>(reply.body) ?? {};
       // 옛 버전은 이 주소를 몰라 본문 크기 오류(413)나 화면 HTML로 답한다(#241).
       if (reply.status === 413) throw new Error(OUTDATED_COMPUTER);
+      if (sent && !received.folder && !received.error) throw new TextError("그 컴퓨터가 HTTP {status}(으)로 답했습니다.", { status: reply.status });
       if (reply.status !== 200 || !received.folder) throw new Error(received.error ?? OUTDATED_COMPUTER);
       return remote.send({ ...params, computer: place }, { ...context, workspaceBranch: branch, workspaceFolder: received.folder, noQuestions: true, valid });
     }
@@ -686,7 +713,7 @@ export class AgentBridge {
     if (!projectlessProject) throw new TextError("이 서버에서는 받은 코드를 확인할 수 없습니다.");
     const project = projectlessProject();
     const sent = database.prepare("SELECT 1 FROM delegations WHERE idempotency_key = ?").get(key);
-    const worktree = sent ? undefined : { path: await createVerificationWorkspace(project.path, branch, bundleFile), branch };
+    const worktree = sent ? undefined : { path: await createVerificationWorkspace(project.path, branch, bundleFile, true), branch };
     return this.sendDelegation({ ...params, projectId: project.id }, { allowQuestions: false, automatic: true, worktree, valid });
   }
 
@@ -747,7 +774,7 @@ export class AgentBridge {
     if (branch && !worktree) throw new Error("그 컴퓨터의 WAM이 나눠 맡긴 작업을 지원하지 않습니다.");
     // 받은 값 가운데 위임에 필요한 것만 넘긴다. 이 컴퓨터의 채팅을 부모로 꾸밀 수 없게 부모 번호는 받지 않는다.
     return this.sendDelegation({
-      prompt, idempotencyKey: params.idempotencyKey, targetChatId: params.targetChatId, projectId,
+      prompt, idempotencyKey: params.idempotencyKey, targetChatId: params.targetChatId, projectId, fromUser: params.fromUser === true,
       provider: params.provider, model: params.model, effort: params.effort, account: params.account, accountId: params.accountId, createNew: true,
     }, { allowQuestions: params.noQuestions !== true, automatic: params.noQuestions === true || Boolean(branch), valid, external: { parent, depth, reviewer: params.reviewer === true }, worktree });
   }
@@ -807,7 +834,7 @@ export class AgentBridge {
     };
   }
 
-  // 프로젝트 ID·경로·호출 위치 중 하나로 대상 프로젝트를 결정한다.
+  // 프로젝트 ID·경로·호출 채팅·호출 위치 순으로 대상 프로젝트를 결정한다.
   private resolveProject(params: Record<string, unknown>): { id: number; name: string; path: string } {
     const projectId = Number(params.projectId);
     if (Number.isInteger(projectId) && projectId > 0) {
@@ -819,6 +846,15 @@ export class AgentBridge {
     }
     const explicitPath = typeof params.projectPath === "string" ? params.projectPath : "";
     const callerCwd = typeof params.cwd === "string" ? params.cwd : "";
+    if (!explicitPath) {
+      const sourceChatId = Number(params.sourceChatId);
+      if (Number.isInteger(sourceChatId) && sourceChatId > 0) {
+        const source = this.dependencies.database.prepare(
+          "SELECT project_id AS id FROM chats WHERE id = ? AND delete_requested_at IS NULL",
+        ).get(sourceChatId) as { id: number } | undefined;
+        if (source) return this.resolveProject({ projectId: source.id });
+      }
+    }
     const candidate = explicitPath || callerCwd;
     if (candidate) {
       const actual = fs.realpathSync(candidate);
@@ -936,16 +972,19 @@ export class AgentBridge {
 
   // 채팅에 넣은 글의 턴이 끝났으면 마지막 답이나 오류를 준다. 아직이면 null이다(#164).
   private finishedTurn(chatId: number, prompt: string, since: string): TurnOutcome | null {
-    const session = this.historySession(this.resolveChat({ chatId }));
+    const chat = this.resolveChat({ chatId }); const session = this.historySession(chat);
     const messages = session?.messages ?? [];
     // CLI와 서버의 시각이 조금 달라도 찾도록 1분 여유를 둔다.
     const from = Date.parse(since) - 60_000;
     let index = messages.length - 1;
     while (index >= 0 && !(messages[index].role === "user" && Date.parse(messages[index].createdAt) >= from && deliveredPromptMatches(messages[index].content, prompt.trim()))) index -= 1;
     if (index < 0) return null;
-    const after = messages.slice(index + 1);
-    // 메시지의 시각과 견주지 않는다. Grok의 답에는 앞선 질문의 시각이 들어 있고, 시각을 읽지 못하면 기록을 읽은 때가 들어간다.
-    return turnOutcome(sinceInterrupt(after).rest, Boolean(session?.turnEndedAt && Date.parse(session.turnEndedAt) >= Date.parse(since)), Boolean(session?.limitNotice || interruptedAt(after, session)), session);
+    // 확인 중이거나, 한도가 풀리기를 기다리거나, 사용자가 중간에 멈춘 턴이면 아직이다.
+    const { end, running, turn } = requestResult(this.dependencies.database, chat, session, index);
+    if (!end || running) return null;
+    if (end.state === "error") return { error: end.detail ?? "" };
+    const answer = end.state === "answer" ? lastAnswer(turn) : undefined;
+    return answer ? { answer: answer.content } : null;
   }
 
   // 맡긴 작업, 다른 컴퓨터의 시험, 뒤에서 도는 서브 에이전트가 남아 있으면 아직 끝난 것이 아니다.
@@ -962,15 +1001,6 @@ export class AgentBridge {
   private defaultJudge(provider: Provider): Provider {
     const used = this.dependencies.database.prepare("SELECT 1 FROM chats WHERE provider = ? AND history_file IS NOT NULL LIMIT 1");
     return PROVIDER_IDS.find((id) => id !== provider && this.isSupportedProvider(id) && isProviderEnabled(this.dependencies.database, id) && used.get(id)) ?? provider;
-  }
-
-  // 이번 위임 프롬프트에 대한 턴이 끝난 시각. 아직이면 null이다. Claude는 메시지로, 나머지는 세션의 종료 시각으로 끝을 남긴다.
-  private delegationTurnEndedAt(session: HistorySession | null, before: string | null, resultMessages: HistoryMessage[], stop: LimitStop | null): string | null {
-    const end = [...resultMessages].reverse().find((message) => message.role === "assistant" && (message.kind === "turn_end" || message.kind === "turn_error"));
-    if (end) return end.createdAt;
-    const current = session?.turnEndedAt ?? null;
-    // 같은 자식을 다시 쓰면 앞선 턴의 종료 시각이 남아 있다. 전달하기 직전(before)이나 한도로 멈춘 때와 달라져야 이번 턴이 끝난 것이다.
-    return current !== (stop ? stop.turnEndedAt : before) ? current : null;
   }
 
   // 현재 세션 문맥을 만료 시각이 있는 불변 스냅샷으로 저장한다.
@@ -1141,7 +1171,7 @@ export class AgentBridge {
     const id = crypto.randomUUID();
     // 슬래시 명령은 뒤에 글을 붙이면 명령 인자가 바뀌므로 안내를 넣지 않는다.
     const parent = options.external?.parent ?? (validSourceChatId ? `#${validSourceChatId}` : null);
-    const text = options.allowQuestions && parent && !prompt.startsWith("/") ? prompt + askParentFooter(id, parent) : prompt;
+    const text = options.allowQuestions && parent && !prompt.startsWith("/") ? prompt + askParentFooter(id, parent, params.fromUser === true) : prompt;
     // 전송이 끝나기 전에 기록 동기화가 새 세션을 찾을 때도 실제 문구로 대조하도록 history_prompt를 먼저 넣는다.
     this.dependencies.database.prepare(`
       INSERT INTO delegations(
@@ -1168,9 +1198,11 @@ export class AgentBridge {
 
   // 위임 대상에게 메시지를 넣고, 완료 판정이 이 메시지 뒤의 턴만 보도록 기준을 새로 잡는다.
   private async deliverFollowUp(delegationId: string, targetChatId: number, text: string, allowed?: () => boolean): Promise<void> {
-    const session = this.historySession(this.resolveChat({ chatId: targetChatId }));
-    this.dependencies.database.prepare("UPDATE delegations SET history_prompt = ?, baseline_message_count = ?, baseline_turn_end = ?, limit_state = NULL WHERE id = ?")
-      .run(text, session?.messages.length ?? 0, session?.turnEndedAt ?? null, delegationId);
+    const chat = this.resolveChat({ chatId: targetChatId }); const session = this.historySession(chat);
+    // 같은 자식을 다시 쓰면 앞선 턴의 끝이 세션에 남아 있다. 먼저 적어 두어 이번 턴의 끝으로 보지 않게 한다(#359).
+    if (session) recordTurnEnds(this.dependencies.database, chat, session, session.messages.length);
+    this.dependencies.database.prepare("UPDATE delegations SET history_prompt = ?, baseline_message_count = ?, limit_state = NULL WHERE id = ?")
+      .run(text, session?.messages.length ?? 0, delegationId);
     const delivered = await this.dependencies.sessions.sendPrompt(targetChatId, text, null, { allowed });
     // 긴 메시지는 첨부 참조문으로 바뀌어 들어가므로 실제로 기록에 남는 문구로 고친다.
     if (typeof delivered === "string" && delivered !== text) {
@@ -1221,7 +1253,7 @@ export class AgentBridge {
   private async resolveDelegationResult(delegationId: string): Promise<unknown | null> {
     const delegation = this.dependencies.database.prepare(`
       SELECT id, source_chat_id, target_chat_id, prompt, history_prompt, status, error, created_at,
-             baseline_message_count, baseline_turn_end, result_json, completed_at, limit_state, reviewer, automatic
+             baseline_message_count, result_json, completed_at, limit_state, reviewer, automatic
       FROM delegations WHERE id = ?
     `).get(delegationId) as BridgeDelegation | undefined;
     if (!delegation) throw new TextError("작업 전달 기록을 찾을 수 없습니다.");
@@ -1243,24 +1275,16 @@ export class AgentBridge {
       if (added[index].role === "user" && deliveredPromptMatches(added[index].content, expectedPrompt)) { promptIndex = index; break; }
     }
     const resultMessages = promptIndex >= 0 ? added.slice(promptIndex + 1) : [];
-    // 한도로 멈춘 적이 있으면 그 지점 뒤에 이어서 한 것만 본다. 그 전의 진행 설명은 답이 아니다(#316).
-    const stop = delegation.limit_state ? JSON.parse(delegation.limit_state) as LimitStop : null;
-    const resumed = stop?.messageId ? resultMessages.slice(resultMessages.findIndex((message) => message.id === stop.messageId) + 1) : resultMessages;
     // 이번 위임에서 띄운 것인지는 맡긴 때로 가른다. Grok의 기록에는 메시지의 시각이 없어, 읽은 때가 대신 들어온다.
     const since = `${delegation.created_at.replace(" ", "T")}Z`;
-    const fresh = sinceInterrupt(resumed).rest;
-    // 사용자가 멈춘 턴이면 앞서 쓴 진행 글은 답이 아니다(#339).
-    const interrupted = interruptedAt(resumed, session);
-    const response = interrupted ? undefined : [...fresh].reverse().find((message) => message.role === "assistant" && message.kind !== "turn_error" && message.content.trim());
-    // 공급자가 요청을 막는 등 오류로 끝났으면 앞의 진행 설명을 답으로 여기지 않게 이유를 함께 돌려준다(#257, #339).
-    const failure = turnFailure(fresh, session);
-    const turnEnd = promptIndex >= 0 ? this.delegationTurnEndedAt(session, delegation.baseline_turn_end, fresh, stop) : null;
-    // 멈춘 턴이면 앞선 턴의 끝이 아니라 멈춘 때가 끝이다. 세션에 끝을 남기는 공급자는 이번 위임의 끝인지 확인된 때만 쓴다.
-    const endedAt = promptIndex >= 0 && interrupted && (turnEnd || !session?.turnEndedAt) ? interrupted : turnEnd;
-    const limit = endedByLimit(endedAt ? session! : {}, fresh);
-    const limited = this.settleLimit(delegation, chat, { endedAt, turnEndedAt: session?.turnEndedAt ?? null, messageId: resultMessages.at(-1)?.id ?? null, failed: Boolean(failure) }, stop, limit);
+    const outcome = requestResult(this.dependencies.database, chat, session, promptIndex < 0 ? -1 : searchFrom + promptIndex, { since });
+    // 업그레이드 뒤 처음 읽은 답도 화면을 확인할 때까지는 채팅이 꺼졌다는 이유로 버리지 않는다.
+    if (hasUnsettledTurns(this.dependencies.database, chat.id)) return null;
+    const limited = this.settleLimit(delegation, chat, outcome);
     if (limited === "failed") return this.getDelegation({ delegationId });
-    if ((response || failure) && endedAt && limited === "none"
+    const end = limited === "none" ? outcome.end : null;
+    const response = lastAnswer(outcome.turn); const failure = end?.state === "error" ? end.detail : null;
+    if (end && end.state !== "stopped" && !outcome.running && (response || failure)
       && !this.waitsForSubagents(chat, session, since)
       && !(delegation.automatic && this.waitsForCommands(chat, session, since))) {
       // 개발 서버처럼 끝나지 않는 명령도 있어 기다리지는 않고, 이번 작업에서 띄운 것이 남았다고 알린다(#351).
@@ -1282,8 +1306,9 @@ export class AgentBridge {
       return this.getDelegation({ delegationId });
     }
     // 턴이 응답도 오류 메시지도 없이 끝났으면(중단 등) 유예 뒤 실패로 확정해 무한 대기를 막는다(#339).
-    if (!response && !failure && endedAt && limited === "none" && !chat.busy
-      && Date.now() - Date.parse(endedAt) >= (interrupted ? INTERRUPTED_HOLD_MS : 5_000)
+    const interrupted = end?.state === "stopped";
+    if (end && (interrupted || (!outcome.running && !response && !failure)) && !chat.busy
+      && Date.now() - Date.parse(end.ended_at) >= (interrupted ? INTERRUPTED_HOLD_MS : 5_000)
       && !this.waitsForSubagents(chat, session, since)) {
       this.dependencies.database.prepare(`
         UPDATE delegations SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
@@ -1299,31 +1324,21 @@ export class AgentBridge {
     return null;
   }
 
-  // 한도로 멈춘 위임을 기다릴지 끝낼지 여기서만 정한다(#316). 멈춘 것을 알면 그 지점과 시각을 위임에 남기고, 그 뒤로는 남긴 것만 본다.
+  // 한도로 멈춘 위임을 기다릴지 끝낼지 여기서만 정한다(#316). 무엇으로 끝났는지는 turn_results가 정하고, 위임에는 언제까지 기다릴지만 남긴다.
   // 사용자가 정한 리뷰 모델이면 바로 끝내 다음 순위로 가게 하고, 다른 위임은 풀리기를 기다리다 기한이 지나면 끝낸다.
-  private settleLimit(delegation: BridgeDelegation, chat: BridgeChat, turn: { endedAt: string | null; turnEndedAt: string | null; messageId: string | null; failed: boolean }, stop: LimitStop | null, limit: ReturnType<typeof endedByLimit>): "none" | "waiting" | "failed" {
+  private settleLimit(delegation: BridgeDelegation, chat: BridgeChat, { end, running }: RequestResult<HistoryMessage>): "none" | "waiting" | "failed" {
     const { database, sessions } = this.dependencies;
     const now = new Date();
-    const row = database.prepare("SELECT resume_after, created_at FROM rate_limit_waits WHERE chat_id = ?").get(chat.id) as { resume_after: string | null; created_at: string } | undefined;
-    const waitedAt = row ? new Date(`${row.created_at.replace(" ", "T")}Z`) : null;
-    const endedAt = Date.parse(turn.endedAt ?? "");
-    // 대기에 오른 뒤 한참 지나 정상으로 끝난 턴은 사용자가 직접 이어서 한 것이다.
-    const wait = waitedAt && (turn.failed || !(endedAt > waitedAt.getTime() + LIMIT_SCREEN_SLACK_MS)) ? row : undefined;
-    let current = stop;
-    if (limit || wait) {
-      const reset = wait?.resume_after ?? (limit && parseLimitResetTime(limit.notice, new Date(limit.at))?.toISOString()) ?? null;
-      // 이어서 하다 다시 멈췄을 때만 지점을 옮긴다. 일하는 중에 옮기면 그사이 나온 답을 놓친다.
-      if (!stop || ((limit || turn.endedAt) && (stop.messageId !== turn.messageId || stop.turnEndedAt !== turn.turnEndedAt))) {
-        current = { messageId: turn.messageId, turnEndedAt: turn.turnEndedAt, at: limit?.at ?? waitedAt!.toISOString(), resetAt: reset };
-      }
-    } else if (!stop || turn.endedAt) {
-      // 사용자가 직접 이어서 끝냈으면 남은 대기로 "계속"을 또 보내지 않는다.
-      if (row && turn.endedAt) database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ? AND created_at = ?").run(chat.id, row.created_at);
-      return !supportsFeature("limitRecord", chat.provider) && now.getTime() - endedAt < LIMIT_SCREEN_DELAY_MS ? "waiting" : "none";
+    const wait = database.prepare("SELECT resume_after, created_at FROM rate_limit_waits WHERE chat_id = ?").get(chat.id) as { resume_after: string | null; created_at: string } | undefined;
+    if (end?.state !== "limit") {
+      // 사용자가 직접 이어서 끝냈으면 남은 대기로 "계속"을 또 보내지 않는다. 끝난 뒤에 걸린 대기는 다음 일의 것이라 둔다.
+      if (wait && end && !running && Date.parse(`${wait.created_at.replace(" ", "T")}Z`) <= Date.parse(end.ended_at)) database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ? AND created_at = ?").run(chat.id, wait.created_at);
+      return "none";
     }
-    // 여기부터는 한도로 멈춰 있고, 멈춘 지점 뒤에 끝난 턴이 없다.
-    const known = current!;
-    if (delegation.reviewer) {
+    // 여기부터는 한도로 멈춰 있고, 그 뒤에 끝난 턴이 없다. 다시 멈췄으면 새 줄이므로 시각을 새로 읽는다.
+    const notice = end.detail ?? ""; const stop = delegation.limit_state ? JSON.parse(delegation.limit_state) as LimitStop : null;
+    const known = stop?.at === end.ended_at ? stop : { at: end.ended_at, resetAt: wait?.resume_after ?? parseLimitResetTime(notice, new Date(end.ended_at))?.toISOString() ?? null };
+    if (delegation.reviewer && !running) {
       this.failLimited(delegation.id, chat.id, "리뷰 모델의 한도가 끝나 멈췄습니다. 같은 요청을 createNew와 work로 새로 맡기면 다음 순위의 모델을 고릅니다.", known.resetAt ?? new Date(now.getTime() + UNKNOWN_REVIEW_LIMIT_MS).toISOString(), true);
       return "failed";
     }
@@ -1332,7 +1347,7 @@ export class AgentBridge {
     const state = JSON.stringify(known);
     if (state !== delegation.limit_state) database.prepare("UPDATE delegations SET limit_state = ? WHERE id = ?").run(state, delegation.id);
     // 화면과 훅이 놓친 한도도 풀리면 이어서 하고, 그동안 유휴 정리가 채팅을 닫지 않게 대기 목록에 올린다. 이미 있으면 빈 시각만 채운다.
-    if (limit && current !== stop) sessions.registerRateLimitWaitFromHook?.(chat.id, isLimitStillPending(limit.notice, limit.at, now) ? limit.notice : null);
+    if (known !== stop && !running && supportsFeature("limitRecord", chat.provider)) sessions.registerRateLimitWaitFromHook?.(chat.id, isLimitStillPending(notice, end.ended_at, now) ? notice : null);
     if (chat.busy) return "waiting";
     const since = Date.parse(known.at);
     const deadline = Math.min(Math.max(since, Date.parse(known.resetAt ?? "") || 0) + LIMIT_RECOVERY_GRACE_MS, since + MAX_LIMIT_WAIT_MS);

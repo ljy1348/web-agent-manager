@@ -1,3 +1,4 @@
+import type { Provider } from "../../shared/types";
 import { PROVIDER_IDS } from "../../shared/providers";
 import Database from "better-sqlite3";
 import path from "node:path";
@@ -5,6 +6,24 @@ import type { AppConfig } from "./config";
 import { normalizeClaudeModelLabel } from "../../shared/model-label";
 
 export type AppDatabase = Database.Database;
+
+interface ChatConversation {
+  chat_id: number;
+  provider: Provider;
+  provider_session_id: string | null;
+  account_id: number;
+  account_label: string | null;
+  history_file: string | null;
+  orchestration_notified_at: string | null;
+  active: number;
+}
+
+// 채팅별로는 이전 계정부터 현재 계정까지, 대화별로는 소유한 채팅 하나만 돌려준다(#435).
+export function chatConversations(database: AppDatabase, key: { chatId: number } | { provider: Provider; sessionId: string }): ChatConversation[] {
+  const sql = "SELECT s.*, a.label AS account_label FROM chat_conversations s LEFT JOIN agent_accounts a ON a.id = s.account_id";
+  if ("chatId" in key) return database.prepare(sql + " WHERE s.chat_id = ? ORDER BY s.active, s.account_id").all(key.chatId) as ChatConversation[];
+  return database.prepare(sql + " WHERE s.provider = ? AND s.provider_session_id = ?").all(key.provider, key.sessionId) as ChatConversation[];
+}
 
 // 만료된 임시 사용자를 지우되 감사·승인 기록은 행위자만 비워 보존한다.
 // 기존 DB의 두 FK가 ON DELETE SET NULL 없이 생성돼 있어 먼저 참조를 끊지 않으면 사용자 삭제가 실패한다.
@@ -69,6 +88,15 @@ CREATE TABLE IF NOT EXISTS mobile_trust_origins (
   origin TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (device_id, origin)
+);
+
+-- AI가 조작할 수 있게 켠 휴대폰(#372). 행이 없으면 이 기능을 모르는 옛 앱이다. push_token은 자는 앱을 깨울 때 쓴다.
+CREATE TABLE IF NOT EXISTS phone_controls (
+  device_id TEXT PRIMARY KEY REFERENCES mobile_trusted_devices(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+  app_version INTEGER NOT NULL DEFAULT 0,
+  push_token TEXT,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS web_sessions (
@@ -807,6 +835,26 @@ CREATE TABLE IF NOT EXISTS computer_watch (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 다른 컴퓨터에 브라우저 자리를 만든 프로젝트(#396). 프로젝트를 지우면 그 컴퓨터에 남은 로그인도 지우고 이 줄을 뺀다.
+CREATE TABLE IF NOT EXISTS browser_seats (
+  node_id TEXT NOT NULL REFERENCES federation_nodes(id) ON DELETE CASCADE,
+  project_id INTEGER NOT NULL,
+  PRIMARY KEY (node_id, project_id)
+);
+
+-- 채팅이 자리를 만든 컴퓨터(#396). 다른 컴퓨터로 바꾼 뒤에도 앞서 허용한 사이트를 설정에서 보고 거둘 수 있게 남긴다.
+CREATE TABLE IF NOT EXISTS browser_seat_chats (
+  node_id TEXT NOT NULL REFERENCES federation_nodes(id) ON DELETE CASCADE,
+  chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  PRIMARY KEY (node_id, chat_id)
+);
+
+-- 다른 컴퓨터가 이 WAM의 자리를 알아보는 번호(#396). 연결을 다시 해도 같다.
+CREATE TABLE IF NOT EXISTS browser_seat_owner (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  owner TEXT NOT NULL
+);
+
 -- 외부 감시 서비스에 보내는 생존 신호(#274). 주소는 비밀이라 보관함에 두고 화면에는 host만 보인다.
 CREATE TABLE IF NOT EXISTS heartbeat_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -928,6 +976,25 @@ CREATE TABLE IF NOT EXISTS rate_limit_waits (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 턴이 끝날 때마다 한 줄을 checking으로 적고 무엇으로 끝났는지 한 번만 확정한다(#400). 알림, 메신저, 위임, 반복 작업은 이 줄만 읽는다.
+-- outcome은 기록에서 읽은 끝이고, 화면에서 한도를 본 것만 적은 줄은 비어 있다. notice와 held_for는 완료 알림을 보낼지와 미루는 까닭이다.
+CREATE TABLE IF NOT EXISTS turn_results (
+  chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  ended_at TEXT NOT NULL,
+  question_id TEXT,
+  asked_at TEXT,
+  next_asked_at TEXT,
+  last_message_id TEXT,
+  outcome TEXT CHECK(outcome IN ('answer', 'error', 'stopped', 'limit')),
+  detail TEXT,
+  state TEXT NOT NULL DEFAULT 'checking' CHECK(state IN ('checking', 'answer', 'error', 'stopped', 'limit')),
+  seen_at TEXT NOT NULL,
+  notice TEXT CHECK(notice IN ('wanted', 'sent', 'none')),
+  held_for TEXT,
+  PRIMARY KEY (chat_id, ended_at)
+);
+CREATE INDEX IF NOT EXISTS idx_turn_results_open ON turn_results(chat_id) WHERE state = 'checking' OR notice = 'wanted';
+
 -- 한도에 걸리면 다른 계정이나 AI의 새 채팅으로 넘길지 채팅마다 정한다(#234). provider가 비어 있으면 알아서 고른다.
 -- next_chat_id는 넘겨받은 채팅, limited_until은 그 계정을 다시 고르지 않을 시각이다.
 CREATE TABLE IF NOT EXISTS limit_handovers (
@@ -979,8 +1046,6 @@ CREATE TABLE IF NOT EXISTS delegations (
   status TEXT NOT NULL CHECK(status IN ('pending', 'sent', 'failed')),
   error TEXT,
   baseline_message_count INTEGER NOT NULL DEFAULT 0,
-  -- 전달하기 직전에 세션에 남아 있던 앞선 턴의 종료 시각
-  baseline_turn_end TEXT,
   result_json TEXT,
   completed_at TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -2321,6 +2386,9 @@ export function openDatabase(config: AppConfig): AppDatabase {
   if (!database.prepare("SELECT 1 FROM pragma_table_info('cli_prompt_automation_settings') WHERE name = 'browser_sites'").get()) {
     database.exec("ALTER TABLE cli_prompt_automation_settings ADD COLUMN browser_sites INTEGER NOT NULL DEFAULT 0");
   }
+  if (!database.prepare("SELECT 1 FROM pragma_table_info('cli_prompt_automation_settings') WHERE name = 'phone_auto'").get()) {
+    database.exec("ALTER TABLE cli_prompt_automation_settings ADD COLUMN phone_auto INTEGER NOT NULL DEFAULT 0");
+  }
   // 작업 폴더 밖 접근은 처음부터 묻는다(#268).
   if (!database.prepare("SELECT 1 FROM pragma_table_info('cli_prompt_automation_settings') WHERE name = 'ask_outside'").get()) {
     database.exec("ALTER TABLE cli_prompt_automation_settings ADD COLUMN ask_outside INTEGER NOT NULL DEFAULT 1");
@@ -2427,15 +2495,30 @@ export function openDatabase(config: AppConfig): AppDatabase {
     database.exec("ALTER TABLE chats ADD COLUMN origin TEXT NOT NULL DEFAULT 'user' CHECK(origin IN ('user', 'delegation'))");
   }
   // 삭제를 요청한 채팅은 delete_requested_at으로 바로 숨기고, 서버가 뒤에서 백업·정리를 마친 뒤 행을 지운다(#112).
-  for (const [name, type] of [["delete_requested_at", "TEXT"], ["delete_backup", "INTEGER"], ["delete_requested_by", "INTEGER"], ["delete_error", "TEXT"]]) {
+  for (const [name, type] of [["delete_requested_at", "TEXT"], ["delete_backup", "INTEGER"], ["delete_requested_by", "INTEGER"], ["delete_error", "TEXT"], ["delete_selection", "TEXT"], ["task_folder", "TEXT"]]) {
     if (!chatColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE chats ADD COLUMN ${name} ${type}`);
   }
+  // 위임받을 때 WAM이 만들어 준 작업 폴더. 나중에 다른 폴더를 붙여도 바뀌지 않아, 지금 쓰는 폴더가 그것인지 견줄 수 있다(#170).
+  database.exec(`
+    CREATE TRIGGER IF NOT EXISTS remember_task_folder AFTER INSERT ON chats WHEN NEW.origin = 'delegation' AND NEW.worktree_path IS NOT NULL
+    BEGIN
+      UPDATE chats SET task_folder = NEW.worktree_path WHERE id = NEW.id;
+    END;
+  `);
+  // 채팅이 사라져도 잠긴 사본의 정리는 이어 가도록 백업 번호만 남긴다(#402).
+  database.exec("CREATE TABLE IF NOT EXISTS pending_auto_backup_cleanup (backup_id TEXT PRIMARY KEY)");
   // 채팅마다 켜고 끄는 오케스트레이션(#170). 켠 사실은 에이전트에게 한 번만 알린다.
   for (const [name, type] of [["orchestration_enabled", "INTEGER NOT NULL DEFAULT 0"], ["orchestration_notified_at", "TEXT"], ["allow_outside", "INTEGER NOT NULL DEFAULT 0"],
     // 이 채팅의 AI가 브라우저에서 결제까지 묻지 않고 한다(#346).
     ["browser_auto", "INTEGER NOT NULL DEFAULT 0"],
     // 사이트 조작만 묻지 않고 한다. 결제는 묻는다(#394).
     ["browser_sites", "INTEGER NOT NULL DEFAULT 0"],
+    // 이 채팅의 AI가 휴대폰에서 결제까지 묻지 않고 한다(#372).
+    ["phone_auto", "INTEGER NOT NULL DEFAULT 0"],
+    // 사용자가 휴대폰 조작을 멈춘 때와, 마지막으로 나간 사용자의 글을 쓴 때(밀리초). 멈춘 뒤에 쓴 글이 나가면 이어서 한다.
+    ["phone_stopped_at", "INTEGER NOT NULL DEFAULT 0"], ["user_wrote_at", "INTEGER NOT NULL DEFAULT 0"],
+    // 브라우저를 열 연결된 컴퓨터(#396). 비어 있으면 이 컴퓨터다. 연결을 해제해도 비우지 않아 말없이 바뀌지 않는다.
+    ["browser_node", "TEXT"],
     // 이 채팅에서 따로 정한 리뷰 모델(#316). 비어 있으면 설정을 따른다.
     ["review_models", "TEXT"],
     // last_error에 값이 끼었을 때의 틀과 값(#280).
@@ -2465,9 +2548,6 @@ export function openDatabase(config: AppConfig): AppDatabase {
   if (!delegationColumns.some((column) => column.name === "baseline_message_count")) {
     database.exec("ALTER TABLE delegations ADD COLUMN baseline_message_count INTEGER NOT NULL DEFAULT 0");
   }
-  if (!delegationColumns.some((column) => column.name === "baseline_turn_end")) {
-    database.exec("ALTER TABLE delegations ADD COLUMN baseline_turn_end TEXT");
-  }
   if (!delegationColumns.some((column) => column.name === "result_json")) {
     database.exec("ALTER TABLE delegations ADD COLUMN result_json TEXT");
   }
@@ -2481,13 +2561,28 @@ export function openDatabase(config: AppConfig): AppDatabase {
   if (!delegationColumns.some((column) => column.name === "limited_until")) {
     database.exec("ALTER TABLE delegations ADD COLUMN limited_until TEXT");
   }
-  // 한도로 멈춘 지점과 시각(JSON). 대기 목록은 재개하려는 순간 지워지므로 멈췄다는 사실은 위임에 남긴다(#316).
+  // 한도로 멈춘 턴이 끝난 때와, 지금까지 알게 된 풀리는 시각(JSON). 언제까지 기다릴지 정하는 데 쓴다(#316).
   if (!delegationColumns.some((column) => column.name === "limit_state")) {
     database.exec("ALTER TABLE delegations ADD COLUMN limit_state TEXT");
   }
   // 사용자가 정한 리뷰 모델로 맡긴 위임인지. 다른 컴퓨터에서 받은 위임은 고른 기록(route_json)이 없어 따로 둔다(#316).
   if (!delegationColumns.some((column) => column.name === "reviewer")) {
     database.exec("ALTER TABLE delegations ADD COLUMN reviewer INTEGER NOT NULL DEFAULT 0");
+  }
+  // 채팅마다 하나뿐이던 한도 시각과, 위임을 전달하기 직전의 턴 끝을 turn_results로 옮긴다(#400). 옮긴 끝은 질문을 모르므로 새 요청의 끝으로 읽히지 않는다.
+  const noteResults = (outcome: "'answer'" | "NULL", from: string): void => {
+    database.exec(`INSERT OR IGNORE INTO turn_results(chat_id, ended_at, outcome, state, seen_at, notice)
+      SELECT chat_id, at, ${outcome}, COALESCE(${outcome}, 'limit'), at, 'none' FROM (${from}) WHERE at IS NOT NULL`);
+  };
+  if (chatColumns.some((column) => column.name === "limited_at")) {
+    noteResults("NULL", "SELECT id AS chat_id, strftime('%Y-%m-%dT%H:%M:%fZ', limited_at) AS at FROM chats");
+    database.exec("ALTER TABLE chats DROP COLUMN limited_at");
+  }
+  // limited_at이 생기기 전 버전에서 바로 올라오면 대기 목록만 남아 있다.
+  noteResults("NULL", "SELECT w.chat_id, strftime('%Y-%m-%dT%H:%M:%fZ', w.created_at) AS at FROM rate_limit_waits w WHERE NOT EXISTS (SELECT 1 FROM turn_results r WHERE r.chat_id = w.chat_id)");
+  if (delegationColumns.some((column) => column.name === "baseline_turn_end")) {
+    noteResults("'answer'", "SELECT target_chat_id AS chat_id, strftime('%Y-%m-%dT%H:%M:%fZ', baseline_turn_end) AS at FROM delegations WHERE completed_at IS NULL AND status <> 'failed'");
+    database.exec("ALTER TABLE delegations DROP COLUMN baseline_turn_end");
   }
   // 답을 사람이나 부모가 아니라 WAM이 바로 쓰는 위임인지. 뒤에서 도는 명령의 결과까지 기다린다(#359).
   if (!delegationColumns.some((column) => column.name === "automatic")) {
@@ -2823,6 +2918,10 @@ function migrateAgentAccounts(database: AppDatabase): void {
   if (!promptQueueColumns.some((column) => column.name === "request_fingerprint")) {
     database.exec("ALTER TABLE chat_prompt_queue ADD COLUMN request_fingerprint TEXT");
   }
+  // 사용자가 직접 쓴 글이면 쓴 때(밀리초). PR 의견처럼 WAM이 대신 넣은 글은 0이다(#372).
+  if (!promptQueueColumns.some((column) => column.name === "written_at")) {
+    database.exec("ALTER TABLE chat_prompt_queue ADD COLUMN written_at INTEGER NOT NULL DEFAULT 0");
+  }
   database.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_prompt_queue_idempotency ON chat_prompt_queue(idempotency_key) WHERE idempotency_key IS NOT NULL");
   // 수동 중단(interrupt)으로 자동 배출이 일시 정지된 채팅은 서버 재시작 뒤에도 보류 상태를 유지한다.
   database.exec(`
@@ -2842,6 +2941,37 @@ function migrateAgentAccounts(database: AppDatabase): void {
       PRIMARY KEY (chat_id, account_id)
     );
   `);
+  const savedColumns = database.prepare("PRAGMA table_info(chat_account_sessions)").all() as Array<{ name: string }>;
+  if (!savedColumns.some((column) => column.name === "orchestration_notified_at")) {
+    database.exec("ALTER TABLE chat_account_sessions ADD COLUMN orchestration_notified_at TEXT");
+  }
+  // 예전 복원으로 중복된 연결은 현재 채팅을 우선한다. 현재 대화가 되면 이전 연결도 같은 문장에서 끊는다.
+  database.exec(`
+    DELETE FROM chat_account_sessions AS s WHERE EXISTS (
+      SELECT 1 FROM chats c WHERE c.provider = s.provider AND c.provider_session_id = s.provider_session_id
+    ) OR rowid NOT IN (SELECT MAX(rowid) FROM chat_account_sessions GROUP BY provider, provider_session_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_saved_session_owner ON chat_account_sessions(provider, provider_session_id);
+    CREATE TRIGGER IF NOT EXISTS claim_new_conversation AFTER INSERT ON chats WHEN NEW.provider_session_id IS NOT NULL
+    BEGIN
+      DELETE FROM chat_account_sessions WHERE provider = NEW.provider AND provider_session_id = NEW.provider_session_id;
+    END;
+    -- CLI에서 /clear나 /resume으로 대화가 바뀌면, 오케스트레이션 안내를 들었는지도 그 대화의 것으로 바꾼다. 번호를 처음 알게 된 것은 같은 대화다.
+    CREATE TRIGGER IF NOT EXISTS claim_changed_conversation AFTER UPDATE OF provider_session_id ON chats
+    WHEN OLD.provider_session_id IS NOT NEW.provider_session_id
+    BEGIN
+      UPDATE chats SET orchestration_notified_at = (
+        SELECT orchestration_notified_at FROM chat_account_sessions WHERE provider = NEW.provider AND provider_session_id = NEW.provider_session_id
+      ) WHERE id = NEW.id AND OLD.provider_session_id IS NOT NULL;
+      DELETE FROM chat_account_sessions WHERE provider = NEW.provider AND provider_session_id = NEW.provider_session_id;
+    END;
+    CREATE VIEW IF NOT EXISTS chat_conversations AS
+      SELECT id AS chat_id, provider, provider_session_id,
+        COALESCE(account_id, (SELECT id FROM agent_accounts a WHERE a.provider = chats.provider AND a.is_default = 1)) AS account_id,
+        history_file, orchestration_notified_at, 1 AS active FROM chats
+      UNION ALL
+      SELECT chat_id, provider, provider_session_id, account_id, history_file, orchestration_notified_at, 0 FROM chat_account_sessions s
+      WHERE NOT EXISTS (SELECT 1 FROM chats c WHERE c.provider = s.provider AND c.provider_session_id = s.provider_session_id);
+  `);
   // 삭제된 Codex 원본 채팅이 살아있는 분기(history_base)의 기반 롤아웃으로 남아 있어야 할 때,
   // history-sync가 해당 세션을 다시 목록에 부활시키지 않도록 기록한다.
   database.exec(`
@@ -2851,6 +2981,20 @@ function migrateAgentAccounts(database: AppDatabase): void {
       history_file TEXT NOT NULL,
       deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (provider, provider_session_id)
+    );
+  `);
+  // 훅으로 온 권한 요청의 답을 기다리는 시간(#432). 기본값은 shared/approval-wait.ts와 같다.
+  if (!database.prepare("SELECT 1 FROM pragma_table_info('cli_prompt_automation_settings') WHERE name = 'approval_wait_minutes'").get()) {
+    database.exec("ALTER TABLE cli_prompt_automation_settings ADD COLUMN approval_wait_minutes INTEGER NOT NULL DEFAULT 60");
+  }
+  // AI가 돌아간 뒤에도 답을 기다리는 브라우저·휴대폰·명령·터미널의 승인 요청(#449). 서버를 다시 켜면 이것을 보고 채팅이 다시 묻게 한다. 무엇을 물었는지는 적지 않는다.
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS tool_requests (
+      id TEXT PRIMARY KEY,
+      chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      tool TEXT NOT NULL,
+      asked_at INTEGER NOT NULL,
+      waited_at INTEGER NOT NULL
     );
   `);
 }

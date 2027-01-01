@@ -1,9 +1,11 @@
 import type { AppDatabase } from "../core/database";
+import { writeAudit } from "../core/audit";
 import type { Provider, UsageWindow } from "../../shared/types";
 import type { ProviderAdapter } from "../providers/provider";
 import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { SessionManager } from "./session-manager";
+import { hasUnsettledTurns, lastLimitNotice, type TurnMessage } from "./turn-results";
 import { parseUsageResetMoment } from "./usage-reset-notifier";
 
 // 지정 순간이 timeZone에서 어떻게 보이는지를 기준으로, 그 순간과 UTC 사이의 오차(ms)를 구한다.
@@ -133,16 +135,13 @@ export function parseLimitResetTime(text: string, now: Date): Date | null {
   return (dated && parseUsageResetMoment(dated[0], now)) || parseResetTime(line, now);
 }
 
-interface LimitMessage { role: string; kind: string; content: string; createdAt: string }
-
-function lastLimitNotice(messages: LimitMessage[]): LimitMessage | null {
-  const last = [...messages].reverse().find((message) => message.role === "user" || message.kind === "informational" && /^Usage limit reached\b.*\bcontinue automatically\b/i.test(message.content));
-  return last && last.role !== "user" ? last : null;
-}
+// 한도가 풀리면 채팅에 보내는 글과, 보낸 것을 남기는 감사 기록의 이름. 메신저가 새로 시킨 일과 구분하는 데 쓴다(#400).
+export const RESUME_PROMPT = "계속";
+export const RESUME_AUDIT = "chat.limit_resume";
 
 // Claude는 한도에 닿으면 오류 대신 정리 답변을 하고 이 안내로 턴을 끝내기도 한다(#220). CLI가 직접 남긴 안내 줄만 보며,
 // 그 뒤에 새 말이 있거나 이어갈 시각이 이미 지났으면 대기로 보지 않는다.
-export function pendingLimitNotice(messages: LimitMessage[], now: Date): string | null {
+export function pendingLimitNotice(messages: Omit<TurnMessage, "id">[], now: Date): string | null {
   const last = lastLimitNotice(messages);
   if (!last) return null;
   const resetAt = parseLimitResetTime(last.content, new Date(last.createdAt));
@@ -158,15 +157,6 @@ export function isLimitStillPending(notice: string, endedAt: string, now: Date):
   if (Number.isNaN(ended.getTime())) return false;
   const resetAt = parseLimitResetTime(notice, ended);
   return resetAt ? resetAt > now : now.getTime() - ended.getTime() < UNKNOWN_RESET_REST_MS;
-}
-
-// 한도 때문에 멈춘 턴이면 기록에 남은 안내와 시각을 돌려준다(#316). 이미 일어난 일이라 시간이 지나도 답이 바뀌지 않는다.
-// 언제 풀리는지는 재개와 모델 선택에서만 따진다. 화면에만 한도를 알리는 공급자는 null이고, 대기 목록으로만 안다.
-export function endedByLimit(session: { limitNotice?: string | null; turnEndedAt?: string | null }, messages: LimitMessage[]): { notice: string; at: string } | null {
-  if (session.limitNotice && session.turnEndedAt) return { notice: session.limitNotice, at: session.turnEndedAt };
-  const last = [...messages].reverse().find((message) => message.role === "assistant" || message.role === "user");
-  const told = last?.kind === "turn_error" && /\bhit your\b.*\blimit\b/i.test(last.content) ? last : lastLimitNotice(messages);
-  return told ? { notice: told.content, at: told.createdAt } : null;
 }
 
 // 공급자의 대표 창을 상세 JSON에서 골라 자동 재개에 사용한다. usage_status의 평탄화 값은 예전
@@ -218,6 +208,7 @@ export function recoveryWindow(adapter: Pick<ProviderAdapter, "id" | "usageWindo
 // 판단된다.
 export class RateLimitResumeService {
   private timer?: NodeJS.Timeout;
+  private ticking = false;
   private readonly adapters: Map<Provider, ProviderAdapter>;
 
   constructor(
@@ -241,7 +232,15 @@ export class RateLimitResumeService {
     if (this.timer) clearInterval(this.timer);
   }
 
+  // 앞 차례가 아직 보내는 중이면 건너뛴다. 되돌려 놓은 대기를 겹쳐 보내지 않는다.
   private async tick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try { await this.resumeRecovered(); } finally { this.ticking = false; }
+  }
+
+  // 한도가 풀린 채팅을 찾아 이어 가게 한다.
+  private async resumeRecovered(): Promise<void> {
     // 한도는 계정마다 따로 차오르므로, 대기 중인 채팅이 실제로 쓰는 계정의 사용량과 맞춰봐야 한다.
     const waits = this.database.prepare(`
       SELECT w.chat_id AS chatId, w.provider, w.resume_after AS resumeAfter, w.created_at AS createdAt,
@@ -287,18 +286,34 @@ export class RateLimitResumeService {
 
   // 대기 목록을 정리하고, 종료·오류·busy 상태가 아닌 실제 실행 중 터미널에만 "계속"을 보낸다.
   // 앞 채팅에 보내는 동안 취소되거나 새 대기로 바뀐 건은 건너뛴다.
-  private async resumeChat({ chatId, createdAt }: { chatId: number; createdAt: string }): Promise<boolean> {
+  private async resumeChat({ chatId, createdAt, provider, resumeAfter }: { chatId: number; createdAt: string; provider: Provider; resumeAfter: string | null }): Promise<boolean> {
+    let taken = false; let sent = false; let retry = false;
     try {
       // 판정하지 못했으면 대기를 그대로 두고 다음 주기에 다시 한다.
       await this.beforeResume?.(chatId);
-      if (!this.database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ? AND created_at = ?").run(chatId, createdAt).changes) return false;
-      const sent = await this.sessions.sendPromptIfRunning(chatId, "계속", null, () => !isResumeCancelled(this.database, chatId));
-      if (!sent) console.info("[web-agent-manager:rate-limit]", "resume-skipped", { chatId });
-      return sent;
+      if (hasUnsettledTurns(this.database, chatId)) return false;
+      taken = this.database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ? AND created_at = ? AND provider = ? AND resume_after IS ?")
+        .run(chatId, createdAt, provider, resumeAfter).changes > 0;
+      if (!taken) return false;
+      // 입력 순서를 기다리는 동안 취소되거나 새 턴의 확인이 시작됐을 수 있다.
+      sent = await this.sessions.sendPromptIfRunning(chatId, RESUME_PROMPT, null, () => {
+        if (isResumeCancelled(this.database, chatId)) return false;
+        retry = hasUnsettledTurns(this.database, chatId);
+        return !retry;
+      });
     } catch (error) {
+      retry = true;
       console.warn("[web-agent-manager:rate-limit]", "resume-failed", { chatId, error: error instanceof Error ? error.message : String(error) });
+    }
+    if (!sent) {
+      // 전송 실패나 확인 대기로 못 보냈을 때만 원래 대기를 되돌린다. 그사이 생긴 새 대기는 건드리지 않는다.
+      if (taken && retry) this.database.prepare("INSERT INTO rate_limit_waits(chat_id, provider, resume_after, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(chat_id) DO NOTHING").run(chatId, provider, resumeAfter, createdAt);
+      else if (!retry) console.info("[web-agent-manager:rate-limit]", "resume-skipped", { chatId });
       return false;
     }
+    try { writeAudit(this.database, null, RESUME_AUDIT, "chat", chatId); }
+    catch (error) { console.warn("[web-agent-manager:rate-limit]", "resume-audit-failed", { chatId, error: String(error) }); }
+    return true;
   }
 
   // 공급자당 한 번만(알림 채널들은 이벤트 ID로, 웹은 rate_limit_waits가 비면 다음 tick에 대상이 없어져

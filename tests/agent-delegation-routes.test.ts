@@ -144,6 +144,7 @@ describe("서브 에이전트 관리 API", () => {
         parentDelegationId: undefined,
         idempotencyKey: "ui-key",
         createNew: true,
+        fromUser: true,
       },
     });
     expect(database.prepare("SELECT action FROM audit_logs ORDER BY id DESC LIMIT 1").get()).toMatchObject({ action: "agent.delegation_create" });
@@ -179,7 +180,7 @@ describe("서브 에이전트 관리 API", () => {
     });
     app.use(createOperationsRouter(
       database,
-      {} as never,
+      { progress: () => ({}) } as never,
       {} as never,
       {} as never,
       {} as never,

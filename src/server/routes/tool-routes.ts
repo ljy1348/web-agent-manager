@@ -14,9 +14,9 @@ import { writeAudit } from "../core/audit";
 import { replaceConfigFile, resolveProjectPath } from "./helpers";
 import { promptCommandKind } from "../../shared/prompt-input";
 import { isProvider, PROVIDER_IDS, PROVIDER_INFO, type Provider } from "../../shared/providers";
-import { readAntigravityMcp, updateAntigravityMcp } from "../services/antigravity-mcp";
-import { changedJsonServer, isBlank, isRemoteServer, type McpChange } from "../services/mcp-change";
-import { changeTomlServer, readTomlMcpServers, removeTomlServerBlock, setTomlServerEnabled, type TomlMcpProvider } from "../services/toml-mcp";
+import { antigravityMcpFile, changedJsonServer, readJsonMcp, updateJsonMcp } from "../services/json-mcp";
+import { mcpTransport, mcpUrl, requestedChange, type McpChange, type McpRequest } from "../services/mcp-change";
+import { changeTomlServer, readTomlMcpServers, removeTomlServerBlock, type TomlMcpProvider } from "../services/toml-mcp";
 import { CredentialVault } from "../services/credential-vault";
 import { TextError } from "../core/text-error";
 import { phrase } from "../../shared/i18n";
@@ -40,16 +40,8 @@ interface ToolItem {
   details?: Record<string, unknown>;
 }
 
-interface McpInput {
-  provider: Provider;
-  projectId?: number;
-  name: string;
-  transport: "stdio" | "http" | "sse" | "ws";
-  // 요청에 적힌 값. 적지 않은 항목은 undefined다.
-  values: Pick<McpChange, "command" | "args" | "cwd" | "url" | "enabled" | "env" | "headers">;
-  // 화면에서 바꾼 항목의 이름. 알려 주지 않는 이전 화면이면 null이고, 적힌 값을 모두 바꾼 것으로 본다.
-  changed: Set<string> | null;
-}
+// 화면에서 고치는 MCP 서버 하나
+type McpTarget = Pick<McpRequest, "provider" | "name" | "projectId">;
 
 const MCP_NAME_PATTERN = /^[A-Za-z0-9_-]{1,80}$/;
 const execFileAsync = promisify(execFile);
@@ -309,50 +301,23 @@ export function listSkills(provider: Provider, projectRoot: string): ToolItem[] 
   return [...items.values()];
 }
 
-// agy 사용자 MCP 설정을 카탈로그 항목으로 바꾼다. env·header 값은 이름만 내보낸다.
-function listAntigravityMcp(): ToolItem[] {
-  const source = "~/.gemini/config/mcp_config.json";
-  const base = { provider: "antigravity" as Provider, kind: "mcp" as ToolKind, scope: "user" as ToolScope, source };
+// JSON 설정 파일 하나를 읽어 MCP 목록을 도구 카탈로그 항목으로 바꾼다. env·header 값은 이름만 내보낸다.
+function listJsonMcp(provider: "claude" | "antigravity", file: string, source: string): ToolItem[] {
+  const base = { provider, kind: "mcp" as ToolKind, scope: editableScope(provider), source };
   try {
-    return Object.entries(readAntigravityMcp().mcpServers).map(([name, config]) => {
-      const sanitized: Record<string, unknown> = { ...sanitizeMcpConfig(config), enabled: config.disabled !== true };
+    return Object.entries(readJsonMcp(file).mcpServers).map(([name, server]) => {
+      const disabled = provider === "antigravity" && server.disabled === true;
+      const config = { ...sanitizeMcpConfig(server), enabled: !disabled };
       return {
-        ...base, id: `antigravity:mcp:user:${name}`, name, label: name,
-        description: config.command || config.url || "Antigravity MCP server",
-        status: (config.disabled === true ? "disabled" : "active") as ToolStatus,
-        details: { transport: config.url ? "http" : "stdio", envKeys: sanitized.envKeys, headerKeys: sanitized.headerKeys, config: sanitized },
+        ...base, id: `${provider}:mcp:${base.scope}:${name}`, name, label: name,
+        description: config.command || config.url || `${PROVIDER_INFO[provider].label} MCP server`,
+        status: disabled ? "disabled" : "active",
+        details: { transport: config.type, envKeys: config.envKeys, headerKeys: config.headerKeys, config },
       };
     });
-  } catch (error: any) {
-    return [{ ...base, id: "antigravity:mcp:user:parse-error", name: "mcp_config.json", label: "mcp_config.json", description: error?.message || phrase("MCP 설정을 읽을 수 없습니다."), status: "error" }];
-  }
-}
-
-// 프로젝트 `.mcp.json`을 읽어 Claude MCP 목록을 도구 카탈로그 항목으로 변환한다.
-function listClaudeMcp(projectRoot: string): ToolItem[] {
-  const projectFile = path.join(projectRoot, ".mcp.json");
-  if (!fs.existsSync(projectFile)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(projectFile, "utf8")) as { mcpServers?: Record<string, Record<string, unknown>> };
-    return Object.entries(parsed.mcpServers ?? {}).map(([name, config]) => ({
-      id: `claude:mcp:project:${name}`,
-      provider: "claude" as Provider,
-      kind: "mcp" as ToolKind,
-      name,
-      label: name,
-      description: typeof config.command === "string" ? config.command : typeof config.url === "string" ? config.url : "Claude MCP server",
-      status: "active" as ToolStatus,
-      scope: "project" as ToolScope,
-      source: ".mcp.json",
-      details: {
-        transport: typeof config.type === "string" ? config.type : config.url ? "http" : "stdio",
-        envKeys: config.env && typeof config.env === "object" ? Object.keys(config.env) : [],
-        headerKeys: config.headers && typeof config.headers === "object" ? Object.keys(config.headers) : [],
-        config: sanitizeMcpConfig(config),
-      },
-    }));
   } catch {
-    return [{ id: "claude:mcp:project:parse-error", provider: "claude", kind: "mcp", name: ".mcp.json", label: ".mcp.json", description: phrase("MCP 설정 JSON을 읽을 수 없습니다."), status: "error", scope: "project", source: ".mcp.json" }];
+    const name = path.basename(file);
+    return [{ ...base, id: `${provider}:mcp:${base.scope}:parse-error`, name, label: name, description: phrase("MCP 설정 JSON을 읽을 수 없습니다."), status: "error" }];
   }
 }
 
@@ -420,16 +385,17 @@ function mergeMcpItems(configured: ToolItem[], discovered: ToolItem[]): ToolItem
 }
 
 // 민감한 env/header 값을 제외하고 웹 편집기에 필요한 MCP 설정만 반환한다.
-function sanitizeMcpConfig(config: Record<string, unknown>): Record<string, unknown> {
+function sanitizeMcpConfig(config: Record<string, unknown>): { type: string; command: string; args: string[]; cwd: string; url: string; envKeys: string[]; headerKeys: string[] } {
+  const text = (value: unknown): string => typeof value === "string" ? value : "";
+  const keys = (value: unknown): string[] => value && typeof value === "object" ? Object.keys(value) : [];
   return {
-    type: typeof config.type === "string" ? config.type : config.url ? "http" : "stdio",
-    command: typeof config.command === "string" ? config.command : "",
+    type: mcpTransport(config),
+    command: text(config.command),
     args: Array.isArray(config.args) ? config.args.filter((item) => typeof item === "string") : [],
-    cwd: typeof config.cwd === "string" ? config.cwd : "",
-    url: typeof config.url === "string" ? config.url : "",
-    enabled: true,
-    envKeys: config.env && typeof config.env === "object" ? Object.keys(config.env) : [],
-    headerKeys: config.headers && typeof config.headers === "object" ? Object.keys(config.headers) : [],
+    cwd: text(config.cwd),
+    url: text(mcpUrl(config)),
+    envKeys: keys(config.env),
+    headerKeys: keys(config.headers),
   };
 }
 
@@ -444,7 +410,7 @@ function listTomlMcpFile(provider: TomlMcpProvider, file: string, scope: ToolSco
   return readTomlMcpServers(text).map((server) => {
     const description = server.url || server.command || `${provider} MCP server`;
     return {
-      id: `${provider}:mcp:user:${server.name}`,
+      id: `${provider}:mcp:${scope}:${server.name}`,
       provider,
       kind: "mcp",
       name: server.name,
@@ -454,7 +420,9 @@ function listTomlMcpFile(provider: TomlMcpProvider, file: string, scope: ToolSco
       scope,
       source,
       details: {
-        transport: server.url ? "http" : "stdio",
+        // 프로젝트 폴더의 설정 파일은 보여 주기만 한다. 화면에서 고치는 것은 사용자 설정 파일이다.
+        ...(scope === editableScope(provider) ? {} : { readOnly: true }),
+        transport: mcpTransport(server),
         envKeys: [...new Set([...Object.keys(server.env ?? {}), ...(server.envVars ?? [])])],
         headerKeys: [...new Set([...Object.keys(server.headers ?? {}), ...Object.keys(server.envHttpHeaders ?? {})])],
         config: {
@@ -490,39 +458,44 @@ function marketplaceItems(): ToolItem[] {
   ];
 }
 
-// 요청 본문의 JSON 객체 필드를 문자열 key/value 맵으로 검증한다.
-function parseJsonMap(value: unknown, label: string): Record<string, string> | undefined {
+// 요청 본문의 JSON 객체를 문자열 짝으로 읽는다. 적지 않았으면 undefined, 빈 객체면 지우라는 null이다.
+function parseJsonMap(value: unknown, label: string): Record<string, string> | null | undefined {
   if (value == null || value === "") return undefined;
-  if (typeof value === "object" && !Array.isArray(value)) {
-    const result: Record<string, string> = {};
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (!key || typeof entry !== "string") throw new TextError("{label} 값은 문자열 key/value 객체여야 합니다.", { label });
-      result[key] = entry;
-    }
-    return result;
-  }
-  throw new TextError("{label} 값은 객체여야 합니다.", { label });
+  if (typeof value !== "object" || Array.isArray(value)) throw new TextError("{label} 값은 객체여야 합니다.", { label });
+  const entries = Object.entries(value);
+  if (entries.some(([key, entry]) => !key || typeof entry !== "string")) throw new TextError("{label} 값은 문자열 key/value 객체여야 합니다.", { label });
+  // 이름이 `__proto__`여도 잃지 않도록 하나씩 대입하지 않는다.
+  return entries.length ? Object.fromEntries(entries) : null;
 }
 
-// 문자열 또는 배열 입력을 MCP args 문자열 배열로 정규화한다.
-function parseStringList(value: unknown): string[] | undefined {
+// 문자열 또는 배열 입력을 MCP args 목록으로 읽는다. 적지 않았으면 undefined, 비었으면 지우라는 null이다.
+function parseStringList(value: unknown): string[] | null | undefined {
   if (value == null) return undefined;
-  if (Array.isArray(value)) return value.map((item) => String(item));
-  if (typeof value === "string") return value.split(/\s+/).map((item) => item.trim()).filter(Boolean);
-  return [];
+  const items = Array.isArray(value) ? value.map((item) => String(item)) : typeof value === "string" ? value.split(/\s+/).filter(Boolean) : [];
+  return items.length ? items : null;
 }
 
-// MCP 생성/수정 요청 본문과 라우트 파라미터를 내부 입력 구조로 검증한다.
-function parseMcpInput(body: Record<string, unknown>, providerParam?: string, projectIdParam?: number, nameParam?: string): McpInput {
-  const provider = (providerParam ?? body.provider) as Provider;
+// 화면이 고치는 설정 파일의 범위. Claude는 프로젝트의 파일이고 나머지는 사용자 파일 하나다.
+function editableScope(provider: Provider): "project" | "user" {
+  return provider === "claude" ? "project" : "user";
+}
+
+// 요청이 가리키는 서버를 확인한다. 다른 범위의 파일에 적힌 서버면, 이름이 같은 엉뚱한 서버를 고치지 않도록 거절한다.
+function mcpTarget(provider: unknown, name: unknown, projectId: unknown, scope?: string): McpTarget {
   if (!isProvider(provider)) throw new TextError("지원하지 않는 MCP 공급자입니다.");
-  const name = String(nameParam ?? body.name ?? "").trim();
-  if (!MCP_NAME_PATTERN.test(name)) throw new TextError("MCP 이름은 영문, 숫자, 하이픈, 밑줄만 사용할 수 있습니다.");
-  const transport = String(body.transport ?? body.type ?? (body.url ? "http" : "stdio")) as McpInput["transport"];
+  const trimmed = String(name ?? "").trim();
+  if (!MCP_NAME_PATTERN.test(trimmed)) throw new TextError("MCP 이름은 영문, 숫자, 하이픈, 밑줄만 사용할 수 있습니다.");
+  if (scope !== undefined && scope !== editableScope(provider)) throw new TextError("여기서 고칠 수 없는 MCP 서버입니다. 설정 파일을 직접 고쳐주세요.");
+  const id = Number(projectId);
+  return { provider, name: trimmed, projectId: Number.isInteger(id) && id > 0 ? id : undefined };
+}
+
+// MCP 생성/수정 요청 본문을 검증한다. 빈 값은 여기서 모두 지우라는 null로 바꾼다.
+function parseMcpRequest(body: Record<string, unknown>, target: McpTarget, create: boolean): McpRequest {
+  const transport = String(body.transport ?? body.type ?? (body.url ? "http" : "stdio")) as McpRequest["transport"];
   if (!["stdio", "http", "sse", "ws"].includes(transport)) throw new TextError("지원하지 않는 MCP transport입니다.");
-  const projectId = Number(projectIdParam ?? body.projectId);
-  const text = (value: unknown): string | undefined => typeof value === "string" ? value.trim() : undefined;
-  const values: McpInput["values"] = {
+  const text = (value: unknown): string | null | undefined => typeof value === "string" ? value.trim() || null : undefined;
+  const values: McpRequest["values"] = {
     command: text(body.command),
     args: parseStringList(body.args),
     cwd: text(body.cwd),
@@ -531,28 +504,10 @@ function parseMcpInput(body: Record<string, unknown>, providerParam?: string, pr
     env: parseJsonMap(body.env, "env"),
     headers: parseJsonMap(body.headers, "headers"),
   };
-  if (transport === "stdio" && values.headers && !isBlank(values.headers)) throw new TextError("stdio MCP에는 headers를 설정할 수 없습니다.");
-  if (transport !== "stdio" && values.env && !isBlank(values.env)) throw new TextError("원격 MCP에는 env 대신 vault-backed headers를 사용하세요.");
-  if (provider === "antigravity" && (transport === "sse" || transport === "ws")) throw new TextError("agy는 stdio와 http(Streamable HTTP) MCP만 지원합니다.");
-  return { provider, projectId: Number.isInteger(projectId) && projectId > 0 ? projectId : undefined, name, transport, values, changed: Array.isArray(body.changed) ? new Set(body.changed.map(String)) : null };
-}
-
-// 요청에서 실제로 바꿀 항목만 고른다. wasRemote는 지금 적힌 연결 방식이고, 아직 없는 서버면 undefined다.
-function mcpChange(input: McpInput, wasRemote: boolean | undefined): McpChange {
-  const remote = input.transport !== "stdio";
-  // 새로 더하거나 연결 방식을 바꾸면 그 방식의 값을 모두 적는다.
-  const fresh = wasRemote !== remote;
-  const pick = <Key extends keyof McpInput["values"]>(key: Key): McpInput["values"][Key] => fresh || !input.changed || input.changed.has(key) ? input.values[key] : undefined;
-  const target = remote ? pick("url") : pick("command");
-  const missing = fresh ? !target : target === "";
-  if (missing && remote) throw new TextError("원격 MCP에는 URL이 필요합니다.");
-  if (missing) throw new TextError("stdio MCP에는 command가 필요합니다.");
-  return {
-    remote,
-    type: fresh || !input.changed || input.changed.has("transport") ? input.transport : undefined,
-    enabled: pick("enabled"),
-    ...(remote ? { url: target, headers: pick("headers") } : { command: target, args: pick("args"), cwd: pick("cwd"), env: pick("env") }),
-  };
+  if (transport === "stdio" && values.headers) throw new TextError("stdio MCP에는 headers를 설정할 수 없습니다.");
+  if (transport !== "stdio" && values.env) throw new TextError("원격 MCP에는 env 대신 vault-backed headers를 사용하세요.");
+  if (target.provider === "antigravity" && (transport === "sse" || transport === "ws")) throw new TextError("agy는 stdio와 http(Streamable HTTP) MCP만 지원합니다.");
+  return { ...target, create, transport, values, changed: Array.isArray(body.changed) ? new Set(body.changed.map(String)) : null };
 }
 
 // MCP 프로젝트 범위를 위해 활성 프로젝트의 검증된 루트 경로를 찾는다.
@@ -561,28 +516,6 @@ function projectRootFor(database: AppDatabase, projectId: number | undefined): s
   const row = database.prepare("SELECT path FROM projects WHERE id = ? AND active = 1").get(projectId) as { path: string } | undefined;
   if (!row) throw new TextError("프로젝트를 찾을 수 없습니다.");
   return resolveProjectPath(row.path, ".", true);
-}
-
-// Claude 프로젝트 MCP 파일을 읽고 없으면 빈 mcpServers 구조를 준비한다.
-function readClaudeMcpFile(projectRoot: string): { file: string; data: { mcpServers: Record<string, Record<string, unknown>> } } {
-  const file = path.join(projectRoot, ".mcp.json");
-  if (!fs.existsSync(file)) return { file, data: { mcpServers: {} } };
-  const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as { mcpServers?: Record<string, Record<string, unknown>> };
-  return { file, data: { ...parsed, mcpServers: parsed.mcpServers ?? {} } };
-}
-
-// Claude 프로젝트 `.mcp.json`에서 서버 하나를 고친다. null을 돌려주면 지운다.
-function editClaudeMcp(projectRoot: string, name: string, change: (current?: Record<string, unknown>) => Record<string, unknown> | null): void {
-  const { file, data } = readClaudeMcpFile(projectRoot);
-  const next = change(Object.hasOwn(data.mcpServers, name) ? data.mcpServers[name] : undefined);
-  if (next) data.mcpServers[name] = next; else delete data.mcpServers[name];
-  replaceConfigFile(file, `${JSON.stringify(data, null, 2)}\n`);
-}
-
-// Claude 공식 MCP 설정에 없는 enabled 토글 요청을 명시적으로 거부한다.
-function toggleClaudeMcp(database: AppDatabase, projectId: number | undefined, name: string, enabled: boolean): void {
-  void database; void projectId; void name; void enabled;
-  throw new TextError("Claude MCP는 공식 설정에서 enabled 토글을 지원하지 않습니다. 삭제 후 필요할 때 다시 추가하세요.");
 }
 
 // 공급자 사용자 설정 파일 경로를 만들고 상위 디렉터리를 보장한다.
@@ -600,36 +533,35 @@ function editTomlConfig(provider: TomlMcpProvider, change: (text: string) => str
   if (next !== text) replaceConfigFile(file, next);
 }
 
-// 지금 적힌 서버의 연결 방식을 읽는다. 없는 서버면 undefined다.
-function currentMcpRemote(database: AppDatabase, { provider, projectId, name }: McpInput): boolean | undefined {
-  if (provider === "codex" || provider === "grok") {
-    const file = tomlConfigFile(provider);
-    const server = fs.existsSync(file) ? readTomlMcpServers(fs.readFileSync(file, "utf8")).find((item) => item.name === name) : undefined;
-    return server && !!server.url;
-  }
-  const servers: Record<string, Record<string, unknown>> = provider === "claude" ? readClaudeMcpFile(projectRootFor(database, projectId)).data.mcpServers : readAntigravityMcp().mcpServers;
-  return Object.hasOwn(servers, name) ? isRemoteServer(servers[name]) : undefined;
-}
-
-// MCP 서버를 더하거나 고친다. 네 공급자 모두 바꾼 항목만 적고 나머지는 파일에 있는 그대로 둔다(#399).
-function saveMcp(database: AppDatabase, vault: CredentialVault | undefined, input: McpInput): void {
-  const { provider, projectId, name } = input;
-  const wasRemote = currentMcpRemote(database, input);
-  const change = mcpChange(input, wasRemote);
-  // agy는 `${변수}`를 풀어 주지 않아 비밀값을 WAM 보관함 참조로 바꾸지 못한다.
-  if (vault && provider !== "antigravity") {
-    if (projectId) {
-      projectRootFor(database, projectId);
-      // 연결 방식이 바뀌면 앞 방식에 묶인 비밀값도 지운다.
-      const unused = wasRemote === change.remote ? undefined : {};
-      const { env, headers } = change;
-      delete change.env; delete change.headers;
-      Object.assign(change, vault.replaceMcpSecrets(provider, projectId, name, change.remote ? unused : env, change.remote ? headers : unused));
-    } else if (change.env || change.headers) throw new TextError("MCP 자격증명은 프로젝트 범위가 필요합니다.");
-  }
-  if (provider === "codex" || provider === "grok") editTomlConfig(provider, (text) => changeTomlServer(text, name, change, provider));
-  else if (provider === "antigravity") updateAntigravityMcp(name, (server) => changedJsonServer(server, { ...change, type: undefined }));
-  else editClaudeMcp(projectRootFor(database, projectId), name, (server) => changedJsonServer(server, { ...change, enabled: undefined }));
+// MCP 서버 하나를 설정 파일과 보관함에서 함께 고친다. 저장, 켜고 끄기, 삭제가 모두 이 길을 쓴다.
+// decide는 지금 파일에 적힌 서버를 보고 바꿀 항목을 정하며, null이면 서버를 지운다.
+// 보관함을 먼저 고치고 파일을 마지막에 바꿔, 어느 쪽을 고치지 못해도 둘 다 그대로 남는다. 파일을 바꾼 바로 뒤 DB 확정이 실패하는 것까지는 막지 못한다.
+function editMcp(database: AppDatabase, vault: CredentialVault | undefined, { provider, projectId, name }: McpTarget, decide: (current?: Record<string, unknown>) => McpChange | null): void {
+  const apply = (current?: Record<string, unknown>): McpChange | null => {
+    const change = decide(current);
+    // agy는 `${변수}`를 풀어 주지 않아 비밀값을 보관함 참조로 바꾸지 못한다. 그래서 보관함에 넣은 적도 없다.
+    if (!vault || provider === "antigravity") return change;
+    if (projectId && (change?.env || change?.headers)) projectRootFor(database, projectId);
+    // 서버를 지우면 묶인 비밀도 모두 지운다.
+    const { env, headers }: McpChange = change ?? { env: null, headers: null };
+    const references = vault.replaceMcpSecrets(provider, projectId ?? null, name, env, headers);
+    return change && { ...change, ...references, referenced: true };
+  };
+  database.transaction(() => {
+    if (provider === "codex" || provider === "grok") {
+      editTomlConfig(provider, (text) => {
+        const current = readTomlMcpServers(text).find((server) => server.name === name);
+        const change = apply(current && { ...current });
+        return change ? changeTomlServer(text, name, change, provider) : removeTomlServerBlock(text, name);
+      });
+      return;
+    }
+    const file = provider === "claude" ? path.join(projectRootFor(database, projectId), ".mcp.json") : antigravityMcpFile();
+    updateJsonMcp(file, name, (current) => {
+      const change = apply(current);
+      return change && changedJsonServer(current, change, provider);
+    }, provider === "antigravity");
+  })();
 }
 
 // 짧은 표로 관리하는 내장 명령을 도구 목록 형식으로 바꾼다.
@@ -657,10 +589,10 @@ async function catalog(projectRoot: string, kinds: Set<ToolKind> | null = null, 
   let mcpItems: ToolItem[] = [];
   if (wants("mcp")) {
     const configuredMcp = [
-      ...listClaudeMcp(projectRoot),
+      ...listJsonMcp("claude", path.join(projectRoot, ".mcp.json"), ".mcp.json"),
       ...listTomlMcp("codex", projectRoot),
       ...listTomlMcp("grok", projectRoot),
-      ...listAntigravityMcp(),
+      ...listJsonMcp("antigravity", antigravityMcpFile(), "~/.gemini/config/mcp_config.json"),
     ];
     // 일부 CLI(Grok의 JSON 목록)는 확장된 env 원문을 출력하므로 카탈로그 조회에는 vault를
     // 절대 주입하지 않는다. 실제 자격증명은 채팅 CLI 시작 경로에만 전달한다.
@@ -715,7 +647,6 @@ function withoutMcpSettings(item: ToolItem): ToolItem {
 
 export function createToolRouter(database: AppDatabase, vault?: CredentialVault, codexHome?: string): Router {
   if (codexHome) codexHomeDir = codexHome;
-  const credentialVault = vault;
   const router = Router();
   router.get("/tools/catalog", async (request: AuthenticatedRequest, response, next) => {
     try {
@@ -733,8 +664,9 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
   });
   router.post("/tools/mcp", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
-      const input = parseMcpInput(request.body ?? {});
-      database.transaction(() => saveMcp(database, credentialVault, input))();
+      const body = request.body ?? {};
+      const input = parseMcpRequest(body, mcpTarget(body.provider, body.name, body.projectId), true);
+      editMcp(database, vault, input, (current) => requestedChange(input, current));
       writeAudit(database, request.authUser!.id, "mcp.save", "mcp", `${input.provider}:${input.name}`, { provider: input.provider, projectId: input.projectId, transport: input.transport, hasEnv: !!input.values.env, hasHeaders: !!input.values.headers });
       response.status(201).json({ saved: true });
     } catch (error) {
@@ -743,11 +675,10 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
   });
   router.put("/tools/mcp/:provider/:scope/:name", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
-      const name = String(request.params.name);
-      const providerParam = String(request.params.provider);
-      const input = parseMcpInput(request.body ?? {}, providerParam, Number(request.body?.projectId), name);
-      database.transaction(() => saveMcp(database, credentialVault, input))();
-      writeAudit(database, request.authUser!.id, "mcp.update", "mcp", `${input.provider}:${name}`, { provider: input.provider, projectId: input.projectId, transport: input.transport, hasEnv: !!input.values.env, hasHeaders: !!input.values.headers });
+      const body = request.body ?? {};
+      const input = parseMcpRequest(body, mcpTarget(request.params.provider, request.params.name, body.projectId, String(request.params.scope)), false);
+      editMcp(database, vault, input, (current) => requestedChange(input, current));
+      writeAudit(database, request.authUser!.id, "mcp.update", "mcp", `${input.provider}:${input.name}`, { provider: input.provider, projectId: input.projectId, transport: input.transport, hasEnv: !!input.values.env, hasHeaders: !!input.values.headers });
       response.json({ saved: true });
     } catch (error) {
       next(error);
@@ -755,19 +686,14 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
   });
   router.post("/tools/mcp/:provider/:scope/:name/toggle", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
-      const provider = String(request.params.provider) as Provider;
-      if (!isProvider(provider)) throw new TextError("지원하지 않는 MCP 공급자입니다.");
       const enabled = request.body?.enabled !== false;
-      const name = String(request.params.name);
-      if (!MCP_NAME_PATTERN.test(name)) throw new TextError("유효하지 않은 MCP 이름입니다.");
-      const projectId = Number(request.body?.projectId);
-      if (provider === "claude") toggleClaudeMcp(database, Number.isInteger(projectId) ? projectId : undefined, name, enabled);
-      else if (provider === "antigravity") updateAntigravityMcp(name, (server) => {
-        if (!server) throw new TextError("MCP 서버를 찾을 수 없습니다.");
-        return changedJsonServer(server, { enabled });
+      const target = mcpTarget(request.params.provider, request.params.name, request.body?.projectId, String(request.params.scope));
+      if (target.provider === "claude") throw new TextError("Claude MCP는 공식 설정에서 enabled 토글을 지원하지 않습니다. 삭제 후 필요할 때 다시 추가하세요.");
+      editMcp(database, vault, target, (current) => {
+        if (!current) throw new TextError("MCP 서버를 찾을 수 없습니다.");
+        return { enabled };
       });
-      else editTomlConfig(provider as TomlMcpProvider, (text) => setTomlServerEnabled(text, name, enabled));
-      writeAudit(database, request.authUser!.id, "mcp.toggle", "mcp", `${provider}:${name}`, { provider, projectId: Number.isInteger(projectId) ? projectId : null, enabled });
+      writeAudit(database, request.authUser!.id, "mcp.toggle", "mcp", `${target.provider}:${target.name}`, { provider: target.provider, projectId: target.projectId ?? null, enabled });
       response.json({ saved: true });
     } catch (error) {
       next(error);
@@ -775,19 +701,9 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
   });
   router.delete("/tools/mcp/:provider/:scope/:name", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
-      const provider = String(request.params.provider) as Provider;
-      if (!isProvider(provider)) throw new TextError("지원하지 않는 MCP 공급자입니다.");
-      const name = String(request.params.name);
-      if (!MCP_NAME_PATTERN.test(name)) throw new TextError("유효하지 않은 MCP 이름입니다.");
-      const projectId = Number(request.query.projectId);
-      const validProjectId = Number.isInteger(projectId) && projectId > 0 ? projectId : undefined;
-      database.transaction(() => {
-        if (provider === "claude") editClaudeMcp(projectRootFor(database, validProjectId), name, () => null);
-        else if (provider === "antigravity") updateAntigravityMcp(name, () => null);
-        else editTomlConfig(provider as TomlMcpProvider, (text) => removeTomlServerBlock(text, name));
-        if (credentialVault && provider !== "antigravity" && (validProjectId || provider !== "claude")) credentialVault.removeMcpServer(provider, validProjectId ?? null, name);
-      })();
-      writeAudit(database, request.authUser!.id, "mcp.delete", "mcp", `${provider}:${name}`, { provider, projectId: Number.isInteger(projectId) ? projectId : null });
+      const target = mcpTarget(request.params.provider, request.params.name, request.query.projectId, String(request.params.scope));
+      editMcp(database, vault, target, () => null);
+      writeAudit(database, request.authUser!.id, "mcp.delete", "mcp", `${target.provider}:${target.name}`, { provider: target.provider, projectId: target.projectId ?? null });
       response.status(204).end();
     } catch (error) {
       next(error);

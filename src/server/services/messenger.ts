@@ -17,9 +17,9 @@ import { listOpenSourceDelegations } from "./history-sync";
 import { splitText, type IncomingAction, type IncomingMessage, type MessengerConnection, type MessengerHandlers, type MessengerName, type MessengerState, type MessengerTarget, type SecretReader } from "./messenger-connection";
 import type { NotificationPresentation, Notifier } from "./notifier";
 import { assertProviderEnabled } from "./provider-preferences";
-import { endedByLimit } from "./rate-limit-resume";
+import { RESUME_AUDIT, RESUME_PROMPT } from "./rate-limit-resume";
 import type { SessionManager } from "./session-manager";
-import { INTERRUPTED_BY_USER, interruptedAt, turnFailure } from "./verification-tasks";
+import { isUserTurn, requestResult } from "./turn-results";
 import { TextError } from "../core/text-error";
 import { phrase } from "../../shared/i18n";
 
@@ -31,8 +31,6 @@ const ANSWER_FALLBACK_MS = 60_000;
 const PROVIDER_ALIASES: Record<string, Provider> = { claude: "claude", 클로드: "claude", codex: "codex", 코덱스: "codex", gpt: "codex", grok: "grok", 그록: "grok", agy: "antigravity", antigravity: "antigravity", gemini: "antigravity" };
 // 허용·거부 두 가지로 답할 수 있는 요청. 질문·계획·한도 선택과 구분해 안내한다.
 const DECISION_REQUESTS = new Set(["command_execution", "file_change", "terminal_approval", "tool_permission_prompt", "generic_permission_prompt", "browser_permission_prompt", "confirm_yn"]);
-// 사람이 새로 시킨 것이 아니라 CLI가 끼워 넣은 기록
-const INJECTED_KINDS = new Set(["tool_result", "task_notification", "local_command", "compact_summary", "skill_instructions", "cli_note"]);
 const HELP = [
   "하고 싶은 일을 그대로 적으면 새 채팅에서 시작하고, 답은 이 스레드에 올립니다.",
   "• `codex: 할 일` 공급자를 골라 시작합니다(claude, codex, grok, agy).",
@@ -116,15 +114,21 @@ const ID_PATTERN: Record<MessengerName, { user: RegExp; channel: RegExp }> = {
 const REMOVED_CHANNEL = "허용에서 뺀 채널의 요청입니다. WAM에서 답해주세요.";
 
 type WaitingPrompt = ThreadRow & { entry_id: string; text: string; asked_at: string; sent_at: string };
+// 요청에 올릴 글. endedAt이 같으면 한 턴에서 함께 답한 것이다. later는 그 뒤에 다른 질문이 이어졌는지, held는 완료 알림을 미루고 있는 턴인지다.
+// text가 null이면 답을 받기 전에 같은 스레드에서 이어서 물은 것이라, 글을 올리지 않고 끝낸다.
+interface Reply { text: string | null; stopped: boolean; endedAt: string; later: boolean; held: boolean }
 
 const compact = (text: string): string => text.replace(/\s+/g, "");
+
+// 진행 글을 뺀 마지막 답
+function finalText(messages: HistoryMessage[]): HistoryMessage | undefined {
+  return [...messages].reverse().find((message) => message.role === "assistant" && message.kind !== "progress_update" && messageText(message));
+}
 
 // 기록의 글이 이 요청인지 본다. CLI가 줄바꿈과 빈칸을 바꿔 적을 수 있어 빼고 비교한다.
 function isPrompt(message: HistoryMessage, prompt: string): boolean {
   return message.role === "user" && (compact(message.content).endsWith(compact(prompt)) || (promptCharacterCount(prompt) > LONG_PROMPT_CHARACTER_THRESHOLD && message.content.includes("긴 메시지 원문을 다음 첨부 파일에 저장했습니다.")));
 }
-
-function isUserTurn(message: HistoryMessage): boolean { return message.role === "user" && !INJECTED_KINDS.has(message.kind) && !INTERRUPTED_BY_USER.test(message.content); }
 
 // 요청이 기록에 들어간 자리. 같은 글을 나중에 WAM에서 또 보냈을 수 있어, 요청한 뒤의 것 가운데 보낸 시각에 가장 가까운 것을 고른다.
 function promptIndex(messages: HistoryMessage[], prompt: string, askedAt: string, sentAt: string): number {
@@ -346,7 +350,7 @@ export class MessengerService implements Notifier {
       writeAudit(database, user.id, "chat.create", "chat", chatId, { provider, projectId: project.id, service, externalUserId: message.userId });
     }
     const thread = this.bind(service, target, chatId);
-    const { item } = queue.enqueueIdempotent(chatId, request.text, user, `${service}:${message.channelId}:${message.id}`);
+    const { item } = queue.enqueueIdempotent(chatId, request.text, user, `${service}:${message.channelId}:${message.id}`, false, list(row.approvers).includes(message.userId) ? message.sentAt : 0);
     database.prepare("INSERT OR IGNORE INTO messenger_prompts(entry_id, thread_ref, chat_id) VALUES (?, ?, ?)").run(item.id, thread.id, chatId);
     writeAudit(database, user.id, "messenger.prompt", "chat", chatId, { service, externalUserId: message.userId, length: request.text.length });
     void queue.deliverFirst(chatId, item.id).catch((error) => log.warn("deliver_failed", { service, chatId, error: String(error) }));
@@ -380,9 +384,9 @@ export class MessengerService implements Notifier {
     `).all(chatId) as WaitingPrompt[];
   }
 
-  // 지금 하고 있는 일을 시킨 스레드. 답을 못 받은 요청이라도 그 뒤에 다른 곳에서 새 일을 시켰으면 뺀다.
+  // 지금 하고 있는 일을 시킨 스레드. 제 턴이 이미 끝났거나(#400), 그 뒤에 다른 곳에서 새 일을 시킨 요청은 뺀다.
   private running(chat: ChatRow): WaitingPrompt[] {
-    return this.waiting(chat.id, true).filter((item) => !this.superseded(chat, item));
+    return this.unanswered(chat.id, this.waiting(chat.id, true)).filter((item) => !this.superseded(chat, item));
   }
 
   // 요청 뒤에 메신저를 거치지 않은 글이 들어갔는지 본다. 보낸 기록과 대화 기록을 모두 확인해 하나라도 있으면 끝난 것으로 본다.
@@ -390,22 +394,37 @@ export class MessengerService implements Notifier {
     const sent = this.dependencies.database.prepare(`SELECT 1 FROM prompt_commands c JOIN chat_prompt_queue q ON q.id = ?
       WHERE c.chat_id = ? AND c.received_at > q.updated_at AND c.state NOT IN ('rejected', 'cancelled', 'reconciled_failed')
         AND NOT EXISTS (SELECT 1 FROM messenger_prompts p WHERE c.idempotency_key LIKE 'queue-dispatch:' || p.entry_id || ':%') LIMIT 1`).get(item.entry_id, chat.id);
-    if (sent) return true;
+    return Boolean(sent) || this.overtaken(chat, item);
+  }
+
+  // 기록에 이 요청 뒤로 메신저를 거치지 않은 글이 이미 들어갔는지 본다.
+  private overtaken(chat: ChatRow, item: WaitingPrompt): boolean {
     const messages = this.messages(chat)?.messages ?? [];
     const start = promptIndex(messages, item.text, item.asked_at, item.sent_at);
-    return start >= 0 ? this.nextForeign(chat.id, messages, start) < messages.length : messages.some((message) => isUserTurn(message) && Date.parse(message.createdAt) > utc(item.sent_at) && !this.fromMessenger(chat.id, message));
+    return start >= 0 ? this.laterTurns(chat.id, messages, start, item.sent_at).some((index) => !this.fromMessenger(chat.id, messages[index])) : messages.some((message) => isUserTurn(message) && Date.parse(message.createdAt) > utc(item.sent_at) && !this.fromMessenger(chat.id, message));
   }
 
-  // 메신저에서 보내지 않은 다음 사용자 글의 자리. 없으면 기록의 끝이다.
-  private nextForeign(chatId: number, messages: HistoryMessage[], start: number): number {
-    const next = messages.findIndex((message, index) => index > start && isUserTurn(message) && !this.fromMessenger(chatId, message));
-    return next < 0 ? messages.length : next;
+  // 요청 뒤에 들어온 사용자 글의 자리. 한도가 풀려 WAM이 보낸 "계속"은 같은 일의 이어하기라, 요청 뒤에 보낸 횟수만큼 뺀다(#400).
+  private laterTurns(chatId: number, messages: HistoryMessage[], start: number, sentAt: string): number[] {
+    let { resumes } = this.dependencies.database.prepare("SELECT COUNT(*) AS resumes FROM audit_logs WHERE action = ? AND target_type = 'chat' AND target_id = ? AND created_at >= ?").get(RESUME_AUDIT, String(chatId), sentAt) as { resumes: number };
+    const found: number[] = [];
+    for (let index = start + 1; index < messages.length; index += 1) {
+      const message = messages[index];
+      if (!isUserTurn(message)) continue;
+      if (resumes > 0 && message.content.trim() === RESUME_PROMPT && !this.fromMessenger(chatId, message)) resumes -= 1;
+      else found.push(index);
+    }
+    return found;
   }
 
-  private fromMessenger(chatId: number, message: HistoryMessage): boolean {
-    const texts = this.dependencies.database.prepare("SELECT q.text FROM messenger_prompts p JOIN chat_prompt_queue q ON q.id = p.entry_id WHERE p.chat_id = ?").all(chatId) as Array<{ text: string }>;
-    return texts.some(({ text }) => isPrompt(message, text));
+  // 기록의 글로 실제로 나간 메신저 요청. 같은 글을 여러 번 보냈으면 여럿이다.
+  private sentAs(chatId: number, message: HistoryMessage): Array<{ entry_id: string; thread_ref: number; sent_at: string }> {
+    return (this.dependencies.database.prepare(`SELECT p.entry_id, p.thread_ref, q.text, q.created_at AS asked_at, q.updated_at AS sent_at FROM messenger_prompts p JOIN chat_prompt_queue q ON q.id = p.entry_id
+      WHERE p.chat_id = ? AND q.status IN ('sending', 'sent')`).all(chatId) as Array<{ entry_id: string; thread_ref: number; text: string; asked_at: string; sent_at: string }>)
+      .filter((prompt) => Date.parse(message.createdAt) >= utc(prompt.asked_at) && isPrompt(message, prompt.text));
   }
+
+  private fromMessenger(chatId: number, message: HistoryMessage): boolean { return this.sentAs(chatId, message).length > 0; }
 
   private messages(chat: ChatRow): HistorySession | null {
     const adapter = this.adapterById.get(chat.provider);
@@ -414,14 +433,20 @@ export class MessengerService implements Notifier {
 
   // 하던 일을 멈췄으면 이미 나간 요청을 끝낸다. 남겨 두면 다음 일의 권한 요청과 답이 그 스레드에 올라간다.
   turnInterrupted(chatId: number): void {
-    this.finish(this.waiting(chatId).map((item) => item.entry_id));
+    this.finish(this.unanswered(chatId, this.waiting(chatId)).map((item) => item.entry_id));
+  }
+
+  // 이미 답을 마쳐 올리기만 하면 되는 요청을 뺀다. 그 뒤의 일을 멈추거나 넘겨도 앞선 답은 올려야 한다(#400).
+  private unanswered(chatId: number, items: WaitingPrompt[]): WaitingPrompt[] {
+    const chat = this.chat(chatId);
+    return items.filter((item) => { const reply = chat && this.answer(chat, item); return !reply || (reply !== "checking" && reply.stopped); });
   }
 
   // 한도에 걸린 일이 다른 채팅에서 이어지면 그 답과 권한 요청도 처음 시킨 스레드로 가게 한다. entryId는 새 채팅에 넣은 이어하기 글이다.
   handOver(fromChatId: number, toChatId: number, entryId: string): void {
     const chat = this.chat(fromChatId); const latest = chat && this.running(chat).at(-1);
-    const others = this.waiting(fromChatId, true).filter((item) => item.id !== latest?.id);
-    this.finish(this.waiting(fromChatId, true).map((item) => item.entry_id));
+    const moving = this.unanswered(fromChatId, this.waiting(fromChatId, true)); const others = moving.filter((item) => item.id !== latest?.id);
+    this.finish(moving.map((item) => item.entry_id));
     if (latest) this.dependencies.database.prepare("INSERT OR IGNORE INTO messenger_prompts(entry_id, thread_ref, chat_id) VALUES (?, ?, ?)").run(entryId, latest.id, toChatId);
     // 답은 한 스레드에만 올리므로, 같은 채팅에 일을 시킨 다른 스레드에는 이어지는 곳을 알린다.
     for (const item of new Map(others.map((other) => [other.id, other])).values()) {
@@ -444,26 +469,40 @@ export class MessengerService implements Notifier {
     for (const id of entryIds) update.run(id);
   }
 
-  // 요청에 대한 마지막 답변. 오류로 끝났거나 사용자가 멈췄으면 진행 글 대신 그렇게 알린다(#400). 한도로 멈췄으면 이어서 하므로 아직 답이 아니다. 요청이 기록에 없으면 앞선 턴의 답일 수 있으므로 null이다.
-  // 다른 사람이 이어서 시킨 일의 답을 올리지 않게 다음 사용자 글 앞까지만 본다. 메신저 요청이 이어진 것이면 한 번에 답했을 수 있어 그 뒤도 본다.
-  private answer(chat: ChatRow, prompt: string, askedAt: string, sentAt: string): { text: string; endedAt: string | null } | null {
+  // 요청이 무엇으로 끝났는지 정한다. 아직 하는 중이거나 한도가 풀리기를 기다리면 null, 확인 중이면 checking이다.
+  // 제 턴이 끝난 요청에는 그 뒤에 시킨 일의 답을 올리지 않는다. 일하는 중에 들어온 메신저 요청은 한 턴에서 함께 답하므로 그 턴까지 본다.
+  private answer(chat: ChatRow, item: WaitingPrompt): Reply | "checking" | null {
     const session = this.messages(chat);
     if (!session) return null;
     const { messages } = session;
-    const start = promptIndex(messages, prompt, askedAt, sentAt);
+    const start = promptIndex(messages, item.text, item.asked_at, item.sent_at);
     if (start < 0) return null;
-    const foreign = this.nextForeign(chat.id, messages, start);
-    const next = messages.findIndex((message, index) => index > start && isUserTurn(message));
-    const last = (end: number): { text: string; endedAt: string | null } | null => {
-      const after = messages.slice(start + 1, end); const now = end === messages.length ? session : null;
-      if (endedByLimit(now ?? {}, after)) return null;
-      const stopped = interruptedAt(after, now); if (stopped) return { text: "WAM에서 작업을 멈췄습니다.", endedAt: stopped };
-      const ended = [...after].reverse().find((message) => message.kind === "turn_end" || message.kind === "turn_error")?.createdAt ?? now?.turnEndedAt ?? null;
-      const error = turnFailure(after, now); if (error) return { text: `오류로 끝났습니다. ${error}`, endedAt: ended ?? after.at(-1)?.createdAt ?? null };
-      const reply = [...after].reverse().find((message) => message.role === "assistant" && message.kind !== "progress_update" && messageText(message));
-      return reply ? { text: String(reply.content), endedAt: now ? ended : reply.createdAt } : null;
-    };
-    return last(next < 0 ? foreign : next) ?? last(foreign);
+    for (const until of [...this.laterTurns(chat.id, messages, start, item.sent_at), messages.length]) {
+      const next = messages[until];
+      const { end, running, turn } = requestResult(this.dependencies.database, chat, session, start, { until });
+      if (end?.state === "checking") return "checking";
+      if (end && !running && end.state !== "limit") {
+        const reply = end.state === "answer" ? finalText(turn) : undefined;
+        const text = end.state === "stopped" ? "WAM에서 작업을 멈췄습니다." : end.state === "error" ? `오류로 끝났습니다. ${end.detail}` : reply?.content;
+        if (text) return { text, stopped: end.state === "stopped", endedAt: end.ended_at, later: Boolean(next), held: end.notice === "wanted" };
+      }
+      if (!next) break;
+      if (running) {
+        // 끝을 세션에만 남기는 공급자는 다음 질문이 이어지면 앞 턴의 끝이 보이지 않는다. 그때는 마지막 질문 뒤의 글이 답이다.
+        const said = finalText(messages.slice(messages.slice(0, until).map(isUserTurn).lastIndexOf(true) + 1, until));
+        if (said) return { text: said.content, stopped: false, endedAt: said.createdAt, later: true, held: false };
+        if (this.fromMessenger(chat.id, next)) continue;
+      }
+      const followed = this.sentAs(chat.id, next).some((prompt) => prompt.thread_ref === item.id && prompt.entry_id !== item.entry_id && prompt.sent_at >= item.sent_at);
+      // 자동으로 보낸 "계속"은 전송을 확인한 뒤에야 감사 기록에 남으므로, 다음 글이 들어온 때부터 기다렸다가 닫는다.
+      return { text: followed ? null : this.overtakenNotice(chat.id), stopped: false, endedAt: next.createdAt, later: true, held: false };
+    }
+    return null;
+  }
+
+  // 답을 받기 전에 다른 일로 넘어간 스레드에는 안내만 남긴다.
+  private overtakenNotice(chatId: number): string {
+    return `답을 받기 전에 다른 일이 시작됐습니다.\n${this.link(chatId)}`;
   }
 
   // 작업 완료와 권한 요청은 다른 알림과 같은 길로 온다. 메신저에서 시작한 일만 그 스레드로 돌려준다.
@@ -474,37 +513,34 @@ export class MessengerService implements Notifier {
     else if (eventType === "approval_requested") await this.requestApproval(chatId, eventId.replace(/^approval:/, ""));
   }
 
-  private async deliverAnswer(chatId: number): Promise<void> {
+  // 기다리는 요청마다 제 턴의 답을 올린다. 한 턴에서 함께 답한 요청은 스레드마다 한 번만 올린다. 답(없으면 null)을 지금 올려도 되는지는 ready가 정한다.
+  private async deliverAnswer(chatId: number, ready?: (reply: Reply | null) => boolean): Promise<void> {
     const chat = this.chat(chatId);
-    const waiting = this.waiting(chatId);
-    if (!chat || !waiting.length) return;
-    // 여러 요청이 이어서 처리됐으면 스레드마다 마지막 답을 한 번만 올린다.
-    const byThread = new Map<number, typeof waiting>();
-    for (const item of waiting) byThread.set(item.id, [...byThread.get(item.id) ?? [], item]);
-    for (const items of byThread.values()) {
-      const latest = items[items.length - 1];
-      if (!this.reachable(latest.service, latest.channel_id)) { this.finish(items.map((item) => item.entry_id)); continue; }
-      const answer = this.answer(chat, latest.text, latest.asked_at, latest.sent_at);
-      const connection = this.connections.get(latest.service);
-      if (!connection) continue;
-      if (!answer) {
-        // 답하기 전에 다른 일로 넘어갔으면 더 기다려도 답이 없다.
-        if (!this.superseded(chat, latest)) continue;
-        this.finish(items.map((item) => item.entry_id));
-        await connection.send({ channelId: latest.channel_id, threadId: latest.thread_id }, `답을 받기 전에 다른 일이 시작됐습니다.\n${this.link(chatId)}`).catch(() => undefined);
-        continue;
-      }
-      // 보내는 동안 다시 불려도 두 번 올리지 않게 먼저 끝난 것으로 표시하고, 실패하면 되돌린다.
-      this.finish(items.map((item) => item.entry_id));
+    if (!chat) return;
+    const posts = new Map<string, { items: WaitingPrompt[]; text: string }>();
+    for (const item of this.waiting(chatId)) {
+      if (!this.reachable(item.service, item.channel_id)) { this.finish([item.entry_id]); continue; }
+      if (!this.connections.get(item.service)) continue;
+      const reply = this.answer(chat, item);
+      if (reply !== "checking" && reply?.text === null) { this.finish([item.entry_id]); continue; }
+      if (reply === "checking" || !(ready ? ready(reply) : reply ? !reply.held : this.overtaken(chat, item))) continue;
+      const key = `${item.id}:${reply?.endedAt ?? ""}`;
+      posts.set(key, { items: [...posts.get(key)?.items ?? [], item], text: reply?.text ?? this.overtakenNotice(chatId) });
+    }
+    // 보내는 동안 다시 불려도 두 번 올리지 않게 먼저 끝난 것으로 표시하고, 실패하면 되돌린다.
+    for (const { items } of posts.values()) this.finish(items.map((item) => item.entry_id));
+    for (const { items, text } of posts.values()) {
+      const { service, channel_id: channelId, thread_id: threadId } = items[0]; const target = { channelId, threadId };
       try {
-        const { truncated } = splitText(answer.text, latest.service === "slack" ? 3_500 : 1_900);
-        const target = { channelId: latest.channel_id, threadId: latest.thread_id };
-        await connection.send(target, answer.text);
+        const connection = this.connections.get(service);
+        if (!connection) throw new Error("메신저 연결이 끊겼습니다.");
+        const { truncated } = splitText(text, service === "slack" ? 3_500 : 1_900);
+        await connection.send(target, text);
         if (truncated) await connection.send(target, `답이 길어 앞부분만 올렸습니다. 전체 답: ${this.link(chatId)}`);
       } catch (error) {
         const restore = this.dependencies.database.prepare("UPDATE messenger_prompts SET state = 'waiting' WHERE entry_id = ?");
         for (const item of items) restore.run(item.entry_id);
-        log.warn("answer_failed", { service: latest.service, chatId, error: String(error) });
+        log.warn("answer_failed", { service, chatId, error: String(error) });
       }
     }
   }
@@ -575,7 +611,8 @@ export class MessengerService implements Notifier {
         for (const item of failed) {
           const stopped = item.status === "sent" && (!chat || (!chat.busy && ["stopped", "error"].includes(chat.status)));
           if (item.status !== "failed" && item.status !== "cancelled" && !stopped) continue;
-          if (stopped && chat && this.answer(chat, item.text, item.asked_at, item.sent_at)) { await this.deliverAnswer(chatId); continue; }
+          const reply = stopped && chat ? this.answer(chat, item) : null;
+          if (reply) { if (reply !== "checking") await this.deliverAnswer(chatId, (ended) => ended !== null); continue; }
           this.finish([item.entry_id]);
           if (!this.reachable(item.service, item.channel_id)) continue;
           const reason = item.status === "cancelled" ? "요청이 WAM에서 취소됐습니다." : item.status === "failed" ? `요청을 전달하지 못했습니다. ${item.error ?? ""}` : "답을 받기 전에 채팅이 종료됐습니다.";
@@ -585,11 +622,9 @@ export class MessengerService implements Notifier {
         const pending = database.prepare("SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending' AND created_at <= datetime('now', ?)").all(chatId, `-${APPROVAL_RETRY_SECONDS} seconds`) as Array<{ id: string }>;
         for (const { id } of pending) await this.requestApproval(chatId, id);
         // 서버가 다시 켜지는 사이 끝난 작업은 완료 알림이 오지 않으므로 기록을 보고 올린다.
-        const last = this.waiting(chatId).at(-1);
-        if (chat && !chat.busy && last && !listOpenSourceDelegations(database, chatId).length) {
-          const endedAt = Date.parse(this.answer(chat, last.text, last.asked_at, last.sent_at)?.endedAt ?? "");
-          if (endedAt >= utc(last.asked_at) && Date.now() - endedAt > ANSWER_FALLBACK_MS) await this.deliverAnswer(chatId);
-        }
+        // 채팅이 아직 일하고 있어도, 그 뒤에 다른 질문이 이어진 턴은 이미 끝난 것이다.
+        const idle = Boolean(chat && !chat.busy && !listOpenSourceDelegations(database, chatId).length);
+        await this.deliverAnswer(chatId, (reply) => reply !== null && (idle || reply.later) && Date.now() - Date.parse(reply.endedAt) > ANSWER_FALLBACK_MS);
       }
       const closed = database.prepare(`SELECT t.*, m.approval_id, m.message_id, a.decision FROM messenger_approvals m JOIN messenger_threads t ON t.id = m.thread_ref
         LEFT JOIN approvals a ON a.id = m.approval_id WHERE a.id IS NULL OR a.status != 'pending'`).all() as Array<ThreadRow & { approval_id: string; message_id: string; decision: string | null }>;

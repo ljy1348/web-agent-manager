@@ -155,9 +155,14 @@ describe("설정 (#110)", () => {
     expect(environment("codex", 2)).toEqual({ API_KEY: "one" });
     expect(environment("claude", 2)).toEqual({});
     vault.replaceMcpSecrets("codex", 2, "api", { API_KEY: "two" }, undefined);
-    expect(environment("codex", 1)).toEqual({ API_KEY: "one" });
+    // Codex의 설정 파일은 하나라, 다른 프로젝트에서 같은 서버의 값을 바꾸면 모든 프로젝트에서 바뀐다(#399).
+    expect(environment("codex", 1)).toEqual({ API_KEY: "two" });
     expect(environment("codex", 2)).toEqual({ API_KEY: "two" });
-    vault.removeMcpServer("codex", null, "api");
+    // 서버가 다르면 같은 이름의 값도 따로 두고, 이 프로젝트에서 등록한 값을 먼저 쓴다.
+    vault.replaceMcpSecrets("codex", 1, "other", { API_KEY: "three" }, undefined);
+    expect([environment("codex", 1), environment("codex", 2)]).toEqual([{ API_KEY: "three" }, { API_KEY: "two" }]);
+    vault.replaceMcpSecrets("codex", null, "other", null, null);
+    vault.replaceMcpSecrets("codex", null, "api", null, null);
     expect(environment("codex", 1)).toEqual({});
     expect(Object.keys(environment("claude", 1))).toHaveLength(1);
   });

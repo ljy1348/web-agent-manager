@@ -1,5 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
+import { zstdCompressSync } from "node:zlib";
+import { readRollout } from "../src/server/providers/codex-rollout-file";
+import { AgentAccountService, configDirEnvironmentName } from "../src/server/services/agent-accounts";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
@@ -115,7 +118,9 @@ function buildManager(provider: "grok" | "codex" | "claude" | "antigravity", sup
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-launch-id-"));
   const projectPath = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-launch-project-"));
   temporaryDirectories.push(dataDir, projectPath);
-  const database = openDatabase({ dataDir } as unknown as AppConfig);
+  const config = { dataDir, homeDir: dataDir } as AppConfig;
+  const database = openDatabase(config);
+  const accounts = new AgentAccountService(config, database);
   database.prepare("INSERT INTO projects(name, path, source) VALUES ('p', ?, 'discovered')").run(projectPath);
   const project = database.prepare("SELECT id FROM projects WHERE path = ?").get(projectPath) as { id: number };
   const tmuxName = `wamfix_launch_${provider}_${process.pid}_${Date.now()}`;
@@ -133,7 +138,7 @@ function buildManager(provider: "grok" | "codex" | "claude" | "antigravity", sup
     supportsNewSessionId: supportsNewSessionId || undefined,
     createLaunch,
     parseHistoryFile: (file: string) => {
-      const [sessionId, prompt] = fs.readFileSync(file, "utf8").split("\n");
+      const [sessionId, prompt] = readRollout(file).toString().split("\n");
       return {
         provider,
         sessionId,
@@ -159,15 +164,19 @@ function buildManager(provider: "grok" | "codex" | "claude" | "antigravity", sup
     realtime as never,
     approvals as never,
     { notify },
-    { resolveForChat: () => ({ id: 1, config_dir: null }), environment: () => ({}) } as never,
+    accounts,
   );
   const setStoredHistory = (sessionId: string): string => {
-    const file = path.join(projectPath, `${sessionId}.json`);
+    const accountId = database.prepare("SELECT account_id FROM chats WHERE id = ?").pluck().get(chatId) as number | null;
+    const folder = accounts.cliConfigDir(accounts.resolveForChat(provider, accountId)) ?? dataDir;
+    const file = path.join(folder, sessionId, provider === "grok" ? "chat_history.jsonl" : "history.jsonl");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (provider === "grok") fs.writeFileSync(path.join(path.dirname(file), "summary.json"), "{}");
     fs.writeFileSync(file, `${sessionId}\n실제 질문`);
     database.prepare("UPDATE chats SET provider_session_id = ?, history_file = ? WHERE id = ?").run(sessionId, file, chatId);
     return file;
   };
-  return { database, manager, chatId, createLaunch, tmuxName, notify, projectPath, setStoredHistory };
+  return { database, manager, chatId, createLaunch, tmuxName, notify, projectPath, setStoredHistory, accounts };
 }
 
 describe("서버용 환경변수를 채팅에 넘기지 않기 (#385)", () => {
@@ -231,20 +240,136 @@ describe("SessionManager 새 세션 ID 예약", () => {
     manager.close();
   });
 
-  // 추가 계정은 자기 설정 폴더를 읽어, 첫 실행 처리를 하지 않으면 채팅이 테마 선택 화면에서 시작한다(#125).
-  it("계정을 바꿨다가 되돌리면 그 계정에서 하던 대화를 잇고, 기록이 없어졌으면 알린다 (#435)", () => {
-    for (const provider of ["claude", "codex", "grok", "antigravity"] as const) {
-      const { database, manager, chatId, createLaunch, setStoredHistory } = buildManager(provider, provider !== "codex"); const user = { id: null, username: "admin", role: "admin" } as never;
-      const first = (database.prepare("SELECT id FROM agent_accounts WHERE provider = ? ORDER BY id LIMIT 1").get(provider) as { id: number }).id;
-      const second = Number(database.prepare("INSERT INTO agent_accounts(provider, label, slug, config_dir) VALUES (?, '회사', 'work', ?)").run(provider, `/accounts/${provider}`).lastInsertRowid);
-      // 계정을 고른 적 없는 채팅은 기본 계정으로 본다.
-      Object.assign((manager as any).accounts, { requireForProvider: (_provider: string, id: number | null) => ({ id: id ?? first, label: "계정" }), resolveForChat: (_provider: string, id: number | null) => ({ id: id ?? first, config_dir: null }) });
-      const file = setStoredHistory("처음-대화"); const session = (): unknown => database.prepare("SELECT account_id, provider_session_id, history_file FROM chats WHERE id = ?").get(chatId);
-      expect(manager.assignAccount(chatId, second, user)).toEqual({ resumed: false, lost: false }); expect(session()).toEqual({ account_id: second, provider_session_id: null, history_file: null });
-      const other = setStoredHistory("둘째-대화"); expect(manager.assignAccount(chatId, first, user)).toEqual({ resumed: true, lost: false }); expect(session()).toEqual({ account_id: first, provider_session_id: "처음-대화", history_file: file });
-      manager.start(chatId, true); expect(createLaunch.mock.calls.at(-1)?.[1]).toBe("처음-대화"); manager.close(); (manager as any).terminals.clear();
-      fs.rmSync(other); expect(manager.assignAccount(chatId, second, user)).toEqual({ resumed: false, lost: true }); expect(session()).toEqual({ account_id: second, provider_session_id: null, history_file: null });
-    }
+  const user = { id: null, username: "admin", role: "admin" } as never;
+  const multi = ["claude", "codex", "grok"] as const;
+
+  it.each(multi)("%s 계정별 실제 설정 폴더를 나눠 쓰고 처음 대화로 돌아간다 (#435)", async (provider) => {
+    const { accounts, database, manager, chatId, createLaunch, setStoredHistory } = buildManager(provider, provider !== "codex");
+    const first = accounts.defaultAccount(provider);
+    const second = accounts.create(provider, "work");
+    const file = setStoredHistory("first");
+    expect(manager.assignAccount(chatId, second.id, user)).toEqual({ resumed: false, lost: false });
+    const other = setStoredHistory("second");
+    expect(other.startsWith(second.config_dir! + path.sep)).toBe(true);
+    expect(file.startsWith(second.config_dir! + path.sep)).toBe(false);
+    manager.start(chatId, true);
+    expect(startedWith()[0]).toContain(configDirEnvironmentName(provider) + "=" + second.config_dir);
+    await manager.stop(chatId, null);
+    expect(manager.assignAccount(chatId, first.id, user)).toEqual({ resumed: true, lost: false });
+    expect(database.prepare("SELECT history_file FROM chats").pluck().get()).toBe(file);
+    manager.start(chatId, true);
+    expect(createLaunch.mock.calls.at(-1)?.[1]).toBe("first");
+    await manager.stop(chatId, null);
+    fs.rmSync(other);
+    expect(manager.assignAccount(chatId, second.id, user)).toEqual({ resumed: false, lost: true });
+    manager.close(); database.close();
+  });
+
+  it("Antigravity는 기본 계정을 다시 골라도 대화가 그대로이고 추가 계정용 환경변수가 없다", () => {
+    const { accounts, database, manager, chatId, setStoredHistory } = buildManager("antigravity", false);
+    const file = setStoredHistory("first");
+    expect(() => configDirEnvironmentName("antigravity")).toThrow("추가 계정");
+    manager.assignAccount(chatId, accounts.defaultAccount("antigravity").id, user);
+    expect(database.prepare("SELECT history_file FROM chats").pluck().get()).toBe(file);
+    manager.close(); database.close();
+  });
+
+  it.each(multi)("%s 새 계정의 빈 터미널이 끝나도 앞 계정의 대화를 남긴다 (#435)", async (provider) => {
+    const { accounts, database, manager, chatId, setStoredHistory } = buildManager(provider, provider !== "codex");
+    setStoredHistory("first");
+    manager.assignAccount(chatId, accounts.create(provider, "work").id, user);
+    manager.start(chatId);
+    await manager.stop(chatId, null);
+    expect(database.prepare("SELECT provider_session_id FROM chat_account_sessions").pluck().get()).toBe("first");
+    expect(manager.assignAccount(chatId, null, user).resumed).toBe(true);
+    manager.close(); database.close();
+  });
+
+  it.each(multi)("%s 복귀할 때 압축 기록·필수 파일·세션 번호를 확인한다 (#435)", (provider) => {
+    const { accounts, database, manager, chatId, setStoredHistory } = buildManager(provider, false);
+    const file = setStoredHistory("first");
+    manager.assignAccount(chatId, accounts.create(provider, "work").id, user);
+    if (provider === "codex") {
+      fs.writeFileSync(file + ".zst", zstdCompressSync(fs.readFileSync(file))); fs.unlinkSync(file);
+    } else if (provider === "grok") fs.unlinkSync(path.join(path.dirname(file), "summary.json"));
+    else fs.writeFileSync(file, "other");
+    expect(manager.assignAccount(chatId, null, user)).toEqual({ resumed: provider === "codex", lost: provider !== "codex" });
+    expect(database.prepare("SELECT history_file FROM chats").pluck().get()).toBe(provider === "codex" ? file + ".zst" : null);
+    manager.close(); database.close();
+  });
+
+  it("글만 남아 이어 갈 수 없는 대화도 채팅을 다시 켤 때 연결을 끊지 않는다 (#247)", () => {
+    const { database, manager, chatId, setStoredHistory } = buildManager("grok", true);
+    const file = setStoredHistory("first"); fs.unlinkSync(path.join(path.dirname(file), "summary.json"));
+    manager.start(chatId, true);
+    expect(database.prepare("SELECT provider_session_id FROM chats").pluck().get()).toBe("first");
+    manager.close(); database.close();
+  });
+
+  it("CLI에서 대화를 바꾸면 안내를 들었는지도 그 대화를 따라가고, 번호를 늦게 안 대화에는 다시 안내하지 않는다 (#435)", async () => {
+    const { OrchestrationService } = await import("../src/server/services/orchestration");
+    const { database, manager, chatId } = buildManager("codex", false);
+    const notices: string[] = []; let found: string | null = "a";
+    const sessions = { sendPromptIfRunning: async (_id: number, text: string) => {
+      notices.push(text.includes("켰습니다") ? "+" : "-");
+      // 첫 메시지를 받은 CLI가 기록을 만들면 그제야 대화 번호를 안다.
+      if (found) database.prepare("UPDATE chats SET provider_session_id = ?").run(found); found = null;
+      return true;
+    } };
+    const service = new OrchestrationService({ database, sessions } as never);
+    const tick = async (): Promise<void> => { database.exec("UPDATE chats SET status = 'running'"); await service.advanceAll(); await service.advanceAll(); };
+    service.setEnabled(chatId, true, null); await tick();
+    expect(notices).toEqual(["+"]);
+    // /clear로 새 대화가 되면 그 대화는 안내를 듣지 못했다.
+    database.exec("UPDATE chats SET provider_session_id = 'b'"); await tick();
+    expect(notices).toEqual(["+", "+"]);
+    // 껐을 때 새로 시작한 대화에는 껐다고 알릴 것이 없다.
+    service.setEnabled(chatId, false, null); database.exec("UPDATE chats SET provider_session_id = 'c'"); await tick();
+    expect(notices).toEqual(["+", "+"]);
+    manager.close(); database.close();
+  });
+
+  it("오케스트레이션을 켰다는 안내와 껐다는 안내는 각 대화에 한 번씩 간다 (#435)", async () => {
+    const { OrchestrationService } = await import("../src/server/services/orchestration");
+    const { accounts, database, manager, chatId, setStoredHistory } = buildManager("codex", false);
+    const notices: string[] = [];
+    const sessions = { sendPromptIfRunning: async (_id: number, text: string) => {
+      notices.push(String(database.prepare("SELECT provider_session_id FROM chats").pluck().get()) + (text.includes("켰습니다") ? "+" : "-"));
+      return true;
+    } };
+    const service = new OrchestrationService({ database, sessions } as never);
+    // 실행 중일 때만 안내하고, 계정을 바꾸기 전에 터미널을 끈다.
+    const tick = async (): Promise<void> => {
+      database.exec("UPDATE chats SET status = 'running'"); await service.advanceAll(); await service.advanceAll();
+      database.exec("UPDATE chats SET status = 'stopped'");
+    };
+    setStoredHistory("a"); service.setEnabled(chatId, true, null); await tick();
+    manager.assignAccount(chatId, accounts.create("codex", "work").id, user);
+    setStoredHistory("b"); await tick(); service.setEnabled(chatId, false, null); await tick();
+    manager.assignAccount(chatId, null, user); await tick();
+    expect(notices).toEqual(["a+", "b+", "b-", "a-"]);
+    manager.close(); database.close();
+  });
+
+  it("안내가 전송을 기다리는 동안 계정을 바꾸면 새 대화로 보내거나 보냈다고 적지 않는다 (#435)", async () => {
+    const { OrchestrationService } = await import("../src/server/services/orchestration");
+    const { accounts, database, manager, chatId, setStoredHistory } = buildManager("codex", false);
+    const second = accounts.create("codex", "work");
+    let allowedAfterSwitch: boolean | undefined;
+    const sessions = { sendPromptIfRunning: async (_id: number, _text: string, _user: null, allowed?: () => boolean) => {
+      database.exec("UPDATE chats SET status = 'stopped'");
+      manager.assignAccount(chatId, second.id, user);
+      setStoredHistory("b"); database.exec("UPDATE chats SET status = 'running'");
+      allowedAfterSwitch = allowed?.();
+      return true;
+    } };
+    const service = new OrchestrationService({ database, sessions } as never);
+    setStoredHistory("a"); service.setEnabled(chatId, true, null); database.exec("UPDATE chats SET status = 'running'");
+    await service.advanceAll();
+    expect(allowedAfterSwitch).toBe(false);
+    expect(database.prepare("SELECT orchestration_notified_at FROM chats").pluck().get()).toBeNull();
+    expect(database.prepare("SELECT orchestration_notified_at FROM chat_account_sessions").pluck().get()).toBeTruthy();
+    manager.close(); database.close();
   });
 
   it("추가 계정 채팅은 그 계정 폴더의 첫 실행을 처리하고 폴더 신뢰는 넘기지 않는다", () => {
@@ -257,9 +382,10 @@ describe("SessionManager 새 세션 ID 예약", () => {
 
     const added = buildManager("claude", true);
     Object.assign((added.manager as any).getAdapter("claude"), { prepareAccountConfig });
-    (added.manager as any).accounts.resolveForChat = () => ({ id: 5, config_dir: "/data/accounts/work" });
+    const account = added.accounts.create("claude", "work");
+    added.manager.assignAccount(added.chatId, account.id, user);
     added.manager.start(added.chatId, false);
-    expect(prepareAccountConfig.mock.calls).toEqual([["/data/accounts/work"]]);
+    expect(prepareAccountConfig.mock.calls).toEqual([[account.config_dir]]);
     added.manager.close();
   });
 

@@ -56,8 +56,8 @@ export function paymentWords(labels: readonly string[]): string[] {
 
 // 단추 앞에서 모은 글 조각. shown은 화면에 보이는 글인지다. 수량을 적는 칸의 값은 FIELD로, 금액을 적는 칸의 값은 MONEY로 시작한다.
 export interface PressText { text: string; shown: boolean }
-const FIELD = "\u2060";
-const MONEY = "\u2061";
+export const FIELD = "\u2060";
+export const MONEY = "\u2061";
 
 // key는 같은 숫자인지 볼 때 쓰는 값과 앞에 적힌 글이다.
 interface Figure { value: string; at: number; end: number; money: boolean; key: string }
@@ -94,7 +94,7 @@ export function figuresIn(input: string): Figure[] {
 // 카드에 적을 금액의 수(가까운 것과 합계로 보이는 것 각각)와 단추 가까이로 볼 글자 수
 const SHOWN_AMOUNTS = 6;
 const NEAR = 300;
-const TOTAL = /총|합계|결제\s*(?:예정\s*)?금액|\btotal|合計|支払い?\s*金額|合计|总|应付/i;
+export const TOTAL = /총|합계|결제\s*(?:예정\s*)?금액|\btotal|合計|支払い?\s*金額|合计|总|应付/i;
 
 // 글의 끝을 size자까지 준다. 자른 자리가 낱말이나 숫자 가운데면 `12개`가 `2개`로 보이지 않게 그 조각을 버린다.
 const tail = (text: string, size: number): string => text.length > size && /\S/.test(text.at(-size - 1)!) ? text.slice(-size).replace(/^(?:\S+\s+|[\d,.]+)/, "") : text.slice(-size);
@@ -173,6 +173,22 @@ export function isOwnPage(url: string, ownUrls: readonly string[]): boolean {
   };
   const target = key(url);
   return target !== "" && ownUrls.some((own) => key(own) === target);
+}
+
+// 다른 컴퓨터의 브라우저에 전할 비-로컬 WAM 주소만 고른다. localhost와 127.0.0.1을 빼야 그 컴퓨터의 개발 서버가 잘못 막히지 않는다(#396).
+export function externalOwnUrls(urls: unknown): string[] {
+  if (!Array.isArray(urls)) return [];
+  const result: string[] = []; const seen = new Set<string>();
+  for (const item of urls) {
+    if (typeof item !== "string" || item.length > 500) continue;
+    let parsed: URL;
+    try { parsed = new URL(item); } catch { continue; }
+    if (!["http:", "https:"].includes(parsed.protocol)) continue;
+    const host = hostOf(parsed.href);
+    if (!host || isLocalPage(parsed.href) || host === "0.0.0.0" || host === "[::]") continue;
+    if (!seen.has(parsed.origin)) { seen.add(parsed.origin); result.push(parsed.origin); if (result.length >= 64) break; }
+  }
+  return result;
 }
 
 // 이름이 실제로 가리키는 주소까지 풀어, WAM 자신이나 클라우드 내부 주소인지 본다(#303).

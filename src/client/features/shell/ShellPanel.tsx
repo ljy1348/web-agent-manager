@@ -1,8 +1,9 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Bot, Plus, SquareTerminal, X } from "lucide-react";
 import type { ShellState } from "../../../shared/shells";
 import { api } from "../../api";
 import { LinkState } from "../../components/LinkState";
+import { useFreshCard } from "../../lib/fresh-card";
 import { t } from "../../lib/i18n";
 import type { Json } from "../../types";
 import { TerminalPanel } from "../terminal/TerminalPanel";
@@ -45,12 +46,7 @@ export function ShellRequests({ chatId, state, onState }: { chatId: number; stat
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const approval = state?.approval ?? null;
-  // 요청이 여럿이면 답한 자리에 다음 카드가 바로 뜬다. 두 번 눌러 읽지 않은 명령까지 허용하지 않게 잠시 막는다(#363).
-  const [fresh, setFresh] = useState(false); const seen = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    const next = Boolean(approval && seen.current); seen.current = approval?.id ?? null; setFresh(next);
-    const timer = next ? window.setTimeout(() => setFresh(false), 700) : 0; return () => window.clearTimeout(timer);
-  }, [approval?.id]);
+  const fresh = useFreshCard(approval?.id);
   useEffect(() => { if (approval) setError(""); }, [approval?.id]);
   useEffect(() => { setError(""); }, [chatId]);
   // 허용했지만 넣지 못하면 요청은 끝나므로, 카드가 없어도 이유를 보인다.

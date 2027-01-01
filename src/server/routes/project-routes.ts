@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { safeBasename } from "../core/security";
@@ -11,7 +11,7 @@ import { chatRecentAt } from "../core/chat-recency";
 import { isLimitedViewer, requireAdmin, requireNonTemporarySession, requireRegularAccount, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
 import { resolveProjectPath } from "./helpers";
-import type { AuthUser, Provider } from "../../shared/types";
+import type { AuthUser, ChatRecord, Provider } from "../../shared/types";
 import { CHAT_ATTACHMENT_MAX_FILES, CHAT_ATTACHMENT_MAX_FILE_BYTES, CHAT_ATTACHMENT_MAX_TOTAL_BYTES } from "../../shared/chat-attachments";
 import { EXTERNAL_DONE_VISIBLE_MS } from "../../shared/external-done";
 import type { SessionManager } from "../services/session-manager";
@@ -25,10 +25,11 @@ import { createUserChat } from "../services/chat-creation";
 import { assertProviderEnabled } from "../services/provider-preferences";
 import type { GitWorkspaceService } from "../services/git-workspaces";
 import type { AgentAccountService } from "../services/agent-accounts";
-import { TaskCommandService } from "../services/task-command-service";
+import { IdempotencyConflictError, TaskCommandService } from "../services/task-command-service";
 import { AgentPresetService } from "../services/agent-preset-service";
 import type { ChatPromptQueueService } from "../services/chat-prompt-queue";
-import type { ConversationBranchService } from "../services/conversation-branch";
+import type { ContinueChatOptions, ConversationBranchService } from "../services/conversation-branch";
+import { matchingProjects } from "../services/remote-delegation";
 import type { ChatDeletionService } from "../services/chat-deletion";
 import { TextError } from "../core/text-error";
 import { phrase } from "../../shared/i18n";
@@ -55,6 +56,15 @@ function logChatServer(event: string, details: Record<string, unknown>): void {
   console.debug("[web-agent-manager:chat:server]", event, { at: new Date().toISOString(), ...details });
 }
 
+// 요청의 Idempotency-Key를 읽고 검사한다. 없으면 이번 요청에만 쓰는 키를 만든다.
+function requestIdempotencyKey(request: Request): string {
+  const headerKey = request.get("Idempotency-Key")?.trim();
+  const bodyKey = typeof request.body?.idempotencyKey === "string" ? request.body.idempotencyKey.trim() : "";
+  const key = headerKey || bodyKey || crypto.randomUUID();
+  if (key.length < 8 || key.length > 200 || /[^\x21-\x7e]/.test(key)) throw new TextError("Idempotency-Key는 공백 없는 ASCII 8~200자여야 합니다.");
+  return key;
+}
+
 // 이미 등록된 내부 공급자 세션을 채팅 목록 응답에서 제외한다.
 function visibleChats(chats: Array<Record<string, unknown>>, adapterById: Map<Provider, ProviderAdapter>): Array<Record<string, unknown>> {
   return chats.filter((chat) => {
@@ -71,6 +81,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
   onInterrupted?: (chatId: number, user: AuthUser) => void,
   subagentCounts?: (chats: Array<Record<string, unknown>>) => Record<number, number>,
   onTerminalStopped?: () => void,
+  onProjectDeleted?: () => void,
 ): Router {
   const router = Router();
   // 목록에 보일 채팅만 남기고, 뒤에서 일하는 서브 에이전트 수를 함께 담는다(#229).
@@ -235,6 +246,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
       if (!project) throw new TextError("프로젝트를 찾을 수 없습니다.");
       if (project.projectless) throw new TextError("'프로젝트 없음'은 삭제할 수 없습니다. 필요 없는 채팅만 삭제하세요.");
       database.prepare("UPDATE projects SET active = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(projectId);
+      onProjectDeleted?.();
       writeAudit(database, request.authUser!.id, "project.delete", "project", projectId, { path: project.path });
       response.status(204).end();
     } catch (error) {
@@ -584,12 +596,7 @@ function resolvePinnedPreset(
       const chatId = Number(request.params.id);
       const text = typeof request.body?.text === "string" ? request.body.text.trim() : "";
       if (!text || text.length > 100_000) throw new TextError("메시지는 1자 이상 100,000자 이하여야 합니다.");
-      const headerKey = request.get("Idempotency-Key")?.trim();
-      const bodyKey = typeof request.body?.idempotencyKey === "string" ? request.body.idempotencyKey.trim() : "";
-      const idempotencyKey = headerKey || bodyKey || crypto.randomUUID();
-      if (idempotencyKey.length < 8 || idempotencyKey.length > 200 || /[^\x21-\x7e]/.test(idempotencyKey)) {
-        throw new TextError("Idempotency-Key는 공백 없는 ASCII 8~200자여야 합니다.");
-      }
+      const idempotencyKey = requestIdempotencyKey(request);
       logChatServer("messages:send", { userId: request.authUser?.id ?? null, chatId, textLength: text.length });
       // 네트워크 유실로 같은 Idempotency-Key가 재전송된 경우, 즉시 전송·대기열 분기 전에 기존 접수를 먼저 돌려준다.
       if (taskLedgerEnabled) {
@@ -610,7 +617,7 @@ function resolvePinnedPreset(
       if (promptQueue && !text.startsWith("/") && request.body?.immediate !== true) {
         const chatRow = database.prepare("SELECT status, busy FROM chats WHERE id = ?").get(chatId) as { status: string; busy: number } | undefined;
         if (chatRow && chatRow.status === "running" && chatRow.busy === 1) {
-          const { item: queueItem, replayed } = promptQueue.enqueueIdempotent(chatId, text, request.authUser!, idempotencyKey);
+          const { item: queueItem, replayed } = promptQueue.enqueueIdempotent(chatId, text, request.authUser!, idempotencyKey, false, Date.now());
           if (!replayed) {
             writeAudit(database, request.authUser!.id, "chat.prompt_queue_add", "chat", chatId, { entryId: queueItem.id, length: text.length });
           }
@@ -619,8 +626,9 @@ function resolvePinnedPreset(
         }
         promptQueue.resumeAutoDrain(chatId);
       }
+      const writtenAt = Date.now();
       if (!taskLedgerEnabled) {
-        await sessions.sendPrompt(chatId, text, request.authUser!);
+        await sessions.sendPrompt(chatId, text, request.authUser!, { writtenAt });
         response.status(202).json({ accepted: true, ledgerEnabled: false });
         return;
       }
@@ -629,7 +637,7 @@ function resolvePinnedPreset(
         text,
         request.authUser!,
         idempotencyKey,
-        (commandId) => sessions.sendPrompt(chatId, text, request.authUser!, { trackedDelivery: true, commandId }),
+        (commandId) => sessions.sendPrompt(chatId, text, request.authUser!, { trackedDelivery: true, commandId, writtenAt }),
         () => sessions.deliveryContext(chatId),
       );
       response.status(202).json(receipt);
@@ -874,20 +882,73 @@ function resolvePinnedPreset(
       next(error);
     }
   });
-  // 지난 대화를 정리해 다른 계정·공급자의 새 채팅으로 이어받는다(#127). 첫 메시지는 대기열에 넣고 뒤에서 전달한다.
-  router.post("/chats/:id/continue", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+  // 이어받을 채팅의 공급자, 계정, 이어서 할 일을 읽는다.
+  const continueOptions = (request: Request): ContinueChatOptions => {
+    const instruction = typeof request.body?.instruction === "string" ? request.body.instruction : "";
+    if (instruction.length > 20_000) throw new TextError("이어서 할 일은 20,000자 이하여야 합니다.");
+    return { provider: request.body?.provider as Provider, accountId: request.body?.accountId != null ? Number(request.body.accountId) : null, instruction };
+  };
+  // 만드는 중인 이어하기. 다 만든 것은 첫 메시지와 함께 대기열에 남은 키로 찾는다.
+  const continuing = new Map<string, { key: string; chatId: Promise<number> }>();
+  // 같은 Idempotency-Key로 다시 온 이어하기에는 이미 만든 채팅을 돌려준다(#406). 키를 대기열에 남겨 서버를 다시 켠 뒤에도 알아본다.
+  const continueOnce = async (request: AuthenticatedRequest, response: Response, asked: unknown[], create: () => { chat: ChatRecord; prompt: string } | Promise<{ chat: ChatRecord; prompt: string }>): Promise<void> => {
+    const user = request.authUser!;
+    const digest = (value: string): string => crypto.createHash("sha256").update(value).digest("hex");
+    const prefix = `chat-continue:${digest(requestIdempotencyKey(request))}:`;
+    const key = prefix + digest(JSON.stringify([user.id, ...asked]));
+    const known = continuing.get(prefix)
+      ?? database.prepare("SELECT idempotency_key AS key, chat_id AS chatId FROM chat_prompt_queue WHERE idempotency_key LIKE ?").get(`${prefix}%`) as { key: string; chatId: number } | undefined;
+    if (known && known.key !== key) throw new IdempotencyConflictError();
+    // 이어받은 새 채팅의 첫 메시지는 대기열에 넣고 뒤에서 전달한다. 만들지 못하면 키가 남지 않아 다시 시도할 수 있다.
+    const start = (): Promise<number> => {
+      const chatId = Promise.resolve().then(create).then(({ chat, prompt }) => {
+        const { item } = promptQueue!.enqueueIdempotent(chat.id, prompt, user, key);
+        void promptQueue!.deliverFirst(chat.id, item.id).catch((error) => logChatServer("chats:continue-deliver-failed", { chatId: chat.id, error: String(error) }));
+        return chat.id;
+      }).finally(() => continuing.delete(prefix));
+      continuing.set(prefix, { key, chatId });
+      return chatId;
+    };
+    const chatId = await (known ? known.chatId : start());
+    response.status(known ? 200 : 201).json({ chat: database.prepare("SELECT * FROM chats WHERE id = ?").get(chatId) });
+  };
+  // 지난 대화를 정리해 다른 계정·공급자의 새 채팅으로 이어받는다(#127).
+  router.post("/chats/:id/continue", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
       if (!branches || !promptQueue) throw new TextError("이어하기 서비스가 준비되지 않았습니다.");
-      const instruction = typeof request.body?.instruction === "string" ? request.body.instruction : "";
-      if (instruction.length > 20_000) throw new TextError("이어서 할 일은 20,000자 이하여야 합니다.");
-      const { chat, prompt } = branches.continueChat(Number(request.params.id), request.authUser!, {
-        provider: request.body?.provider as Provider,
-        accountId: request.body?.accountId != null ? Number(request.body.accountId) : null,
-        instruction,
-      });
-      const item = promptQueue.enqueue(chat.id, prompt, request.authUser!);
-      void promptQueue.deliverFirst(chat.id, item.id).catch((error) => logChatServer("chats:continue-deliver-failed", { chatId: chat.id, error: String(error) }));
-      response.status(201).json({ chat });
+      const chatId = Number(request.params.id);
+      const options = continueOptions(request);
+      await continueOnce(request, response, [chatId, options], () => branches.continueChat(chatId, request.authUser!, options));
+    } catch (error) {
+      next(error);
+    }
+  });
+  // 채팅을 다른 컴퓨터에서 이어간다(#406). 화면이 원래 컴퓨터에서 대화를 받아 고른 컴퓨터에 넘긴다.
+  // 읽기만 하는 요청도 POST로 둔다. 이 기능을 모르는 옛 버전은 모르는 GET에 화면을 돌려주지만 POST에는 404로 답해 구분할 수 있다.
+  router.post("/chats/:id/continuation", requireAdmin, async (request, response, next) => {
+    try {
+      if (!branches) throw new TextError("이어하기 서비스가 준비되지 않았습니다.");
+      const chatId = Number(request.params.id);
+      const continuation = request.body?.metaOnly === true ? await branches.exportChatMeta(chatId) : await branches.exportChat(chatId);
+      response.json({ continuation });
+    } catch (error) {
+      next(error);
+    }
+  });
+  router.post("/chats/continue/projects", requireAdmin, async (request, response, next) => {
+    try {
+      response.json({ projects: (await matchingProjects(database, request.body?.project)).map(({ id, name, path: folder }) => ({ id, name, path: folder })) });
+    } catch (error) {
+      next(error);
+    }
+  });
+  router.post("/chats/continue", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!branches || !promptQueue) throw new TextError("이어하기 서비스가 준비되지 않았습니다.");
+      const options = { ...continueOptions(request), projectId: Number(request.body?.projectId), computer: String(request.body?.computer ?? "") };
+      const continuation = request.body?.continuation;
+      // 다시 보낼 때 대화를 새로 받아 오므로 대화 내용은 견주지 않는다.
+      await continueOnce(request, response, [continuation?.chatId, options], () => branches.receiveChat(continuation, request.authUser!, options));
     } catch (error) {
       next(error);
     }

@@ -52,6 +52,17 @@ async function socketCall(socketPath: string, method: string, params: Record<str
   return JSON.parse(chunk.trim()) as Record<string, unknown>;
 }
 
+// 한도를 화면에만 알리는 Grok·agy의 결과는 끝을 본 뒤 5초가 지나야 정해진다(#400). 그만큼 지난 것으로 한다.
+function screenChecked(database: AppDatabase): void {
+  database.prepare("UPDATE turn_results SET seen_at = '2000-01-01T00:00:00.000Z'").run();
+}
+
+// 끝을 처음 본 때와 화면을 확인할 시간이 지난 때에 한 번씩 확인하고, 끝낸 위임의 수를 돌려준다.
+async function settleChecked(bridge: AgentBridge, database: AppDatabase): Promise<number> {
+  const first = await bridge.settleOpenDelegations(); screenChecked(database);
+  return first + await bridge.settleOpenDelegations();
+}
+
 afterEach(() => {
   for (const root of temporaryRoots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
@@ -549,17 +560,17 @@ describe("로컬 에이전트 브리지", () => {
     });
     const sent = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "취약점을 확인하세요.", idempotencyKey: `sub-${provider}` } }) as { delegation: { id: string } };
     const status = () => database.prepare("SELECT completed_at FROM delegations WHERE id = ?").get(sent.delegation.id) as { completed_at: string | null };
-    await bridge.settleOpenDelegations(); expect(status().completed_at).toBeNull();
+    await settleChecked(bridge, database); expect(status().completed_at).toBeNull();
     // 결과를 막 받아 다음 턴을 시작하기 전과, 이어서 답하는 동안에도 기다린다.
     child.backgroundTasks = []; child.backgroundEndedAt = at(1_000);
-    await bridge.settleOpenDelegations(); expect(status().completed_at).toBeNull();
+    await settleChecked(bridge, database); expect(status().completed_at).toBeNull();
     child.backgroundEndedAt = at(20_000); database.prepare("UPDATE chats SET busy = 1 WHERE id = 2").run();
-    await bridge.settleOpenDelegations(); expect(status().completed_at).toBeNull();
+    await settleChecked(bridge, database); expect(status().completed_at).toBeNull();
     // Grok과 agy는 화면에서 한도를 찾을 5초가 지난 답만 결과로 받는다(#316).
     // 뒤에서 도는 명령은 기다리지 않고, 이번 작업에서 띄운 것만 결과에 적는다(#351).
     child.backgroundCommands = [{ id: "dev", label: "npm run dev", startedAt: at(90_000) }, { id: "test", label: "npm test", startedAt: at(20_000) }];
     say("최종: 문제 없습니다.", 6_000); database.prepare("UPDATE chats SET busy = 0 WHERE id = 2").run();
-    await bridge.settleOpenDelegations(); expect(status().completed_at).toBeTruthy();
+    await settleChecked(bridge, database); expect(status().completed_at).toBeTruthy();
     const { result_json: result } = database.prepare("SELECT result_json FROM delegations WHERE id = ?").get(sent.delegation.id) as { result_json: string };
     expect(JSON.parse(result)).toMatchObject({ response: "최종: 문제 없습니다.", stillRunning: ["npm test"] });
     database.close();
@@ -586,7 +597,7 @@ describe("로컬 에이전트 브리지", () => {
     });
     // 메인이 나눠 맡긴 작업과 같은 모양의 요청. 사람이 볼 답이면(noQuestions 없음) 기다리지 않는다.
     const send = async (key: string, noQuestions: boolean): Promise<string> => (await bridge.receiveExternal({ targetChatId: 2, prompt: `고쳐 주세요 ${key}`, idempotencyKey: key, parentLabel: "메인", depth: 1, noQuestions }) as { delegation: { id: string } }).delegation.id;
-    const view = async (id: string) => await bridge.externalStatus(id) as { delegation: { completed_at: string | null; attention: string | null }; result: { response: string } | null };
+    const view = async (id: string) => (await bridge.externalStatus(id), screenChecked(database), await bridge.externalStatus(id)) as { delegation: { completed_at: string | null; attention: string | null }; result: { response: string } | null };
     expect((await view(await send("direct", false))).result).toMatchObject({ response: "시험을 돌려 두고 결과를 기다립니다.", stillRunning: ["npm test"] });
 
     const id = await send("auto", true);
@@ -631,7 +642,7 @@ describe("로컬 에이전트 브리지", () => {
     database.exec("UPDATE chats SET busy = 1 WHERE id = 2; UPDATE chat_prompt_queue SET updated_at = datetime('now', '-10 minutes')"); child.messages.find((message) => message.role === "assistant")!.createdAt = at(11 * 60_000); if (provider !== "claude") child.turnEndedAt = at(11 * 60_000);
     child.messages[0].createdAt = at(12 * 60_000); expect(await bridge.settleOpenDelegations()).toBe(0);
     say("고쳐서 통과했습니다.", 6_000); database.exec("UPDATE chats SET busy = 0 WHERE id = 2");
-    expect(await bridge.settleOpenDelegations()).toBe(1);
+    expect(await settleChecked(bridge, database)).toBe(1);
     expect(JSON.parse((database.prepare("SELECT result_json FROM delegations").get() as { result_json: string }).result_json).response).toBe("고쳐서 통과했습니다.");
     database.close();
   });
@@ -653,7 +664,7 @@ describe("로컬 에이전트 브리지", () => {
       socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
     });
     await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "확인하세요.", idempotencyKey: "sub-lost" } });
-    expect(await bridge.settleOpenDelegations()).toBe(0);
+    expect(await settleChecked(bridge, database)).toBe(0);
     working = false; expect(await bridge.settleOpenDelegations()).toBe(1);
     database.close();
   });
@@ -792,7 +803,7 @@ describe("로컬 에이전트 브리지", () => {
       } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
       socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
     });
-    const sent = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "합의안을 검토하세요.\n\t- 첫째 항목", idempotencyKey: "compaction" } }) as { delegation: { id: string } };
+    const sent = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "합의안을 검토하세요.\n\t- 첫째 항목", idempotencyKey: "compaction" } }) as { delegation: { id: string } }; await settleChecked(bridge, database);
     const done = await bridge.execute({ method: "delegation.wait", params: { delegationId: sent.delegation.id, timeoutSeconds: 2 } }) as { result: { response: string; messages: Array<{ content: string }> } };
     expect(done.result.response).toBe("검토 결과: 합의 가능합니다.");
     const tool = done.result.messages.find((message) => message.content.startsWith("xxx"))!;
@@ -853,6 +864,7 @@ describe("로컬 에이전트 브리지", () => {
       socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
     });
 
+    const watching = setInterval(() => screenChecked(database), 50);
     const completed = await bridge.execute({
       method: "delegation.send_wait",
       params: {
@@ -863,6 +875,7 @@ describe("로컬 에이전트 브리지", () => {
         timeoutSeconds: 2,
       },
     }) as { timedOut?: boolean; delegation: { status: string; completed_at: string }; result: { response: string } };
+    clearInterval(watching);
 
     expect(completed.timedOut).toBeFalsy();
     expect(completed.delegation.status).toBe("completed");
@@ -1308,7 +1321,8 @@ describe("로컬 에이전트 브리지", () => {
     expect(await bridge.settleOpenDelegations()).toBe(0); expect(finished()).toBeNull();
     events.push({ ts: at(0), type: "turn_started" }); save(); expect(await bridge.settleOpenDelegations()).toBe(0); expect(finished()).toBeNull();
     chat.push(said("문제없습니다.")); events.push({ ts: at(10), type: "turn_ended", outcome: "completed" }); save(); await new Promise((resolve) => { setTimeout(resolve, 30); });
-    expect(finished()).toEqual({ answer: "문제없습니다." });
+    // 목표 반복·과제·취약점 고치기도 화면을 확인할 시간이 지난 뒤에 받는다(#400).
+    expect(finished()).toBeNull(); screenChecked(database); expect(finished()).toEqual({ answer: "문제없습니다." });
     // 한도를 기록에 남기지 않는 공급자라 화면을 확인할 시간을 준 뒤에 정한다.
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 5 * 60_000 }); try { expect(await bridge.settleOpenDelegations()).toBe(1); } finally { vi.useRealTimers(); }
     expect(JSON.parse((database.prepare("SELECT result_json FROM delegations").get() as { result_json: string }).result_json).response).toBe("문제없습니다.");

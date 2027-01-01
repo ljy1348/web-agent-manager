@@ -130,6 +130,9 @@ final class AuthenticatedApiClient {
             this.cookies = cookies;
             this.csrfToken = csrfToken;
         }
+
+        // 앱이 지금 쓰는 서버와 로그인인지. 다시 로그인하거나 서버를 바꾸면 아니다.
+        boolean isCurrent() { return baseUrl.equals(ServerConfig.getBaseUrl(context)) && cookies.equals(CookieManager.getInstance().getCookie(baseUrl)); }
     }
 
     // HTTP 상태와 JSON 문자열을 함께 보존한다.

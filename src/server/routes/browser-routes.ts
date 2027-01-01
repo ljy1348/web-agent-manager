@@ -1,11 +1,12 @@
 import { Router, type NextFunction, type Response } from "express";
 import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import type { ChatBrowserService } from "../services/chat-browser";
+import type { BrowserComputers } from "../services/browser-computers";
 import type { ChatGrants } from "../services/chat-grants";
 import { phrase } from "../../shared/i18n";
 
 // 채팅 옆 브라우저를 열고 닫고 승인하는 API(#288, #289). 화면과 조작은 실시간 연결로 주고받는다.
-export function createBrowserRouter(browser: ChatBrowserService, grants: ChatGrants): Router {
+export function createBrowserRouter(browser: ChatBrowserService, grants: ChatGrants, computers?: Pick<BrowserComputers, "grants" | "revoke" | "allowanceChanged">): Router {
   const router = Router();
   // 로그인된 화면을 다루므로 모든 요청을 관리자만 쓴다.
   const handle = (run: (chatId: number, request: AuthenticatedRequest) => unknown, name = "browser") => async (request: AuthenticatedRequest, response: Response, next: NextFunction): Promise<void> => {
@@ -15,13 +16,21 @@ export function createBrowserRouter(browser: ChatBrowserService, grants: ChatGra
   };
   const guards = [requireAdmin, requireNonTemporarySession];
   // 이 채팅에 계속 허용한 것을 보고 거둔다(#387). 브라우저를 끌 때까지만 허용한 사이트도 함께 보인다.
-  const granted = (chatId: number): unknown => [...grants.list(chatId), ...browser.siteGrants(chatId)];
-  router.get("/chats/:id/grants", requireAdmin, handle(granted, "grants"));
-  router.post("/chats/:id/grants/revoke", requireAdmin, requireNonTemporarySession, handle((chatId, request) => {
-    const { kind, target } = request.body ?? {}; const userId = request.authUser!.id;
-    if (kind === "site" || kind === "attached-site") browser.revokeSite(chatId, kind, target, userId); else grants.revoke(chatId, kind, target, userId);
+  // 다른 컴퓨터에서 브라우저를 열기로 했으면 그 로그인에 허용한 것도 함께 준다. 읽지 못했으면 unread에 그 컴퓨터의 이름을 적는다(#396).
+  const granted = async (chatId: number): Promise<{ grants: unknown[]; unread?: string[] }> => {
+    const other = await computers?.grants(chatId);
+    return { ...other, grants: [...grants.list(chatId), ...browser.siteGrants(chatId), ...other?.grants ?? []] };
+  };
+  const answer = (run: (chatId: number, request: AuthenticatedRequest) => Promise<unknown>) => async (request: AuthenticatedRequest, response: Response, next: NextFunction): Promise<void> => {
+    try { response.json(await run(Number(request.params.id), request)); } catch (error) { next(error); }
+  };
+  router.get("/chats/:id/grants", requireAdmin, answer(granted));
+  router.post("/chats/:id/grants/revoke", requireAdmin, requireNonTemporarySession, answer(async (chatId, request) => {
+    const { kind, target, computerId } = request.body ?? {}; const userId = request.authUser!.id;
+    if (computerId !== undefined) await computers?.revoke(chatId, computerId, { kind, target });
+    else if (kind === "site" || kind === "attached-site") browser.revokeSite(chatId, kind, target, userId); else grants.revoke(chatId, kind, target, userId);
     return granted(chatId);
-  }, "grants"));
+  }));
   router.get("/chats/:id/browser", ...guards, handle((chatId) => browser.state(chatId)));
   // 직접 그린 화면이 쓰는 그림과 글꼴(#376). 이름은 이 브라우저가 연 페이지의 것만 있다.
   router.get("/chats/:id/browser/asset/:name", ...guards, async (request, response, next) => {
@@ -38,8 +47,12 @@ export function createBrowserRouter(browser: ChatBrowserService, grants: ChatGra
   router.get("/chats/:id/browser/problems", ...guards, handle((chatId) => browser.listProblems(chatId), "problems"));
   router.post("/chats/:id/browser/pick", ...guards, handle((chatId, request) => browser.pick(chatId, request.body?.x, request.body?.y), "pick"));
   router.post("/chats/:id/browser/approval", ...guards, handle((chatId, request) => browser.decide(chatId, request.body?.id, request.body?.allow, request.authUser!.id, request.body?.keep)));
-  router.put("/chats/:id/browser-sites", ...guards, handle((chatId, request) => browser.setAutoSites(chatId, request.body?.enabled, request.authUser!.id), "auto"));
-  router.put("/chats/:id/browser-auto", ...guards, handle((chatId, request) => browser.setAuto(chatId, request.body?.enabled, request.authUser!.id), "auto"));
+  // 이 컴퓨터에 먼저 적용하고, 다른 컴퓨터에서 하고 있는 조작이 따른 뒤에 답한다(#396). 기록하지 못해 오류가 나도 거둔 것은 전한다.
+  const setting = (change: (chatId: number, enabled: unknown, userId: number) => unknown) => handle(async (chatId, request) => {
+    try { return change(chatId, request.body?.enabled, request.authUser!.id); } finally { await computers?.allowanceChanged(chatId); }
+  }, "auto");
+  router.put("/chats/:id/browser-sites", ...guards, setting((...change) => browser.setAutoSites(...change)));
+  router.put("/chats/:id/browser-auto", ...guards, setting((...change) => browser.setAuto(...change)));
   router.post("/chats/:id/browser/dialog", ...guards, handle((chatId, request) => browser.answerDialog(chatId, request.body?.accept, request.body?.text, request.body?.id)));
   router.post("/chats/:id/browser/close", ...guards, handle((chatId) => browser.close(chatId)));
   router.get("/chats/:id/browser/app", ...guards, handle((chatId) => browser.appStatus(chatId), "app"));

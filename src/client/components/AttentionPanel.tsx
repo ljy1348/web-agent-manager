@@ -19,7 +19,7 @@ export function AttentionRequests({ requests, decide, openChat }: { requests: At
     return <div className="dash-waiting-item" key={`${nodeId ?? ""}:${item.id}`}>
       <button type="button" className="dash-waiting-chat" title={t("채팅 열기")} onClick={() => openChat(nodeId, Number(item.chat_id))}>
         <strong>{item.chat_title || t("채팅 #{id}", { id: String(item.chat_id) })}</strong>
-        <small>{[provider, computer, project, waited && t("{time} 기다림", { time: waited })].filter(Boolean).join(" · ")}</small>
+        <small>{[provider, computer, project, item.status === "expired" ? t("제때 답하지 못함") : waited && t("{time} 기다림", { time: waited })].filter(Boolean).join(" · ")}</small>
       </button>
       <ApprovalCard item={item} decide={(id, decision, answer) => decide(nodeId, id, decision, answer)} />
     </div>;

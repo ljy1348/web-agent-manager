@@ -29,6 +29,10 @@ final class PhoneBar {
         void touched();
     }
 
+    // 표시를 둘 곳. 앞의 것부터 쓴다.
+    private static final int[] PLACES = {Gravity.TOP | Gravity.CENTER_HORIZONTAL, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, Gravity.CENTER_VERTICAL | Gravity.LEFT, Gravity.CENTER_VERTICAL | Gravity.RIGHT};
+    private static final int MARGIN = 8;
+
     private final AccessibilityService service;
     private final Listener listener;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -42,6 +46,8 @@ final class PhoneBar {
     // 어느 채팅이 쓰는지 보인다. 이미 떠 있으면 글만 바꾼다.
     void show(String title) {
         run(() -> {
+            // 그사이 접근성을 껐으면 창을 띄울 수 없다.
+            if (PhoneControlService.running() != service) return;
             if (view == null) build();
             label.setText(title.isEmpty() ? "AI가 조작 중" : "AI가 조작 중 · " + title);
             stop.setVisibility(android.view.View.VISIBLE);
@@ -65,16 +71,41 @@ final class PhoneBar {
         });
     }
 
-    // AI의 손길이 이 표시에 닿지 않게 그 자리를 지나는 동안만 통과시킨다.
-    void letThrough(Rect path, boolean through) {
+    // AI의 손길이 이 표시에 닿지 않게 비켜 둔다. 비킨 곳에서도 멈추기를 누를 수 있다. 바꾼 것은 다음 화면을 그릴 때 적용되므로, 바꿨으면 true를 준다.
+    boolean giveWay(Rect path) {
+        boolean[] changed = {false};
         run(() -> {
             if (view == null) return;
             int[] at = new int[2];
             view.getLocationOnScreen(at);
-            if (through && !Rect.intersects(path, new Rect(at[0], at[1], at[0] + view.getWidth(), at[1] + view.getHeight()))) return;
-            int flags = through ? params.flags | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE : params.flags & ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-            if (flags == params.flags) return;
-            params.flags = flags;
+            if (!Rect.intersects(path, new Rect(at[0], at[1], at[0] + view.getWidth(), at[1] + view.getHeight()))) return;
+            Rect screen = new Rect();
+            view.getWindowVisibleDisplayFrame(screen);
+            for (int place : PLACES) {
+                Rect box = new Rect();
+                Gravity.apply(place, view.getWidth(), view.getHeight(), screen, 0, dp(MARGIN), box);
+                // 창의 자리가 상태 표시줄만큼 어긋날 수 있어 넉넉히 본다.
+                box.inset(-dp(MARGIN), -dp(MARGIN));
+                if (Rect.intersects(path, box)) continue;
+                params.gravity = place;
+                manager().updateViewLayout(view, params);
+                changed[0] = true;
+                return;
+            }
+            // 비킬 곳이 없을 만큼 넓은 손짓이면 그동안만 통과시킨다.
+            params.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            manager().updateViewLayout(view, params);
+            changed[0] = true;
+        });
+        return changed[0];
+    }
+
+    // 비켜 둔 것을 되돌린다.
+    void comeBack() {
+        run(() -> {
+            if (view == null || params.gravity == PLACES[0] && (params.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0) return;
+            params.gravity = PLACES[0];
+            params.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
             manager().updateViewLayout(view, params);
         });
     }
@@ -117,8 +148,8 @@ final class PhoneBar {
         // 조작하는 동안 화면이 꺼져 잠기지 않게 켜 둔다.
         params = new WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON, PixelFormat.TRANSLUCENT);
-        params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        params.y = dp(8);
+        params.gravity = PLACES[0];
+        params.y = dp(MARGIN);
         manager().addView(view, params);
     }
 

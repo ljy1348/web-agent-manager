@@ -9,7 +9,8 @@ const UPDATE_SUMMARY = fs.readFileSync(path.join(process.cwd(), "tests/fixtures/
 async function mockApi(page: Page) {
   const saved: unknown[] = [];
   const decisions: unknown[] = [];
-  let settings = { autoUpdate: false, autoTrust: true, autoApprove: false, askOutside: true, browserAuto: false, browserSites: false };
+  // approvalWaitMinutes는 이전 버전의 컴퓨터가 주지 않는 값이다.
+  let settings: Record<string, boolean | number | undefined> = { autoUpdate: false, autoTrust: true, autoApprove: false, askOutside: true, browserAuto: false, browserSites: false, phoneAuto: false };
   let pending = true;
   await page.routeWebSocket("**/ws", () => undefined);
   await page.route("**/api/**", async (route) => {
@@ -71,8 +72,22 @@ test("다른 기기에서 끈 자동 허용을 오래 열어 둔 화면이 다�
   await card.getByLabel(/CLI의 새 버전 안내가 뜨면/).check();
   await card.getByRole("button", { name: "저장", exact: true }).click();
   await expect(card.getByText("저장했습니다.", { exact: true })).toBeVisible();
-  expect(saved).toEqual([{ autoUpdate: true, autoTrust: true, autoApprove: false, askOutside: true, browserAuto: false, browserSites: false, changed: ["autoUpdate"] }]);
+  expect(saved).toEqual([{ autoUpdate: true, autoTrust: true, autoApprove: false, askOutside: true, browserAuto: false, browserSites: false, phoneAuto: false, changed: ["autoUpdate"] }]);
   await expect(pay).not.toBeChecked();
+});
+
+test("권한 요청의 답을 기다리는 시간을 고르고, 이 값을 주지 않는 이전 버전의 컴퓨터에는 보이지 않는다 (#432)", async ({ page }) => {
+  const { saved, elsewhere } = await mockApi(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect((await openCard(page)).getByLabel("권한 요청의 답을 기다리는 시간")).toHaveCount(0);
+  elsewhere({ approvalWaitMinutes: 45 });
+  const card = await openCard(page); const wait = card.getByLabel("권한 요청의 답을 기다리는 시간");
+  await expect(wait).toHaveValue("45");
+  await wait.selectOption("180");
+  await card.getByRole("button", { name: "저장", exact: true }).click();
+  await expect(card.getByText("저장했습니다.", { exact: true })).toBeVisible();
+  expect(saved.at(-1)).toMatchObject({ approvalWaitMinutes: 180, changed: ["approvalWaitMinutes"] });
+  await card.screenshot({ path: "artifacts/432-approval-wait-setting.png" });
 });
 
 test("저장의 답을 받지 못한 뒤 자동 허용을 다시 끄고 저장하면 꺼진다 (#394)", async ({ page }) => {
@@ -104,7 +119,7 @@ test("설정 카드가 저장된 정책을 보여주고 체크한 값을 그대�
   await trust.uncheck();
   await card.getByRole("button", { name: "저장", exact: true }).click();
   await expect(card.getByText("저장했습니다.", { exact: true })).toBeVisible();
-  expect(saved).toEqual([{ autoUpdate: false, autoTrust: false, autoApprove: true, askOutside: true, browserAuto: false, browserSites: false, changed: ["autoTrust", "autoApprove"] }]);
+  expect(saved).toEqual([{ autoUpdate: false, autoTrust: false, autoApprove: true, askOutside: true, browserAuto: false, browserSites: false, phoneAuto: false, changed: ["autoTrust", "autoApprove"] }]);
   await card.screenshot({ path: "artifacts/ui-cli-prompt-settings-mobile.png" });
 
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -115,10 +130,11 @@ test("설정 카드가 저장된 정책을 보여주고 체크한 값을 그대�
   await expect(pay).not.toBeChecked();
   await pay.check();
   const sites = card.getByLabel("AI 브라우저에서 사이트 조작 자동 허용"); await expect(sites).not.toBeChecked(); await sites.check();
+  await card.getByLabel("AI 휴대폰 조작에서 결제까지 자동 허용").check();
   await update.check();
   await trust.check();
   await card.getByRole("button", { name: "저장", exact: true }).click();
-  await expect.poll(() => saved.at(-1)).toEqual({ autoUpdate: true, autoTrust: true, autoApprove: false, askOutside: false, browserAuto: true, browserSites: true, changed: ["autoUpdate", "autoTrust", "autoApprove", "askOutside", "browserAuto", "browserSites"] });
+  await expect.poll(() => saved.at(-1)).toEqual({ autoUpdate: true, autoTrust: true, autoApprove: false, askOutside: false, browserAuto: true, browserSites: true, phoneAuto: true, changed: ["autoUpdate", "autoTrust", "autoApprove", "askOutside", "browserAuto", "browserSites", "phoneAuto"] });
 });
 
 test("업데이트 안내 카드는 업데이트·건너뛰기 두 버튼을 보여주고 건너뛰기를 거부로 전달한다", async ({ page }) => {

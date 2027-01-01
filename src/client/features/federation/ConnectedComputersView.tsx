@@ -3,10 +3,12 @@ import { api } from "../../api";
 import { usageAccountLabel, formatUsageResetAt, usageWindows, usageWindowText } from "../../lib/format";
 import { t } from "../../lib/i18n";
 import { ApprovalCard } from "../../components/ApprovalCard";
+import { needsAnswer } from "../../lib/approvals";
 import type { Json, Tab } from "../../types";
 import { canManage, type ConnectionAccess } from "../../../shared/computer-status";
 import { computerAddressLabel, type ConnectedComputer } from "./FederationSettingsCard";
 import { ComputerManageView } from "./ComputerManageView";
+import type { RestoredBackup } from "../../lib/backup-restore";
 import { ComputerStatusPanel } from "./ComputerStatusPanel";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { MAIN_COMPUTER } from "../../use-other-computer-chats";
@@ -32,6 +34,7 @@ export function ConnectedComputersView({
   nodes,
   onOpenWorkspace,
   onOpenChat,
+  onRestoreBackup,
   focus,
   onFocused,
   onAccess,
@@ -40,6 +43,8 @@ export function ConnectedComputersView({
   onOpenWorkspace: (nodeId: string | null, options?: ComputerWorkspaceLaunch) => void;
   // messageId는 검색에서 고른 글이다. 그 자리로 이동한다.
   onOpenChat: (nodeId: string | null, chatId: number, messageId?: string | null) => void;
+  // 검색에서 고른 백업을 그 컴퓨터에 되돌린다.
+  onRestoreBackup: (nodeId: string | null, id: string) => Promise<RestoredBackup>;
   focus: string | null;
   onFocused: () => void;
   onAccess?: (computers: Array<{ id: string; access: ConnectionAccess }>) => void;
@@ -124,7 +129,7 @@ export function ConnectedComputersView({
 
   const managedNode = managed && nodes.find((node) => node.id === managed.id && canManage(node));
   if (managed && (managed.id === null || managedNode)) return <ComputerManageView key={managed.id ?? ""} nodeId={managed.id} name={managedNode?.name ?? MAIN_COMPUTER} onBack={() => closeManaged()}
-    onOpenChat={(chatId, messageId) => closeManaged(() => onOpenChat(managed.id, chatId, messageId))} onOpenWorkspace={(options) => closeManaged(() => onOpenWorkspace(managed.id, options))} />;
+    onOpenChat={(chatId, messageId) => closeManaged(() => onOpenChat(managed.id, chatId, messageId))} onRestoreBackup={(id) => onRestoreBackup(managed.id, id)} onOpenWorkspace={(options) => closeManaged(() => onOpenWorkspace(managed.id, options))} />;
 
   return <section className="content-grid federation-page">
     <div className="federation-head">
@@ -148,7 +153,7 @@ export function ConnectedComputersView({
           <p className="muted">{t("상태는 위의 전체 현황에서 봅니다. 채팅과 파일까지 다루려면 그 컴퓨터의 설정 → 컴퓨터 연결에서 권한을 바꾸세요.")}</p>
         </article>;
         const snapshot = snapshots[node.id];
-        const pendingApprovals = (snapshot?.approvals ?? []).filter((item) => item.status === "pending" || !item.status);
+        const pendingApprovals = (snapshot?.approvals ?? []).filter((item) => needsAnswer(item) || !item.status);
         return <article className="card federation-computer-card" key={node.id}>
           <div className="federation-card-head">
             <div>

@@ -19,8 +19,8 @@ async function start(role = "admin"): Promise<(name: string) => Promise<{ status
   const database = new Database(path.join(dataDir, "web-agent-manager.sqlite"));
   database.exec(`
     CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT); INSERT INTO users VALUES (1, 'admin');
-    CREATE TABLE projects(id INTEGER PRIMARY KEY, active INTEGER); INSERT INTO projects VALUES (1, 1), (2, 0);
-    CREATE TABLE chats(id INTEGER PRIMARY KEY); INSERT INTO chats VALUES (1), (2), (3);
+    CREATE TABLE projects(id INTEGER PRIMARY KEY, active INTEGER); INSERT INTO projects VALUES (1, 1), (2, 0), (3, 3);
+    CREATE TABLE chats(id INTEGER PRIMARY KEY, project_id INTEGER); INSERT INTO chats VALUES (1, 1), (2, 1), (3, 2), (4, 3);
     CREATE TABLE audit_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, action TEXT, target_type TEXT, target_id TEXT, details TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
   `);
   const insert = database.prepare("INSERT INTO audit_logs(user_id, action, target_type, target_id, details) VALUES (?, ?, 'project', ?, ?)");
@@ -62,6 +62,7 @@ describe("컴퓨터 관리 조회 (#299)", () => {
     const get = await start();
     expect((await get("/chats/1/terminal-screen")).body).toEqual({ capturedAt: "2026-12-28T00:00:00.000Z", screen: "❯ 작업 중", busy: true });
     expect((await get("/chats/2/terminal-screen")).status).toBe(400);
+    // 다른 컴퓨터에 빌려준 브라우저 자리는 채팅이 아니다(#396).
     const { body } = await get("/admin/data-summary");
     expect(body.counts).toEqual({ projects: 1, chats: 3, auditLogs: 60 });
     expect(body.databaseBytes).toBeGreaterThan(0);

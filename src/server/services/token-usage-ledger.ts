@@ -18,16 +18,17 @@ export interface TokenUsageSnapshot {
 }
 
 // 현재 채팅·프로젝트·계정 표시값을 삭제 후에도 남길 스냅샷 형태로 읽는다.
-export function tokenUsageSnapshotForChat(database: AppDatabase, chatId: number, chatDeleted = false): TokenUsageSnapshot | null {
+export function tokenUsageSnapshotForChat(database: AppDatabase, chatId: number, chatDeleted = false, sessionId?: string): TokenUsageSnapshot | null {
   const row = database.prepare(`
     SELECT c.id AS chatId, c.title AS chatTitle, c.model,
       p.id AS projectId, p.name AS projectName, p.path AS projectPath,
       a.id AS accountId, a.label AS accountLabel
     FROM chats c
     JOIN projects p ON p.id = c.project_id
-    LEFT JOIN agent_accounts a ON a.id = c.account_id
-    WHERE c.id = ?
-  `).get(chatId) as Omit<TokenUsageSnapshot, "chatDeleted"> | undefined;
+    JOIN chat_conversations s ON s.chat_id = c.id
+    LEFT JOIN agent_accounts a ON a.id = s.account_id
+    WHERE c.id = ? AND CASE WHEN ? IS NULL THEN s.active ELSE s.provider_session_id = ? END
+  `).get(chatId, sessionId ?? null, sessionId ?? null) as Omit<TokenUsageSnapshot, "chatDeleted"> | undefined;
   return row ? { ...row, chatDeleted } : null;
 }
 

@@ -19,8 +19,8 @@ export interface ChatMoveDependencies {
   sessions: { start(chatId: number, resume?: boolean): void; stop(chatId: number, user: AuthUser | null, keepEmpty?: boolean): Promise<void> };
   hasBackgroundWork: (chatId: number) => boolean;
   realtime: Pick<RealtimeHub, "broadcast">;
-  // 에이전트가 요청한 이동을 사용자에게 묻는다. 허용하면 true다.
-  approve: (chatId: number, folder: string) => Promise<boolean>;
+  // 에이전트가 요청한 이동을 사용자에게 묻는다. expired는 제때 답을 받지 못한 것이다(#432).
+  approve: (chatId: number, folder: string) => Promise<"allowed" | "declined" | "expired">;
   // 에이전트가 스스로 옮겼을 때 하던 일을 이어가게 하는 메시지를 보낸다.
   notifyAgent: (chatId: number, text: string) => void;
 }
@@ -143,10 +143,13 @@ export class ChatMoveService {
     if (this.asking.has(chatId)) return;
     this.asking.add(chatId);
     try {
-      if (await this.dependencies.approve(chatId, folder)) { this.approved.set(chatId, folder); return; }
+      const answer = await this.dependencies.approve(chatId, folder);
+      if (answer === "allowed") { this.approved.set(chatId, folder); return; }
       const removed = this.dependencies.database.prepare("DELETE FROM chat_moves WHERE chat_id = ? AND to_path = ? AND status = 'pending'").run(chatId, folder).changes;
       this.dependencies.realtime.broadcast("chat_workspace", { chatId });
-      if (removed) this.dependencies.notifyAgent(chatId, `[WAM] 사용자가 ${folder} (으)로 옮기는 것을 허용하지 않았습니다. 지금 작업 폴더에서 계속하고, 필요하면 사용자에게 물어보세요.`);
+      if (removed) this.dependencies.notifyAgent(chatId, answer === "expired"
+        ? `[WAM] ${folder} (으)로 옮겨도 되는지 물었지만 사용자의 답이 아직 없어 옮기지 않았습니다. 거부한 것은 아닙니다. 지금 작업 폴더에서 계속하세요. 사용자가 돌아와 다시 묻기를 누르면 글이 옵니다.`
+        : `[WAM] 사용자가 ${folder} (으)로 옮기는 것을 허용하지 않았습니다. 지금 작업 폴더에서 계속하고, 필요하면 사용자에게 물어보세요.`);
     } finally {
       this.asking.delete(chatId);
     }

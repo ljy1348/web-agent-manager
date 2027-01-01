@@ -8,7 +8,7 @@ import type { ProviderAdapter } from "../src/server/providers/provider";
 const spawnSyncMock = vi.hoisted(() => vi.fn());
 const ptySpawnMock = vi.hoisted(() => vi.fn());
 
-vi.mock("node:child_process", () => ({ spawnSync: spawnSyncMock }));
+vi.mock("node:child_process", () => ({ spawnSync: spawnSyncMock, execFile: vi.fn() }));
 vi.mock("node-pty", () => ({ spawn: ptySpawnMock }));
 
 const { openDatabase } = await import("../src/server/core/database");

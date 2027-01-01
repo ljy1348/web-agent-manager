@@ -39,6 +39,17 @@ function createChat(database: AppDatabase): number {
 }
 
 describe("ApprovalService.handleClaudeHook 중복 방지", () => {
+  it("질문에 글로 답한 것만 사용자가 말한 것으로 센다 (#372)", async () => {
+    const database = createTestDatabase(); const chatId = createChat(database);
+    const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), new SlackNotifier(loadConfig(), database));
+    const wrote = async (plan: string, answer?: string): Promise<number> => {
+      const asked = service.handleClaudeHook({ session_id: "s1", tool_name: "ExitPlanMode", tool_input: { plan } }, chatId); const { id } = database.prepare("SELECT id FROM approvals WHERE status = 'pending'").get() as { id: string };
+      service.decide(id, "decline", { id: 1, username: "admin", role: "admin" }, answer); await asked;
+      return (database.prepare("SELECT user_wrote_at AS at FROM chats WHERE id = ?").get(chatId) as { at: number }).at;
+    };
+    expect(await wrote("하나")).toBe(0); expect(await wrote("둘", "이어서 해")).toBeGreaterThan(0);
+  });
+
   it("같은 채팅에 같은 tool_name+tool_input의 재시도 훅이 오면 새 승인을 만들지 않고 기존 요청에 합류한다", async () => {
     const database = createTestDatabase();
     const chatId = createChat(database);

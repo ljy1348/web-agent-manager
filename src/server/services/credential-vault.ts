@@ -5,7 +5,7 @@ import type { AppDatabase } from "../core/database";
 import type { Provider } from "../../shared/types";
 import { openToOthers, restrictWindowsDirectory } from "../core/owner-only";
 import { TextError } from "../core/text-error";
-import type { McpChange } from "./mcp-change";
+import type { McpSecrets } from "./mcp-change";
 
 const KEY_BYTES = 32;
 const LEASE_SECONDS = 30;
@@ -21,9 +21,6 @@ interface VaultRow {
   auth_tag: string;
   version: number;
 }
-
-// 비밀값을 보관함으로 옮긴 뒤 설정 파일에 적을 참조. 새로 적지 않은 종류는 들어 있지 않고, 지울 것은 빈 값이다.
-export type McpSecretReferences = Pick<McpChange, "env" | "headers" | "envVars" | "envHttpHeaders">;
 
 // WAM이 직접 관리하는 비밀만 암호화한다. Claude/Codex/Grok 로그인 디렉터리는 읽지 않는다.
 export class CredentialVault {
@@ -100,7 +97,8 @@ export class CredentialVault {
     if (!rows.length) return callback({});
     const leaseIds: string[] = [];
     const buffers: Buffer[] = [];
-    const environment: Record<string, string> = {};
+    // 이름이 toString이나 __proto__여도 등록한 값만 보이게 한다.
+    const environment: Record<string, string> = Object.create(null);
     try {
       for (const row of rows) {
         if (row.binding_project_id !== projectId && environment[row.binding_env_var] !== undefined) continue;
@@ -129,36 +127,23 @@ export class CredentialVault {
     }
   }
 
-  // 명시적으로 전달된 env/header만 교체한다. undefined는 기존 참조를 유지하고 빈 객체는 모두 지운다.
-  replaceMcpSecrets(provider: Provider, projectId: number, serverName: string, env?: Record<string, string>, headers?: Record<string, string>): McpSecretReferences {
-    const result: McpSecretReferences = {};
-    if (env !== undefined) {
-      const references = this.replaceMcpKind(provider, projectId, serverName, "env", env);
-      if (provider === "codex") Object.assign(result, { env: {}, envVars: Object.keys(references) });
-      else result.env = references;
-    }
-    if (headers !== undefined) {
-      const references = this.replaceMcpKind(provider, projectId, serverName, "header", headers);
-      if (provider === "codex") Object.assign(result, { headers: {}, envHttpHeaders: references });
-      else result.headers = references;
-    }
-    return result;
+  // 서버 하나에 묶인 비밀을 바꾸고, 설정 파일에 적을 환경변수 참조로 바꿔 돌려준다. undefined면 그대로 두고 null이면 지운다.
+  // 서버를 지울 때는 둘 다 null을 준다.
+  replaceMcpSecrets(provider: Provider, projectId: number | null, serverName: string, env: McpSecrets["env"], headers: McpSecrets["headers"]): McpSecrets {
+    return {
+      ...(env === undefined ? {} : { env: this.replaceMcpKind(provider, projectId, serverName, "env", env) }),
+      ...(headers === undefined ? {} : { headers: this.replaceMcpKind(provider, projectId, serverName, "header", headers) }),
+    };
   }
 
-  // MCP 서버의 비밀을 지운다. Codex·Grok은 전역 설정이라 어느 프로젝트에서 등록했든 같은 이름을 모두 지운다(#110).
-  removeMcpServer(provider: Provider, projectId: number | null, serverName: string): void {
-    const ids = this.database.prepare(`DELETE FROM credential_vault_mcp_bindings
-      WHERE provider = ? AND server_name = ? AND (project_id = ? OR provider <> 'claude') RETURNING credential_id`).all(provider, serverName, projectId) as Array<{ credential_id: string }>;
-    for (const { credential_id: id } of ids) this.database.prepare(`DELETE FROM credential_vault_entries
-      WHERE id = ? AND NOT EXISTS (SELECT 1 FROM credential_vault_mcp_bindings WHERE credential_id = ?)`).run(id, id);
-  }
-
-  private replaceMcpKind(provider: Provider, projectId: number, serverName: string, kind: "env" | "header", values: Record<string, string>): Record<string, string> {
-    const old = this.database.prepare(`SELECT credential_id FROM credential_vault_mcp_bindings
-      WHERE provider = ? AND project_id = ? AND server_name = ? AND field_kind = ?`).all(provider, projectId, serverName, kind) as Array<{ credential_id: string }>;
+  // 한 종류의 비밀을 통째로 바꾼다. Claude는 프로젝트마다 다른 파일을 쓰지만 나머지는 모든 프로젝트가 한 파일을 쓴다.
+  // 그래서 어느 프로젝트에서 등록했든 같은 서버의 앞의 값을 모두 지운다(#110). 암호문은 바인딩이 없어지면 DB 트리거가 지운다.
+  private replaceMcpKind(provider: Provider, projectId: number | null, serverName: string, kind: "env" | "header", values: Record<string, string> | null): Record<string, string> | null {
     this.database.prepare(`DELETE FROM credential_vault_mcp_bindings
-      WHERE provider = ? AND project_id = ? AND server_name = ? AND field_kind = ?`).run(provider, projectId, serverName, kind);
-    const references: Record<string, string> = {};
+      WHERE provider = ? AND server_name = ? AND field_kind = ? AND (project_id = ? OR provider <> 'claude')`).run(provider, serverName, kind, projectId);
+    if (!values) return null;
+    if (projectId === null) throw new TextError("MCP 자격증명은 프로젝트 범위가 필요합니다.");
+    const references: Array<[string, string]> = [];
     for (const [fieldName, value] of Object.entries(values)) {
       if (!fieldName.trim() || !value) throw new TextError("{kind} 자격증명 이름과 값은 비어 있을 수 없습니다.", { kind });
       if (value.includes("\0")) throw new TextError("자격증명 값에는 NUL 문자를 넣을 수 없습니다.");
@@ -173,11 +158,9 @@ export class CredentialVault {
       this.database.prepare(`INSERT INTO credential_vault_mcp_bindings(
         provider, project_id, server_name, field_kind, field_name, env_var, credential_id, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`).run(provider, projectId, serverName, kind, fieldName, envVar, credentialId);
-      references[fieldName] = provider === "codex" && kind === "header" ? envVar : `\${${envVar}}`;
+      references.push([fieldName, provider === "codex" ? envVar : `\${${envVar}}`]);
     }
-    for (const { credential_id: id } of old) this.database.prepare(`DELETE FROM credential_vault_entries
-      WHERE id = ? AND NOT EXISTS (SELECT 1 FROM credential_vault_mcp_bindings WHERE credential_id = ?)`).run(id, id);
-    return references;
+    return Object.fromEntries(references);
   }
 
   private validateCodexEnvName(value: string): string {

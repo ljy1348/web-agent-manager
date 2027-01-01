@@ -9,6 +9,8 @@ import { historyTail, isStoredMessage, type HistoryMessageStore } from "./histor
 interface CacheEntry {
   mtimeMs: number;
   size: number;
+  // 기록 밖에 적힌 턴의 상태(Antigravity). 기록이 그대로여도 이것이 바뀌면 다시 읽는다(#400).
+  turnState?: string;
   session: HistorySession | null;
   // 메모리에 남는 크기의 추정값.
   cost: number;
@@ -198,13 +200,16 @@ export class HistoryCache {
       this.invalidate(file);
       return adapter.readUnwrittenHistory?.(file) ?? null;
     }
+    // 읽는 사이에 바뀐 것을 놓치지 않게 먼저 읽어 둔다.
+    const turnState = adapter.turnState?.(file);
     const cached = this.current(file);
-    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size && cached.turnState === turnState) {
       this.entries.delete(file);
       this.entries.set(file, cached);
       return cached.session;
     }
     const entry = this.read(adapter, file, stat, cached);
+    entry.turnState = turnState;
     this.keep(file, entry);
     return entry.session;
   }

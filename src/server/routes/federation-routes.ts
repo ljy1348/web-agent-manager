@@ -1,7 +1,7 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import type { AppDatabase } from "../core/database";
 import { requestReauthentication, requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
-import { clientNetworkHeaders, requiresTrustedNetworkOrMfa, requireTrustedNetworkOrMfa } from "../core/network";
+import { clientNetworkHeaders, isMainOnlyRoute, requiresTrustedNetworkOrMfa, requireTrustedNetworkOrMfa } from "../core/network";
 import { createFederationAgentToken, FederationService } from "../services/federation";
 import type { FederationPairingService, FederationUplinkService } from "../services/federation-pairing";
 import { isTunnelSocket, uplinkOf } from "../services/tunnel-uplink";
@@ -155,8 +155,10 @@ export function createFederationRouter(database: AppDatabase, federation: Federa
     response.status(federation.remove(String(request.params.id)) ? 204 : 404).end();
   });
   // 두 컴퓨터가 사설망으로 이어져 있으면 상대는 모든 중계 요청을 내부망으로 본다. 그래서 이 서버에서 원래 접속자를 기준으로 검사한다(#111).
+  // 메인이 직접 부르는 서버 전용 경로는 화면 중계에서 아예 막는다(#396).
   const guardRelayedPath = (request: Request, response: Response, next: NextFunction): void => {
     const path = request.path.replace(/^\/federation\/nodes\/[^/]+\/api(?=\/)/i, "");
+    if (isMainOnlyRoute(path)) { response.status(403).json({ error: phrase("연결된 컴퓨터만 쓸 수 있습니다.") }); return; }
     if (requiresTrustedNetworkOrMfa(request.method, path)) requireTrustedNetworkOrMfa(request, response, next);
     else next();
   };

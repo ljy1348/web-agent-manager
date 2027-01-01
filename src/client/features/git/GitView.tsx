@@ -678,8 +678,12 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   // 쓰기 작업을 실행하고 성공 시 저장소 상태를 다시 읽는다.
   async function mutate(path: string, body: Json): Promise<Json | null> {
     if (!project) return null;
-    try { const result = await api(`/projects/${project.id}${path}`, { method: "POST", body: JSON.stringify(chatBody(body, chat?.id)) }); await load(); return result ?? null; }
+    let result: Json | null;
+    try { result = await api(`/projects/${project.id}${path}`, { method: "POST", body: JSON.stringify(chatBody(body, chat?.id)) }) ?? null; }
     catch (error) { window.alert(error instanceof Error ? error.message : t("작업 실패")); return null; }
+    // 작업은 이미 끝났다. 화면을 다시 읽지 못한 것을 작업 실패로 알리지 않는다.
+    await load().catch(() => undefined);
+    return result;
   }
 
   function reviewHunk(path: string, index: number): { id: string; fileHash: string } | null {
@@ -741,8 +745,11 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   async function commitSelected(): Promise<void> {
     if (!selectedFiles.length || !commitMessage.trim()) return;
     const result = await mutate("/git/commit", { files: selectedFiles, message: commitMessage.trim() });
+    // 커밋이 안 됐으면 다시 누를 수 있게 메시지를 남겨 둔다.
+    if (!result) return;
     setCommitMessage("");
-    if (result?.left?.length) window.alert(t("승인하지 않은 변경은 커밋하지 않고 남겨 두었습니다: {files}", { files: result.left.join(", ") }));
+    if (result.left?.length) window.alert(t("승인하지 않은 변경은 커밋하지 않고 남겨 두었습니다: {files}", { files: result.left.join(", ") }));
+    if (result.stale?.length) window.alert(t("커밋은 됐지만 다른 Git 작업이 색인을 잠그고 있어 올려 둔 상태를 새 커밋에 맞추지 못했습니다. 그 작업이 끝난 뒤 터미널에서 git reset -- <파일>을 실행해 주세요. 그 전에 다시 커밋하면 방금 커밋한 내용이 되돌려질 수 있습니다. 파일: {files}", { files: result.stale.join(", ") }));
   }
 
   // 선택한 파일·폴더의 커밋되지 않은 변경을 되돌린다. 커밋 손실과 같은 급으로 되돌릴 수 없어 먼저 확인받는다.

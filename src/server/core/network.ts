@@ -92,9 +92,9 @@ export function cameThroughProxy(request: AuthenticatedRequest, publicUrl?: stri
   return isUnverifiedProxyRequest(request, false, httpsHostOf(publicUrl));
 }
 
-// 메인이 스스로 보낸 요청인지. 사용자의 요청을 중계한 것이면 접속망 정보가 붙어 있거나 아래 가드가 메인에서 먼저 막는다.
-function isFromMain(request: AuthenticatedRequest): boolean {
-  return request.federationAuthenticated === true && !request.headers[CLIENT_NETWORK_HEADER];
+// 메인이 스스로 보낸 요청인지. 화면의 요청을 중계한 것이면 중계 표시나 접속망 정보가 붙어 있다.
+export function isFromMain(request: AuthenticatedRequest): boolean {
+  return request.federationAuthenticated === true && !request.headers[CLIENT_RELAYED_HEADER] && !request.headers[CLIENT_NETWORK_HEADER];
 }
 
 // 비밀이 통째로 나가거나 신뢰 기준을 바꾸는 작업(전체 백업·웹훅·MFA 등록)을 내부망과 인증된 앱 기기로만 제한한다.
@@ -166,15 +166,30 @@ export function requiresTrustedNetworkOrMfa(method: string, rawPath: string): bo
   return pathVariants(rawPath).some((path) => NETWORK_OR_MFA_ROUTES.some(([allowed, pattern]) => allowed === method && pattern.test(path)));
 }
 
+// 연결된 메인 서버만 스스로 불러야 하는 경로. 화면의 중계 요청은 접속망·재인증과 상관없이 막는다(#396).
+const MAIN_ONLY_ROUTES: RegExp[] = [
+  /^\/chats\/browser-seats(?:\/|$)/,
+  /^\/chats\/[^/]+\/browser\/(?:allowance|agent)$/,
+];
+
+// 메인이 직접 부르는 서버 전용 경로인지 판정한다.
+export function isMainOnlyRoute(rawPath: string): boolean {
+  return pathVariants(rawPath).some((path) => MAIN_ONLY_ROUTES.some((pattern) => pattern.test(path)));
+}
+
+// 화면의 요청을 메인이 대신 중계할 때 늘 붙이는 헤더. 메인이 스스로 보낸 요청과 구별한다(#396).
+export const CLIENT_RELAYED_HEADER = "x-wam-client-relayed";
+
 // 연결된 컴퓨터로 중계하는 요청에 붙이는, 원래 접속자의 접속망 정보. 내부망이면 붙이지 않는다.
 export const CLIENT_NETWORK_HEADER = "x-wam-client-network";
 
 // 중계하는 요청의 본인 확인이 오래됐음을 알리는 헤더. 어떤 파일을 고치는지는 상대만 알아 그쪽에서 판정한다.
 export const CLIENT_REAUTH_HEADER = "x-wam-client-reauth";
 
-// 접속자가 외부망이거나 본인 확인이 오래됐으면 상대에게 알릴 헤더를 만든다(#111).
+// 화면의 요청을 연결된 컴퓨터로 중계할 때 붙일 헤더. 중계 표시는 늘 붙이고, 외부망·오래된 본인 확인도 함께 알린다(#111, #396).
 export function clientNetworkHeaders(request: AuthenticatedRequest): Record<string, string> {
   return {
+    [CLIENT_RELAYED_HEADER]: "1",
     ...(request.trustedNetwork === true ? {} : { [CLIENT_NETWORK_HEADER]: request.mfa === "verified" ? "external-mfa" : "external" }),
     ...(request.recentReauth ? {} : { [CLIENT_REAUTH_HEADER]: "stale" }),
   };

@@ -319,6 +319,7 @@ describe("에이전트 토론", () => {
     // 주제·의견은 파일로 두고 채팅에는 읽을 파일만 짧게 보낸다(#99).
     for (const message of harness.sent.slice(0, 2)) {
       expect(readFiles(harness, message.text)["topic.md"]).toContain("캐시를 둘까?");
+      expect(readFiles(harness, message.text)["topic.md"]).toContain("Write your opinion in English");
       expect(message.text).not.toContain("캐시를 둘까?");
       expect(message.text).not.toContain("web_agent_manager_ask_parent");
     }
@@ -700,6 +701,9 @@ describe("에이전트 토론", () => {
     expect(parseOpenIssues("남은 쟁점: 2\n...\n**남은 쟁점: 0**")).toBe(0);
     expect(parseOpenIssues("**남은 쟁점**: 3")).toBe(3);
     expect(parseOpenIssues("남은 쟁점: 없음")).toBe(0);
+    expect(parseOpenIssues("Conclusion...\n**Open issues:** 2")).toBe(2);
+    expect(parseOpenIssues("Remaining issues: none")).toBe(0);
+    expect(parseOpenIssues("There are no open issues")).toBeNull();
     expect(parseOpenIssues("쟁점은 없습니다")).toBeNull();
   });
 });

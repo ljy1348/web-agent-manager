@@ -1,3 +1,4 @@
+import type { PhoneState } from "../../shared/phones";
 import crypto from "node:crypto";
 import { createLogger } from "../core/logger";
 import type { IncomingMessage } from "node:http";
@@ -408,6 +409,9 @@ export class RealtimeHub {
 
   // 터미널 목록과 승인 요청을 관리자에게만 보낸다.
   shellState(payload: ShellState): void { this.sendToAdmins("shell_state", payload); }
+
+  // 채팅의 AI가 휴대폰을 쓰는지와 승인 요청(#372)
+  phoneState(payload: PhoneState): void { this.sendToAdmins("phone_state", payload); }
 
   // 열린 주소와 승인 요청이 실려 있어 관리자에게만 보낸다.
   // 이 브라우저를 직접 그리는 화면들

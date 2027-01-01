@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
-import { GROK_HOOK_FILE, installGrokHooks, prepareRuntimeFiles } from "../src/server/services/runtime-files";
+import { ANSWER_HOOK_TIMEOUT_SECONDS, GROK_HOOK_FILE, installGrokHooks, prepareRuntimeFiles } from "../src/server/services/runtime-files";
 import { AgentHookEventService, HookObserver, parseHookChatId } from "../src/server/services/agent-hook-events";
 import type { RealtimeHub } from "../src/server/services/realtime";
 import { mode } from "./support/platform";
@@ -57,7 +57,7 @@ describe("CLI 훅 런타임 설정", () => {
     const runtime = prepareRuntimeFiles({ ...loadConfig(), dataDir, port: 14999 });
     const settings = JSON.parse(fs.readFileSync(runtime.claudeSettingsFile, "utf8"));
 
-    expect(settings.hooks.PermissionRequest[0].hooks[0]).toMatchObject({ type: "command", timeout: 600 });
+    expect(settings.hooks.PermissionRequest[0].hooks[0]).toMatchObject({ type: "command", timeout: ANSWER_HOOK_TIMEOUT_SECONDS });
     expect(settings.hooks.PermissionRequest[0].hooks[0].command).toContain("claude-permission-bridge");
     for (const event of ["UserPromptSubmit", "Stop", "StopFailure"]) {
       expect(settings.hooks[event]).toEqual([{ hooks: [{
@@ -89,7 +89,7 @@ describe("CLI 훅 런타임 설정", () => {
     const [sessionStart, permission, ...turnEvents] = values.slice(0, -1);
     expect(sessionStart).not.toContain("async=true");
     // 승인은 사람 결정을 기다리는 동기 훅이며 승인 브리지를 Codex 모드(URL 인자)로 부른다(#95).
-    expect(permission).toMatch(/^hooks\.PermissionRequest=\[\{hooks=\[\{type='command',command='.*claude-permission-bridge.*',timeout=600\}\]\}\]$/);
+    expect(permission).toMatch(new RegExp(`^hooks\\.PermissionRequest=\\[\\{hooks=\\[\\{type='command',command='.*claude-permission-bridge.*',timeout=${ANSWER_HOOK_TIMEOUT_SECONDS}\\}\\]\\}\\]$`));
     const quoted = (url: string): string => process.platform === "win32" ? `'${url}'` : `"${url}"`;
     expect(permission).toContain(quoted("http://127.0.0.1:14999/internal/codex/permission"));
     for (const value of [sessionStart, ...turnEvents]) {

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
@@ -34,7 +35,9 @@ function setup() {
     main.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file, origin) VALUES (?, ?, ?, ?, 'stopped', ?, ?, ?)").run(id, extra.project ?? 1, provider, `t${id}`, title, path.join(root, `${id}.jsonl`), extra.origin ?? "user");
     write(id, contents);
   };
-  return { root, main, index, service, adapters, parse, chat, write, update: () => updateSearchIndex(main, index, adapters) };
+  // 색인에 남아 있는 그 채팅의 글 수
+  const stored = (id: number): number => (index.prepare("SELECT COUNT(*) AS n FROM messages JOIN chats USING (chat_id) WHERE session = ?").get(`chat:${id}`) as { n: number }).n;
+  return { root, main, index, service, adapters, parse, chat, write, stored, update: () => updateSearchIndex(main, index, adapters) };
 }
 
 describe("지난 대화 검색 (#162)", () => {
@@ -45,7 +48,7 @@ describe("지난 대화 검색 (#162)", () => {
     chat(3, "grok", "셋째", [["user", "로그 확인"]]);
     chat(4, "antigravity", "넷째", [["assistant", "NGINX 설정"]]);
     expect(update()).toEqual({ chats: 4, failed: 0, skipped: 0 });
-    const ids = (query: string): number[] => service.search(query).results.map((item) => item.chatId).sort();
+    const ids = (query: string): Array<number | null> => service.search(query).results.map((item) => item.chatId).sort();
     expect(ids("배포")).toEqual([1, 2]);
     expect(ids("nginx")).toEqual([1, 4]);
     expect(ids("nginx.conf")).toEqual([1]);
@@ -68,7 +71,7 @@ describe("지난 대화 검색 (#162)", () => {
   });
 
   it("바뀐 대화만 다시 읽고, 늘어난 글과 고쳐진 마지막 글과 되감은 기록을 반영한다", () => {
-    const { chat, write, service, update, parse, index } = setup();
+    const { chat, write, service, update, parse, stored } = setup();
     chat(1, "claude", "a", [["user", "사과"], ["assistant", "바나"]]);
     chat(2, "codex", "b", [["user", "포도"]]);
     update(); update();
@@ -77,15 +80,15 @@ describe("지난 대화 검색 (#162)", () => {
     expect(update()).toEqual({ chats: 1, failed: 0, skipped: 0 });
     expect(service.search("바나나").results).toHaveLength(1);
     expect(service.search("수박").results).toHaveLength(1);
-    expect(index.prepare("SELECT COUNT(*) AS n FROM messages WHERE chat_id = 1").get()).toEqual({ n: 3 });
+    expect(stored(1)).toBe(3);
     write(1, [["user", "사과"]]);
     update();
     expect(service.search("수박").results).toEqual([]);
-    expect(index.prepare("SELECT COUNT(*) AS n FROM messages WHERE chat_id = 1").get()).toEqual({ n: 1 });
+    expect(stored(1)).toBe(1);
   });
 
   it("지운 채팅은 바로 빠지고 색인에서도 사라지며, 위임 채팅은 넣지 않는다", () => {
-    const { chat, main, service, update, index } = setup();
+    const { chat, main, service, update, index, stored } = setup();
     chat(1, "claude", "a", [["user", "비밀 계획"]]);
     chat(2, "codex", "b", [["user", "비밀 계획"]], { origin: "delegation" });
     chat(3, "codex", "c", [["user", "비밀 계획"]], { project: 2 });
@@ -94,8 +97,8 @@ describe("지난 대화 검색 (#162)", () => {
     expect(service.search("계획", { projectId: 1 }).results.map((item) => item.chatId)).toEqual([1]);
     main.prepare("UPDATE chats SET delete_requested_at = CURRENT_TIMESTAMP WHERE id = 1").run();
     expect(service.search("계획").results.map((item) => item.chatId)).toEqual([3]);
-    service.forget(1);
-    expect(index.prepare("SELECT COUNT(*) AS n FROM messages WHERE chat_id = 1").get()).toEqual({ n: 0 });
+    update();
+    expect(stored(1)).toBe(0);
     main.prepare("DELETE FROM chats WHERE id = 3").run();
     update();
     expect(index.prepare("SELECT COUNT(*) AS n FROM messages").get()).toEqual({ n: 0 });
@@ -141,6 +144,27 @@ describe("지난 대화 검색 (#162)", () => {
     expect(service.search("숨긴").results).toEqual([]);
   });
 
+  it("채팅 번호로 적힌 앞 버전의 색인은 기록을 다시 읽지 않고 이어 쓴다 (#405)", () => {
+    const { root, main, adapters, parse, chat } = setup();
+    chat(7, "codex", "a", [["user", "예전 색인"]]); chat(8, "claude", "b", [["user", "지운 채팅"]]);
+    main.prepare("UPDATE chats SET provider_session_id = 's7' WHERE id = 7").run();
+    // 버전 2가 만든 색인. 채팅 번호가 행 번호이고, 백업은 음수 번호로 적었다.
+    const file = path.join(root, "old.sqlite"); const old = new Database(file); const seen = fs.statSync(path.join(root, "7.jsonl"));
+    old.exec(`CREATE TABLE chats (chat_id INTEGER PRIMARY KEY, file TEXT NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL, count INTEGER NOT NULL, last_id TEXT);
+      CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, message_id TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT NOT NULL, text TEXT NOT NULL);
+      CREATE TABLE backups (key INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE); INSERT INTO backups(id) VALUES ('b');
+      CREATE VIRTUAL TABLE grams USING fts5(body, content='', contentless_delete=1, tokenize='ascii'); PRAGMA user_version = 2`);
+    for (const [id, text] of [[7, "예전 색인"], [8, "지운 채팅"], [-1, "예전 백업"]] as const) {
+      old.prepare("INSERT INTO chats VALUES (?, ?, ?, ?, 1, 'm0')").run(id, path.join(root, `${id}.jsonl`), seen.size, seen.mtimeMs);
+      old.prepare("INSERT INTO grams(rowid, body) VALUES (?, ?)").run(old.prepare("INSERT INTO messages(chat_id, message_id, role, created_at, text) VALUES (?, 'm0', 'user', '2026-12-17', ?)").run(id, text).lastInsertRowid, searchGrams(text));
+    }
+    old.close(); main.prepare("DELETE FROM chats WHERE id = 8").run();
+    const index = openSearchDatabase(file); cleanups.push(() => index.close());
+    expect(updateSearchIndex(main, index, adapters)).toEqual({ chats: 0, failed: 0, skipped: 0 });
+    expect(parse).not.toHaveBeenCalled();
+    expect(index.prepare("SELECT session, text FROM messages JOIN chats USING (chat_id)").all()).toEqual([{ session: "codex:s7", text: "예전 색인" }]);
+  });
+
   it("형식이 다르거나 깨진 색인은 버리고 새로 만들며, 다른 사용자가 읽지 못하게 한다", () => {
     const { root } = setup();
     const file = path.join(root, "other.sqlite");
@@ -149,6 +173,12 @@ describe("지난 대화 검색 (#162)", () => {
     expect(database.prepare("SELECT COUNT(*) AS n FROM messages").get()).toEqual({ n: 0 });
     if (process.platform !== "win32") expect(fs.statSync(file).mode & 0o777).toBe(0o600);
     database.close();
+  });
+
+  it("다른 프로세스가 쓰는 중이라 열지 못한 색인은 지우지 않는다 (#405)", () => {
+    const { root } = setup(); const file = path.join(root, "busy.sqlite"); const writer = new Database(file); writer.exec("CREATE TABLE chats (chat_id INTEGER PRIMARY KEY, file TEXT); INSERT INTO chats VALUES (1, 'a'); PRAGMA user_version = 2; PRAGMA journal_mode = WAL; BEGIN IMMEDIATE");
+    expect(() => openSearchDatabase(file, 50)).toThrow(/locked/); writer.exec("COMMIT"); expect(writer.prepare("SELECT COUNT(*) FROM chats").pluck().get()).toBe(1); writer.close();
+    const index = openSearchDatabase(file, 50); expect(index.prepare("SELECT chat_id FROM chats").pluck().all()).toEqual([1]); index.close();
   });
 
   it("찾은 곳 주변을 잘라 보여준다", () => {
@@ -172,5 +202,10 @@ describe("지난 대화 검색 (#162)", () => {
     service.refresh();
     await vi.waitFor(() => { const found = service.search("로그인"); expect(found.indexing).toBe(false); expect(found.results).toHaveLength(1); }, { timeout: 20_000, interval: 100 });
     expect(service.search("고쳤습").results[0]!.hits[0]).toMatchObject({ messageId: expect.any(String), role: "assistant" });
-  }, 30_000);
+    // 색인하는 사이에 채팅을 지웠으면 끝난 뒤 한 번 더 돌아 지운 글을 뺀다.
+    const count = new Database(path.join(root, "chat-search.sqlite"), { readonly: true }); cleanups.push(() => count.close());
+    fs.appendFileSync(file, "\n"); service.refresh();
+    main.prepare("DELETE FROM chats").run(); service.refresh();
+    await vi.waitFor(() => { expect(service.search("로그인").indexing).toBe(false); expect(count.prepare("SELECT COUNT(*) AS n FROM messages").get()).toEqual({ n: 0 }); }, { timeout: 20_000, interval: 100 });
+  }, 60_000);
 });

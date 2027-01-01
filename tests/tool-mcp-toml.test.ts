@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { changeTomlServer, readTomlMcpServers, removeTomlServerBlock, setTomlServerEnabled, type TomlMcpServer } from "../src/server/services/toml-mcp";
+import { changeTomlServer, readTomlMcpServers, removeTomlServerBlock, type TomlMcpServer } from "../src/server/services/toml-mcp";
+
+const setTomlServerEnabled = (text: string, name: string, enabled: boolean): string => changeTomlServer(text, name, { enabled }, "codex");
 
 // 실제 `grok mcp add -e ... --header ...`가 남긴 형식(따옴표 없는 이름 + 서브테이블). 우리 자동 연동이
 // 정확히 이 파일을 만들기 때문에, 여기서 깨지면 도구 카탈로그에 유령 서버가 올라온다.
@@ -146,6 +148,27 @@ describe("MCP 설정을 고쳐도 모르는 항목을 지우지 않는다 (#399)
     const server = { url: "https://r.example", headers: { "X-A": "1" } };
     expect(changeTomlServer("a = 1", "remote", server, "codex")).toBe("a = 1\n\n[mcp_servers.\"remote\"]\nurl = \"https://r.example\"\nhttp_headers = { X-A = \"1\" }\n");
     expect(changeTomlServer("", "remote", server, "grok")).toContain("\nheaders = { X-A = \"1\" }");
+  });
+
+  it("따옴표 없는 글과 배열 안의 겹친 이름처럼 CLI가 거부할 파일은 고치지 않는다", () => {
+    for (const line of ["command = node", "startup_timeout_sec = 30s", "enabled = yes", "count = 01", "rules = [{ a = 1, a = 2 }]", "rules = [[{ b = { a = 1, a = 2 } }]]"]) {
+      expect(() => changeTomlServer(`[mcp_servers.docs]\nurl = "https://a.example"\n${line}\n`, "docs", { cwd: "/b" }, "codex"), line).toThrow("읽지 못하는 줄");
+    }
+    const valid = ["1_000", "-0", "+1.5e-3", "6.02E23", "inf", "-nan", "0xDEAD_beef", "0o755", "0b1010", "1979-05-27", "1979-05-27T07:32:00Z", "1979-05-27 07:32:00.5+09:00", "07:32:00", "true", "[{ a = 1 }, { a = 2 }]"];
+    const text = `[mcp_servers.docs]\ncommand = "node"\n${valid.map((value, index) => `k${index} = ${value}\n`).join("")}`;
+    expect(changeTomlServer(text, "docs", { cwd: "/b" }, "codex")).toBe(`${text}cwd = "/b"\n`);
+  });
+
+  it("비밀값을 지우거나 바꾸면 빈 표와 다른 공급자의 이름으로 적힌 것까지 함께 바뀐다", () => {
+    const server = '[mcp_servers.docs]\ncommand = "node"\n';
+    for (const env of ["env = {}\n", "env = { A = \"old\" }\nenv_vars = [\"B\"]\n", "\n[mcp_servers.docs.env]\n", "\n[[mcp_servers.docs.env_vars]]\nname = \"B\"\n"]) expect(changeTomlServer(server + env, "docs", { env: null }, "codex").trim(), env).toBe(server.trim());
+    const remote = '[mcp_servers.docs]\nurl = "https://a.example"\n';
+    expect(changeTomlServer(`${remote}headers = { A = "1" }\n`, "docs", { headers: { A: "1" } }, "codex")).toBe(`${remote}http_headers = { A = "1" }\n`);
+    expect(changeTomlServer(`${remote}http_headers = { A = "1" }\n`, "docs", { headers: { A: "1" } }, "grok")).toBe(`${remote}headers = { A = "1" }\n`);
+    // 연결 방식을 정한 저장은 앞 방식의 항목을 어떤 모양으로 적었든 지운다.
+    const mixed = `${server}[mcp_servers.docs.env]\nA = "old"\n`;
+    for (const provider of ["codex", "grok"] as const) expect(changeTomlServer(mixed, "docs", { remote: true, url: "https://a.example" }, provider).trim()).toBe(remote.trim());
+    expect(changeTomlServer(`${remote}bearer_token_env_var = "T"\noauth = { client_id = "x" }\nstartup_timeout_sec = 3\n`, "docs", { remote: false, command: "node" }, "codex")).not.toMatch(/bearer|oauth|url/);
   });
 
   it("CLI가 거부할 겹친 표가 있는 파일은 고치지 않는다", () => {

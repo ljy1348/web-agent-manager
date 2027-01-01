@@ -16,6 +16,9 @@ const MCP_SERVER = "web-agent-manager";
 // 확인값을 빼기만 하면 그 채팅의 권한 제한과 전달 깊이를 벗어나므로, 새 채팅을 만들거나 글을 보내는 요청은 열지 않는다.
 const OPEN_METHODS = new Set(["ping", "projects.list", "chats.list", "models.list", "computers.list", "context.get", "context.snapshot", "delegation.wait", "delegation.status", "discussion.status"]);
 
+// 다른 컴퓨터의 대화는 computer.read와 같이 WAM 채팅만 읽는다(#407).
+const HERE_ONLY = new Set(["chats.list", "context.get"]);
+
 // 이 기능이 들어가기 전에 시작해 확인값 없이 아직 떠 있는 채팅
 const LEGACY_CHAT = "caller_ref_hash IS NULL AND status NOT IN ('stopped', 'error')";
 
@@ -59,6 +62,7 @@ export class ChatCallerRegistry {
     if (caller) return { ...params, sourceChatId: caller };
     const claimed = Number(params.sourceChatId);
     const claims = Number.isInteger(claimed) && claimed > 0;
+    if (!claims && params.computer && HERE_ONLY.has(method)) throw new Error("다른 컴퓨터의 채팅은 WAM 채팅에서만 읽을 수 있습니다.");
     if (method === "memory.save" || (claims ? !this.isLegacy(claimed) : !OPEN_METHODS.has(method))) {
       throw new Error("요청한 채팅을 확인할 수 없습니다. WAM 채팅에서 호출했다면 그 채팅의 CLI를 종료했다가 다시 시작한 뒤 시도하세요. WAM 밖에서는 sourceChatId를 빼고 조회만 할 수 있습니다.");
     }

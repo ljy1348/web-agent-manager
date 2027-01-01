@@ -12,7 +12,8 @@ import type { AppConfig } from "../core/config";
 import { childEnvironment } from "../core/child-environment";
 import { hasPlainWorktreeRecords } from "../core/git-command";
 import { isInsideRoot, prepareNewPath } from "../core/security";
-import { resolveExecutableCommand } from "../core/windows-command";
+import { createLogger } from "../core/logger";
+import { killProcessTree, resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
 import { TextError, replyReason } from "../core/text-error";
 import { joinTexts, phrase, plainText, type LocalizedText, type Message } from "../../shared/i18n";
@@ -62,10 +63,20 @@ const SKIPPED_DIRS = new Set(["node_modules", "__pycache__"]);
 const INSTALL_FILES = ["package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock", ".yarnrc", ".yarnrc.yml", ".npmrc", "bun.lock", "bun.lockb", "bunfig.toml", "node_modules", "requirements.txt", "uv.lock", "uv.toml", "pyproject.toml"];
 const OUTPUT_TAIL = 6000;
 const STEP_TIMEOUT_MS = 30 * 60_000;
+// 시간이 지나 멈추라고 한 설치가 스스로 끝나기를 기다리는 시간
+const KILL_GRACE_MS = 5_000;
+// 이만큼 지나도 끝나지 않은 이동은 끝난 것으로 본다.
+const TRANSFER_LIMIT_MS = 24 * 60 * 60_000;
+// 받는 중인 압축 파일의 이름. 이 모양이 아닌 것은 지우지 않는다.
+const UPLOAD_FILE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tar\.gz$/;
 export const CHUNK_BYTES = 16 * 1024 * 1024;
 const MAX_CHUNK_BYTES = 32 * 1024 * 1024;
 
 interface UploadState { plan: TransferPlan; destination: string; file: string; nextIndex: number; bytes: number; createdAt: number; busy: boolean }
+
+const log = createLogger("project-transfer");
+// 시작한 지 너무 오래돼 끝난 것으로 볼 이동인지
+const isAbandoned = (createdAt: number): boolean => Date.now() - createdAt > TRANSFER_LIMIT_MS;
 
 function toPosix(relative: string): string {
   return relative.split(path.sep).join("/");
@@ -230,10 +241,28 @@ export class ProjectTransferReceiver {
   private readonly uploads = new Map<string, UploadState>();
   private readonly jobDir: string;
   private readonly uploadDir: string;
+  // 압축을 풀어 등록하거나 실행 환경을 다시 만드는 중인 수
+  private working = 0;
 
-  constructor(private readonly config: AppConfig, private readonly register: (projectPath: string, name: string) => Promise<{ id: number; path: string }>) {
+  constructor(private readonly config: AppConfig, private readonly register: (projectPath: string, name: string) => Promise<{ id: number; path: string }>, private readonly stepLimitMs = STEP_TIMEOUT_MS) {
     this.jobDir = path.join(config.dataDir, "project-transfers");
     this.uploadDir = path.join(this.jobDir, "uploads");
+    this.removeLeftovers();
+  }
+
+  // 받거나 푸는 중인지, 실행 환경을 다시 만드는 중인지. 자동 업데이트가 도중에 끊지 않게 한다. 오래 멈춘 업로드는 끝난 것으로 본다.
+  busy(): boolean { return this.working > 0 || [...this.uploads.values()].some((upload) => !isAbandoned(upload.createdAt)); }
+
+  // 받는 중에 서버가 꺼져 남은 압축 파일을 치운다. 받는 중인 목록은 메모리에만 있어, 켤 때 있는 것은 모두 이어 받을 수 없다.
+  // WAM이 만든 이름의 일반 파일만 지우며, 폴더와 링크는 건드리지 않는다. 지우지 못해도 서버는 켜져야 한다.
+  private removeLeftovers(): void {
+    try {
+      if (!fs.lstatSync(this.uploadDir, { throwIfNoEntry: false })?.isDirectory()) return;
+      for (const entry of fs.readdirSync(this.uploadDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !UPLOAD_FILE.test(entry.name)) continue;
+        try { fs.rmSync(path.join(this.uploadDir, entry.name), { force: true }); } catch (error) { log.warn("받다 만 프로젝트 파일을 지우지 못했습니다", { error }); }
+      }
+    } catch (error) { log.warn("받다 만 프로젝트 파일을 확인하지 못했습니다", { error }); }
   }
 
   // 대상 경로를 정한다. 지정하지 않으면 프로젝트 폴더/이름이며, 이미 있으면 덮어쓰지 않는다.
@@ -308,11 +337,17 @@ export class ProjectTransferReceiver {
 
   // 하루 넘게 끝나지 않은 업로드 파일을 정리한다.
   private cleanupStaleUploads(): void {
-    for (const [id, upload] of this.uploads) if (Date.now() - upload.createdAt > 24 * 60 * 60_000) this.abortUpload(id);
+    for (const [id, upload] of this.uploads) if (isAbandoned(upload.createdAt)) this.abortUpload(id);
   }
 
   // 받은 압축을 풀어 프로젝트로 등록하고, 빠진 실행 환경을 백그라운드로 다시 만든다.
   async completeUpload(id: string): Promise<TransferJob> {
+    this.working += 1;
+    try { return await this.unpack(id); } finally { this.working -= 1; }
+  }
+
+  // 압축을 풀고 등록한 뒤 실행 환경 재구성을 시작한다. 재구성은 기다리지 않는다.
+  private async unpack(id: string): Promise<TransferJob> {
     const upload = this.upload(id);
     if (upload.busy) throw new TextError("조각을 받는 중입니다.", {}, 409);
     upload.busy = true;
@@ -335,7 +370,8 @@ export class ProjectTransferReceiver {
     const tasks = this.buildTasks(project.path, plan.steps, plan.install === true, await hasPlainWorktreeRecords(project.path).catch(() => false));
     job.steps = tasks.map((task) => ({ label: plainText(task.label), ...(typeof task.label === "string" ? {} : { labelText: task.label }), command: task.display, status: task.skip ? "skipped" : "pending", output: task.skip ?? "" }));
     this.save(job);
-    void this.run(job, tasks);
+    this.working += 1;
+    void this.run(job, tasks).finally(() => { this.working -= 1; });
     return job;
   }
 
@@ -379,6 +415,7 @@ export class ProjectTransferReceiver {
       : { ...task, skip: task.skip ?? phrase("설치하지 않도록 골라 건너뛰었습니다. 프로젝트 폴더에서 위 명령을 직접 실행하세요.") });
   }
 
+  // 작업 목록을 차례로 실행하고 결과를 남긴다.
   private async run(job: TransferJob, tasks: ReturnType<ProjectTransferReceiver["buildTasks"]>): Promise<void> {
     // WAM 서버용 환경변수는 프로젝트 설치 스크립트에 넘기지 않는다. CI=1은 pnpm 등의 대화형 확인을 막는다.
     const baseEnv = childEnvironment({ CI: "1" });
@@ -396,7 +433,14 @@ export class ProjectTransferReceiver {
           step.output = (step.output + `$ ${item.command} ${item.args.join(" ")}\n`).slice(-OUTPUT_TAIL);
           await new Promise<void>((resolve, reject) => {
             const child = spawn(resolved.command, resolved.args, { cwd: task.cwd, env: { ...baseEnv, ...item.env }, stdio: ["ignore", "pipe", "pipe"], windowsVerbatimArguments: resolved.verbatim, windowsHide: true });
-            const timer = setTimeout(() => child.kill("SIGTERM"), STEP_TIMEOUT_MS);
+            // 설치가 남긴 프로그램이 출력을 쥐고 있으면 close가 오지 않는다. 시간이 지나면 기다리지 않고 실패로 끝낸다.
+            let timer = setTimeout(() => {
+              killProcessTree(child.pid, () => child.kill("SIGTERM"));
+              timer = setTimeout(() => {
+                child.kill("SIGKILL"); child.stdout.destroy(); child.stderr.destroy();
+                reject(new TextError("시간 초과 또는 중단({signal})", { signal: "SIGKILL" }));
+              }, KILL_GRACE_MS);
+            }, this.stepLimitMs);
             const append = (chunk: Buffer) => { step.output = (step.output + chunk.toString()).slice(-OUTPUT_TAIL); };
             child.stdout.on("data", append);
             child.stderr.on("data", append);
@@ -448,6 +492,7 @@ export interface OutgoingTransfer {
   // 압축 후 보낸 바이트. 원본 크기(sourceBytes)와 단위가 달라 진행률(%)로 쓰지 않는다.
   sentBytes: number;
   sourceBytes: number;
+  createdAt: number;
   error?: string;
   remoteJob?: TransferJob;
 }
@@ -470,7 +515,7 @@ export class ProjectTransferSender {
     const body = parseReply(opened);
     if (opened.status === 404 && !body?.error) throw new TextError("대상 WAM이 프로젝트 이동을 지원하지 않는 버전입니다. 대상도 최신 버전으로 업데이트하세요.", {}, 502);
     if (opened.status >= 400) throw new TextError("대상 WAM이 받을 수 없습니다: {error}", { error: replyReason(body, opened.status) }, opened.status === 409 || opened.status === 400 ? opened.status : 502);
-    const transfer: OutgoingTransfer = { id: crypto.randomUUID(), nodeId, projectId, state: "uploading", destination: body.destination, sentBytes: 0, sourceBytes: scan.bytes };
+    const transfer: OutgoingTransfer = { id: crypto.randomUUID(), nodeId, projectId, state: "uploading", destination: body.destination, sentBytes: 0, sourceBytes: scan.bytes, createdAt: Date.now() };
     this.transfers.set(transfer.id, transfer);
     void this.send(transfer, body.uploadId, root, scan.entries);
     return transfer;
@@ -510,6 +555,9 @@ export class ProjectTransferSender {
       await this.federation.request(transfer.nodeId, base, "DELETE").catch(() => undefined);
     }
   }
+
+  // 보내는 중이거나 대상이 압축을 푸는 중인지. 자동 업데이트가 도중에 끊지 않게 한다. 받는 쪽과 같은 시간이 지나면 끝난 것으로 본다.
+  busy(): boolean { return [...this.transfers.values()].some((transfer) => (transfer.state === "uploading" || transfer.state === "extracting") && !isAbandoned(transfer.createdAt)); }
 
   get(id: string): OutgoingTransfer | undefined {
     return this.transfers.get(id);

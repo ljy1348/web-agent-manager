@@ -2,9 +2,11 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { KeyedQueue } from "./keyed-queue";
 import { TextError } from "./text-error";
 
 const execute = promisify(execFile);
+const writes = new KeyedQueue();
 
 // 저장소 파일을 바꾸는 명령. 사용자가 정한 변환(git-crypt 등)이 빠지면 잘못된 내용이 커밋되므로 변환 설정을 그대로 둔다.
 const WRITE_COMMANDS = new Set(["add", "apply", "checkout", "clean", "commit", "fetch", "merge", "push", "restore", "switch", "worktree"]);
@@ -169,6 +171,12 @@ export async function runGitCommand(cwd: string, args: string[], options: GitOpt
     // `diff --no-index`는 차이가 있으면 실패로 끝나고 출력이 곧 파일 내용이라 고치지 않는다.
     throw withoutFailureSecrets(error, args[commandIndex(args)] === "diff" ? ["message", "stack", "cmd", "stderr"] : undefined);
   }
+}
+
+// 같은 작업 폴더의 파일과 색인을 바꾸는 일을 온 차례대로 하나씩 한다. 하위 폴더나 링크로 열어도 같은 저장소면 함께 기다린다(#431).
+export async function inRepositoryTurn<T>(cwd: string, task: () => Promise<T>): Promise<T> {
+  const gitDir = (await runGitCommand(cwd, ["rev-parse", "--absolute-git-dir"])).stdout.replace(/\r?\n$/, "");
+  return writes.run(fs.realpathSync.native(gitDir), task);
 }
 
 // 폴더나 그 위에 .git이 있는지 본다. Git의 안내 글은 서버 언어에 따라 달라져 글로만 판단하지 않는다.

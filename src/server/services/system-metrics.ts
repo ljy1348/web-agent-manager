@@ -7,6 +7,7 @@ import type { AppDatabase } from "../core/database";
 import type { Provider } from "../../shared/types";
 import type { SummaryDisk } from "../../shared/computer-status";
 import { meaningfulDisks, type RawDisk } from "./system-summary";
+import { SEAT_PROJECT } from "../../shared/browser-seat";
 import { phrase } from "../../shared/i18n";
 
 export interface ProcessChatLink {
@@ -347,7 +348,7 @@ export class SystemMetricsService {
           SUM(CASE WHEN status IN ('starting', 'resuming', 'stopping') THEN 1 ELSE 0 END) AS starting,
           SUM(CASE WHEN status = 'stopped' THEN 1 ELSE 0 END) AS stopped,
           SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error
-        FROM chats WHERE delete_requested_at IS NULL
+        FROM chats WHERE delete_requested_at IS NULL AND project_id NOT IN (SELECT id FROM projects WHERE active = ${SEAT_PROJECT})
       `).get() as { total: number; running: number; starting: number; stopped: number; error: number };
       this.latest = {
         timestamp: new Date(collectedAt).toISOString(),

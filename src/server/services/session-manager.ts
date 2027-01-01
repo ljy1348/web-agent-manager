@@ -4,7 +4,9 @@ import fs from "node:fs";
 import * as pty from "node-pty";
 import type { IPty } from "node-pty";
 import { configuredExecutable } from "../core/windows-command";
-import type { AppDatabase } from "../core/database";
+import { chatConversations, type AppDatabase } from "../core/database";
+import type { GitWorkspaceService } from "./git-workspaces";
+import { canResumeSession } from "./session-companions";
 import type { ApprovalHint, ProviderAdapter, ProviderLaunch, QuestionStep, TmuxIO } from "../providers/provider";
 import { currentRolloutFile } from "../providers/codex-rollout-file";
 import type { AuthUser, ChatRecord, CliQueueState, Provider } from "../../shared/types";
@@ -24,6 +26,7 @@ import { promptsMatch } from "../core/prompt-match";
 import { AGY_QUEUE_SENDING } from "../providers/cli-queue";
 import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxKey, sendTmuxBackspace, sendTmuxAgySendNow, sendTmuxClaudeSendNow, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow, startTmuxSession, exactTmuxTarget as exactTmuxWindowTarget } from "./tmux-input";
 import { isResumeCancelled, parseLimitResetTime } from "./rate-limit-resume";
+import { noteLimitSeen } from "./turn-results";
 import { maskSecrets } from "./shared-memory";
 import { TerminalScreen } from "./terminal-screen";
 import { prepareChatPrompt } from "./chat-prompt";
@@ -108,6 +111,8 @@ export interface PromptDispatchOptions {
   commandId?: string;
   // 앞선 입력과 CLI가 준비되기를 기다린 뒤, 넣기 직전에 아직 보내도 되는지 본다. 그사이 취소한 일의 글은 넣지 않는다.
   allowed?: () => boolean;
+  // 사용자가 직접 쓴 글이면 쓴 때(밀리초). PR 의견이나 이어받기처럼 WAM이 사용자 이름으로 대신 넣은 글에는 주지 않는다.
+  writtenAt?: number;
 }
 // 기다리는 사이 취소돼 넣지 않은 글
 class PromptCancelledError extends Error { constructor() { super(phrase("그사이 멈춘 작업이라 보내지 않았습니다.")); } }
@@ -276,7 +281,9 @@ export class SessionManager {
 
   private sharedMemory?: { launchArgs(provider: Provider, projectId: number, chatId: number): string[] };
   private interruptListener?: (chatId: number) => void;
+  private beforePrompt?: (chatId: number) => void;
   private callers?: Pick<ChatCallerRegistry, "environment">;
+  private taskFolders?: Pick<GitWorkspaceService, "ownsTaskFolder">;
 
   constructor(
     private readonly database: AppDatabase,
@@ -304,6 +311,8 @@ export class SessionManager {
   // 시작 훅으로 공용 기억을 받지 못하는 공급자에 넘길 실행 인자를 연결한다(#165).
   // 하던 일을 멈춘 뒤 알릴 곳을 등록한다.
   setInterruptListener(listener: (chatId: number) => void): void { this.interruptListener = listener; }
+  // 새 글을 넣기 직전에 부를 곳을 등록한다. 넣고 나면 세션에서 앞 턴의 끝을 읽을 수 없는 공급자가 있어 먼저 적어 둔다(#400).
+  setBeforePrompt(listener: (chatId: number) => void): void { this.beforePrompt = listener; }
 
   setCallers(callers: Pick<ChatCallerRegistry, "environment">): void { this.callers = callers; }
   setSharedMemory(memory: { launchArgs(provider: Provider, projectId: number, chatId: number): string[] }): void { this.sharedMemory = memory; }
@@ -313,12 +322,13 @@ export class SessionManager {
     this.cliPrompts = automation;
   }
 
+  // WAM이 만들어 준 작업 폴더인지 알려 줄 곳을 연결한다. 없으면 폴더 신뢰는 늘 사람에게 묻는다(#170).
+  setTaskFolders(folders: Pick<GitWorkspaceService, "ownsTaskFolder">): void { this.taskFolders = folders; }
+
   // 이 화면을 사람에게 묻지 않고 넘겨도 되는지 본다. WAM이 나눈 작업용으로 직접 만든 폴더는 원본과 같은 저장소라 신뢰 질문을 넘긴다(#170).
   private autoResolves(chatId: number, hint: { requestType: string; executionPermission?: boolean }): boolean {
     if (this.cliPrompts?.shouldAutoResolve(hint.requestType, hint.executionPermission)) return true;
-    return hint.requestType === "trust_directory" && Boolean(this.database.prepare(
-      "SELECT 1 FROM chats WHERE id = ? AND origin = 'delegation' AND worktree_path IS NOT NULL AND git_branch LIKE 'wam/%/%'",
-    ).get(chatId));
+    return hint.requestType === "trust_directory" && this.taskFolders?.ownsTaskFolder(chatId) === true;
   }
 
   // DB에 실행 중으로 남은 tmux 세션을 서버 시작 시 다시 연결한다.
@@ -380,7 +390,7 @@ export class SessionManager {
     if (shouldResume && !this.hasResumableHistory(chat, adapter)) {
       // history_file이 없거나 사라졌거나 내부 session ID가 다르면 이 ID로 resume할 근거가 없다.
       // 파일 자체는 삭제하지 않고 DB 연결만 끊어, 빈 채팅을 새 세션으로 다시 사용할 수 있게 한다.
-      this.database.prepare("UPDATE chats SET provider_session_id = NULL, history_file = NULL WHERE id = ?").run(chatId);
+      this.database.prepare("UPDATE chats SET provider_session_id = NULL, history_file = NULL, orchestration_notified_at = NULL WHERE id = ?").run(chatId);
       chat = this.getChat(chatId);
       shouldResume = false;
     }
@@ -548,7 +558,7 @@ export class SessionManager {
   }
 
   // 공급자 ID 문자열만 남은 상태를 실제 대화로 오인하지 않도록 파일과 내부 session ID까지 확인한다.
-  private hasResumableHistory(chat: ChatWithProject, adapter: ProviderAdapter): boolean {
+  private hasResumableHistory(chat: Pick<ChatWithProject, "provider" | "provider_session_id" | "history_file">, adapter: ProviderAdapter): boolean {
     if (!chat.provider_session_id || !chat.history_file) return false;
     try {
       const historyFile = currentRolloutFile(chat.history_file);
@@ -603,7 +613,8 @@ export class SessionManager {
     const row = this.database.prepare(`
       SELECT provider, provider_session_id AS providerSessionId, history_file AS historyFile,
         last_user_activity_at AS lastUserActivityAt
-      FROM chats WHERE id = ?
+      FROM chats WHERE id = ? AND delete_requested_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM chat_conversations s WHERE s.chat_id = chats.id AND s.active = 0)
     `).get(chatId) as {
       provider: Provider;
       providerSessionId: string | null;
@@ -614,7 +625,7 @@ export class SessionManager {
 
     if (row.historyFile) {
       try {
-        const session = this.getAdapter(row.provider).parseHistoryFile(row.historyFile);
+        const session = this.getAdapter(row.provider).parseHistoryFile(currentRolloutFile(row.historyFile));
         // 해석할 수 없는 파일은 데이터 유실 가능성이 있으므로 자동 삭제하지 않는다.
         if (!session) return false;
         if (session.messages.some((message) => message.role === "user" || message.role === "assistant")) return false;
@@ -656,7 +667,7 @@ export class SessionManager {
     // CLI 시작·큐 대기·실제 제출 성공과 무관하게, 사람이 웹에서 보내기를 누른 순간부터 새 유휴
     // 시간으로 센다. 시스템의 rate-limit 재개 입력은 사용자 활동으로 위장하지 않는다.
     if (user) {
-      this.database.prepare("UPDATE chats SET last_user_activity_at = CURRENT_TIMESTAMP, delete_error = NULL WHERE id = ?").run(chatId);
+      this.database.prepare("UPDATE chats SET last_user_activity_at = CURRENT_TIMESTAMP, user_wrote_at = MAX(user_wrote_at, ?), delete_error = NULL WHERE id = ?").run(options.writtenAt ?? 0, chatId);
     }
     const previous = this.inputQueues.get(chatId) ?? Promise.resolve();
     const queued = previous.then(() => this.sendPromptNow(chatId, text, user, options));
@@ -823,6 +834,7 @@ export class SessionManager {
   // 그래서 계정을 옮기면 쓰던 대화를 계정별로 적어 두고 새 대화로 시작하며, 되돌아오면 적어 둔 대화를 잇는다(#435).
   // 적어 둔 대화의 기록 파일이 없어졌으면 lost가 참이고 새 대화로 시작한다.
   assignAccount(chatId: number, accountId: number | null, user: AuthUser): { resumed: boolean; lost: boolean } {
+    this.assertNotDeleting(chatId);
     const chat = this.getChat(chatId);
     if (this.structuredTransport?.owns(chatId)) {
       throw new TextError("Codex app-server 후보 채팅은 인증 계정을 바꿀 수 없습니다.");
@@ -831,17 +843,22 @@ export class SessionManager {
       throw new TextError("실행 중인 채팅은 계정을 바꿀 수 없습니다. 먼저 채팅을 종료해주세요.");
     }
     const account = this.accounts.requireForProvider(chat.provider, accountId);
-    if (account.id === chat.account_id) return { resumed: false, lost: false };
+    const conversations = chatConversations(this.database, { chatId });
+    const current = conversations.at(-1)!;
+    if (account.id === current.account_id) return { resumed: false, lost: false };
     const result = this.database.transaction(() => {
-      const from = this.accounts.resolveForChat(chat.provider, chat.account_id)?.id;
-      if (from && from !== account.id && chat.provider_session_id && chat.history_file) {
-        this.database.prepare("INSERT OR REPLACE INTO chat_account_sessions(chat_id, account_id, provider, provider_session_id, history_file) VALUES (?, ?, ?, ?, ?)").run(chatId, from, chat.provider, chat.provider_session_id, chat.history_file);
+      const kept = conversations.find((row) => row.account_id === account.id);
+      // 글만 남고 이어 갈 파일이 없는 대화는 다시 쓸 수 없으므로 새 대화로 시작한다. 안내를 들었는지는 대화를 따라간다.
+      const usable = kept && this.hasResumableHistory(kept, this.getAdapter(chat.provider))
+        && canResumeSession(chat.provider, currentRolloutFile(kept.history_file!), kept.provider_session_id!) ? kept : null;
+      this.database.prepare(`UPDATE chats SET account_id = ?, provider_session_id = ?, history_file = ?, orchestration_notified_at = ?
+        WHERE id = ?`).run(account.id, usable?.provider_session_id ?? null, usable?.history_file ? currentRolloutFile(usable.history_file) : null,
+          usable?.orchestration_notified_at ?? null, chatId);
+      if (kept && !usable) this.database.prepare("DELETE FROM chat_account_sessions WHERE chat_id = ? AND account_id = ?").run(chatId, account.id);
+      if (current.provider_session_id && current.history_file) {
+        this.database.prepare(`INSERT INTO chat_account_sessions(chat_id, account_id, provider, provider_session_id, history_file, orchestration_notified_at)
+          VALUES (?, ?, ?, ?, ?, ?)`).run(chatId, current.account_id, chat.provider, current.provider_session_id, current.history_file, current.orchestration_notified_at);
       }
-      const kept = this.database.prepare("SELECT provider_session_id AS id, history_file AS file FROM chat_account_sessions WHERE chat_id = ? AND account_id = ?").get(chatId, account.id) as { id: string; file: string } | undefined;
-      this.database.prepare("DELETE FROM chat_account_sessions WHERE chat_id = ? AND account_id = ?").run(chatId, account.id);
-      const usable = kept && fs.existsSync(kept.file) && !this.database.prepare("SELECT 1 FROM chats WHERE provider = ? AND provider_session_id = ? AND id <> ?").get(chat.provider, kept.id, chatId) ? kept : null;
-      // 옛 계정의 세션 ID를 그대로 두면 다음 시작에서 그 계정에 없는 세션을 재개하려다 실패한다.
-      this.database.prepare("UPDATE chats SET account_id = ?, provider_session_id = ?, history_file = ? WHERE id = ?").run(account.id, usable?.id ?? null, usable?.file ?? null, chatId);
       return { resumed: Boolean(usable), lost: Boolean(kept) && !usable };
     })();
     this.realtime.broadcast("chat_account", { chatId, accountId: account.id });
@@ -866,6 +883,7 @@ export class SessionManager {
   private async sendPromptNow(chatId: number, text: string, user: AuthUser | null, options: PromptDispatchOptions = {}): Promise<string> {
     const assertAllowed = (): void => { if (options.allowed?.() === false) throw new PromptCancelledError(); };
     assertAllowed();
+    try { this.beforePrompt?.(chatId); } catch (error) { console.warn("[web-agent-manager:chat:server]", "before-prompt-failed", { chatId, error: error instanceof Error ? error.message : String(error) }); }
     let chat = this.getChat(chatId);
     let adapter = this.getAdapter(chat.provider);
     // 분기 중에 서버가 꺼졌던 채팅이다. 화면이 원래 대화일 수 있어 보내지 않는다(#231).
@@ -1899,6 +1917,9 @@ export class SessionManager {
     const fingerprint = approvalFingerprint(hint);
     if (fingerprint !== expectedFingerprint || terminal.approvalFingerprint === fingerprint) return;
     terminal.approvalFingerprint = fingerprint;
+    const isRateLimit = hint.requestType === "rate_limit_options";
+    // 창을 닫는 키를 보내지 못해도 한도를 본 사실은 남는다.
+    if (isRateLimit || hint.requestType === "session_limit_notice") noteLimitSeen(this.database, chat.id, hint.summary);
     // 선택 메뉴 없이 "한도에 걸렸다" 배너만 지나가고 곧바로 idle로 돌아간 경우엔 사람이 누를 키 자체가
     // 없다. 승인 카드로 만들어 autoResolve를 태우면, 이 requestType엔 맞는 키 매핑이 없어
     // approvalInput()의 기본값("1\r")이 그대로 idle 프롬프트에 "1"을 타이핑해 새 메시지로 보내버리는
@@ -1909,7 +1930,6 @@ export class SessionManager {
     }
     // 한도 선택 화면은 사람이 누를 때까지 기다리지 않고 "재설정까지 대기"를 바로 자동 선택하므로, 볼
     // 새도 없이 곧바로 처리될 "승인 필요" 알림은 굳이 띄우지 않는다(notify=false).
-    const isRateLimit = hint.requestType === "rate_limit_options";
     const autoResolve = !isRateLimit && this.autoResolves(chat.id, hint);
     if (autoResolve && hint.executionPermission) {
       // 사용자가 방금 프롬프트를 붙여넣는 중이면 자동 승인 키("1" 등)를 끼워 넣지 않고 다음 스캔으로 넘긴다.

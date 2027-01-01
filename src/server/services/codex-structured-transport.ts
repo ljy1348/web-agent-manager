@@ -473,6 +473,8 @@ export class CodexStructuredTransportService {
           SET state='active', current_turn_id=NULL, updated_at=? WHERE chat_id=? AND state <> 'delivery_unknown'`)
           .run(at, event.chatId);
       })();
+      // app-server는 턴이 끝나면 답을 기다리던 요청을 거둔다. 시간을 두지 않고 기다리므로 카드도 여기서 닫는다(#432).
+      this.approvals.closeChatApprovals(event.chatId, "Codex 턴이 끝나 자동으로 정리되었습니다.", "app_server_");
       this.callbacks.onBusy(event.chatId, false);
       this.callbacks.onHistorySignal();
       // 터미널이 없는 app-server 채팅은 실패 사유를 채팅 오류로 보여주고, 다음 턴이 성공하면 지운다(#143).

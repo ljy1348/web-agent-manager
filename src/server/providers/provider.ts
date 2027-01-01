@@ -67,6 +67,8 @@ export interface HistoryMessage {
   kind: string;
   content: string;
   createdAt: string;
+  // 다음 질문 뒤에도 지난 오류가 사용량 한도였는지 알 수 있게 한다.
+  usageLimit?: boolean;
   tokenUsage?: HistoryTokenUsage;
   // 다른 세션이 보낸 메시지(kind: "peer_message")면 그 세션의 이름(#295).
   sender?: string | null;
@@ -312,6 +314,8 @@ export interface ProviderAdapter {
   readUnwrittenHistory?(file: string): HistorySession | null;
   // 기록과 별도로 "아직 다 쉬는 게 아님"을 실시간으로 알려주는 공급자(Antigravity)의 값. 모르면 null이다(#108).
   hasRunningBackgroundWork?(file: string): boolean | null;
+  // 기록 파일이 아닌 곳에 턴의 끝을 적는 공급자(Antigravity)의 지금 상태. 끝나지 않은 기록에서 이 값이 바뀌면 다시 읽는다(#400).
+  turnState?(file: string): string;
   // 지금 켜져 있는 CLI가 시작된 시각(ms). 그 전에 띄운 명령은 CLI와 함께 사라졌다고 본다. 모르면 null.
   cliStartedAt?(file: string, sessionId: string): number | null;
   // WAM 밖에서 이 대화를 켜 둔 CLI가 지금 답변을 만드는 중인지. 켜 둔 CLI를 찾지 못하면 null(#151).

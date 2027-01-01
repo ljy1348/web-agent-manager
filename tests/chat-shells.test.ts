@@ -10,6 +10,7 @@ import { ChatShellService, hidesInput, leavesUnsentText, userShell } from "../sr
 import { setTerminalBackend } from "../src/server/services/direct-terminal";
 import { maskSecrets } from "../src/server/services/shared-memory";
 import type { ShellState } from "../src/shared/shells";
+import { lateAnswerKit } from "./late-answer-kit";
 
 const hasTmux = spawnSync("tmux", ["-V"]).status === 0;
 
@@ -352,6 +353,30 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     expect([new ChatGrants(database).find(1, "shell", id), (service as any).live.has(id)]).toEqual([null, false]);
     const asked = service.agentWrite(1, { text: "ls" }); service.decide(1, service.state(1).approval!.id, "deny", 1); expect(await asked).toMatchObject({ status: "denied" });
   }, 20_000);
+
+  // AI가 답을 받지 못하고 돌아간 것처럼 기다리지 않고 끝낸다.
+  const leave = async (run: object): Promise<string> => { vi.spyOn((service as any).approvals, "wait").mockResolvedValueOnce(undefined); expect(await service.agentWrite(1, run)).toMatchObject({ status: "waiting_for_user", message: expect.stringContaining("새 메시지") }); return service.state(1).approval!.id; };
+
+  it("AI가 돌아간 뒤 허용하면 한 번만 넣고 채팅에 알리며, 넣을 수 없으면 까닭을 알려 다시 묻게 한다 (#449)", async () => {
+    database.exec("UPDATE chats SET status = 'running' WHERE id = 1"); const kit = lateAnswerKit(database); (service as any).approvals.connect(kit.late);
+    try {
+      service.create(1, 1); const file = path.join(root, "work", "late.txt"); const lines = (): number => fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").length - 1 : 0; const run = { text: "echo x >> late.txt" };
+      const id = await leave(run); service.decide(1, id, "once", 1); await until(() => kit.sent.length === 1 && lines() === 1); expect(kit.sent[0]).toEqual({ chatId: 1, text: expect.stringContaining("이미 넣었습니다") });
+      expect(() => service.decide(1, id, "once", 1)).toThrow("이미 끝난"); expect(await service.agentWrite(1, run)).toMatchObject({ status: "already_sent" }); expect(lines()).toBe(1);
+      const moved = await leave(run); request(1).place = "[\"\",\"/elsewhere\"]"; expect(() => service.decide(1, moved, "once", 1)).toThrow("폴더가 바뀌어"); await until(() => kit.sent.length === 2); expect(kit.sent[1].text).toContain("넣지 않았습니다");
+      // 알린 뒤에 다시 온 요청은 앞의 실패를 돌려주지 않고 새 카드로 묻는다.
+      const asked = await leave(run); expect(asked).not.toBe(moved); expect(lines()).toBe(1);
+      database.prepare("UPDATE chats SET user_wrote_at = ? WHERE id = 1").run(Date.now() + 1_000); expect(() => service.decide(1, asked, "once", 1)).toThrow("다른 말을 해서"); expect(service.state(1).approval?.id).toBe(asked); expect(lines()).toBe(1);
+    } finally { (service as any).approvals.close(); kit.close(); database.exec("DELETE FROM tool_requests; DELETE FROM chat_prompt_queue; UPDATE chats SET status = 'stopped', user_wrote_at = 0"); }
+  }, 30_000);
+
+  it("넣고 결과를 전하지 못한 채 서버가 다시 켜지면, 같은 입력을 또 넣기 전에 먼저 알린다 (#449)", async () => {
+    const { id: shell } = service.create(1, 1).shells[0]; const file = path.join(root, "work", "restart.txt"); const lines = (): number => fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").length - 1 : 0; const run = { text: "echo x >> restart.txt" };
+    service.decide(1, await leave(run), "always", 1); await until(() => lines() === 1); service.shutdown(); service = create(); await until(() => service.state(1).shells.length === 1);
+    expect(await service.agentWrite(1, run)).toMatchObject({ status: "unknown", message: expect.stringContaining("이미 실행되었을 수") }); expect(lines()).toBe(1);
+    // 알고 다시 부른 것만 넣는다.
+    output = ""; service.view(shell, me, 100, 20); await until(() => output.length > 0); service.input(shell, me, "\x03"); (service as any).live.get(shell).lastUserInputAt = 0; await service.agentWrite(1, run); await until(() => lines() === 2);
+  }, 30_000);
 
   it("tmux가 없는 컴퓨터에서도 열고 읽고 승인받아 입력하며, 서버를 끄면 함께 끝난다", async () => {
     setTerminalBackend("direct");

@@ -20,6 +20,8 @@ final class PhoneLink {
     // 마지막 일을 한 뒤 이만큼은 이어 둔다. 서버가 자리를 비우는 시간과 같다.
     static final long IDLE_MS = 90_000;
     private static final long RETRY_MS = 3_000;
+    // 해도 되는지 물은 답이 이보다 늦으면 하지 않는다. 그사이 멈췄을 수 있다.
+    private static final int VERDICT_MS = 5_000;
 
     private static final ExecutorService REGISTER = Executors.newSingleThreadExecutor();
 
@@ -28,6 +30,9 @@ final class PhoneLink {
     private volatile boolean keep;
     private volatile long until;
     private Thread thread;
+    private volatile AuthenticatedApiClient.Session session;
+    // 마지막으로 일을 받은 서버
+    private volatile String server = "";
 
     PhoneLink(PhoneControlService service) { this.service = service; }
 
@@ -87,13 +92,22 @@ final class PhoneLink {
         PowerManager.WakeLock awake = ((PowerManager) service.getSystemService(Context.POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wam:phone");
         awake.setReferenceCounted(false);
         JSONObject answer = null;
-        AuthenticatedApiClient.Session session = null;
+        long answeredAt = 0;
         try {
             do {
                 awake.acquire(READ_TIMEOUT_MS + 60_000L);
                 try {
-                    if (session == null) session = AuthenticatedApiClient.current(service);
+                    if (session == null || !session.isCurrent()) session = AuthenticatedApiClient.current(service);
+                    // 앱의 서버를 바꿨으면 앞 서버에 줄 화면을 새 서버로 보내지 않는다.
+                    if (!session.baseUrl.equals(server)) answer = null;
+                    server = session.baseUrl;
                     JSONObject body = new JSONObject();
+                    if (answer != null && answer.has("agoMs")) {
+                        // 다시 보내는 사이에도 시간은 흘렀다. 그대로 보내면 서버가 사용자의 새 말보다 나중에 멈춘 것으로 안다.
+                        long now = SystemClock.elapsedRealtime();
+                        answer.put("agoMs", answer.optLong("agoMs") + now - answeredAt);
+                        answeredAt = now;
+                    }
                     if (answer != null) body.put("answer", answer);
                     AuthenticatedApiClient.Response response = AuthenticatedApiClient.request(session, "/api/mobile/phone/next", "POST", body, READ_TIMEOUT_MS);
                     if (response.status == 401) throw new AuthenticatedApiClient.SignedOutException();
@@ -107,6 +121,7 @@ final class PhoneLink {
                     if (request == null) continue;
                     answer = service.perform(request);
                     answer.put("id", request.optString("id"));
+                    answeredAt = SystemClock.elapsedRealtime();
                     until = SystemClock.elapsedRealtime() + ("release".equals(request.optString("type")) ? 0 : IDLE_MS);
                 } catch (AuthenticatedApiClient.SignedOutException signedOut) {
                     NotificationHelper.show(service, "휴대폰 조작", "로그인이 끝나 AI가 휴대폰을 쓸 수 없습니다. 앱을 열어 다시 로그인해 주세요.", null);
@@ -119,6 +134,48 @@ final class PhoneLink {
             } while (answer != null && !closed && SystemClock.elapsedRealtime() < until + IDLE_MS || !leave());
         } finally {
             awake.release();
+        }
+    }
+
+    // 누르기 바로 앞에 지금 화면을 보내 해도 되는지 묻는다. 답을 받지 못했거나 늦었으면 null이다.
+    JSONObject check(String id, JSONObject screen) {
+        AuthenticatedApiClient.Session current = session;
+        if (current == null) return null;
+        long asked = SystemClock.elapsedRealtime();
+        try {
+            JSONObject body = new JSONObject().put("id", id);
+            if (screen != null) body.put("screen", screen);
+            AuthenticatedApiClient.Response response = AuthenticatedApiClient.request(current, "/api/mobile/phone/check", "POST", body, VERDICT_MS);
+            if (response.status != 200 || SystemClock.elapsedRealtime() - asked > VERDICT_MS) return null;
+            return response.json().optJSONObject("verdict");
+        } catch (Exception error) {
+            Log.i(TAG, "해도 되는지 묻지 못해 누르지 않습니다: " + error.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    interface Tell { boolean done(); }
+
+    // 멈춘 것을 뒤에서 알린다. 세 번 해도 안 되면 다음 일을 받을 때 다시 알린다.
+    void tellStop(Tell tell) {
+        REGISTER.execute(() -> {
+            for (int turn = 0; turn < 3 && !tell.done(); turn++) SystemClock.sleep(RETRY_MS);
+        });
+    }
+
+    String server() { return server; }
+
+    // 휴대폰에서 멈춘 것을 그 일을 시킨 서버에 알린다. 서버가 받았거나, 앱의 서버를 바꿔 알릴 곳이 없으면 true다.
+    boolean stopped(String server, JSONObject by, long at) {
+        try {
+            AuthenticatedApiClient.Session current = AuthenticatedApiClient.current(service);
+            if (!current.baseUrl.equals(server)) return true;
+            JSONObject body = new JSONObject().put("chatId", by.optInt("chatId")).put("agoMs", SystemClock.elapsedRealtime() - at);
+            if (!by.isNull("computer")) body.put("computer", by.optString("computer"));
+            return AuthenticatedApiClient.request(current, "/api/mobile/phone/stopped", "POST", body).status == 200;
+        } catch (Exception error) {
+            Log.i(TAG, "멈춘 것을 알리지 못했습니다: " + error.getClass().getSimpleName());
+            return false;
         }
     }
 

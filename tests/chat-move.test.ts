@@ -43,7 +43,7 @@ function world() {
     stop: vi.fn(async (id: number, _user: unknown, keepEmpty?: boolean) => { calls.push(`stop:${keepEmpty}`); database.prepare("UPDATE chats SET status = 'stopped' WHERE id = ?").run(id); }),
     start: vi.fn((id: number, resume?: boolean) => { calls.push(`start:${resume}:${(database.prepare("SELECT worktree_path AS p FROM chats WHERE id = ?").get(id) as any).p}`); database.prepare("UPDATE chats SET status = 'running' WHERE id = ?").run(id); }),
   };
-  const notifyAgent = vi.fn(); const approve = vi.fn(async () => true);
+  const notifyAgent = vi.fn(); const approve = vi.fn(async (): Promise<"allowed" | "declined" | "expired"> => "allowed");
   const moves = new ChatMoveService({ database, workspaces, sessions, hasBackgroundWork: () => state.background, realtime: { broadcast } as any, notifyAgent, approve, adapters: [new CodexAdapter([], {}), new GrokAdapter(), new AntigravityAdapter()] as any });
   cleanups.push(() => { database.close(); fs.rmSync(root, { recursive: true, force: true }); });
   return { root, repo, tree, outside, config, database, projectId, chats, approvals, workspaces, moves, calls, state, notifyAgent, approve, sessions };
@@ -91,10 +91,15 @@ describe("채팅 작업 폴더 옮기기(#267)", () => {
     expect(w.calls).toEqual(["stop:true", `start:true:${w.tree}`]);
     expect(w.notifyAgent).toHaveBeenCalledWith(id, expect.stringContaining(w.tree));
     // 거부하면 그대로 있고 요청도 사라진다.
-    w.calls.length = 0; w.approve.mockResolvedValueOnce(false);
+    w.calls.length = 0; w.approve.mockResolvedValueOnce("declined");
     await w.moves.request(id, w.repo, null); await w.moves.applyPending();
     await vi.waitFor(() => expect(w.notifyAgent).toHaveBeenLastCalledWith(id, expect.stringContaining("허용하지 않았습니다")));
     await w.moves.applyPending(); expect(w.calls).toEqual([]); expect(chatRow(w, id).worktree_path).toBe(w.tree);
+    // 제때 답하지 못한 것은 거부했다고 알리지 않는다(#432).
+    w.approve.mockResolvedValueOnce("expired");
+    await w.moves.request(id, w.repo, null); await w.moves.applyPending();
+    await vi.waitFor(() => expect(w.notifyAgent).toHaveBeenLastCalledWith(id, expect.stringContaining("거부한 것은 아닙니다")));
+    await w.moves.applyPending(); expect(w.calls).toEqual([]);
     await expect(w.moves.request(id, w.outside, null)).rejects.toThrow("worktree가 아닙니다");
   });
 

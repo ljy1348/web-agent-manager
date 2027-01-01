@@ -181,7 +181,6 @@ interface CodexHistoryState extends BackgroundTaskState {
   createdAt: string;
   model: string | null;
   turnEndedAt: string | null;
-  limitNotice?: string | null;
   turnInterrupted?: boolean;
   currentTurnId: string | null;
   messages: HistoryMessage[];
@@ -235,11 +234,21 @@ function codexErrorReason(value: unknown): string {
   return "";
 }
 
-// 같은 오류 문구가 직전에 이미 남았으면 중복 추가하지 않는다.
-function pushCodexError(state: CodexHistoryState, id: string, reason: string, createdAt: string): void {
+// 오류와 종료 기록 중 한쪽에만 한도 표시가 있어도 같은 오류 한 줄에 남긴다.
+function pushCodexError(state: CodexHistoryState, id: string, reason: string, createdAt: string, info: unknown): void {
+  const usageLimit = info === "usage_limit_exceeded" && !/workspace|spend cap/i.test(reason);
   const last = state.messages.at(-1);
-  if (last?.role === "system" && last.kind === "error" && last.content === reason) return;
-  state.messages.push({ id, role: "system", kind: "error", content: reason, createdAt });
+  if (last?.role === "system" && last.kind === "error" && last.content === reason) {
+    if (usageLimit && !last.usageLimit) state.messages[state.messages.length - 1] = { ...last, usageLimit };
+    return;
+  }
+  state.messages.push({ id, role: "system", kind: "error", content: reason, createdAt, ...(usageLimit ? { usageLimit } : {}) });
+}
+
+// 현재 턴의 한도 안내도 기록에 남긴 오류에서 읽는다.
+function codexLimitNotice(state: CodexHistoryState): string | null {
+  const last = state.messages.at(-1);
+  return state.turnEndedAt && last?.usageLimit ? last.content : null;
 }
 
 // Codex JSONL 레코드 하나를 누적 세션 상태에 반영한다.
@@ -289,8 +298,7 @@ function applyCodexHistoryRecord(
       if (reason) {
         state.turnEndedAt = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
         state.turnInterrupted = false;
-        if (payload.codex_error_info === "usage_limit_exceeded" && !/workspace|spend cap/i.test(reason)) state.limitNotice = reason;
-        pushCodexError(state, `${String(payload.turn_id ?? fallbackId(line))}:error`, reason, state.turnEndedAt);
+        pushCodexError(state, `${String(payload.turn_id ?? fallbackId(line))}:error`, reason, state.turnEndedAt, payload.codex_error_info);
       }
     }
     if (payloadType === "task_complete" || payloadType === "turn_aborted") {
@@ -300,8 +308,7 @@ function applyCodexHistoryRecord(
       const abortedReason = payloadType === "turn_aborted" && typeof payload.reason === "string" && payload.reason.trim() && payload.reason.trim() !== "interrupted" ? payload.reason.trim() : "";
       const reason = codexErrorReason(payload.error) || abortedReason;
       state.turnInterrupted = payloadType === "turn_aborted" && !reason;
-      state.limitNotice = reason && failure?.codex_error_info === "usage_limit_exceeded" && !/workspace|spend cap/i.test(reason) ? reason : null;
-      if (reason) pushCodexError(state, `${String(payload.turn_id ?? fallbackId(line))}:error`, reason, state.turnEndedAt);
+      if (reason) pushCodexError(state, `${String(payload.turn_id ?? fallbackId(line))}:error`, reason, state.turnEndedAt, failure?.codex_error_info);
     }
   }
   const message = parseCodexMessage(record, line);
@@ -309,7 +316,7 @@ function applyCodexHistoryRecord(
     if (state.currentTurnId && message.role !== "system") message.turnId = state.currentTurnId;
     state.messages.push(message);
     // 새 사용자 턴이 시작되면 이전 task_complete는 현재 턴의 종료가 아니다.
-    if (message.role === "user") Object.assign(state, { turnEndedAt: null, turnInterrupted: false, limitNotice: null });
+    if (message.role === "user") Object.assign(state, { turnEndedAt: null, turnInterrupted: false });
   }
   const tokenUsage = parseCodexTokenUsage(record);
   if (!tokenUsage) return;
@@ -659,7 +666,7 @@ function parseCodexHistory(file: string, endByteOffset?: number): HistorySession
     messages: state.messages,
     model: state.model,
     turnEndedAt: state.turnEndedAt,
-    limitNotice: state.turnEndedAt ? state.limitNotice ?? null : null,
+    limitNotice: codexLimitNotice(state),
     turnInterrupted: Boolean(state.turnEndedAt && state.turnInterrupted),
     currentTurnId: state.currentTurnId,
     lastCumulativeTokens: state.lastCumulativeTokens,
@@ -679,7 +686,6 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     createdAt: previous.createdAt,
     model: previous.model ?? null,
     turnEndedAt: previous.turnEndedAt ?? null,
-    limitNotice: previous.limitNotice ?? null,
     turnInterrupted: previous.turnInterrupted,
     currentTurnId: previous.currentTurnId ?? [...previous.messages].reverse().find((item) => item.turnId)?.turnId ?? null,
     messages: [...previous.messages],
@@ -704,7 +710,7 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     messages: state.messages,
     model: state.model,
     turnEndedAt: state.turnEndedAt,
-    limitNotice: state.turnEndedAt ? state.limitNotice ?? null : null,
+    limitNotice: codexLimitNotice(state),
     turnInterrupted: Boolean(state.turnEndedAt && state.turnInterrupted),
     currentTurnId: state.currentTurnId,
     lastCumulativeTokens: state.lastCumulativeTokens,

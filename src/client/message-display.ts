@@ -219,11 +219,12 @@ export function automaticMessage(message: DisplayMessage): AutomaticMessage | nu
   if (/^\[WAM 위임\] (?:부모 채팅 #\S+|메인 WAM(?:의 채팅 #\d+)?)이 질문에 답했습니다/.test(body)) return { label: t("부모 채팅의 답변"), summary: line(/^답변: (.+)$/m) || t("답변 보기"), body };
   const child = body.match(/^\[WAM 위임\] (?:작업을 맡긴|.+? 컴퓨터에서 작업하는) 자식 채팅 #(\d+)/);
   if (child) return { label: t("자식 채팅 #{id}의 질문", { id: child[1] }), summary: line(/^질문: (.+)$/m) || t("질문 보기"), body };
-  const continued = body.match(/^\[WAM 이어하기\] 채팅 #(\d+)/);
-  if (continued) return { label: t("채팅 #{id}에서 이어받음", { id: continued[1] }), summary: line(/^이어서 할 일: (.+)$/m) || t("지난 대화를 읽고 정리"), body };
+  const continued = body.match(/^\[WAM 이어하기\] (?:(.+?) 컴퓨터의 )?채팅 #(\d+)/);
+  if (continued) return { label: continued[1] ? t("{computer}의 채팅 #{id}에서 이어받음", { computer: continued[1], id: continued[2] }) : t("채팅 #{id}에서 이어받음", { id: continued[2] }), summary: line(/^이어서 할 일: (.+)$/m) || t("지난 대화를 읽고 정리"), body };
   // 나눠 맡기기를 켰다는 알림, 멈춤·결과 알림, 자식에게 이어서 시킨 말(#170).
   const split = body.match(/^\[WAM 오케스트레이션 결과\] (.+?) \(orchestrationId: /);
   if (split) return { label: t("나눠 맡긴 작업 결과"), summary: split[1], body };
+  if (/^\[WAM 오케스트레이션\] 사용자가 이 채팅의 오케스트레이션을 껐습니다/.test(body)) return { label: t("오케스트레이션 꺼짐"), summary: t("큰 작업을 더는 나눠 맡기지 않습니다"), body };
   if (/^\[WAM 오케스트레이션\] 사용자가 이 채팅의/.test(body)) return { label: t("오케스트레이션 켜짐"), summary: t("큰 작업을 나눠 맡길 수 있습니다"), body };
   const stalled = body.match(/^\[WAM 오케스트레이션\] "(.+?)"이 나아가지/);
   if (stalled) return { label: t("나눠 맡긴 작업이 멈춤"), summary: stalled[1], body };

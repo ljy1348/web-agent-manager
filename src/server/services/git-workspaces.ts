@@ -9,6 +9,7 @@ import type { AppDatabase } from "../core/database";
 import { hasPlainWorktreeRecords, runGitCommand } from "../core/git-command";
 import { realTarget } from "../core/outside-paths";
 import { exactTmuxTarget } from "./tmux-input";
+import { requireVerificationWorkspace } from "./verification-workspaces";
 import { TextError } from "../core/text-error";
 import { phrase } from "../../shared/i18n";
 
@@ -148,6 +149,17 @@ export class GitWorkspaceService {
 
   constructor(private readonly database: AppDatabase, config: Pick<AppConfig, "dataDir">) {
     this.root = realTarget(path.resolve(config.dataDir, "git-worktrees"));
+  }
+
+  // 위임받을 때 WAM이 만들어 준 폴더를 지금도 그대로 쓰는 채팅인지 본다. 브랜치 이름은 누구나 지을 수 있어 근거로 쓰지 않는다(#170).
+  // 나중에 붙인 폴더는 처음 받은 폴더와 달라서, 같은 자리에 걸어 둔 링크는 실제 경로가 달라서 걸러진다.
+  ownsTaskFolder(chatId: number): boolean {
+    const folder = this.database.prepare("SELECT task_folder FROM chats WHERE id = ? AND origin = 'delegation' AND worktree_path = task_folder").pluck().get(chatId) as string | undefined;
+    if (!folder) return false;
+    try {
+      if (fs.realpathSync(folder) !== folder) return false;
+      return (folder !== this.root && isInside(this.root, folder)) || requireVerificationWorkspace(this.database, folder) === folder;
+    } catch { return false; }
   }
 
   // 서버 시작 시 공유 브랜치와 tmux가 실제로 들어간 외부 worktree 연결을 복원한다.

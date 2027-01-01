@@ -8,7 +8,7 @@ JDK 17과 Android SDK Platform 36·Build Tools 36.0.0을 준비한다.
 
 ```bash
 cd android
-./gradlew assembleDebug lintDebug
+./gradlew testDebugUnitTest assembleDebug lintDebug
 ```
 
 설치 가능한 개발 APK는 `app/build/outputs/apk/debug/app-debug.apk`에 생성된다. `assembleRelease`의 기본 결과는 서명되지 않으므로 실제 배포 전에는 Android Studio/CI의 별도 release 서명 설정을 사용한다. JKS·keystore·비밀번호는 저장소에 넣지 않는다.
@@ -50,10 +50,10 @@ cd android
 
 채팅에서 시킨 AI가 이 휴대폰을 조작하는 접근성 서비스(`PhoneControlService`)다(#372). 설정 톱니의 `휴대폰 조작`에서 켜는 방법을 안내하고, 켜기는 사용자가 접근성 설정에서 직접 한다. 켜는 순서와 하는 일은 [에이전트 세션 연동](../docs/agent-integration.md#wam-휴대폰)에 있다.
 
-- `PhoneLink`: 서버가 FCM 데이터 메시지(`eventType=phone_wake`)로 깨우면 `POST /api/mobile/phone/next`를 걸어 시킬 일을 기다린다. 앞의 답도 이 요청에 싣는다. 90초 동안 일이 없으면 끊는다.
-- `PhoneScreen`: 접근성 트리를 글과 번호로 바꾼다. 자리는 긴 변이 1280점을 넘지 않게 줄인 값이고 사진도 같은 비율이다.
+- `PhoneLink`: 서버가 FCM 데이터 메시지(`eventType=phone_wake`)로 깨우면 `POST /api/mobile/phone/next`를 걸어 시킬 일을 기다린다. 앞의 답도 이 요청에 싣는다. 90초 동안 일이 없으면 끊는다. 누르기 바로 앞에는 지금 화면을 `POST /api/mobile/phone/check`로 보내 해도 되는지 묻고, 5초 안에 된다는 답이 없으면 누르지 않는다.
+- `PhoneScreen`: 접근성 트리를 글과 번호로 바꾼다. 누르기 앞에 화면이 그대로인지 보는 규칙은 `PhoneScreenTest`가 확인한다. 자리는 긴 변이 1280점을 넘지 않게 줄인 값이고 사진도 같은 비율이다.
 - `PhoneBar`: 조작 중 표시와 `멈추기`. 이 창 밖의 손길로 사용자가 만지는지 안다.
-- WAM 화면의 `허용`, `승인` 단추는 AI가 누르지 못하게 앱에서 막는다. 자기 요청을 스스로 허용하지 못하게 하려는 것이다.
+- WAM이 보이면(앱, 또는 id가 `wam-page`인 웹 페이지) 화면 자료에 `wam`으로 알린다. 그 화면에서는 서버가 읽기·굴리기·나가기만 허락한다. id는 `src/shared/phones.ts`의 `WAM_PAGE_ID`와 같아야 한다.
 - 누르기는 안드로이드 7, 끌기의 잡고 있기는 8, 사진과 키보드의 확인은 11부터 된다.
 
 ## FCM 활성화

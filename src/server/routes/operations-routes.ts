@@ -1,5 +1,3 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { Router } from "express";
 import type { AppDatabase } from "../core/database";
 import { isLimitedViewer, requestReauthentication, requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
@@ -16,33 +14,10 @@ import { disabledProviders, setProviderEnabled } from "../services/provider-pref
 import type { ProviderAdapter } from "../providers/provider";
 import { ProviderCapabilityRegistry } from "../services/provider-capabilities";
 import type { CodexStructuredShadowService } from "../services/codex-structured-shadow";
-import { resolveExecutableCommand } from "../core/windows-command";
-import { findExecutable } from "../services/agent-integration";
-import { resolveCliUpdate } from "../services/homebrew-update";
+import { CliUpdateService, cliUpdateReason, readCliVersion, type ReadCliVersion } from "../services/cli-updates";
 import { withAbsoluteResets } from "../services/usage-reset-notifier";
 import { TextError } from "../core/text-error";
 import { phrase } from "../../shared/i18n";
-
-const runFile = promisify(execFile);
-
-// CLI 버전 명령을 실행하고 첫 출력 줄만 반환한다.
-async function version(command: string, args: string[]): Promise<string | null> {
-  try {
-    const resolved = resolveExecutableCommand(command, args, findExecutable);
-    const { stdout, stderr } = await runFile(resolved.command, resolved.args, { timeout: 5_000, windowsVerbatimArguments: resolved.verbatim, windowsHide: true });
-    return `${stdout}${stderr}`.trim().split("\n")[0] || null;
-  } catch {
-    return null;
-  }
-}
-
-// 어댑터가 선언한 고정 명령만 직접 실행한다. 셸을 거치지 않아 공급자·요청값이 임의 명령으로
-// 해석되지 않으며, 설치 파일 다운로드 시간을 고려해 버전 조회보다 긴 제한을 둔다.
-async function updateCli(command: string, args: string[], env?: Record<string, string>): Promise<void> {
-  ({ command, args, env } = resolveCliUpdate({ command, args, env }));
-  const resolved = resolveExecutableCommand(command, args, findExecutable);
-  await runFile(resolved.command, resolved.args, { timeout: 5 * 60_000, maxBuffer: 2 * 1024 * 1024, windowsVerbatimArguments: resolved.verbatim, windowsHide: true, ...(env ? { env: { ...process.env, ...env } } : {}) });
-}
 
 // 승인·사용량·시스템·Slack 운영 API를 구성한다.
 export function createOperationsRouter(
@@ -54,28 +29,21 @@ export function createOperationsRouter(
   ntfy: NtfyNotifier,
   adapters: ProviderAdapter[],
   idleChatReaper: IdleChatReaper,
-  readVersion: typeof version = version,
-  runCliUpdate: typeof updateCli = updateCli,
+  readVersion: ReadCliVersion = readCliVersion,
+  // 서버는 자동 업데이트와 같은 것을 넘겨 잠금과 버전 기록을 함께 쓴다(#385).
+  cliUpdates: CliUpdateService = new CliUpdateService(adapters, usage, readVersion),
   codexShadow?: Pick<CodexStructuredShadowService, "snapshot" | "probeChat">,
   security?: Pick<SystemSecurityService, "check">,
 ): Router {
   const router = Router();
   const adapterById = new Map(adapters.map((adapter) => [adapter.id, adapter]));
-  const updatingProviders = new Set<Provider>();
   const capabilityRegistry = new ProviderCapabilityRegistry(database);
-  // 런타임 버전은 서버 라우터 생성 시 한 번만 조회해 모든 API 요청에서 재사용한다.
-  const runtimeSnapshot = (async (): Promise<Record<string, string | null>> => {
-    const providerVersions = await Promise.all(adapters.map(async (adapter) => [
-      adapter.id,
-      await readVersion(adapter.cliVersionCommand.command, adapter.cliVersionCommand.args),
-    ] as const));
-    const [git, gh, tmux] = await Promise.all([
-      readVersion("git", ["--version"]),
-      readVersion("gh", ["--version"]),
-      readVersion("tmux", ["-V"]),
-    ]);
-    return { ...Object.fromEntries(providerVersions), git, gh, tmux };
-  })();
+  // git·gh·tmux 버전은 서버 라우터 생성 시 한 번만 조회해 모든 API 요청에서 재사용한다. 공급자 버전은 cliUpdates가 갖는다.
+  const toolVersions = Promise.all([
+    readVersion("git", ["--version"]),
+    readVersion("gh", ["--version"]),
+    readVersion("tmux", ["-V"]),
+  ]);
   const getProvider = (value: string): Provider => {
     const provider = value as Provider;
     if (!adapterById.has(provider)) throw new TextError("지원하지 않는 공급자입니다.");
@@ -119,7 +87,7 @@ export function createOperationsRouter(
   });
   router.get("/providers/capabilities", async (_request: AuthenticatedRequest, response, next) => {
     try {
-      const versions = await runtimeSnapshot;
+      const versions = await cliUpdates.versions;
       const providers = adapters.map((adapter) => capabilityRegistry.capture(adapter, versions[adapter.id] ?? null));
       response.json({ providers });
     } catch (error) {
@@ -141,39 +109,24 @@ export function createOperationsRouter(
   });
   // 관리자가 확인창에서 승인하면 공급자 공식 업데이트 명령을 바로 실행한다(#199, 카나리·단계 rollout 제거).
   // 실행 중인 채팅은 끊지 않고 새로 시작하는 채팅부터 새 버전을 쓴다. 상태 조회 PTY만 새 버전으로 다시 띄운다.
-  // 같은 설치 파일을 동시에 바꾸지 않도록 공급자별 잠금을 둔다.
+  // 자동 업데이트와 같은 서비스를 써서 같은 설치 파일을 동시에 바꾸지 않는다(#385).
   router.post("/providers/:provider/update", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
-    let provider: Provider | undefined;
-    let updateLockHeld = false;
     try {
-      provider = getProvider(String(request.params.provider));
-      const adapter = adapterById.get(provider)!;
-      const updateLaunch = adapter.cliUpdateCommand;
-      if (!updateLaunch) throw new TextError("이 공급자는 CLI 업데이트를 지원하지 않습니다.");
-      if (updatingProviders.has(provider)) throw new TextError("이 공급자의 CLI 업데이트가 이미 진행 중입니다.", {}, 409);
-      updatingProviders.add(provider);
-      updateLockHeld = true;
-      const versions = await runtimeSnapshot;
-      const previousVersion = versions[provider] ?? null;
-      try {
-        await runCliUpdate(updateLaunch.command, updateLaunch.args, updateLaunch.env);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        writeAudit(database, request.authUser!.id, "provider.cli_update", "provider", provider, { previousVersion, result: "failed", error: message.slice(0, 500) });
-        throw new TextError("{provider} CLI 업데이트에 실패했습니다: {error}", { provider: adapter.displayLabel, error: message.split("\n").filter(Boolean).slice(-2).join(" ").slice(0, 300) });
+      const provider = getProvider(String(request.params.provider));
+      const result = await cliUpdates.update(provider);
+      const { previousVersion } = result;
+      if (!result.ok) {
+        writeAudit(database, request.authUser!.id, "provider.cli_update", "provider", provider, { previousVersion, result: "failed", error: result.error.slice(0, 500) });
+        throw new TextError("{provider} CLI 업데이트에 실패했습니다: {error}", { provider: adapterById.get(provider)!.displayLabel, error: cliUpdateReason(result.error) });
       }
-      const currentVersion = await readVersion(adapter.cliVersionCommand.command, adapter.cliVersionCommand.args);
+      const { currentVersion, restartedMonitorCount } = result;
       const warnings = currentVersion ? [] : [phrase("업데이트 후 CLI 버전을 확인하지 못했습니다.")];
-      if (currentVersion) versions[provider] = currentVersion;
-      const restartedMonitorCount = usage.restartProviderTerminals(provider);
       writeAudit(database, request.authUser!.id, "provider.cli_update", "provider", provider, {
         previousVersion, currentVersion, restartedMonitorCount, warnings, result: "succeeded",
       });
       response.json({ status: warnings.length ? "partial" : "completed", provider, previousVersion, currentVersion, restartedMonitorCount, warnings });
     } catch (error) {
       next(error);
-    } finally {
-      if (provider && updateLockHeld) updatingProviders.delete(provider);
     }
   });
   router.get("/approvals", (request: AuthenticatedRequest, response) => {
@@ -196,9 +149,9 @@ export function createOperationsRouter(
           candidate.created_at DESC
         LIMIT 1
       )
-      ORDER BY CASE WHEN a.status = 'pending' THEN 0 ELSE 1 END, a.created_at DESC LIMIT 200
-    `).all();
-    response.json({ approvals: rows });
+      ORDER BY CASE WHEN a.status = 'pending' THEN 0 WHEN a.status = 'expired' AND a.resolved_at >= datetime('now', '-7 days') THEN 1 ELSE 2 END, a.created_at DESC LIMIT 200
+    `).all() as Array<{ id: string; chat_id: number; status: string; resolved_at: string | null }>;
+    response.json({ approvals: rows.map((row) => ({ ...row, ...approvals.progress(row) })) });
   });
   // 허용하면 강한 권한으로 실행 중인 AI의 도구 실행이 그대로 이어지고, 거부·취소도 남의 작업 흐름을
   // 막을 수 있어 결정은 관리자만 한다.
@@ -211,6 +164,13 @@ export function createOperationsRouter(
       if (decision === "dismiss") {
         approvals.dismiss(approvalId, request.authUser!);
         writeAudit(database, request.authUser!.id, "approval.dismiss", "approval", approvalId, {});
+        response.status(204).end();
+        return;
+      }
+      // 답을 기다리는 시간이 지난 요청을 채팅이 다시 묻게 한다(#432).
+      if (decision === "askAgain") {
+        approvals.askAgain(approvalId, request.authUser!);
+        writeAudit(database, request.authUser!.id, "approval.ask_again", "approval", approvalId, {});
         response.status(204).end();
         return;
       }
@@ -379,7 +339,7 @@ export function createOperationsRouter(
   router.get("/slack", (_request, response) => response.json(slack.status()));
   router.post("/slack/test", requireAdmin, async (request: AuthenticatedRequest, response) => {
     const id = `slack-test:${Date.now()}:${request.authUser!.id}`;
-    await slack.notify(id, "test", "웹 에이전트 관리자 Slack 연동 테스트입니다.");
+    await slack.notify(id, "test", "웹 에이전트 관리자 Slack 연동 테스트입니다.").catch(() => undefined);
     response.json({ requested: true });
   });
   // Slack bot token·channel id는 관리자만 조회·변경할 수 있다(토큰 원문은 응답에 절대 포함하지 않음).
@@ -396,7 +356,7 @@ export function createOperationsRouter(
   router.get("/ntfy", (_request, response) => response.json(ntfy.status()));
   router.post("/ntfy/test", requireAdmin, async (request: AuthenticatedRequest, response) => {
     const id = `ntfy-test:${Date.now()}:${request.authUser!.id}`;
-    await ntfy.notify(id, "test", "웹 에이전트 관리자 ntfy 연동 테스트입니다.");
+    await ntfy.notify(id, "test", "웹 에이전트 관리자 ntfy 연동 테스트입니다.").catch(() => undefined);
     response.json({ requested: true });
   });
   // ntfy topic·서버 URL은 관리자만 조회·변경할 수 있다(topic이 곧 구독 URL의 일부라 토큰처럼 감추지는
@@ -427,7 +387,8 @@ export function createOperationsRouter(
     }
   });
   router.get("/runtime", async (_request, response) => {
-    response.json(await runtimeSnapshot);
+    const [versions, [git, gh, tmux]] = await Promise.all([cliUpdates.versions, toolVersions]);
+    response.json({ ...versions, git, gh, tmux });
   });
   return router;
 }

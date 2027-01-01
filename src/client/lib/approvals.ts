@@ -209,6 +209,11 @@ function allActions(item: Json): ApprovalAction[] {
   ];
 }
 
+// 사용자가 할 일이 남은 요청인지 본다. 시간이 지나 실행하지 않은 것도 다시 물을 수 있으면 남는다(#432).
+export function needsAnswer(item: Json): boolean {
+  return item.status === "pending" || item.status === "expired" && ["open", "waiting", "failed"].includes(item.late_state);
+}
+
 // 대기 중인 채팅이라도 뒤에서 도는 서브 에이전트가 있으면 따로 알린다(#108). 다른 상태는 그대로 둔다.
 export function withBackgroundWork(activity: ChatActivity, subagents = 0): ChatActivity {
   return activity.className === "idle" && subagents > 0 ? { label: t("뒤에서 작업중 {count}", { count: subagents }), className: "background" } : activity;

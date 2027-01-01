@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { TextError } from "../core/text-error";
-import { isBlank, type McpChange } from "./mcp-change";
+import { mcpFields, type McpChange } from "./mcp-change";
 
 // Codex와 Grok의 사용자 설정(config.toml)에 적힌 MCP 서버를 읽고 고친다. 사용자의 파일이므로 블록을 다시 쓰지 않고
 // 바꿀 값의 자리만 고쳐, 모르는 설정과 주석과 다른 블록을 그대로 둔다(#399).
@@ -26,6 +26,9 @@ interface TomlTable { path: string[]; start: number; bodyStart: number; array: b
 
 class TomlSyntaxError extends Error {}
 const ROOT = "mcp_servers";
+// 따옴표 없이 적을 수 있는 값: 참·거짓, 수, 날짜와 시각. 이 밖의 글(`command = node`)은 CLI가 거부한다.
+const TIME = String.raw`\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?`;
+const BARE_VALUE = new RegExp(String.raw`^(?:true|false|[+-]?(?:inf|nan|(?:0|[1-9](?:_?\d)*)(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d(?:_?\d)*)?)|0x[\dA-Fa-f](?:_?[\dA-Fa-f])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*|\d{4}-\d{2}-\d{2}(?:[Tt ]${TIME}(?:[Zz]|[+-]\d{2}:\d{2})?)?|${TIME})$`);
 const ESCAPES: Record<string, string> = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\x1b", '"': '"', "\\": "\\" };
 
 // 줄이 시작하는 자리와, 줄바꿈까지 지난 자리
@@ -34,9 +37,10 @@ const lineEnd = (text: string, at: number): number => { const next = text.indexO
 const startsWith = (path: string[], prefix: string[]): boolean => prefix.every((part, index) => path[index] === part);
 const same = (left: string[], right: string[]): boolean => left.length === right.length && startsWith(left, right);
 
-// TOML을 글자 위치와 함께 읽는다. 읽지 못한 줄은 건너뛰고 broken으로 알린다.
-function parseToml(text: string): { tables: TomlTable[]; broken: boolean } {
+// TOML을 글자 위치와 함께 읽는다. 읽지 못한 줄은 건너뛰고 broken으로 알린다. inArrays는 배열 안에 { }로 적은 표들이다.
+function parseToml(text: string): { tables: TomlTable[]; inArrays: TomlEntry[]; broken: boolean } {
   let at = 0;
+  const inArrays: TomlEntry[] = [];
   const fail: () => never = () => { throw new TomlSyntaxError(); };
   const take = (pattern: RegExp): string | null => { pattern.lastIndex = at; const found = pattern.exec(text)?.[0] ?? null; if (found) at += found.length; return found; };
   const expect = (token: string): void => { if (!text.startsWith(token, at)) fail(); at += token.length; };
@@ -98,7 +102,12 @@ function parseToml(text: string): { tables: TomlTable[]; broken: boolean } {
       for (;;) {
         gap();
         if (text[at] === close) break;
-        if (first === "[") items.push(value(path).value); else children.push(entry(path));
+        if (first === "[") {
+          const start = at;
+          const item = value(path);
+          items.push(item.value);
+          if (item.children) inArrays.push({ path, start, valueStart: start, end: at, ...item });
+        } else children.push(entry(path));
         gap();
         if (text[at] !== close) expect(",");
       }
@@ -106,6 +115,7 @@ function parseToml(text: string): { tables: TomlTable[]; broken: boolean } {
       return first === "[" ? { value: items, children: null } : { value: null, children };
     }
     const raw = take(/[^\s,\]}#]+(?: \d{2}:\d{2}[^\s,\]}#]*)?/y) ?? fail();
+    if (!BARE_VALUE.test(raw)) fail();
     return { value: raw === "true" ? true : raw === "false" ? false : { raw }, children: null };
   }
 
@@ -124,7 +134,7 @@ function parseToml(text: string): { tables: TomlTable[]; broken: boolean } {
   take(/\uFEFF/y);
   for (;;) {
     gap();
-    if (at >= text.length) return { tables, broken };
+    if (at >= text.length) return { tables, inArrays, broken };
     const start = at;
     try {
       let table: TomlTable | null = null;
@@ -196,27 +206,11 @@ function keyText(path: string[]): string {
   return path.map((part) => /^[A-Za-z0-9_-]+$/.test(part) ? part : quoteToml(part)).join(".");
 }
 
-const headerKey = (provider: TomlMcpProvider): "http_headers" | "headers" => provider === "grok" ? "headers" : "http_headers";
-
-// 바꿀 항목의 파일 안 이름과 값. 화면에서 다루는 순서로 적는다.
-function changedFields(change: McpChange, provider: TomlMcpProvider): Array<[string, unknown]> {
-  const fields: Array<[string, unknown]> = [
-    ["url", change.url], ["command", change.command], ["args", change.args], ["cwd", change.cwd], ["enabled", change.enabled],
-    ["env", change.env], [headerKey(provider), change.headers], ["env_vars", change.envVars], ["env_http_headers", change.envHttpHeaders],
-  ];
-  return fields.filter(([, value]) => value !== undefined);
-}
-
 // 글자, 참·거짓, 글자 목록, 이름과 글자의 짝을 TOML 값으로 적는다.
 function valueText(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(valueText).join(", ")}]`;
   if (value && typeof value === "object") return `{ ${Object.entries(value).map(([key, item]) => `${keyText([key])} = ${valueText(item)}`).join(", ")} }`;
   return typeof value === "string" ? quoteToml(value) : String(value);
-}
-
-// 새 MCP 서버 설정 하나를 TOML 블록으로 적는다. 비어 있는 항목과 기본값인 켜짐은 적지 않는다.
-export function tomlServerBlock(server: TomlMcpServer, provider: TomlMcpProvider = "codex"): string {
-  return [`[${ROOT}.${quoteToml(server.name)}]`, ...changedFields(server, provider).filter(([, value]) => !isBlank(value) && value !== true).map(([key, value]) => `${key} = ${valueText(value)}`)].join("\n");
 }
 
 const newline = (text: string): string => text.includes("\r\n") ? "\r\n" : "\n";
@@ -294,7 +288,7 @@ type TomlNode = Map<string, TomlNode | TomlNode[] | TomlLeaf>;
 
 // 파일 전체를 내용으로 바꾼다. 읽지 못하는 줄이 있거나, CLI가 거부하는 겹친 이름과 겹친 표가 있으면 오류를 낸다.
 function readDocument(text: string): TomlNode {
-  const { tables, broken } = parseToml(text);
+  const { tables, inArrays, broken } = parseToml(text);
   if (broken) throw new TomlSyntaxError();
   const root: TomlNode = new Map();
   // { }로 적은 표는 밖에서 늘릴 수 없고, 머리말로 연 표와 점으로 이은 이름으로 만든 표는 서로 다시 열 수 없다.
@@ -329,20 +323,30 @@ function readDocument(text: string): TomlNode {
     }
     for (const entry of table.entries) add(node, entry, table.path.length);
   }
+  // 배열 안의 표는 내용을 견줄 때 적힌 글자로 충분하지만, 그 안에 겹친 이름이 있으면 CLI가 거부한다.
+  for (const item of inArrays) add(new Map(), item, item.path.length - 1);
   return root;
+}
+
+// 고치기 전의 파일을 읽는다. 읽지 못하면 고치지 않도록 이유를 알린다.
+function openDocument(text: string): TomlNode {
+  try { return readDocument(text); } catch (error) {
+    if (!(error instanceof TomlSyntaxError)) throw error;
+    throw new TextError("config.toml에 읽지 못하는 줄이 있어 바꾸지 않았습니다. 파일을 먼저 고쳐주세요.");
+  }
 }
 
 // 서버 항목 하나의 값을 화면이 쓰는 모양으로 읽는다.
 function fieldValue(item: ReturnType<TomlNode["get"]>): unknown {
   if (item instanceof TomlLeaf) return item.value;
+  if (Array.isArray(item)) return item.map(fieldValue);
   return item instanceof Map ? Object.fromEntries([...item].map(([key, value]) => [key, fieldValue(value)])) : undefined;
 }
 
 // 파일을 고치고, 다시 읽어 요청한 항목만 요청한 값으로 바뀌었는지 견준다. 다르면 쓰지 않는다.
 // wanted가 null이면 서버를 통째로 지운다. 값이 undefined인 항목은 지워져야 한다.
 function edit(text: string, name: string, wanted: Map<string, unknown> | null, change: (text: string) => string): string {
-  const read = (value: string): { server?: TomlNode; rest: TomlNode } => {
-    const rest = readDocument(value);
+  const read = (rest: TomlNode): { server?: TomlNode; rest: TomlNode } => {
     const servers = rest.get(ROOT);
     const found = servers instanceof Map ? servers.get(name) : undefined;
     const server = found instanceof Map ? new Map(found) : undefined;
@@ -354,15 +358,11 @@ function edit(text: string, name: string, wanted: Map<string, unknown> | null, c
     if (servers instanceof Map && !servers.size) rest.delete(ROOT);
     return { server, rest };
   };
-  let before: TomlNode;
-  try { before = read(text).rest; } catch (error) {
-    if (!(error instanceof TomlSyntaxError)) throw error;
-    throw new TextError("config.toml에 읽지 못하는 줄이 있어 바꾸지 않았습니다. 파일을 먼저 고쳐주세요.");
-  }
+  const before = read(openDocument(text)).rest;
   const next = change(text);
   const asWanted = (): boolean => {
     try {
-      const { server, rest } = read(next);
+      const { server, rest } = read(readDocument(next));
       return isDeepStrictEqual(rest, before) && [...wanted ?? []].every(([key, value]) => isDeepStrictEqual(fieldValue(server?.get(key)), value));
     } catch (error) {
       if (error instanceof TomlSyntaxError) return false;
@@ -378,37 +378,20 @@ export function removeTomlServerBlock(text: string, name: string): string {
   return edit(text, name, null, (current) => removePath(current, [ROOT, name]));
 }
 
-// 한 가지 연결 방식에서만 쓰는 항목. 방식을 바꾼 뒤에 남으면 Codex가 설정 파일을 읽지 못한다.
-const STDIO_KEYS = ["command", "args", "cwd", "env", "env_vars"];
-const REMOTE_KEYS = ["url", "headers", "http_headers", "env_http_headers", "bearer_token", "bearer_token_env_var", "oauth", "oauth_resource"];
-
 // 서버 하나에서 값이 달라지는 항목만 고친다. 없는 서버면 새로 더한다.
 export function changeTomlServer(text: string, name: string, change: McpChange, provider: TomlMcpProvider): string {
-  const existing = readTomlMcpServers(text).find((server) => server.name === name);
-  const now = new Map(changedFields(existing ?? {}, provider));
+  const servers = openDocument(text).get(ROOT);
+  const found = servers instanceof Map ? servers.get(name) : undefined;
+  const server = found instanceof Map ? found : undefined;
   // 이미 그 값이면 적힌 방식을 바꾸지 않는다. 켜짐은 적지 않아도 켜짐이다.
-  const fields = changedFields(change, provider).filter(([key, value]) => key === "enabled" ? value !== (existing?.enabled ?? true) : isBlank(value) ? now.has(key) : !isDeepStrictEqual(value, now.get(key)));
-  const wanted = new Map<string, unknown>();
-  if (existing && change.remote !== undefined && change.remote !== !!existing.url) for (const key of change.remote ? STDIO_KEYS : REMOTE_KEYS) wanted.set(key, undefined);
-  for (const [key, value] of fields) {
-    // 헤더는 다른 공급자의 이름으로 적혀 있을 수도 있다.
-    if (key === headerKey(provider)) wanted.set(provider === "grok" ? "http_headers" : "headers", undefined);
-    wanted.set(key, isBlank(value) ? undefined : value);
-  }
-  if (existing && !wanted.size) return text;
+  const written = (key: string): unknown => fieldValue(server?.get(key)) ?? (key === "enabled" ? true : undefined);
+  const wanted = new Map(Object.entries(mcpFields(provider, change)).map(([key, value]): [string, unknown] => [key, value ?? undefined]).filter(([key, value]) => !isDeepStrictEqual(value, written(key))));
+  if (server && !wanted.size) return text;
   return edit(text, name, wanted, (current) => {
-    if (!existing) {
-      // 서버 목록을 { } 하나로 적은 파일은 밖에서 늘릴 수 없어 그 안에 더한다.
-      const list = parseToml(current).tables.flatMap((table) => flatten(table.entries)).find((entry) => entry.children && same(entry.path, [ROOT]));
-      if (list) return setPath(current, [ROOT, name], valueText(Object.fromEntries([...wanted].filter(([, value]) => value !== undefined))));
-      return appendBlock(current, `${tomlServerBlock({ ...change, name }, provider)}\n`.replaceAll("\n", newline(current)));
-    }
-    return [...wanted].reduce((next, [key, value]) => value === undefined ? removePath(next, [ROOT, name, key]) : setPath(next, [ROOT, name, key], valueText(value)), current);
+    if (server) return [...wanted].reduce((next, [key, value]) => value === undefined ? removePath(next, [ROOT, name, key]) : setPath(next, [ROOT, name, key], valueText(value)), current);
+    // 서버 목록을 { } 하나로 적은 파일은 밖에서 늘릴 수 없어 그 안에 더한다.
+    const list = parseToml(current).tables.flatMap((table) => flatten(table.entries)).find((entry) => entry.children && same(entry.path, [ROOT]));
+    if (list) return setPath(current, [ROOT, name], valueText(Object.fromEntries(wanted)));
+    return appendBlock(current, [`[${ROOT}.${quoteToml(name)}]`, ...[...wanted].map(([key, value]) => `${key} = ${valueText(value)}`), ""].join(newline(current)));
   });
-}
-
-// 켜고 끄기. 이미 그 상태면 그대로 두고, 아니면 enabled 한 줄만 바꾼다.
-export function setTomlServerEnabled(text: string, name: string, enabled: boolean): string {
-  if (!readTomlMcpServers(text).some((server) => server.name === name)) throw new TextError("MCP 서버를 찾을 수 없습니다.");
-  return changeTomlServer(text, name, { enabled }, "codex");
 }

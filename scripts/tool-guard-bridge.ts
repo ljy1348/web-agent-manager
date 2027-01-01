@@ -4,13 +4,13 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { isWithin, outsidePaths, realTarget } from "../src/server/core/outside-paths";
+import { askServer } from "./hook-ask";
 import { hookIdentity } from "./hook-identity";
 
-// 도구 실행 전 훅(#268). 사용: tool-guard-bridge <provider> <URL>
+// 도구 실행 전 훅(#268). 사용: tool-guard-bridge <provider> <URL> <기다려도 되는 초>
 // 작업 폴더 안의 호출은 서버에 묻지 않고 바로 지나간다. 밖을 건드리면 WAM 승인 카드의 답을 기다리고,
 // 서버에 닿지 못하면 묻지 못한 것이므로 거부한다.
-const [provider, url] = process.argv.slice(2);
-const RECONNECT_MS = 20_000;
+const [provider, url, limitSeconds] = process.argv.slice(2);
 
 // 표준 입력 전체를 훅 JSON 문자열로 읽는다.
 async function readInput(): Promise<string> {
@@ -60,21 +60,6 @@ function reply(decision: "allow" | "deny" | null, reason = ""): void {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: decision, ...(reason ? { permissionDecisionReason: reason } : {}) } }));
 }
 
-// 서버가 잠깐 다시 시작하는 동안에는 기다렸다가 다시 묻는다.
-async function ask(identity: Record<string, string>, body: string): Promise<{ decision?: "allow" | "deny"; reason?: string }> {
-  for (let failedAt = 0; ;) {
-    try {
-      const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...identity }, body, signal: AbortSignal.timeout(585_000) });
-      if (!response.ok) throw Object.assign(new Error(`확인 요청 실패: ${response.status}`), { final: true });
-      return await response.json() as { decision?: "allow" | "deny"; reason?: string };
-    } catch (error) {
-      failedAt ||= Date.now();
-      if ((error as { final?: boolean; name?: string }).final || (error as Error).name === "TimeoutError" || Date.now() - failedAt > RECONNECT_MS) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
-    }
-  }
-}
-
 async function main(): Promise<void> {
   const identity = hookIdentity();
   // WAM 채팅이 아니면 관여하지 않는다.
@@ -96,7 +81,7 @@ async function main(): Promise<void> {
     // Grok은 128KB가 넘는 입력을 잘라서 준다. 잘린 명령은 뒤쪽의 경로를 알 수 없어 묻는다.
     if (event.toolInputTruncated && typeof input?.command === "string" && input.command.endsWith("[truncated]")) outside.push(path.parse(cwd).root);
     if (!outside.length) { reply(null); return; }
-    const result = await ask(identity, JSON.stringify({ tool_name: tool, tool_input: input, cwd, outside }));
+    const result = JSON.parse(await askServer(url, identity, JSON.stringify({ tool_name: tool, tool_input: input, cwd, outside }), limitSeconds)) as { decision?: "allow" | "deny"; reason?: string };
     reply(result.decision ?? null, result.reason);
   } catch (error) {
     // 확인 중에 난 오류로 작업 전체를 막지 않되, 밖을 건드리는 것을 안 뒤에는 묻지 못한 채 지나가지 않는다.

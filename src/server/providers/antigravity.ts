@@ -207,17 +207,18 @@ function isMeaningfulStep(record: TranscriptRecord): boolean {
 }
 
 // 지금 턴이 끝났으면 종료 시각을, 진행 중이면 null을 돌려준다.
-// 도구 없이 끝난 답변이나 오류가 마지막이면 끝난 것이다. 사용자가 중간에 취소하면 그런 단계 없이 멈추므로,
-// 요약 DB가 마지막 단계 이후에 유휴(IDLE)로 바뀌었는지도 본다.
+// 도구 없이 끝난 답변이 마지막이면 끝난 것이다. 사용자가 중간에 취소하면 그런 단계 없이 멈추고, 오류 뒤에는 CLI가 스스로 이어 가기도 하므로(실측: 잘못된 도구 호출)
+// 이 둘은 요약 DB가 마지막 단계 이후에 유휴(IDLE)로 바뀌었는지를 본다. 요약에 상태가 없으면 알 수 없어 오류를 끝난 것으로 본다. 실측한 오류 기록은 모두 상태가 없던 것이라, 상태를 적는 버전의 오류는 아직 실제로 보지 못했다.
 function turnEnd(records: TranscriptRecord[], summary: AgySummary | undefined): { turnEndedAt: string | null; turnInterrupted: boolean } {
   const steps = records.filter(isMeaningfulStep);
   const last = steps.at(-1);
   if (!last) return { turnEndedAt: null, turnInterrupted: false };
   const lastAt = recordTime(last);
-  if (last.type === "ERROR_MESSAGE") return { turnEndedAt: lastAt, turnInterrupted: false };
   if (last.type === "PLANNER_RESPONSE" && last.status === "DONE" && !hasToolCalls(last)) return { turnEndedAt: lastAt, turnInterrupted: false };
+  const failed = last.type === "ERROR_MESSAGE";
+  if (failed && !summary?.status) return { turnEndedAt: lastAt, turnInterrupted: false };
   if (summary && summary.status === "CASCADE_RUN_STATUS_IDLE" && !summary.notFullyIdle && summary.lastModifiedAt && lastAt
-    && Date.parse(summary.lastModifiedAt) >= Date.parse(lastAt)) return { turnEndedAt: lastAt, turnInterrupted: true };
+    && Date.parse(summary.lastModifiedAt) >= Date.parse(lastAt)) return { turnEndedAt: lastAt, turnInterrupted: !failed };
   return { turnEndedAt: null, turnInterrupted: false };
 }
 
@@ -679,6 +680,13 @@ export class AntigravityAdapter implements ProviderAdapter {
   }
 
   // 도구 호출 전에도 설명 답변이 남으므로 "내용 있는 답변"이 아니라 턴 종료만 완료로 인정한다(Grok과 같은 이유).
+  // 요약 DB에 적힌 이 대화의 실행 상태. 쉬고 있을 때만 시각을 함께 봐서 일하는 중에는 되풀이해 읽지 않는다.
+  turnState(file: string): string {
+    const location = transcriptLocation(file);
+    const summary = location ? readSummaries(location.appDataDir).get(location.conversationId) : undefined;
+    return summary ? `${summary.status}:${summary.notFullyIdle}:${summary.status === "CASCADE_RUN_STATUS_IDLE" ? summary.lastModifiedAt : ""}` : "";
+  }
+
   evaluateHistorySync(context: HistorySyncContext): HistorySyncDecision {
     const markBusy = context.newMessages.some((message) => message.role === "user" || message.role === "tool");
     return { markBusy: markBusy && !context.isTurnEnd, clearBusy: context.isTurnEnd, notifyCompletion: context.isTurnEnd };

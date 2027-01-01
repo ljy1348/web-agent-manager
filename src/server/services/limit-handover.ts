@@ -9,6 +9,7 @@ import type { ConversationBranchService } from "./conversation-branch";
 import type { Notifier } from "./notifier";
 import { disabledProviders } from "./provider-preferences";
 import { isRateLimitRecovered } from "./rate-limit-resume";
+import { hasUnsettledTurns } from "./turn-results";
 import type { RealtimeHub } from "./realtime";
 import type { SessionManager } from "./session-manager";
 import { listOpenSourceDelegations } from "./history-sync";
@@ -53,6 +54,8 @@ interface Dependencies {
   realtime: Pick<RealtimeHub, "broadcast">;
   // 메신저에서 시킨 일이면 그 답이 갈 곳도 새 채팅으로 옮긴다.
   moveReplies?: (fromChatId: number, toChatId: number, entryId: string) => void;
+  // 채팅의 기록을 지금 읽는다. 방금 끝난 턴을 모르고 넘기지 않게 한다(#400).
+  syncChat?: (chatId: number) => void;
   now?: () => number;
 }
 
@@ -105,11 +108,10 @@ export class LimitHandoverService {
   // 켜 둔 채팅 가운데 한도에 걸린 것을 넘긴다. 넘길 수 없으면 이유만 남기고 지금처럼 초기화를 기다린다.
   tick(): void {
     if (this.closed) return;
-    const rows = this.dependencies.database.prepare(`
-      SELECT h.*, w.resume_after, c.provider AS chat_provider, c.account_id AS chat_account_id, c.status, c.busy, c.origin
-      FROM limit_handovers h JOIN rate_limit_waits w ON w.chat_id = h.chat_id JOIN chats c ON c.id = h.chat_id
-      WHERE h.enabled = 1 AND c.delete_requested_at IS NULL ORDER BY w.created_at
-    `).all() as WaitingRow[];
+    for (const { chat_id: chatId } of this.waitingRows()) {
+      try { this.dependencies.syncChat?.(chatId); } catch (error) { console.warn("[web-agent-manager:limit-handover]", "sync-failed", { chatId, error: String(error) }); }
+    }
+    const rows = this.waitingRows();
     // 켠 직후 로그인 확인이 끝나기 전에는 고르지 않는다. 로그인된 계정을 못 쓴다고 적거나 여유 있는 계정을 건너뛰지 않게 한다(#205).
     if (rows.length && this.checkingAccounts()) return;
     for (const row of rows) {
@@ -127,6 +129,15 @@ export class LimitHandoverService {
     }
   }
 
+  // 넘기기를 켜 둔 채팅 가운데 한도가 풀리기를 기다리는 것
+  private waitingRows(): WaitingRow[] {
+    return this.dependencies.database.prepare(`
+      SELECT h.*, w.resume_after, c.provider AS chat_provider, c.account_id AS chat_account_id, c.status, c.busy, c.origin
+      FROM limit_handovers h JOIN rate_limit_waits w ON w.chat_id = h.chat_id JOIN chats c ON c.id = h.chat_id
+      WHERE h.enabled = 1 AND c.delete_requested_at IS NULL ORDER BY w.created_at
+    `).all() as WaitingRow[];
+  }
+
   // 아직 로그인 여부를 모르는 계정이 있는지 본다.
   private checkingAccounts(): boolean {
     const { adapters, accounts, isAuthenticated } = this.dependencies;
@@ -138,7 +149,7 @@ export class LimitHandoverService {
     const { database } = this.dependencies;
     const id = row.chat_id;
     const has = (sql: string): boolean => Boolean(database.prepare(sql).get(id));
-    if (row.status !== "running" || row.busy) return phrase("진행 중인 응답이 끝나면 넘깁니다.");
+    if (row.status !== "running" || row.busy || hasUnsettledTurns(database, id)) return phrase("진행 중인 응답이 끝나면 넘깁니다.");
     if (row.resume_after && Date.parse(row.resume_after) - this.now() < SOON_MS) return phrase("한도가 곧 풀려 그대로 기다립니다.");
     if (has("SELECT 1 FROM approvals WHERE chat_id = ? AND status = 'pending'")) return phrase("허용 요청에 답하면 넘깁니다.");
     if (has("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running'") || has("SELECT 1 FROM assignment_runs WHERE chat_id = ? AND status = 'running'") || has("SELECT 1 FROM security_scans WHERE chat_id = ? AND status = 'running'")) {
@@ -224,7 +235,7 @@ export class LimitHandoverService {
       database.prepare("UPDATE limit_handovers SET limited_until = ?, detail = '', detail_text = NULL WHERE chat_id = ?")
         .run(row.resume_after ?? new Date(this.now() + UNKNOWN_LIMIT_MS).toISOString(), row.chat_id);
       database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ?").run(row.chat_id);
-      database.prepare("UPDATE chats SET (orchestration_enabled, review_models) = (SELECT orchestration_enabled, review_models FROM chats WHERE id = ?) WHERE id = ?").run(row.chat_id, nextId);
+      database.prepare("UPDATE chats SET (orchestration_enabled, review_models, phone_stopped_at, user_wrote_at) = (SELECT orchestration_enabled, review_models, phone_stopped_at, user_wrote_at FROM chats WHERE id = ?) WHERE id = ?").run(row.chat_id, nextId);
       // PR 리뷰와 메신저 스레드가 멈춘 채팅을 다시 깨우지 않게 함께 옮긴다.
       database.prepare("UPDATE pr_watches SET chat_id = ? WHERE chat_id = ? AND enabled = 1").run(nextId, row.chat_id);
       database.prepare("UPDATE messenger_threads SET chat_id = ? WHERE chat_id = ?").run(nextId, row.chat_id);

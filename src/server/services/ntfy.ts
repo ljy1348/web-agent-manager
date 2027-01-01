@@ -1,6 +1,6 @@
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
-import type { NotificationPresentation, Notifier } from "./notifier";
+import { isTemporaryStatus, neverArrived, SEND_TIMEOUT_MS, SendLater, type NotificationPresentation, type Notifier } from "./notifier";
 import { TextError } from "../core/text-error";
 
 interface NtfySettingsRow {
@@ -14,6 +14,7 @@ function presentationFor(eventType: string): { title: string; tags: string[]; pr
   if (eventType === "task_completed") return { title: "작업 완료", tags: ["white_check_mark"], priority: 3 };
   if (eventType === "task_failed") return { title: "작업 오류", tags: ["warning"], priority: 4 };
   if (eventType === "approval_requested") return { title: "권한 요청", tags: ["warning"], priority: 4 };
+  if (eventType === "approval_reminder") return { title: "권한 요청 곧 마감", tags: ["hourglass"], priority: 4 };
   if (eventType === "goal_done") return { title: "목표 달성", tags: ["dart"], priority: 3 };
   if (eventType === "goal_stopped") return { title: "목표 반복 멈춤", tags: ["hand"], priority: 4 };
   if (eventType === "assignment_question") return { title: "과제 확인 필요", tags: ["question"], priority: 4 };
@@ -79,6 +80,7 @@ export class NtfyNotifier implements Notifier {
     `).run(eventId, eventType);
     const defaults = presentationFor(eventType);
     const title = presentation?.title ?? defaults.title;
+    let status = 0;
     try {
       // 메시지가 한글이라 헤더(X-Title 등)에 그대로 실으면 인코딩 문제가 생길 수 있어, ASCII만 쓰는
       // JSON 발행 API를 쓴다(https://docs.ntfy.sh/publish/#publish-as-json).
@@ -88,8 +90,9 @@ export class NtfyNotifier implements Notifier {
         body: JSON.stringify({ topic, message: text, title, tags: defaults.tags, priority: defaults.priority }),
         // 관리자가 적은 서버가 다른 주소로 알림 내용을 돌려보내지 못하게 한다.
         redirect: "manual",
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
       });
+      status = response.status;
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       this.database.prepare(`
         UPDATE ntfy_deliveries SET status = 'sent', last_error = NULL, updated_at = CURRENT_TIMESTAMP
@@ -100,6 +103,7 @@ export class NtfyNotifier implements Notifier {
         UPDATE ntfy_deliveries SET status = 'failed', last_error = ?, updated_at = CURRENT_TIMESTAMP
         WHERE event_id = ?
       `).run(error instanceof Error ? error.message : "ntfy 전송 실패", eventId);
+      if (status ? isTemporaryStatus(status) : neverArrived(error)) throw new SendLater("ntfy 전송 실패");
     }
   }
 

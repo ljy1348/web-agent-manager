@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseTasks, type OrchestrationService } from "../src/server/services/orchestration";
 import { heavyTaskLimit, taskLimit, type MachineCapacity } from "../src/shared/work-routing";
 import { connect, installation, runCleanups, type Installation } from "./support/two-computers";
+import { noteLimitSeen } from "../src/server/services/turn-results";
 
 interface TaskView { key: string; status: string; attempt: number; note: string | null; error: string | null; branch: string; computer: string; chatId: number; result: string | null; question: { id: string; question: string } | null }
 interface View { orchestration: { id: string; status: string; branch: string; tasks: TaskView[] }; warning?: string }
@@ -72,6 +73,9 @@ describe("켜고 끄기", () => {
     expect(main.state.nudged.filter((text) => text.includes("켰습니다"))).toHaveLength(1);
     service.setEnabled(8, false, null); service.setEnabled(8, true, null); await tick(2);
     expect(main.state.nudged.filter((text) => text.includes("켰습니다"))).toHaveLength(1);
+    // 끈 채로 두면 규칙을 더 따르지 않아도 된다고 한 번 알리고, 다시 켜면 새로 알린다.
+    const told = (word: string): number => main.state.nudged.filter((text) => text.includes(word)).length; const before = told("껐습니다");
+    service.setEnabled(8, false, null); await tick(3); expect(told("껐습니다")).toBe(before + 1); service.setEnabled(8, true, null); await tick(2); expect(told("켰습니다")).toBe(2);
   });
 
   it("진행 중에 끄면 새 작업만 멈추고, 하던 작업은 끝까지 한다", async () => {
@@ -155,7 +159,7 @@ describe("나눠 맡기고 모으기", () => {
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       const { a } = await status(); expect(a).toMatchObject({ status: "running", attempt });
       commit(main, a.chatId, `half-${attempt}.txt`, "하다 만 것"); main.finish(a.chatId, "먼저 보겠습니다", "API Error: 500"); await tick();
-      expect((await status()).a.status).not.toBe("completed"); later(10 * 60_000); await tick();
+      expect((await status()).a.status).not.toBe("completed"); expect(main.state.stopped.includes(a.chatId)).toBe(attempt < 3); later(10 * 60_000); await tick();
     }
     const { a, b } = await status(); expect(a).toMatchObject({ status: "failed", error: expect.stringContaining("API Error: 500") }); expect(b.attempt).toBe(0);
   });
@@ -167,6 +171,41 @@ describe("나눠 맡기고 모으기", () => {
     expect((await status()).a.status).toBe("completed");
     expect(git(main.directory(1), "cat-file", "-s", `${orchestration.branch}:big.bin`)).toBe(String(size)); expect(pc.bundles()).toEqual([]);
   }, 60_000);
+
+  it("결과를 가져오다 실패하면 이유를 알리고 쉬었다가 다시 하며, 맡은 컴퓨터에 묶음을 쌓지 않는다 (#397)", async () => {
+    main.usage.remaining = 3; pc.state.reply = (chatId) => { commit(pc, chatId, "a.txt", "a"); return "끝"; };
+    const { federation } = main; const request = federation.request; let asked = 0; let broken = true;
+    federation.request = async (...args: Parameters<typeof request>) => { if (args[1].endsWith("/changes")) asked += 1; if (broken && args[1].includes("/chunks/")) throw new Error("디스크 공간이 부족합니다."); return request(...args); };
+    await start([{ key: "a", computer: "맥미니" }]); await tick(6);
+    expect((await status()).a).toMatchObject({ status: "running", note: expect.stringContaining("디스크 공간") }); expect(asked).toBe(1); expect(pc.bundles()).toHaveLength(1);
+    for (let turn = 0; turn < 3; turn += 1) { later(2 * 60_000); await tick(2); }
+    expect(asked).toBeGreaterThan(1); expect(pc.bundles()).toHaveLength(1);
+    broken = false; later(2 * 60_000); await tick(2);
+    expect((await status()).a.status).toBe("completed"); expect(pc.bundles()).toEqual([]);
+  });
+
+  it("옛 버전이 40MB가 넘는 결과를 거절하면 업데이트하라고 알린다 (#397)", async () => {
+    main.usage.remaining = 3; pc.state.reply = (chatId) => { commit(pc, chatId, "a.txt", "a"); return "끝"; };
+    const { federation } = main; const request = federation.request; const old = "컴퓨터끼리 주고받을 코드가 너무 큽니다(최대 40MB). 그 컴퓨터의 저장소를 먼저 최신으로 맞춰 주세요."; let asked = 0;
+    federation.request = async (...args: Parameters<typeof request>) => { if (!args[1].endsWith("/changes")) return request(...args); asked += 1; return { status: 400, body: new TextEncoder().encode(JSON.stringify({ error: old })), contentType: "application/json" }; };
+    await start([{ key: "a", computer: "맥미니" }]); await tick(5);
+    expect((await status()).a.note).toContain("업데이트"); expect(asked).toBe(1);
+  });
+
+  it("코드를 보내는 사이 취소하면 그 컴퓨터에서 시작하지 않는다 (#397)", async () => {
+    main.usage.remaining = 3; const { federation } = main; const { request, upload } = federation; const asked: string[] = [];
+    federation.request = async (...args: Parameters<typeof request>) => { asked.push(args[1]); return request(...args); };
+    federation.upload = async (...args: Parameters<typeof upload>) => { const reply = await upload(...args); const { id } = main.database.prepare("SELECT id FROM orchestrations").get() as { id: string }; await update(id, { cancel: ["a"] }); return reply; };
+    await start([{ key: "a", computer: "맥미니" }]); await tick(3);
+    expect((await status()).a.status).toBe("cancelled"); expect(asked.some((path) => path.endsWith("/prepare"))).toBe(false); expect(pc.state.received).toEqual([]);
+  });
+
+  it("코드를 다 받은 컴퓨터의 알 수 없는 답을 옛 버전으로 보지 않는다 (#397)", async () => {
+    main.usage.remaining = 3; const { federation } = main; const request = federation.request;
+    federation.request = async (...args: Parameters<typeof request>) => args[1].endsWith("/prepare") ? { status: 504, body: new TextEncoder().encode("<html>"), contentType: "text/html" } : request(...args);
+    await start([{ key: "a", computer: "맥미니" }]); await tick();
+    expect(JSON.stringify((await status()).a)).toContain("HTTP 504");
+  });
 
   it("커밋을 빠뜨렸으면 한 번 더 시키고, 끝내 남은 파일은 알린다", async () => {
     main.state.reply = (chatId) => { fs.writeFileSync(path.join(folder(main, chatId), "left.txt"), "x"); return "끝"; };
@@ -232,6 +271,7 @@ describe("멈췄을 때", () => {
     await tick();
     const first = (await status()).a;
     main.database.prepare("INSERT INTO rate_limit_waits(chat_id, provider) VALUES (?, 'codex')").run(first.chatId);
+    noteLimitSeen(main.database, first.chatId, "한도");
     await tick();
     expect((await status()).a).toMatchObject({ status: "running", note: expect.stringContaining("초기화를 기다립니다") });
     expect(main.state.stopped).toEqual([]);

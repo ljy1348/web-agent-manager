@@ -28,6 +28,8 @@ export interface FederationNode {
   tunnel_key_credential_id: string | null;
   tunnel_token_hash: string | null;
   access: ConnectionAccess;
+  // 이 컴퓨터를 연결한 사람
+  created_by: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -73,7 +75,7 @@ const UNKNOWN_ADDRESS = "0.0.0.0";
 // 원격 WAM에 중계·토큰 인증을 허용하는 워크스페이스 API 경로. 인증·관리자 보안·클라이언트 로그는 제외한다.
 // Node fetch(undici)가 응답 헤더를 기다리는 기본 한도.
 const FETCH_HEADERS_TIMEOUT_MS = 5 * 60_000;
-const FEDERATION_ALLOWED_PREFIX = "(?:federation\\/(?:ping|push-events|direct)|projects|chats|providers|usage|approvals|system|runtime|slack|ntfy|security|agent-accounts|agent-delegations|agent-integrations|session-backups|files|folders|logs\\/server|provider-settings|project-transfer|credential-sync|cli-auth|models|instructions|github|prompt-schedules|tools|token-usage|watches|webhook\\/test|device-tests|admin\\/(?:updates|problem-report|cli-prompt-settings|idle-chat-settings|work-routing|review-models|slack-settings|ntfy-settings|webhook-settings|messengers|full-backups|audit-logs|data-summary))";
+const FEDERATION_ALLOWED_PREFIX = "(?:federation\\/(?:ping|push-events|direct)|projects|chats|providers|usage|approvals|system|runtime|slack|ntfy|security|agent-accounts|agent-delegations|agent-integrations|session-backups|files|folders|logs\\/server|provider-settings|project-transfer|credential-sync|cli-auth|models|instructions|github|prompt-schedules|tools|token-usage|watches|phones\\/relay|webhook\\/test|device-tests|admin\\/(?:updates|problem-report|cli-prompt-settings|idle-chat-settings|work-routing|review-models|slack-settings|ntfy-settings|webhook-settings|messengers|full-backups|audit-logs|data-summary))";
 const FEDERATION_AUTH_URL_PATTERN = new RegExp(`^\\/api\\/${FEDERATION_ALLOWED_PREFIX}(?:\\/|\\?|$)`);
 const FEDERATION_REMOTE_ROUTE_PATTERN = new RegExp(`^\\/${FEDERATION_ALLOWED_PREFIX}(?:\\/|$)`);
 
@@ -253,6 +255,7 @@ export class FederationService {
     body?: unknown,
     timeoutMs = 120_000,
     extraHeaders: Record<string, string> = {},
+    signal?: AbortSignal,
   ): Promise<{ status: number; body: Uint8Array; contentType: string; contentDisposition?: string }> {
     const node = this.resolveRemote(nodeId, path, method);
     let result!: { status: number; body: Uint8Array; contentType: string; contentDisposition?: string };
@@ -265,7 +268,7 @@ export class FederationService {
           ...(dispatcher ? { dispatcher } : {}),
           method,
           headers: { ...extraHeaders, Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
-          body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
+          body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
         });
         const contentDisposition = reply.headers.get("content-disposition") ?? undefined;
         result = { status: reply.status, body: new Uint8Array(await reply.arrayBuffer()), contentType: reply.headers.get("content-type") ?? "application/json", ...(contentDisposition ? { contentDisposition } : {}) };

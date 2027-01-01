@@ -4,6 +4,7 @@ import { PROVIDER_LABELS } from "../../../shared/providers";
 import { memoryUsedPercent, parseSystemSummary, type SystemSummary } from "../../../shared/computer-status";
 import { ChatSearchDialog } from "../../components/ChatSearchDialog";
 import { ComputerScopeProvider, useComputerApi } from "../../computer-scope";
+import type { RestoredBackup } from "../../lib/backup-restore";
 import { chatActivity } from "../../lib/approvals";
 import { bytes } from "../../lib/format";
 import { formatNumber, t } from "../../lib/i18n";
@@ -32,6 +33,8 @@ interface ComputerManageViewProps {
   onBack(): void;
   // messageId는 검색에서 고른 글이다. 그 자리로 이동한다.
   onOpenChat(chatId: number, messageId?: string | null): void;
+  // 검색에서 고른 백업을 이 컴퓨터에 되돌린다.
+  onRestoreBackup(id: string): Promise<RestoredBackup>;
   onOpenWorkspace(options: { tab?: Tab; projectId?: number | null }): void;
 }
 
@@ -165,13 +168,13 @@ function AuditLog(): React.ReactElement {
 }
 
 // 저장된 자료의 양, 프로젝트, 대화 검색, 감사 기록, 백업
-function DataSection({ onOpenChat, onOpenWorkspace }: Pick<ComputerManageViewProps, "onOpenChat" | "onOpenWorkspace">): React.ReactElement {
+function DataSection({ onOpenChat, onRestoreBackup, onOpenWorkspace }: Pick<ComputerManageViewProps, "onOpenChat" | "onRestoreBackup" | "onOpenWorkspace">): React.ReactElement {
   const summary = useComputerData<Json>("/admin/data-summary", null);
   const projects = useComputerData<{ projects: Json[] }>("/projects", null);
   const [searching, setSearching] = useState(false);
   return <>
     <div className="computer-manage-links"><button type="button" onClick={() => setSearching(true)}><Search size={16} aria-hidden="true" />{t("대화 내용에서 찾기")}</button></div>
-    {searching && <ChatSearchDialog project={null} providerLabel={providerLabel} onClose={() => setSearching(false)} onOpen={(chatId, messageId) => onOpenChat(chatId, messageId)} />}
+    {searching && <ChatSearchDialog project={null} providerLabel={providerLabel} onClose={() => setSearching(false)} onOpen={(chatId, messageId) => onOpenChat(chatId, messageId)} onRestore={(id) => onRestoreBackup(id)} />}
     {summary.error && <p className="error-text" role="alert">{summary.error}</p>}
     {summary.data && <dl className="dash-facts computer-manage-facts">
       <div><dt>{t("프로젝트||목록")}</dt><dd>{t("{count}개", { count: summary.data.counts.projects })}</dd></div>
@@ -192,7 +195,7 @@ function DataSection({ onOpenChat, onOpenWorkspace }: Pick<ComputerManageViewPro
 }
 
 // 메인에서 컴퓨터 한 대의 상태·터미널·로그·설정·데이터를 보고 관리한다(#299). 보고 있던 컴퓨터는 바뀌지 않는다.
-export function ComputerManageView({ nodeId, name, onBack, onOpenChat, onOpenWorkspace }: ComputerManageViewProps): React.ReactElement {
+export function ComputerManageView({ nodeId, name, onBack, onOpenChat, onRestoreBackup, onOpenWorkspace }: ComputerManageViewProps): React.ReactElement {
   const [section, setSection] = useState<Section>("status");
   return <ComputerScopeProvider value={nodeId}><section className="content-grid federation-page computer-manage" aria-label={t("{name} 관리", { name })}>
     <div className="federation-head"><div className="federation-head-title">
@@ -208,7 +211,7 @@ export function ComputerManageView({ nodeId, name, onBack, onOpenChat, onOpenWor
       {section === "logs" && <ServerLogCard nodes={[]} only={nodeId} />}
       {section === "settings" && <SettingsSection onOpenWorkspace={onOpenWorkspace} />}
       {section === "watches" && <WatchPanel onOpenChat={(_nodeId, chatId) => onOpenChat(chatId)} />}
-      {section === "data" && <DataSection onOpenChat={onOpenChat} onOpenWorkspace={onOpenWorkspace} />}
+      {section === "data" && <DataSection onOpenChat={onOpenChat} onRestoreBackup={onRestoreBackup} onOpenWorkspace={onOpenWorkspace} />}
     </div>
   </section></ComputerScopeProvider>;
 }

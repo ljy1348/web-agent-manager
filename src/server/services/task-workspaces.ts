@@ -715,8 +715,8 @@ export async function codeAge(cwd: string): Promise<CodeAge | null> {
 }
 
 // 묶음 파일을 빈 폴더에 새로 받은 저장소로 푼다. Windows의 Git이 줄 끝을 바꾸거나 긴 경로에서 멈추지 않게 커밋한 그대로 푼다(#306).
-export async function checkoutBundleFile(folder: string, branch: string, file: string): Promise<void> {
-  await requireSpace(folder, fs.statSync(file).size * 2);
+export async function checkoutBundleFile(folder: string, branch: string, file: string, mine = false): Promise<void> {
+  await requireSpace(folder, fs.statSync(file).size * 2, mine);
   await git(folder, ["init", "--quiet"]);
   for (const [name, value] of [["core.autocrlf", "false"], ["core.longpaths", "true"]]) await git(folder, ["config", name, value]);
   const [, ref] = (await git(folder, ["bundle", "list-heads", file])).split("\n")[0].split(" ");
@@ -852,7 +852,7 @@ export class ExternalTaskWorkspaces {
     const project = await this.project(input.project);
     const branch = assertTaskBranch(input.branch);
     const dirty = await uncommittedFiles(await this.workspaces.ensureTaskWorktree(project.id, branch, null)); const since = assertCommit(input.since);
-    if (input.chunked) return { dirty, bundle: null, ...await this.bundles.offer((file) => exportBranch(project.path, branch, since, file)) };
+    if (input.chunked) return { dirty, bundle: null, ...await this.bundles.offer(`${project.id} ${branch}`, (file) => exportBranch(project.path, branch, since, file)) };
     return { dirty, bundle: await withBundleFile(async (file) => await exportBranch(project.path, branch, since, file) ? legacyBundle(file) : null) };
   }
 }

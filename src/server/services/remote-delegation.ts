@@ -39,7 +39,7 @@ interface RemoteRow {
 const NO_QUESTIONS_ANSWER = "이 작업에서는 부모 채팅에 물을 수 없습니다. 받은 자료만으로 답하고, 확인하지 못한 것은 못 했다고 적으세요.";
 
 interface RemoteReply { delegation?: Record<string, unknown>; result?: unknown; question?: { id: string; question: string }; error?: string; missing?: boolean; cancelled?: boolean }
-interface ProjectHint { name?: unknown; remoteUrl?: unknown; path?: unknown; optional?: unknown }
+export interface ProjectHint { name?: unknown; remoteUrl?: unknown; path?: unknown; optional?: unknown }
 
 interface RemoteDependencies {
   database: AppDatabase;
@@ -62,15 +62,20 @@ export function normalizeGitRemote(url: string): string | null {
   return match && match[1].includes(".") ? `${match[1]}/${match[2]}`.toLowerCase() : null;
 }
 
-// 프로젝트 폴더의 Git 원격 저장소를 읽는다. 저장소가 아니거나 원격이 없으면 null이다.
-async function gitRemote(directory: string): Promise<string | null> {
+// 프로젝트 폴더의 Git 원격 저장소를 읽는다. 원격이 없으면 null이고, 읽지 못했거나 SSH 별칭처럼 견줄 수 없는 주소면 undefined다.
+async function gitRemote(directory: string): Promise<string | null | undefined> {
   try {
     const { stdout } = await run("git", ["-C", directory, "config", "--get", "remote.origin.url"], { timeout: 5_000 });
-    return normalizeGitRemote(stdout);
-  } catch { return null; }
+    return normalizeGitRemote(stdout) ?? undefined;
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== 1) return undefined;
+    // 폴더 주인이 달라 Git이 설정을 읽지 않은 때도 원격이 없을 때와 똑같이 끝나므로, 저장소를 읽을 수 있는지 따로 본다.
+    return run("git", ["-C", directory, "rev-parse", "--git-dir"], { timeout: 5_000, env: { ...process.env, LC_ALL: "C" } })
+      .then(() => null, (reason: { stderr?: string }) => /not a git repository/i.test(reason.stderr ?? "") ? null : undefined);
+  }
 }
 
-// 다른 컴퓨터에서 같은 프로젝트를 찾을 때 쓸 정보를 만든다. optional이면 같은 프로젝트가 없어도 새 폴더에서 시작한다(#325).
+// 다른 컴퓨터에서 같은 프로젝트를 찾을 때 쓸 정보를 만든다. remoteUrl은 원격이 정말 없을 때만 null이고, 견줄 수 없으면 비워 이름으로 찾게 한다. optional이면 같은 프로젝트가 없어도 새 폴더에서 시작한다(#325).
 export async function projectHint(project: { name: string; path: string }, remoteProjectPath: unknown, optional = false): Promise<ProjectHint> {
   return { name: project.name, remoteUrl: await gitRemote(project.path), ...(optional ? { optional } : {}), ...(typeof remoteProjectPath === "string" && remoteProjectPath ? { path: remoteProjectPath } : {}) };
 }
@@ -81,24 +86,40 @@ export class NoMatchingProjectError extends TextError {}
 // 같은 프로젝트가 없어도 되는 요청인지 본다.
 export const allowsNoProject = (hint: unknown, error: unknown): boolean => error instanceof NoMatchingProjectError && (hint as ProjectHint | null)?.optional === true;
 
+interface MatchedProject { id: number; name: string; path: string; projectless: number }
+
+// 다른 컴퓨터의 프로젝트와 같은 프로젝트를 이 컴퓨터에서 모두 찾는다. 이름까지 같은 것이 앞에 온다(#168, #406).
+export async function matchingProjects(database: AppDatabase, hint: unknown): Promise<MatchedProject[]> {
+  const { name, remoteUrl, projectless } = (hint ?? {}) as ProjectHint & { projectless?: unknown };
+  const projects = database.prepare("SELECT id, name, path, projectless FROM projects WHERE active = 1").all() as MatchedProject[];
+  if (projectless === true) return projects.filter((project) => Boolean(project.projectless));
+  const wanted = typeof remoteUrl === "string" ? remoteUrl : null;
+  const sameName = projects.filter((project) => project.name === name);
+  if (!wanted) {
+    // 원격 저장소가 없는 로컬 폴더(remoteUrl === null)는 이름만 같은 다른 Git 저장소와 섞지 않는다.
+    if (remoteUrl !== null) return sameName;
+    const remotes = await Promise.all(sameName.map((project) => project.projectless ? null : gitRemote(project.path)));
+    return sameName.filter((_project, index) => !remotes[index]);
+  }
+  const regular = projects.filter((project) => !project.projectless);
+  const remotes = await Promise.all(regular.map((project) => gitRemote(project.path)));
+  const sameRepository = regular.filter((_project, index) => remotes[index] === wanted);
+  if (sameRepository.length) return sameRepository.sort((left, right) => Number(right.name === name) - Number(left.name === name));
+  // 이름만 같고 다른 저장소인 폴더에는 맡기지 않는다. 원격 주소가 없거나 견줄 수 없는 폴더는 이름으로 인정한다.
+  return regular.filter((project, index) => project.name === name && !remotes[index]);
+}
+
 // 메인의 프로젝트와 같은 프로젝트를 이 컴퓨터에서 찾는다. 엉뚱한 폴더에서 작업하지 않도록 확실할 때만 고른다(#168).
 export async function resolveMatchingProject(database: AppDatabase, hint: unknown): Promise<number> {
-  const { name, remoteUrl, path } = (hint ?? {}) as ProjectHint;
-  const projects = database.prepare("SELECT id, name, path FROM projects WHERE active = 1").all() as Array<{ id: number; name: string; path: string }>;
+  const { name, path } = (hint ?? {}) as ProjectHint;
   if (typeof path === "string" && path) {
-    const exact = projects.find((project) => project.path === path);
+    const exact = database.prepare("SELECT id FROM projects WHERE active = 1 AND path = ?").get(path) as { id: number } | undefined;
     if (exact) return exact.id;
     throw new TextError("이 컴퓨터에 등록된 프로젝트가 아닙니다: {path}", { path });
   }
-  const wanted = typeof remoteUrl === "string" ? remoteUrl : null;
-  let candidates = projects.filter((project) => project.name === name);
-  if (wanted) {
-    const remotes = await Promise.all(projects.map((project) => gitRemote(project.path)));
-    const sameRepository = projects.filter((_project, index) => remotes[index] === wanted);
-    if (sameRepository.length) candidates = sameRepository.length > 1 && candidates.some((item) => sameRepository.includes(item)) ? candidates.filter((item) => sameRepository.includes(item)) : sameRepository;
-    // 이름만 같고 다른 저장소인 폴더에는 맡기지 않는다. 원격 주소가 없는 폴더는 이름으로 인정한다.
-    else candidates = candidates.filter((project) => remotes[projects.indexOf(project)] === null);
-  }
+  const found = await matchingProjects(database, hint);
+  const sameName = found.filter((project) => project.name === name);
+  const candidates = sameName.length ? sameName : found;
   if (candidates.length === 1) return candidates[0].id;
   if (candidates.length) throw new TextError("같은 프로젝트가 여러 개라 고를 수 없습니다. remoteProjectPath로 지정하세요: {items}", { items: candidates.map((item) => item.path).join(", ") });
   throw new NoMatchingProjectError("이 컴퓨터에 \"{name}\" 프로젝트가 없습니다. 같은 저장소를 프로젝트로 등록한 뒤 다시 맡기세요.", { name: String(name ?? "") });
@@ -193,7 +214,7 @@ export class RemoteDelegationService {
     const project = context.project && !context.workspaceFolder && await projectHint(context.project, params.remoteProjectPath, !context.workspaceBranch);
     const request = {
       idempotencyKey: `main:${id}`, prompt, depth: context.depth, project, targetChatId, provider: params.provider, model: params.model, effort: params.effort, account: params.account, accountId: params.accountId,
-      ...(context.workspaceBranch ? { workspaceBranch: context.workspaceBranch } : {}), ...(context.workspaceFolder ? { workspaceFolder: context.workspaceFolder } : {}), ...(context.noQuestions ? { noQuestions: true } : {}), ...(context.route?.reviewer ? { reviewer: true } : {}),
+      ...(context.workspaceBranch ? { workspaceBranch: context.workspaceBranch } : {}), ...(context.workspaceFolder ? { workspaceFolder: context.workspaceFolder } : {}), ...(params.fromUser === true ? { fromUser: true } : {}), ...(context.noQuestions ? { noQuestions: true } : {}), ...(context.route?.reviewer ? { reviewer: true } : {}),
       parentLabel: context.sourceChatId ? `메인 WAM의 채팅 #${context.sourceChatId}` : "메인 WAM",
     };
     if (context.valid?.() === false) throw new TextError("그사이 멈춘 작업이라 맡기지 않았습니다.");
@@ -231,10 +252,13 @@ export class RemoteDelegationService {
     }
   }
 
-  // 맡긴 채팅을 닫는다. 지금 연결할 수 없으면 표시해 두고 다시 이어졌을 때 닫는다(#252). 이미 답을 마친 일이면 false다.
+  // 맡긴 채팅을 닫는다. 지금 연결할 수 없으면 표시해 두고 다시 이어졌을 때 닫는다(#252). 이미 끝난 일도 채팅이 켜져 있을 수 있어 닫는다. 맡긴 기록이 없으면 false다.
   async stop(id: string): Promise<boolean> {
     const row = this.row(id);
-    if (!row || row.status === "completed" || row.status === "failed") return row?.status === "failed";
+    if (!row) return false;
+    if (row.status === "completed" || row.status === "failed") {
+      return !row.remote_chat_id || await this.closeIdle(row);
+    }
     this.update(id, { stop_requested_at: this.timestamp() });
     await this.inFlight.get(id);
     await this.refresh(id);
@@ -330,12 +354,18 @@ export class RemoteDelegationService {
 
   // 그 컴퓨터의 채팅을 닫는다. 사용자가 이어 쓰는 채팅은 닫지 않고, 닫지 못하면 false로 알려 상태를 확인하고 다음 주기에 다시 한다.
   private async closeChat(row: RemoteRow): Promise<boolean> {
+    if (!await this.closeIdle(row)) return false;
+    this.fail(row.id, phrase("사용자가 멈췄습니다."));
+    return true;
+  }
+
+  // 맡기려고 연 채팅일 때만 끈다. 이 컴퓨터의 closeDelegated와 같은 규칙이다.
+  private async closeIdle(row: RemoteRow): Promise<boolean> {
     const { status, body } = await this.call(row, `/chats/${row.remote_chat_id}`, "GET");
     const chat = (body as { chat?: { origin?: string; status?: string } }).chat;
     if (status !== 200 || !chat) return false;
     if (chat.origin === "delegation" && chat.status !== "stopped" && chat.status !== "stopping"
       && (await this.call(row, `/chats/${row.remote_chat_id}/stop`, "POST", {})).status >= 300) return false;
-    this.fail(row.id, phrase("사용자가 멈췄습니다."));
     return true;
   }
 
@@ -359,7 +389,7 @@ export class RemoteDelegationService {
         const sent = await sessions.sendPromptIfRunning(row.source_chat_id!, [
           `[WAM 위임] ${row.node_name} 컴퓨터에서 작업하는 자식 채팅 #${row.remote_chat_id}(${row.title ?? "제목 없음"})이 질문하고 답을 기다립니다.`,
           `질문: ${row.question}`,
-          `web_agent_manager_answer_question 도구로 답하세요(questionId: ${row.question_id}). 사용자가 결정할 내용이면 먼저 사용자에게 물어보고 답하세요. ${afterAnswerGuidance(row.idempotency_key, row.id)}`,
+          `web_agent_manager_answer_question 도구로 답하세요(questionId: ${row.question_id}). 사용자가 결정할 내용이면 먼저 사용자의 언어로 물어보고 답하세요. ${afterAnswerGuidance(row.idempotency_key, row.id)}`,
         ].join("\n\n"), null);
         if (sent) this.update(row.id, { question_notified_at: this.timestamp() });
       } catch { this.markSeen(row.id); } finally { this.notifying.delete(row.id); }

@@ -3,7 +3,7 @@ import { approvalActions, approvalContent, interactiveQuestionPayload, outsideRe
 import { isWriteInOption } from "../../shared/prompt-input";
 import { MessageBody } from "../lib/attachments";
 import type { Json } from "../types";
-import { serverLabel, t } from "../lib/i18n";
+import { formatDate, serverLabel, t } from "../lib/i18n";
 
 // 관리자가 아니면 권한 요청을 보기만 한다.
 export const CanAnswerApprovals = createContext(true);
@@ -21,12 +21,52 @@ function ApprovalField({ name, value }: { name: string; value: string }): React.
   </>;
 }
 
-// 승인 요청 하나를 표시한다.
+// 언제까지 기다리는지 알린다. 시간을 두지 않는 요청과 옛 버전의 컴퓨터가 준 요청에는 없다(#432).
+function WaitNote({ until }: { until?: string }): React.ReactElement | null {
+  if (!until) return null;
+  const day = new Date(until).toDateString() === new Date().toDateString() ? {} : { month: "short", day: "numeric" } as const;
+  return <p className="approval-note">{t("{time}까지 답이 없으면 실행하지 않습니다.", { time: formatDate(new Date(until), { ...day, hour: "numeric", minute: "2-digit" }) })}</p>;
+}
+
+// 제때 답하지 못한 요청에서 무엇을 물었는지 보여주고, 채팅이 다시 묻게 한다(#432). 여기서 옛 요청을 허용할 수는 없다.
+function ExpiredApproval({ item, decide }: { item: Json; decide: (id: string, decision: string) => Promise<void> }): React.ReactElement {
+  const canAnswer = useContext(CanAnswerApprovals);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const plan = planReviewPayload(item);
+  const questions = plan ? undefined : interactiveQuestionPayload(item)?.questions;
+  const content = approvalContent(item);
+  const fields = plan ? [{ name: serverLabel(plan.title), value: plan.plan }, ...plan.extra ?? []]
+    : questions?.map(({ header, question, options }) => ({ name: header ?? "", value: [question, ...options.map((option) => `- ${serverLabel(option.label)}`)].join("\n") })) ?? content.fields;
+  const act = (decision: "askAgain" | "dismiss"): void => {
+    setError(""); setSubmitting(true);
+    void decide(item.id, decision).catch((caught: any) => setError(caught?.message || t("처리하지 못했습니다."))).finally(() => setSubmitting(false));
+  };
+  return <article className="approval">
+    <b>{item.provider} · {questions ? t("질문") : content.title || t("권한 요청")}</b>
+    {fields.map(({ name, value }, index) => <ApprovalField key={index} name={name} value={value} />)}
+    <p className="approval-note warning">{t("답을 기다리는 시간이 지나 실행하지 않았습니다. 거부한 것은 아닙니다.")}</p>
+    {item.late_state === "waiting" && <p className="approval-note">{t("채팅이 하던 일을 마치면 다시 묻습니다.")}</p>}
+    {item.late_state === "failed" && <p className="approval-note">{t("다시 물어 달라고 보냈지만 전달됐는지 확인하지 못했습니다. 대화를 확인하고 필요하면 직접 적어 주세요.")}</p>}
+    {error && <p className="approval-error">{error}</p>}
+    {canAnswer ? <div className="approval-question-buttons">
+      {item.late_state === "open" && <button type="button" className="primary" disabled={submitting} title={t("AI가 이어서 일하며 아직 필요한지 보고 새로 묻습니다")} onClick={() => act("askAgain")}>{t("다시 묻기")}</button>}
+      <button type="button" disabled={submitting} title={t("목록에서만 지웁니다")} onClick={() => act("dismiss")}>{t("닫기")}</button>
+    </div> : VIEW_ONLY_NOTE}
+  </article>;
+}
+
+// 기다리는 요청은 답할 수 있는 카드로, 시간이 지난 요청은 다시 묻는 카드로 보여준다.
+export function ApprovalCard(props: { item: Json; decide: (id: string, decision: string, answer?: string) => Promise<void> }): React.ReactElement {
+  return props.item.status === "expired" ? <ExpiredApproval {...props} /> : <OpenApproval {...props} />;
+}
+
+// 답을 기다리는 승인 요청 하나를 표시한다.
 // 1) ExitPlanMode 등 계획 검토 요청은 마크다운 렌더링 + 승인/수정 피드백 반려 전용 카드로 보여준다.
 // 2) Claude AskUserQuestion · Codex requestUserInput · Antigravity 터미널 번호 질문은
 //    단일·다중 선택, 옵션 설명, 직접 입력을 지원하는 인터랙티브 질문 카드로 보여준다.
 // 3) 일반 권한 요청은 기존 버튼 + 닫기(미해결 시 안전 거부)로 처리한다.
-export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string, decision: string, answer?: string) => Promise<void> }): React.ReactElement {
+function OpenApproval({ item, decide }: { item: Json; decide: (id: string, decision: string, answer?: string) => Promise<void> }): React.ReactElement {
   const canAnswer = useContext(CanAnswerApprovals);
   const planReview = planReviewPayload(item);
   const questionSpec = planReview ? null : interactiveQuestionPayload(item);
@@ -59,6 +99,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
         <MessageBody content={planReview.plan} />
       </div>
       {planReview.extra?.map(({ name, value }) => <ApprovalField key={name} name={t("함께 승인되는 값 · {name}", { name })} value={value} />)}
+      <WaitNote until={item.expires_at} />
       {canAnswer ? <><textarea
         className="approval-plan-feedback"
         rows={2}
@@ -201,6 +242,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
           />}
         </div>;
       })}
+      <WaitNote until={item.expires_at} />
       {canAnswer ? <>{mode !== "codex_user_input" && <input
         value={customText}
         onChange={(event) => setCustomText(event.target.value)}
@@ -224,6 +266,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
     {canAnswer && outside && <p className="approval-note">{t("모든 폴더를 허용하면 이 채팅은 다른 폴더의 파일도 묻지 않고 읽고 고칩니다. 상세 정보에서 끌 수 있습니다.")}</p>}
     {canAnswer && outside?.worktree && <p className="approval-note">{t("옮기면 답변이 끝난 뒤 이 폴더에서 이어집니다: {folder}", { folder: outside.worktree })}</p>}
     {content.incomplete && <p className="approval-note warning">{t("요청 전체를 읽지 못했습니다. 허용하려면 터미널에서 내용을 확인하고 직접 답해 주세요.")}</p>}
+    <WaitNote until={item.expires_at} />
     {error && <p className="approval-error">{error}</p>}
     {canAnswer ? <div>
       {approvalActions(item).map((action) => <button key={action.decision} className={action.className} onClick={() => { setError(""); void decide(item.id, action.decision).catch((caught: any) => setError(caught?.message || t("처리하지 못했습니다."))); }}>{action.label}</button>)}

@@ -5,16 +5,18 @@ import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 import "./workbench.css";
 import { byRecentChat } from "./lib/chat-order";
-import { chatActivity } from "./lib/approvals";
+import { chatActivity, needsAnswer } from "./lib/approvals";
 import { canManage } from "../shared/computer-status";
 import { isComputerAlertLink, isNotificationLink, isRemoteChatLink, WATCH_LINK } from "../shared/remote-chat-link";
 import { AttentionPanel, type AttentionAlert, type AttentionRequest } from "./components/AttentionPanel";
+import { continueElsewhere, type ContinueOptions, type ContinuePlace } from "./lib/continue-chat";
 import { MAIN_COMPUTER, useOtherComputerChats, type ComputerChats, useProjectChatsElsewhere } from "./use-other-computer-chats";
 import { useCatchUp } from "./use-catch-up";
 import { CanAnswerApprovals } from "./components/ApprovalCard";
 import { appendDispatchedOptimisticMessage, hasMessageGap, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, replaceWithLatestMessages } from "./message-display";
 import { clearLastViews } from "./lib/last-view";
 import { requestChatDeletion } from "./lib/chat-bulk-delete";
+import type { RestoredBackup } from "./lib/backup-restore";
 import { api, apiOn, ApiError, AUTHENTICATION_REQUIRED_EVENT, getActiveFederationNode, setActiveFederationNode, setCsrfToken, setSecurityBlockHandler } from "./api";
 import { Login } from "./components/Login";
 import { AgentIntegrationNotice } from "./components/AgentIntegrationNotice";
@@ -49,6 +51,7 @@ import { lookupChat, type ChatLookup } from "./lib/chat-lookup";
 import { watchNetwork } from "./lib/network-change";
 import type { ChatScrollState, Json, Tab } from "./types";
 import type { CliQueueState } from "../shared/types";
+import { WAM_PAGE_ID } from "../shared/phones";
 import { t } from "./lib/i18n";
 
 // 렌더 전에 콘솔 티·전역 오류 수집을 설치해 이후 모든 로그가 서버에도 남게 한다.
@@ -513,7 +516,7 @@ function App(): React.ReactElement {
   function moveToComputer(nodeId: string | null, projectId: number | null): void {
     const leaving = activeNodeIdRef.current; const now = screenNowRef.current;
     screensRef.current.set(leaving, now);
-    rememberChats(leaving, { chats: now.activeChats, pending: now.approvals.filter((item) => item.status === "pending") });
+    rememberChats(leaving, { chats: now.activeChats, pending: now.approvals.filter(needsAnswer) });
     const saved = screensRef.current.get(nodeId); const seen = seenOnComputersRef.current(nodeId);
     setActiveFederationNode(nodeId);
     activeNodeIdRef.current = nodeId;
@@ -1009,12 +1012,13 @@ function App(): React.ReactElement {
         if (message.type === "pong") return;
         // TODO(임시 상세 로그): 웹소켓 수신 원본 전체 기록. 문제가 안정화되면 제거하거나 레벨을 낮춘다.
         console.debug("[web-agent-manager:ws]", "recv", typeof event.data === "string" && event.data.length > 1500 ? `${event.data.slice(0, 1500)}…` : event.data);
-        if (["history_updated", "chat_status", "chat_deleted", "chat_model", "chat_title", "chat_permission_mode", "chat_busy", "approval_requested", "approval_resolved"].includes(message.type)) {
+        if (["history_updated", "chat_status", "chat_deleted", "chat_model", "chat_title", "chat_permission_mode", "chat_busy", "chat_browser_computer", "approval_requested", "approval_resolved"].includes(message.type)) {
           logChatTrace("ws:event", { type: message.type, payloadChatId: message.payload?.chatId ?? null, currentChatId: chatRef.current?.id ?? null, targetChatId: targetChatIdRef.current });
         }
         if (message.type === "system_metrics") setSystem((currentSystem: Json) => ({ ...currentSystem, latest: message.payload }));
         if (message.type === "history_updated" && message.payload?.chatId === chatRef.current?.id) scheduleMessageRefresh(message.payload?.replace === true);
-        if (message.type === "history_updated") chatRefresh.schedule();
+        // 에이전트나 다른 화면이 브라우저를 켤 컴퓨터를 바꾸면 열어 둔 브라우저도 따라간다(#396).
+        if (message.type === "history_updated" || message.type === "chat_browser_computer") chatRefresh.schedule();
         if (message.type === "chat_deleted" && Number.isInteger(message.payload?.chatId)) {
           setChats((items: Json[]) => items.filter((item) => item.id !== message.payload.chatId));
           if (chatRef.current?.id === message.payload.chatId) setChat(null);
@@ -1093,6 +1097,8 @@ function App(): React.ReactElement {
         if (message.type === "approval_requested" || message.type === "approval_resolved") {
           refreshApprovals();
         }
+        // 시간이 지난 요청을 다시 물을 수 있는지는 그 채팅의 대기열과 새로 한 말에 달렸다(#432).
+        if (["chat_queue_updated", "chat_busy"].includes(message.type) && screenNowRef.current.approvals.some((item) => item.status === "expired" && needsAnswer(item) && item.chat_id === message.payload?.chatId)) refreshApprovals();
     }
 
     const wsNodeQuery = activeNodeId ? `?node=${encodeURIComponent(activeNodeId)}` : "";
@@ -1140,7 +1146,8 @@ function App(): React.ReactElement {
         if (chatRef.current && newerChatIdRef.current !== chatRef.current.id) beginCatchUp(chatRef.current.id, messagesRef.current);
         receiveMissed(MISSED_LISTS_WAIT_MS, failCatchUp);
       },
-      recoverSocket: () => connection.recover("returned"),
+      // 다른 컴퓨터의 연결도 함께 살핀다(computer-socket.ts).
+      recoverSocket: () => { connection.recover("returned"); window.dispatchEvent(new Event("web-agent-manager:returned")); },
     });
     document.addEventListener("visibilitychange", foregroundResume.handleVisibility);
 
@@ -1321,8 +1328,6 @@ function App(): React.ReactElement {
     focusTargetRef.current = messageId && !alreadyOpen ? { chatId, messageId } : null;
     if (messageId && userRef.current?.chat_view_mode === "terminal") void changeChatViewMode("chat").catch(() => undefined);
     await openChatOnComputer(nodeId, chatId);
-    // 검색에서 백업을 되돌렸으면 백업 목록의 표시도 바꾼다.
-    if (sessionBackups.some((backup: Json) => !backup.chatExists)) void loadSessionBackups(projectRef.current?.id).catch(() => undefined);
     if (messageId && alreadyOpen) await focusMessage(chatId, messageId).catch((error: any) => window.alert(error?.message || t("찾은 글을 열지 못했습니다.")));
   }
   // 과거 구간을 보다가 아래로 내려가면 이어지는 구간을 받아 붙인다.
@@ -1379,11 +1384,19 @@ function App(): React.ReactElement {
   function whereNow(): { nodeId: string | null; selectionVersion: number; tab: Tab; tabVisit: number } {
     return { nodeId: activeNodeIdRef.current, selectionVersion: selectionVersionRef.current, tab: tabRef.current, tabVisit: tabVisitRef.current };
   }
+  const isStillAt = (from: ReturnType<typeof whereNow>): boolean => {
+    const now = whereNow();
+    return now.nodeId === from.nodeId && now.selectionVersion === from.selectionVersion && now.tab === from.tab && now.tabVisit === from.tabVisit;
+  };
+  // 만들거나 복원한 채팅이 보고 있는 프로젝트의 것이면 목록에 넣는다.
+  function listNewChat(created: Json, nodeId: string | null): void {
+    if (activeNodeIdRef.current === nodeId && projectRef.current?.id === created.project_id) setChats((items: Json[]) => [created, ...items.filter((item) => item.id !== created.id)]);
+  }
   // 만들거나 복원한 채팅을 목록에 넣고 연다. 기다리는 사이 다른 컴퓨터, 채팅, 탭으로 옮겼으면 그 화면을 바꾸지 않는다(#308).
   function showNewChat(created: Json | undefined, from: ReturnType<typeof whereNow>): boolean {
-    if (!created || activeNodeIdRef.current !== from.nodeId) return false;
-    if (projectRef.current?.id === created.project_id) setChats((items: Json[]) => [created, ...items.filter((item) => item.id !== created.id)]);
-    if (selectionVersionRef.current !== from.selectionVersion || tabRef.current !== from.tab || tabVisitRef.current !== from.tabVisit) return false;
+    if (!created) return false;
+    listNewChat(created, from.nodeId);
+    if (!isStillAt(from)) return false;
     selectChat(created);
     return true;
   }
@@ -1558,7 +1571,14 @@ function App(): React.ReactElement {
     return data.chat;
   }
   const forkChat = (chatId: number, options: { turnId?: string; title?: string } = {}): Promise<Json> => openDerivedChat(chatId, "fork", options);
-  const continueChat = (chatId: number, options: { provider: string; accountId: number | null; instruction: string }): Promise<Json> => openDerivedChat(chatId, "continue", options);
+  // 채팅을 이어받는다. 다른 컴퓨터를 골랐으면 거기에 만들고, 그 사이 화면을 옮기지 않았으면 그 채팅을 연다(#406).
+  async function continueChat(chatId: number, options: ContinueOptions, place?: ContinuePlace): Promise<Json> {
+    if (!place) return openDerivedChat(chatId, "continue", options);
+    const from = whereNow();
+    const created = await continueElsewhere({ nodeId: from.nodeId, name: computerLabel(from.nodeId, connectedComputers), chatId }, place, options);
+    if (isStillAt(from)) await openChatOnComputer(place.computer.id, created.id);
+    return created;
+  }
   async function rewindChat(chatId: number, options: { beforeTurnId?: string; mode?: "revert" | "tui" } = {}): Promise<Json> {
     const requestNodeId = activeNodeIdRef.current;
     const selectionVersion = selectionVersionRef.current;
@@ -1614,13 +1634,14 @@ function App(): React.ReactElement {
     if (uncertain) { void refetchChats().catch(() => undefined); refreshActiveChats(); }
     return deleted;
   }
-  // 되돌린 채팅을 AI가 앞 대화까지 기억하며 이어 갈 수 있는지와, 권한 설정을 알 수 없는 백업인지 돌려준다.
-  async function restoreBackup(id: string): Promise<{ resumable: boolean; permissionsUnknown: boolean }> {
+  // 백업을 그 컴퓨터에 되돌린다. 백업 목록과 대화 검색이 함께 쓰고, 찾은 글로 직접 가는 검색은 open을 끈다(#405).
+  async function restoreBackup(id: string, nodeId = activeNodeIdRef.current, open = true): Promise<RestoredBackup> {
     const from = whereNow();
-    const data = await apiOn(from.nodeId, `/session-backups/${id}/restore`, { method: "POST" });
-    showNewChat(data.chat, from);
-    if (activeNodeIdRef.current === from.nodeId) await loadSessionBackups(projectRef.current?.id);
-    return { resumable: data.resumable !== false, permissionsUnknown: data.permissionsUnknown === true };
+    const data = await apiOn(nodeId, `/session-backups/${id}/restore`, { method: "POST" });
+    if (open) showNewChat(data.chat, from); else listNewChat(data.chat, nodeId);
+    // 목록을 다시 받지 못해도 되돌리기는 끝났다.
+    if (activeNodeIdRef.current === nodeId) await loadSessionBackups(projectRef.current?.id).catch(() => undefined);
+    return { chatId: data.chat.id, resumable: data.resumable !== false, permissionsUnknown: data.permissionsUnknown === true };
   }
   // 백업 사본(JSONL·메타데이터)만 지운다 — 원본 채팅·공급자 기록은 그대로 둔다.
   async function deleteBackup(id: string): Promise<void> {
@@ -1831,7 +1852,7 @@ function App(): React.ReactElement {
     const several = connectedComputers.length > 0;
     const label = (provider: string): string => providers.find((item) => item.id === provider)?.label || provider;
     const projectName = (nodeId: string | null, id: unknown): string => computerProjectGroups.find((group) => group.nodeId === nodeId)?.projects.find((item) => Number(item.id) === Number(id))?.name || "";
-    const pending = approvals.filter((item) => item.status === "pending");
+    const pending = approvals.filter(needsAnswer);
     const here = several ? computerLabel(activeNodeId, connectedComputers) : "";
     const requests: AttentionRequest[] = [...pending.map((item) => ({ nodeId: activeNodeId, computer: here, item })), ...otherComputerApprovals]
       .map((entry) => ({ ...entry, project: projectName(entry.nodeId, entry.item.chat_project_id), provider: label(entry.item.provider) }));
@@ -1914,10 +1935,10 @@ function App(): React.ReactElement {
     <nav>{TABS.filter((item) => item !== "computers" || allComputers.length > 0).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 16, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}</nav><div className="header-meta">{attention.count > 0 && <button type="button" className="header-attention" aria-haspopup="dialog" aria-expanded={showAttention} title={t("모든 컴퓨터의 권한 요청 보기")} onClick={() => showAttention ? dismissAttention() : setShowAttention(true)}>{t("답변 필요 {count}", { count: attention.count })}</button>}<span className="live">{t("작업 중 {count}", { count: workingChatCount })}</span>{testOnly && <span className="test-only-badge">{t("테스트 전용")}</span>}<span className="header-user">{user.username}</span></div></header>
     <AgentIntegrationNotice key={`integration:${workspaceKey}`} user={user} />
     {error && <div className="global-error" onClick={() => setError("")}>{error}</div>}
-    <main className={`main${tab === "chat" ? " main-chat" : ""}${tab === "chat" && visibleChatViewMode === "terminal" ? " main-chat-terminal" : ""}`}>
+    <main id={WAM_PAGE_ID} className={`main${tab === "chat" ? " main-chat" : ""}${tab === "chat" && visibleChatViewMode === "terminal" ? " main-chat-terminal" : ""}`}>
       <ScreenErrorBoundary resetKey={`${workspaceKey}:${tab}:${chat?.id ?? ""}`}>
       {tab === "overview" && <Overview key={`overview:${workspaceKey}`} user={user} temporary={temporary} deploymentSecurity={deploymentSecurity} providers={providers} usage={usage} connectedComputers={connectedComputers} system={system} runtime={runtime} projects={projects} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} openComputerChat={openChatOnComputer} requests={attention.requests} approvals={approvals} decide={decideOn} openChat={(id: number) => void openChatById(id)} refresh={loadCore} />}
-      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} chatLoad={chatLoad} onReloadChat={clearMessages} chatPick={chatPick} onRetryPick={() => void retryChatPick()} listState={chatListStateRef.current} catchUp={catchUp} onRetryCatchUp={() => void refetchCurrentMessages().catch(failCatchUp)} user={user} temporary={temporary} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} unloadedChatCount={Math.max(0, chatTotal - chats.length)} loadMoreChats={loadMoreChats} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} projectElsewhere={projectElsewhere} attentionCount={attentionOutside} onOpenAttention={() => setShowAttention(true)} onOpenComputerChat={openChatOnComputer} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} openNewChat={openNewChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} continueChat={continueChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} cliQueue={chat?.busy ? cliQueue : EMPTY_CLI_QUEUE} sendCliQueueNow={sendCliQueueNow} promptSuggestion={chat?.busy ? null : promptSuggestion} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onLinkFileLine={linkFileLineToChat} onOpenChat={openChatById} onOpenSearchResult={openSearchResult} searchPlaces={searchPlaces} messageFocus={messageFocus} hasNewerMessages={newerChatId !== null && newerChatId === chat?.id} loadNewerMessages={loadNewerMessages} returnToLatestMessages={returnToLatestMessages} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} onOpenGit={() => selectTab("git")} />}
+      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} chatLoad={chatLoad} onReloadChat={clearMessages} chatPick={chatPick} onRetryPick={() => void retryChatPick()} listState={chatListStateRef.current} catchUp={catchUp} onRetryCatchUp={() => void refetchCurrentMessages().catch(failCatchUp)} user={user} temporary={temporary} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} unloadedChatCount={Math.max(0, chatTotal - chats.length)} loadMoreChats={loadMoreChats} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} projectElsewhere={projectElsewhere} attentionCount={attentionOutside} onOpenAttention={() => setShowAttention(true)} onOpenComputerChat={openChatOnComputer} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} openNewChat={openNewChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} continueChat={continueChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} cliQueue={chat?.busy ? cliQueue : EMPTY_CLI_QUEUE} sendCliQueueNow={sendCliQueueNow} promptSuggestion={chat?.busy ? null : promptSuggestion} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onLinkFileLine={linkFileLineToChat} onOpenChat={openChatById} onOpenSearchResult={openSearchResult} searchPlaces={searchPlaces} messageFocus={messageFocus} hasNewerMessages={newerChatId !== null && newerChatId === chat?.id} loadNewerMessages={loadNewerMessages} returnToLatestMessages={returnToLatestMessages} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computers={allComputers} computerProjectGroups={computerProjectGroups} connectedComputers={connectedComputers} onSelectComputerProject={selectComputerProject} onOpenGit={() => selectTab("git")} />}
       {tab === "files" && <FilesView key={`files:${workspaceKey}`} project={project} chat={chat} target={fileTarget} onNavigate={navigateFile} providers={providers} projects={projects} onLinkFileLine={linkFileLineToChat} onBackToChat={() => selectTab("chat")} />}
       {tab === "instructions" && <InstructionsView key={`instructions:${workspaceKey}`} project={project} chat={chat} canManage={user?.role === "admin"} />}
       {tab === "git" && <GitView key={`git:${workspaceKey}`} project={project} user={user} chat={chat} providers={providers} refreshChats={refetchChats} onOpenProject={(next) => void openProject(next)} openNewChat={openNewChat} />}
@@ -1926,7 +1947,7 @@ function App(): React.ReactElement {
       {tab === "settings" && <SettingsView updateAvailable={Boolean(appUpdate.status?.choices?.length || appUpdate.status?.localBuilds?.version)} previewAvailable={Boolean(appUpdate.status?.preview && appUpdate.status.canInstall)} user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} connectedComputers={allComputers} refreshConnectedComputers={refreshConnectedComputers} onProvidersChanged={loadCore} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focusedComputer={focusedComputer} onComputerFocused={clearFocusedComputer} focusedWatch={focusedWatch} onWatchFocused={() => setFocusedWatch(null)} />}
       </ScreenErrorBoundary>
     </main>
-    {tab === "computers" && allComputers.length > 0 && <main className="main federation-view-main"><ConnectedComputersView nodes={allComputers} onOpenWorkspace={selectComputer} onOpenChat={(nodeId, chatId, messageId = null) => void openSearchResult(chatId, messageId, nodeId)} focus={focusedComputer} onFocused={clearFocusedComputer} onAccess={updateAccess} /></main>}
+    {tab === "computers" && allComputers.length > 0 && <main id={`${WAM_PAGE_ID}-computers`} className="main federation-view-main"><ConnectedComputersView nodes={allComputers} onOpenWorkspace={selectComputer} onOpenChat={(nodeId, chatId, messageId = null) => void openSearchResult(chatId, messageId, nodeId)} onRestoreBackup={(nodeId, id) => restoreBackup(id, nodeId, false)} focus={focusedComputer} onFocused={clearFocusedComputer} onAccess={updateAccess} /></main>}
     {securityDialog}
     <ProjectDialog key={`project-dialog:${workspaceKey}`} open={showProjectDialog} defaultPath={defaultProjectPath} defaultWorkspacePath={defaultWorkspacePath || defaultProjectPath} onClose={() => setShowProjectDialog(false)} onProject={(next) => void openProject(next)} />
     <CliAuthPanel open={showCliAuth} user={user} socket={socket} onClose={() => setShowCliAuth(false)} onRequireOpen={() => setShowCliAuth(true)} onPendingChange={setCliAuthPending} />

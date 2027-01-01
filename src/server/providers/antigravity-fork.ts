@@ -14,6 +14,11 @@ const CONVERSATION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 // 분기 정보는 대화를 만들 때 한 번 적히고 바뀌지 않는다. 아직 못 읽은 결과(null)는 기억하지 않는다.
 const origins = new Map<string, AgyForkOrigin>();
 
+// 대화 기록 파일의 자리에서 agy의 데이터 폴더를 찾는다. <폴더>/brain/<ID>/.system_generated/logs/transcript.jsonl
+export function agyAppDataDir(transcriptFile: string): string {
+  return path.resolve(path.dirname(transcriptFile), "../../../..");
+}
+
 export function agyTranscriptFile(appDataDir: string, conversationId: string): string {
   return path.join(appDataDir, "brain", conversationId, ".system_generated", "logs", "transcript.jsonl");
 }
@@ -174,6 +179,27 @@ export function relocateAgyWorkspace(appDataDir: string, conversationId: string,
     database.close();
   }
   workspaces.delete(file);
+}
+
+// 이 대화에서 분기한 대화가 남아 있는지 본다. 분기한 대화는 앞부분을 이 대화에서 읽는다(#402). 폴더가 없을 때만 없다고 하고, 읽지 못하면 있다고 본다.
+export function hasAgyFork(appDataDir: string, sourceId: string): boolean {
+  let names: string[];
+  try { names = fs.readdirSync(path.join(appDataDir, "conversations")); } catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+  return names.some((name) => name.endsWith(".db") && name !== `${sourceId}.db` && mentionsAgySource(path.join(appDataDir, "conversations", name), sourceId));
+}
+
+// 분기 정보에 원래 대화 ID가 있는지 본다. 원본을 지울지 정하는 데 쓰므로, 형식을 몰라도 ID가 있거나 지금 읽을 수 없으면 있다고 본다.
+function mentionsAgySource(file: string, sourceId: string): boolean {
+  let database: Database.Database | null = null;
+  try {
+    database = new Database(file, { readonly: true, fileMustExist: true });
+    return (database.prepare("SELECT data FROM parent_references").all() as Array<{ data: unknown }>).some(({ data }) => Buffer.isBuffer(data) ? data.includes(sourceId) : String(data).includes(sourceId));
+  } catch (error) {
+    // 깨졌거나 분기를 모르는 옛 파일이면 분기한 대화가 아니다. 잠겼거나 열지 못한 것은 알 수 없다.
+    return !/^SQLITE_(?:ERROR|NOTADB|CORRUPT)/.test((error as { code?: string }).code ?? "");
+  } finally {
+    database?.close();
+  }
 }
 
 // `/fork`를 보낸 뒤 새로 생긴 대화를 찾는다. 같은 원본에서 갈라졌고 since 뒤에 만들어진 것만 인정한다.

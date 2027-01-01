@@ -4,11 +4,11 @@ import { X } from "lucide-react";
 import { ApiError, apiOn } from "../api";
 import { useComputerApi } from "../computer-scope";
 import { useDialogHistory } from "../lib/dialog-history";
-import { confirmRestore, restoreWarning } from "../lib/backup-restore";
+import { confirmRestore, restoreWarning, type RestoredBackup } from "../lib/backup-restore";
 import { formatDate, t } from "../lib/i18n";
 
 interface SearchHit { messageId: string; role: "user" | "assistant"; createdAt: string; snippet: string }
-interface SearchResult { chatId: number; title: string; provider: string; projectId: number; projectName: string; updatedAt: string; titleMatch: boolean; count: number; hits: SearchHit[]; backup?: { id: string; backedUpAt: string } }
+interface SearchResult { chatId: number | null; title: string; provider: string; projectId: number | null; projectName: string; updatedAt: string; titleMatch: boolean; count: number; hits: SearchHit[]; backup?: { id: string; backedUpAt: string } }
 interface SearchResponse { terms: string[]; results: SearchResult[]; truncated: boolean; indexing: boolean; indexedAt: string | null }
 
 // 찾아볼 컴퓨터. projectId는 지금 프로젝트와 같은 프로젝트가 그 컴퓨터에 있을 때만 있다.
@@ -65,12 +65,14 @@ function searchError(caught: unknown, place: SearchPlace): string {
 }
 
 // 지난 대화 내용에서 글을 찾고, 고르면 그 자리로 이동하는 창(#162). places를 주면 그 컴퓨터들에서 한꺼번에 찾는다.
-export function ChatSearchDialog({ project, places, providerLabel, onClose, onOpen }: {
+export function ChatSearchDialog({ project, places, providerLabel, onClose, onOpen, onRestore }: {
   project: { id: number; name: string } | null;
   places?: SearchPlace[];
   providerLabel: (provider: string) => string;
   onClose: () => void;
   onOpen: (chatId: number, messageId: string | null, nodeId: string | null) => void;
+  // 백업을 그 컴퓨터에 되돌린다. 여는 것은 onOpen이 한다.
+  onRestore: (id: string, nodeId: string | null) => Promise<RestoredBackup>;
 }): React.ReactElement {
   const api = useComputerApi();
   const [query, setQuery] = useState("");
@@ -113,16 +115,16 @@ export function ChatSearchDialog({ project, places, providerLabel, onClose, onOp
   // 찾은 글이 있는 채팅을 연다. 백업만 남은 대화는 그 컴퓨터에 되돌린 뒤 연다(#405).
   async function openResult(result: PlacedResult, messageId: string | null): Promise<void> {
     const { nodeId } = result.place;
-    if (!result.backup) return dismiss(() => onOpen(result.chatId, messageId, nodeId));
+    const { chatId, backup } = result;
+    if (!backup) return chatId === null ? undefined : dismiss(() => onOpen(chatId, messageId, nodeId));
     if ((restore && !restore.error) || !confirmRestore()) return;
-    const { id } = result.backup;
+    const { id } = backup;
     setRestore({ id });
     try {
-      const path = `/session-backups/${id}/restore`; const init = { method: "POST" };
-      const data = await (places ? apiOn(nodeId, path, init) : api(path, init));
-      const warning = restoreWarning(data);
+      const restored = await onRestore(id, nodeId);
+      const warning = restoreWarning(restored);
       if (warning) window.alert(warning);
-      dismiss(() => onOpen(data.chat.id, messageId, nodeId));
+      dismiss(() => onOpen(restored.chatId, messageId, nodeId));
     } catch (caught) {
       setRestore({ id, error: caught instanceof Error ? caught.message : t("복원에 실패했습니다.") });
     }
@@ -149,7 +151,7 @@ export function ChatSearchDialog({ project, places, providerLabel, onClose, onOp
       {missed.length > 0 && <div className={results.length ? "chat-search-missed" : "error"} role="alert">{missed.map(({ place, error }) => <div key={placeKey(place)}>{everywhere.length > 1 ? `${place.computer}: ${error}` : error}</div>)}</div>}
       <p className="chat-search-status" role="status">{status}</p>
       <div className="chat-search-results">
-        {results.map((result) => <article key={`${placeKey(result.place)}:${result.chatId}`}>
+        {results.map((result) => <article key={`${placeKey(result.place)}:${result.backup?.id ?? result.chatId}`}>
           <button type="button" className="chat-search-chat" onClick={() => void openResult(result, null)}>
             <strong><Marked text={result.title} terms={terms} /></strong>
             <span>{everywhere.length > 1 && <em>{result.place.computer}</em>}{result.backup && <em>{t("백업")}</em>}{result.projectName} · {providerLabel(result.provider)} · {shortDate(result.hits[0]?.createdAt || result.updatedAt)}</span>

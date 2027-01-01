@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Copy, Download, X } from "lucide-react";
-import { api, apiOn, getActiveFederationNode } from "../../api";
+import { apiOn } from "../../api";
 import { copyText } from "../../lib/clipboard";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { locale, t } from "../../lib/i18n";
@@ -18,8 +18,7 @@ function linkCode(token: string): string {
 function when(value: string): string { return new Date(/Z$/.test(value) ? value : `${value.replace(" ", "T")}Z`).toLocaleString(locale); }
 
 // 쓰던 브라우저의 로그인과 북마크를 확장 프로그램으로 받는 설정(#290). 연결은 메인이, 받은 로그인은 프로젝트가 있는 컴퓨터가 갖는다.
-export function BrowserImportDialog({ projectId, projectName, onClose }: { projectId: number; projectName: string; onClose: () => void }): React.ReactElement {
-  const [nodeId] = useState(getActiveFederationNode);
+export function BrowserImportDialog({ nodeId, projectId, projectName, onClose }: { nodeId: string | null; projectId: number; projectName: string; onClose: () => void }): React.ReactElement {
   const [links, setLinks] = useState<Link[]>([]);
   const [imported, setImported] = useState<Imported>({ sites: [], bookmarks: [] });
   const [code, setCode] = useState("");
@@ -28,7 +27,7 @@ export function BrowserImportDialog({ projectId, projectName, onClose }: { proje
   const [error, setError] = useState("");
   const dismiss = useDialogHistory(true, onClose, "browser-import");
   const load = useCallback(async (): Promise<void> => {
-    const [linked, received] = await Promise.all([apiOn(null, `/browser-links?projectId=${projectId}${nodeId ? `&nodeId=${encodeURIComponent(nodeId)}` : ""}`), api(`/projects/${projectId}/browser-import`)]);
+    const [linked, received] = await Promise.all([apiOn(null, `/browser-links?projectId=${projectId}${nodeId ? `&nodeId=${encodeURIComponent(nodeId)}` : ""}`), apiOn(nodeId, `/projects/${projectId}/browser-import`)]);
     setLinks(linked.links); setImported(received);
   }, [nodeId, projectId]);
   const run = async (work: () => Promise<unknown>): Promise<void> => {
@@ -41,7 +40,7 @@ export function BrowserImportDialog({ projectId, projectName, onClose }: { proje
     setCode(linkCode(token)); setCopied(false);
   });
   const clear = (): void => {
-    if (window.confirm(t("가져온 로그인과 북마크를 이 프로젝트의 브라우저에서 지울까요?"))) void run(() => api(`/projects/${projectId}/browser-import`, { method: "POST", body: JSON.stringify({ kind: "clear" }) }));
+    if (window.confirm(t("가져온 로그인과 북마크를 이 프로젝트의 브라우저에서 지울까요?"))) void run(() => apiOn(nodeId, `/projects/${projectId}/browser-import`, { method: "POST", body: JSON.stringify({ kind: "clear" }) }));
   };
   return createPortal(<div className="modal-backdrop" role="presentation">
     <section className="repository-project-dialog browser-import" role="dialog" aria-modal="true" aria-labelledby="browser-import-title">

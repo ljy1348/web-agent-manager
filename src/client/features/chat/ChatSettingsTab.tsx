@@ -3,48 +3,19 @@ import { api, ApiError } from "../../api";
 import type { ContinueTarget } from "../../components/ContinueChatDialog";
 import type { Json } from "../../types";
 import { ChatReviewModels } from "../settings/ReviewModels";
-import { useDetailNotice, useDetailVisible } from "./detail-tabs";
+import { ChatSwitch } from "./ChatSwitch";
+import { useDetailVisible } from "./detail-tabs";
 import { LimitHandoverToggle } from "./LimitHandover";
 import { PrWatchToggle } from "./PrWatchToggle";
 import { quickApi } from "../../lib/detail-views";
 import { t } from "../../lib/i18n";
-
-interface ChatSwitchProps {
-  title: string;
-  label: string;
-  description: string;
-  enabled: boolean;
-  // 켜고 끈 값을 저장할 주소
-  path: string;
-  // 켜 두면 위험한 설정일 때, 상태 탭에 보일 짧은 말
-  risk?: string;
-  // 바로 위 카드와 같은 제목이면 제목을 되풀이하지 않는다.
-  follows?: boolean;
-  onChanged: () => Promise<void> | void;
-  children?: React.ReactNode;
-}
-
-// 채팅마다 켜고 끄는 설정 한 칸. 누르면 바로 저장하고 채팅 목록을 다시 읽는다.
-function ChatSwitch({ follows, title, label, description, enabled, path, risk, onChanged, children }: ChatSwitchProps): React.ReactElement {
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const section = useDetailNotice(title, enabled && risk ? "risk" : null, risk, path);
-  async function toggle(): Promise<void> {
-    setSaving(true); setError("");
-    try { await api(path, { method: "PUT", body: JSON.stringify({ enabled: !enabled }) }); await onChanged(); } catch (caught) {
-      setError(caught instanceof Error ? caught.message : t("바꾸지 못했습니다."));
-    } finally { setSaving(false); }
-  }
-  return <section ref={section}>{!follows && <h3>{title}</h3>}
-    <label className="chat-detail-switch"><input type="checkbox" role="switch" checked={enabled} disabled={saving} onChange={() => void toggle()} />{label}</label>
-    <p>{description}</p>
-    {error && <p className="chat-detail-error" role="alert">{error}</p>}
-    {children}
-  </section>;
-}
+import { PhoneSetting } from "../phone/ChatPhone";
 
 const GRANTS_POLL_MS = 10_000;
-interface ChatGrant { kind: "computer" | "shell" | "site" | "attached-site" | "folder"; target: string; name: string; brief?: boolean }
+interface ChatGrant { kind: "computer" | "shell" | "site" | "attached-site" | "folder"; target: string; name: string; brief?: boolean; computer?: string; computerId?: string }
+
+// 브라우저를 켠 다른 컴퓨터가 꺼져 있으면 그쪽에 허용한 것은 빠졌다고 알린다(#396). 여러 대면 모두 함께 적는다.
+const unreadText = (computers: string[] = []): string => computers.length ? t("{name}에 연결하지 못해 그 컴퓨터의 브라우저에 허용한 것은 보이지 않습니다.", { name: computers.map((name) => name || t("쓸 수 없는 컴퓨터")).join(", ") }) : "";
 
 // 이 채팅에 계속 허용한 것을 보여 주고 하나씩 거둔다(#387). 없으면 보이지 않는다.
 function ChatGrantList({ chatId }: { chatId: number }): React.ReactElement | null {
@@ -63,27 +34,29 @@ function ChatGrantList({ chatId }: { chatId: number }): React.ReactElement | nul
     const load = async (): Promise<void> => {
       if (!document.hidden) {
         const mine = ++turn.current;
-        const show = (next: ChatGrant[]): void => { if (mine === turn.current) { setGrants(next); setError(""); } };
+        const show = (next: ChatGrant[], unread?: string[]): void => { if (mine === turn.current) { setGrants(next); setError(unreadText(unread)); } };
         // 옛 버전의 컴퓨터에는 이 목록이 없다.
-        await quickApi(path).then((data) => show(data.grants ?? []), (caught) => { if (caught instanceof ApiError && caught.status === 404) show([]); else if (mine === turn.current) setError(t("허용한 것을 읽지 못했습니다.")); });
+        await quickApi(path).then((data) => show(data.grants ?? [], data.unread), (caught) => { if (caught instanceof ApiError && caught.status === 404) show([]); else if (mine === turn.current) setError(t("허용한 것을 읽지 못했습니다.")); });
       }
       if (open) timer = window.setTimeout(() => void load(), GRANTS_POLL_MS);
     };
     void load();
     return () => { open = false; turn.current += 1; window.clearTimeout(timer); };
   }, [path, visible]);
-  const label = ({ kind, name, brief }: ChatGrant): string => kind === "computer" ? t("{name}에서 명령 실행", { name }) : kind === "shell" ? t("터미널 {number}에 입력", { number: name })
+  // 다른 컴퓨터에서 연 브라우저의 것은 어느 컴퓨터의 로그인에 허용했는지 함께 적는다(#396).
+  const label = (grant: ChatGrant): string => grant.computer ? `${nameOf(grant)} · ${grant.computer}` : nameOf(grant);
+  const nameOf = ({ kind, name, brief }: ChatGrant): string => kind === "computer" ? t("{name}에서 명령 실행", { name }) : kind === "shell" ? t("터미널 {number}에 입력", { number: name })
     : kind === "folder" ? t("폴더 {path}", { path: name }) : kind === "site" ? brief ? t("사이트 {site} (브라우저를 끌 때까지)", { site: name }) : t("사이트 {site}", { site: name }) : t("쓰던 브라우저의 사이트 {site} (연결을 끊을 때까지)", { site: name });
   async function revoke(grant: ChatGrant): Promise<void> {
     setBusy(true); setError("");
     try {
-      const { grants: left } = await api(`${path}/revoke`, { method: "POST", body: JSON.stringify({ kind: grant.kind, target: grant.target }) });
-      turn.current += 1; setGrants(left);
+      const { grants: left, unread } = await api(`${path}/revoke`, { method: "POST", body: JSON.stringify({ kind: grant.kind, target: grant.target, computerId: grant.computerId }) });
+      turn.current += 1; setGrants(left); setError(unreadText(unread));
     } catch (caught) { setError(caught instanceof Error ? caught.message : t("바꾸지 못했습니다.")); } finally { setBusy(false); }
   }
   if (!grants.length && !error) return null;
   return <section><h3>{t("계속 허용한 것")}</h3>
-    <ul className="chat-detail-grants">{grants.map((grant) => <li key={`${grant.kind} ${grant.target}`}><span>{label(grant)}</span>
+    <ul className="chat-detail-grants">{grants.map((grant) => <li key={`${grant.computerId ?? ""} ${grant.kind} ${grant.target}`}><span>{label(grant)}</span>
       <button type="button" disabled={busy} aria-label={t("{name} 거두기", { name: label(grant) })} onClick={() => void revoke(grant)}>{t("거두기")}</button></li>)}</ul>
     {grants.length > 0 && <p>{t("거두면 다음부터 다시 묻습니다.")}</p>}
     {error && <p className="chat-detail-error" role="alert">{error}</p>}
@@ -151,6 +124,8 @@ export function ChatSettingsTab({ project, chat, handoverTargets, onChanged, onO
     <ChatSwitch follows title={t("AI 브라우저")} label={t("이 채팅은 결제까지 자동 허용")} enabled={Boolean(chat.browser_auto)} path={`/chats/${chatId}/browser-auto`} risk={t("결제까지 자동 허용")} onChanged={onChanged}
       description={chat.browser_auto ? t("사이트 접속, 카드 정보 입력, 결제를 묻지 않고 합니다. 실제로 돈이 나갈 수 있습니다.") : t("처음 쓰는 사이트와 결제 단계에서만 묻습니다. 앱 설정에서 모든 채팅에 허용했으면 이 채팅도 묻지 않습니다.")} />
     <ChatGrantList chatId={chatId} />
+    {/* AI가 연결된 휴대폰을 대신 조작한다(#372). */}
+    <PhoneSetting chat={chat} onChanged={onChanged} />
     {/* 큰 작업을 여러 에이전트에게 나눠 맡긴다(#170). */}
     <ChatSwitch title={t("오케스트레이션")} label={t("큰 작업을 여러 에이전트에게 나눠 맡기기")} enabled={orchestrating} path={`/chats/${chatId}/orchestration`} onChanged={onChanged}
       description={orchestrating ? t("여러 계정의 한도를 함께 씁니다. 꺼도 하던 작업은 끝까지 합니다.") : t("켜면 에이전트가 큰 작업을 나눠 동시에 진행합니다.")}>

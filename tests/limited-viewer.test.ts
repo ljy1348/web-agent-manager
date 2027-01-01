@@ -48,7 +48,7 @@ async function serve(viewer: "regular" | "test_only" | "guest", workspaces = fal
   const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args]);
   git("init", "-q"); fs.writeFileSync(path.join(root, "보통.txt"), "1"); fs.writeFileSync(path.join(root, ".env"), "A=1"); git("commit", "-q", "--allow-empty", "-m", "처음");
   app.use(createTokenUsageRouter({ aggregate: () => ({ rows: ["맡긴 작업"] }) } as never));
-  app.use(createOperationsRouter(database, {} as never, { snapshot: () => ({ text: "계정 주소" }) } as never, { snapshot: () => ({ latest, recent: [latest] }) } as never, {} as never, {} as never, [], {} as never));
+  app.use(createOperationsRouter(database, { progress: () => ({}) } as never, { snapshot: () => ({ text: "계정 주소" }) } as never, { snapshot: () => ({ latest, recent: [latest] }) } as never, {} as never, {} as never, [], {} as never));
   app.use((error: Error, _request: express.Request, response: express.Response, _next: express.NextFunction) => { response.status(400).json({ error: error.message }); });
   const server = app.listen(0, "127.0.0.1"); await once(server, "listening");
   cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }), () => database.close(), () => new Promise((resolve) => server.close(resolve)));

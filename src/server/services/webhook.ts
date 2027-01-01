@@ -4,7 +4,7 @@ import net from "node:net";
 import { Agent, request } from "undici";
 import type { AppDatabase } from "../core/database";
 import type { CredentialVault } from "./credential-vault";
-import type { NotificationPresentation, Notifier } from "./notifier";
+import { isTemporaryStatus, neverArrived, SEND_TIMEOUT_MS, SendLater, type NotificationPresentation, type Notifier } from "./notifier";
 import { TextError } from "../core/text-error";
 
 const MAX_URL_LENGTH = 2_048;
@@ -13,7 +13,6 @@ const MAX_EVENT_ID_LENGTH = 200;
 const MAX_EVENT_TYPE_LENGTH = 64;
 const MAX_TITLE_LENGTH = 200;
 const MAX_TEXT_LENGTH = 4_000;
-const DEFAULT_TIMEOUT_MS = 10_000;
 
 interface WebhookSettingsRow {
   endpoint_vault_id: string | null;
@@ -101,8 +100,8 @@ export async function defaultPinnedDispatch(input: WebhookTransportInput, target
       ...(input.method === "GET" ? {} : { body: input.body }),
       signal: input.signal,
       dispatcher,
-      headersTimeout: DEFAULT_TIMEOUT_MS,
-      bodyTimeout: DEFAULT_TIMEOUT_MS,
+      headersTimeout: SEND_TIMEOUT_MS,
+      bodyTimeout: SEND_TIMEOUT_MS,
     });
     let text = "";
     if (input.method === "GET") for await (const chunk of response.body) { text += String(chunk); if (text.length >= REPLY_BYTES) break; }
@@ -142,7 +141,7 @@ export class WebhookNotifier implements Notifier {
     private readonly database: AppDatabase,
     private readonly vault: CredentialVault,
     private readonly transport: WebhookTransport = createSecureWebhookTransport(),
-    private readonly timeoutMs = DEFAULT_TIMEOUT_MS,
+    private readonly timeoutMs = SEND_TIMEOUT_MS,
   ) {}
 
   status(): { enabled: boolean; endpointConfigured: boolean; signingSecretConfigured: boolean; endpointHost: string | null } {
@@ -239,11 +238,14 @@ export class WebhookNotifier implements Notifier {
     } catch (error) {
       this.database.prepare("UPDATE webhook_deliveries SET status='failed', last_http_status=?, last_error=?, updated_at=CURRENT_TIMESTAMP WHERE event_id=?")
         .run(httpStatus, safeFailure(error), safeEventId);
+      // 오류에는 주소가 들어 있을 수 있어 까닭의 이름만 남겨 알린다.
+      const reason = safeFailure(error); const status = Number(/^http_status_(\d{3})$/.exec(reason)?.[1] ?? 0);
+      if (status ? isTemporaryStatus(status) : reason === "dns_unavailable" || neverArrived(error)) throw new SendLater(reason);
     }
   }
 
   async sendTest(eventId: string): Promise<void> {
-    await this.notify(eventId, "test", "웹 에이전트 관리자 signed webhook 연동 테스트입니다.", { title: "Webhook 테스트" });
+    await this.notify(eventId, "test", "웹 에이전트 관리자 signed webhook 연동 테스트입니다.", { title: "Webhook 테스트" }).catch(() => undefined);
     const delivery = this.database.prepare("SELECT status, last_error FROM webhook_deliveries WHERE event_id = ?").get(eventId) as { status: string; last_error: string | null } | undefined;
     if (!delivery) throw new TextError("Webhook이 활성화되어 있지 않습니다.", {}, 409);
     if (delivery.status !== "sent") throw new TextError("Webhook 전송 실패 ({error})", { error: delivery.last_error ?? "unknown" }, 502);

@@ -1,3 +1,4 @@
+import { APPROVAL_WAIT_CHOICES } from "../../../shared/approval-wait";
 import { canManage } from "../../../shared/computer-status";
 import { PROVIDER_OPTIONS } from "../../../shared/providers";
 import type { TestAccessState } from "../../../shared/test-access";
@@ -486,7 +487,10 @@ function CliPromptSettingsCard(): React.ReactElement {
   const [autoApprove, setAutoApprove] = useState(false);
   const [askOutside, setAskOutside] = useState(true);
   const [browserAuto, setBrowserAuto] = useState(false);
+  // 옛 버전의 컴퓨터는 이 값을 주지 않으므로 보이지 않는다.
+  const [phoneAuto, setPhoneAuto] = useState<boolean | undefined>(undefined);
   const [browserSites, setBrowserSites] = useState(false);
+  const [approvalWaitMinutes, setApprovalWaitMinutes] = useState<number | undefined>(undefined);
   // 사용자가 누른 항목. 저장에 성공할 때까지 남긴다.
   const touched = useRef(new Set<string>());
   const [loaded, setLoaded] = useState(false);
@@ -499,7 +503,7 @@ function CliPromptSettingsCard(): React.ReactElement {
   // 서버의 값을 화면에 보인다.
   function show(data: Json): void {
     const next = { autoUpdate: !!data.autoUpdate, autoTrust: !!data.autoTrust, autoApprove: !!data.autoApprove, askOutside: data.askOutside !== false, browserAuto: !!data.browserAuto, browserSites: !!data.browserSites };
-    touched.current.clear();
+    setPhoneAuto(data.phoneAuto); setApprovalWaitMinutes(data.approvalWaitMinutes); touched.current.clear();
     setAutoUpdate(next.autoUpdate); setAutoTrust(next.autoTrust); setAutoApprove(next.autoApprove); setAskOutside(next.askOutside); setBrowserAuto(next.browserAuto); setBrowserSites(next.browserSites);
   }
   // 누른 항목만 저장한다. 그러지 않으면 다른 기기에서 끈 자동 허용을 오래 열어 둔 화면이 다시 켠다. 값을 견주지 않는 것은, 저장의 답을 받지 못하면 화면이 아는 값이 틀리기 때문이다(#394).
@@ -508,7 +512,7 @@ function CliPromptSettingsCard(): React.ReactElement {
     event.preventDefault();
     setStatus(t("저장 중…"));
     try {
-      const picked = Object.fromEntries(Object.entries({ autoUpdate, autoTrust, autoApprove, askOutside, browserAuto, browserSites }).filter(([key]) => touched.current.has(key)));
+      const picked = Object.fromEntries(Object.entries({ autoUpdate, autoTrust, autoApprove, askOutside, browserAuto, browserSites, phoneAuto, approvalWaitMinutes }).filter(([key]) => touched.current.has(key)));
       show(await api("/admin/cli-prompt-settings", { method: "PUT", body: JSON.stringify({ ...await api("/admin/cli-prompt-settings"), ...picked, changed: Object.keys(picked) }) })); setStatus(t("저장했습니다."));
     } catch (error: any) {
       setStatus(error?.message || t("저장에 실패했습니다."));
@@ -518,12 +522,18 @@ function CliPromptSettingsCard(): React.ReactElement {
     <form className="slack-settings-form" onSubmit={save}>
       <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={autoApprove} onChange={(event) => { touched.current.add("autoApprove"); setAutoApprove(event.target.checked); }} />{t("권한 요청 자동 승인")}</label>
       <p className="muted idle-note">{t("모든 채팅에서 명령 실행, 파일 변경, MCP 호출을 확인 없이 허용합니다. 질문과 선택지는 직접 답합니다.")}</p>
+      {approvalWaitMinutes !== undefined && <><label>{t("권한 요청의 답을 기다리는 시간")}<select disabled={!loaded} value={approvalWaitMinutes} onChange={(event) => { touched.current.add("approvalWaitMinutes"); setApprovalWaitMinutes(Number(event.target.value)); }}>
+        {[...new Set([...APPROVAL_WAIT_CHOICES, approvalWaitMinutes])].sort((a, b) => a - b).map((minutes) => <option key={minutes} value={minutes}>{minutes % 60 ? t("{count}분", { count: minutes }) : t("{count}시간", { count: minutes / 60 })}</option>)}
+      </select></label>
+      <p className="muted idle-note">{t("이 시간이 지나면 실행하지 않고, AI에게 거부가 아니라 아직 답이 없다고 알립니다. 지나기 전에 한 번 더 알리고, 카드는 남아서 '다시 묻기'로 이어 갈 수 있습니다. 터미널 화면에 뜬 질문은 시간을 두지 않고 기다립니다.")}</p></>}
       <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={!askOutside} onChange={(event) => { touched.current.add("askOutside"); setAskOutside(!event.target.checked); }} />{t("작업 폴더 밖의 파일도 항상 허용")}</label>
       <p className="muted idle-note">{t("모든 채팅이 다른 폴더의 파일을 묻지 않고 읽고 고칩니다. 자동 승인도 켜져 있으면 삭제 같은 명령도 묻지 않습니다. 끄면 자동 승인과 상관없이 묻고, 채팅마다 따로 허용할 수 있습니다. 명령은 적힌 경로로만 확인하므로 실행 중에 만들어지는 경로는 찾지 못할 수 있습니다.")}</p>
       <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={browserSites} onChange={(event) => { touched.current.add("browserSites"); setBrowserSites(event.target.checked); }} />{t("AI 브라우저에서 사이트 조작 자동 허용")}</label>
       <p className="muted idle-note">{t("모든 채팅의 AI가 로그인한 사이트까지 묻지 않고 읽고 조작합니다. 글을 올리거나 지우는 것도 묻지 않습니다. 카드 정보 입력과 결제는 그대로 묻습니다.")}</p>
       <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={browserAuto} onChange={(event) => { touched.current.add("browserAuto"); setBrowserAuto(event.target.checked); }} />{t("AI 브라우저에서 결제까지 자동 허용")}</label>
       <p className="muted idle-note">{t("모든 채팅의 AI가 사이트 접속, 카드 정보 입력, 결제를 묻지 않고 합니다. 실제로 돈이 나갈 수 있습니다. 끄면 처음 쓰는 사이트와 결제 단계에서만 묻고, 채팅마다 따로 허용할 수 있습니다.")}</p>
+      {phoneAuto !== undefined && <><label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={phoneAuto} onChange={(event) => { touched.current.add("phoneAuto"); setPhoneAuto(event.target.checked); }} />{t("AI 휴대폰 조작에서 결제까지 자동 허용")}</label>
+      <p className="muted idle-note">{t("모든 채팅의 AI가 연결된 휴대폰에서 카드 정보 입력과 결제를 묻지 않고 합니다. 실제로 돈이 나갈 수 있습니다. 끄면 결제 단계에서만 묻습니다.")}</p></>}
       <label className="idle-toggle"><input type="checkbox" checked={autoUpdate} onChange={(event) => { touched.current.add("autoUpdate"); setAutoUpdate(event.target.checked); }} />{t("CLI의 새 버전 안내가 뜨면 WAM이 백그라운드에서 업데이트")}</label>
       <label className="idle-toggle"><input type="checkbox" checked={autoTrust} onChange={(event) => { touched.current.add("autoTrust"); setAutoTrust(event.target.checked); }} />{t("작업 폴더 신뢰 확인에 자동으로 신뢰함 선택")}</label>
       <p className="muted idle-note">{t("업데이트 안내 화면은 끄거나 켜거나 자동으로 건너뜁니다. 업데이트는 실행 중인 채팅을 끊지 않고, 새로 시작하는 채팅부터 새 버전을 씁니다. 폴더 신뢰를 끄면 권한 요청 카드와 알림으로 묻습니다. 폴더 신뢰를 자동으로 켜면 처음 여는 폴더의 설정·훅도 확인 없이 실행될 수 있습니다.")}</p>

@@ -6,6 +6,7 @@ import { openDatabase } from "../src/server/core/database";
 import { codexStandaloneHome, codexUpdateCommand, codexUpdateEnvironment } from "../src/server/providers/codex";
 import type { ProviderAdapter } from "../src/server/providers/provider";
 import { CliPromptAutomation } from "../src/server/services/cli-prompt-automation";
+import { CliUpdateService } from "../src/server/services/cli-updates";
 import { linkFolder } from "./support/can-link";
 
 // 운영 서버 실측 구조(#198): 서버 HOME의 ~/.codex에는 8월 standalone(0.148.0)이, 다른 폴더에는 12월 standalone
@@ -63,9 +64,10 @@ describe("Codex 업데이트 환경 (#198)", () => {
       rootDir: dataDir, dataDir, homeDir: dataDir, host: "127.0.0.1", port: 0, publicUrl: "",
       allowedRoots: ["/"], sessionTtlHours: 1, runtimeEnabled: false, slack: {}, ntfy: { serverUrl: "https://ntfy.sh" },
     } as never);
-    const codex = { id: "codex", displayLabel: "Codex", cliUpdateCommand: { command: "codex", args: ["update"], env: { CODEX_HOME: "/other/.codex" } } } as unknown as ProviderAdapter;
+    const codex = { id: "codex", displayLabel: "Codex", cliVersionCommand: { command: "codex", args: ["--version"] }, cliUpdateCommand: { command: "codex", args: ["update"], env: { CODEX_HOME: "/other/.codex" } } } as unknown as ProviderAdapter;
     const calls: unknown[] = [];
-    const automation = new CliPromptAutomation(database, [codex], { notify: async () => undefined }, async (command, args, env) => { calls.push({ command, args, env }); });
+    const automation = new CliPromptAutomation(database, [codex], { notify: async () => undefined },
+      new CliUpdateService([codex], { restartProviderTerminals: () => 0 }, async () => null, async (command, args, env) => { calls.push({ command, args, env }); }));
     expect(automation.requestUpdate("codex")).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(calls).toEqual([{ command: "codex", args: ["update"], env: { CODEX_HOME: "/other/.codex" } }]);

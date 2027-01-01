@@ -2,6 +2,7 @@ import type { AppDatabase } from "../core/database";
 import type { Provider } from "../../shared/types";
 import type { DockerState } from "../../shared/work-routing";
 import type { SessionManager } from "./session-manager";
+import { turnError } from "./turn-results";
 import { phrase, type Message } from "../../shared/i18n";
 
 // 확인 채팅이 쉬고 있는데 이만큼 지나도 답이 끝나지 않으면 멈춘 것으로 본다.
@@ -37,45 +38,8 @@ export async function placeOptions({ computers, docker }: { computers(): Promise
   return { computers: others, localDocker: localDocker ?? null };
 }
 
-// 마지막 답 뒤에 남은 오류. 정상으로 끝난 턴이면 null이다. Claude의 turn_error도 함께 본다(#339).
-export function turnError(messages: Array<{ role: string; kind: string; content: string }>): string | null {
-  const last = [...messages].reverse().find((message) => message.role !== "tool" && (message.role === "system" || message.content.trim()));
-  return (last?.role === "system" && last.kind === "error") || (last?.role === "assistant" && last.kind === "turn_error") ? last.content.trim() || null : null;
-}
-
-// 끝난 턴이 오류로 끝났으면 그 이유. Grok은 오류로 끝났다는 것만 남기고 이유는 적지 않는다(#400).
-export function turnFailure(messages: Array<{ role: string; kind: string; content: string }>, session: { turnFailed?: boolean } | null): string | null {
-  return turnError(messages) ?? (session?.turnFailed ? "CLI가 이유를 남기지 않았습니다. 터미널에서 확인해 주세요." : null);
-}
-
-// Claude는 사용자가 멈추면 턴의 끝 대신 이 글만 남긴다.
-export const INTERRUPTED_BY_USER = /^\s*\[Request interrupted by user/;
-
-// 마지막으로 멈춘 뒤의 기록. 앞의 답과 턴의 끝은 멈춘 턴의 것이 아니므로 결과로 쓰지 않는다.
-export function sinceInterrupt<T extends { role: string; content: string; createdAt: string }>(after: T[]): { at: string | null; rest: T[] } {
-  const index = after.map((message) => message.role === "user" && INTERRUPTED_BY_USER.test(message.content)).lastIndexOf(true);
-  return { at: after[index]?.createdAt ?? null, rest: after.slice(index + 1) };
-}
-
-// 사용자가 멈춘 턴이면 멈춘 시각을 준다. Claude는 멈춘 뒤에 새로 답하지 않았는지로, 나머지는 세션의 표시로 안다.
-export function interruptedAt(after: Array<{ role: string; content: string; createdAt: string }>, session: { turnEndedAt?: string | null; turnInterrupted?: boolean } | null): string | null {
-  const { at, rest } = sinceInterrupt(after);
-  if (at && !rest.some((message) => message.role === "assistant")) return at;
-  return session?.turnInterrupted ? session.turnEndedAt ?? null : null;
-}
-
 // 넣은 글의 답이 끝났을 때의 결과. 오류로 끝났으면 앞서 쓴 진행 글을 답으로 보지 않는다.
 export type TurnOutcome = { answer: string; error?: undefined } | { error: string; answer?: undefined };
-
-// 넣은 글 뒤에 나온 메시지로 턴의 결과를 정한다. 아직이거나, 한도가 풀리기를 기다리거나 사용자가 중간에 멈춘 턴(unfinished)이면 null이다. sessionEnded는 메시지 대신 세션에 끝을 남기는 공급자의 값이다.
-export function turnOutcome(after: Array<{ role: string; kind: string; content: string }>, sessionEnded: boolean, unfinished: boolean, session: { turnFailed?: boolean } | null = null): TurnOutcome | null {
-  const ended = sessionEnded || after.some((message) => message.role === "assistant" && (message.kind === "turn_end" || message.kind === "turn_error"));
-  if (!ended || unfinished) return null;
-  const error = turnFailure(after, session);
-  if (error) return { error };
-  const answer = [...after].reverse().find((message) => message.role === "assistant" && message.kind !== "turn_error" && message.content.trim());
-  return answer ? { answer: answer.content } : null;
-}
 
 // 맡긴 일이 끝났을 때의 답이나 오류. 오류로 끝나도 위임은 끝난 것으로 오므로, 결과를 쓰는 곳은 모두 이것으로 읽는다(#400).
 export function delegatedOutcome(result: DelegationState["result"]): TurnOutcome {

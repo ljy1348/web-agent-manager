@@ -7,6 +7,8 @@ import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { assertGitBranch, GitWorkspaceService, parseGitWorktrees } from "../src/server/services/git-workspaces";
 import { hasPlainWorktreeRecords } from "../src/server/core/git-command";
+import { SessionManager } from "../src/server/services/session-manager";
+import { createVerificationWorkspace } from "../src/server/services/verification-workspaces";
 import { WINDOWS } from "./support/platform";
 
 interface Harness {
@@ -56,7 +58,59 @@ function createHarness(linked = false): Harness {
   return { root, repo, database, service, projectId, chatIds };
 }
 
+// 자동 신뢰를 켜지 않은 채, 이 채팅의 폴더 신뢰 질문에 WAM이 대신 답하는지 본다.
+function trustsFolder(database: AppDatabase, service: GitWorkspaceService): (chatId: number) => boolean {
+  const manager = new SessionManager(database, [], { setTerminalHandlers: () => undefined } as never,
+    { setTerminalDecisionHandler: () => undefined, setTerminalLiveCheckHandler: () => undefined } as never, {} as never, {} as never);
+  manager.setTaskFolders(service);
+  return (chatId) => (manager as any).autoResolves(chatId, { requestType: "trust_directory" });
+}
+
 describe("GitWorkspaceService", () => {
+  it("위임받을 때 WAM이 만들어 준 폴더만 신뢰하고, 나중에 붙인 폴더와 같은 자리의 링크는 묻는다 (#170)", async () => {
+    const { database, service, projectId, repo, root } = createHarness(true);
+    const trusts = trustsFolder(database, service);
+    const branch = "wam/0123abcd/first";
+    const folder = await service.ensureTaskWorktree(projectId, branch, "HEAD");
+    const external = path.join(root, "outside");
+    execFileSync("git", ["worktree", "add", "-q", "-b", "wam/foo/bar", external], { cwd: repo });
+    let count = 0;
+    const create = (worktree: string, name = branch, project = projectId): number => Number(database.prepare(`INSERT INTO chats(project_id, provider, tmux_name, title, status, origin, worktree_path, git_branch)
+      VALUES (?, 'claude', ?, '위임', 'stopped', 'delegation', ?, ?)`).run(project, `child_${++count}`, worktree, name).lastInsertRowid);
+    const made = [create(folder), create(folder), create(folder)];
+    expect(made.map(trusts)).toEqual([true, true, true]);
+    // 브랜치 이름이 WAM이 짓는 모양이어도 사용자가 만든 폴더는 묻는다.
+    await service.attachWorktree(projectId, made[0], external);
+    expect(database.prepare("SELECT git_branch FROM chats WHERE id = ?").pluck().get(made[0])).toBe("wam/foo/bar");
+    // WAM이 만든 폴더라도 이 채팅에 만들어 준 것이 아니면 묻는다.
+    await service.attachWorktree(projectId, made[1], await service.ensureTaskWorktree(projectId, "wam/0123abcd/second", "HEAD"));
+    // 바깥 폴더에서 시작한 CLI 대화는 목록에 안 보이는 위임 채팅으로 등록된다.
+    expect([made[0], made[1], create(external, "wam/foo/bar")].map(trusts)).toEqual([false, false, false]);
+    // 사용자가 이어 쓰는 채팅은 위임이 아니다.
+    database.prepare("UPDATE chats SET origin = 'user' WHERE id = ?").run(made[2]);
+    expect(trusts(made[2])).toBe(false);
+    database.prepare("UPDATE chats SET origin = 'delegation' WHERE id = ?").run(made[2]);
+    fs.renameSync(folder, `${folder}-old`);
+    expect(trusts(made[2])).toBe(false);
+    fs.symlinkSync(external, folder, "junction");
+    expect(trusts(made[2])).toBe(false);
+  });
+
+  it("받은 코드를 확인하려고 만든 폴더도 WAM이 만든 폴더로 신뢰한다 (#170, #211)", async () => {
+    const { database, service, repo, root } = createHarness();
+    const projectless = path.join(root, "no-project"); fs.mkdirSync(projectless);
+    const project = Number(database.prepare("INSERT INTO projects(name, path, source, projectless) VALUES ('프로젝트 없음', ?, 'discovered', 1)").run(projectless).lastInsertRowid);
+    const branch = "wam/0123abcd/verify-1";
+    execFileSync("git", ["branch", branch], { cwd: repo });
+    const bundle = path.join(root, "code.bundle");
+    execFileSync("git", ["bundle", "create", "-q", bundle, branch], { cwd: repo });
+    const folder = await createVerificationWorkspace(projectless, branch, bundle, true);
+    const other = path.join(path.dirname(folder), "chat-1-abc"); fs.mkdirSync(other);
+    const trusted = [folder, other].map((worktree, index) => trustsFolder(database, service)(Number(database.prepare(`INSERT INTO chats(project_id, provider, tmux_name, title, status, origin, worktree_path, git_branch)
+      VALUES (?, 'claude', ?, '확인', 'stopped', 'delegation', ?, ?)`).run(project, `check_${index}`, worktree, branch).lastInsertRowid)));
+    expect(trusted).toEqual([true, false]);
+  });
+
   it("이슈 번호가 포함된 실제 Git 브랜치 이름을 허용한다", () => {
     expect(assertGitBranch("feat/#567")).toBe("feat/#567");
     expect(() => assertGitBranch("--upload-pack=bad")).toThrow("유효하지 않은 브랜치");

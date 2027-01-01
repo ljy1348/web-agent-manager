@@ -11,7 +11,7 @@ import type { FederationService } from "./federation";
 import type { GitWorkspaceService } from "./git-workspaces";
 import { projectHint } from "./remote-delegation";
 import type { SessionManager } from "./session-manager";
-import { fetchBundle, sendBundle, unpackTimeout, withBundleFile } from "./code-bundles";
+import { fetchBundle, sendBundle, tooBigForLegacy, unpackTimeout, withBundleFile } from "./code-bundles";
 import { branchCommit, changeSummary, exportBranch, headCommit, importBranch, mergeBranch, recentCommits, uncommittedFiles, type TaskChanges } from "./task-workspaces";
 import { parseWorkRequest, type WorkRouter, type WorkRouteResult } from "./work-router";
 import { TextError, replyError, errorValue, savedText } from "../core/text-error";
@@ -118,6 +118,8 @@ export function isChatIdle(database: AppDatabase, chatId: number): boolean {
 export class OrchestrationService {
   private advancing = false;
   private readonly retryAfter = new Map<string, number>();
+  // 결과를 가져오거나 합치지 못한 작업을 다시 할 시각. 다른 컴퓨터가 큰 저장소를 5초마다 다시 묶게 하지 않는다.
+  private readonly integrateAfter = new Map<string, number>();
   // 자식을 켜고 글을 넣는 중인 작업. CLI가 켜지는 데 10초 안팎이 걸려 다른 작업의 시작을 막지 않는다(#417).
   private readonly launching = new Map<string, { computerId: string | null; done: Promise<void> }>();
   // 한도가 끝난 계정. 사용량 조회가 갱신되기 전에 같은 계정을 다시 고르지 않게 한다. 서버를 다시 켜면 사용량 값으로 판단한다.
@@ -231,7 +233,7 @@ export class OrchestrationService {
     if (this.advancing) return;
     this.advancing = true;
     try {
-      await this.notifyEnabled();
+      await this.notifySwitch();
       const rows = this.dependencies.database.prepare("SELECT id FROM orchestrations WHERE status = 'running' OR (status = 'completed' AND reported_at IS NULL)").all() as Array<{ id: string }>;
       for (const { id } of rows) {
         try { await this.advance(id); } catch (error) {
@@ -291,13 +293,13 @@ export class OrchestrationService {
       // 보내다 실패했어도 자식 채팅은 떠 있을 수 있다. 같은 일을 두 곳에서 하지 않게 멈춘다.
       const sent = this.findSent(task);
       if (sent) await this.stopChat({ ...task, delegation_id: sent.id, chat_id: sent.chat });
-      this.recover(row, task, messageOf(error), true);
+      await this.recover(row, task, messageOf(error), true);
     };
     let worktree: { path: string; branch: string } | undefined;
     try {
       if (branch) {
         const start = resumed && task.start_commit ? task.start_commit : (await branchCommit(project.path, mainBranch(row.id)))!;
-        if (route.computerId) await this.prepareRemote(row, route.computerId, project, branch, start);
+        if (route.computerId) await this.prepareRemote(row, task, route.computerId, project, branch, start);
         else worktree = { path: await workspaces.ensureTaskWorktree(row.project_id, branch, start), branch };
         if (!this.updateTask(task, { start_commit: start })) return; // 폴더를 준비하는 사이 취소했다.
       }
@@ -342,20 +344,24 @@ export class OrchestrationService {
   }
 
   // 다른 컴퓨터에 시작할 커밋을 보내고 전용 폴더를 만들게 한다. GitHub에는 올리지 않는다.
-  private async prepareRemote(row: OrchestrationRow, nodeId: string, project: { name: string; path: string }, branch: string | null, commit: string): Promise<void> {
+  private async prepareRemote(row: OrchestrationRow, task: TaskRow, nodeId: string, project: { name: string; path: string }, branch: string | null, commit: string): Promise<void> {
+    // 보내는 사이 취소했으면 남은 조각을 보내지 않는다.
+    const stopped = (): boolean => { const now = this.task(row.id, task.key); return now?.status !== "running" || now.attempt !== task.attempt; };
     const hint = await projectHint(project, undefined);
     const main = this.dependencies.workspaces.workspacePath(row.project_id);
     const integration = await this.dependencies.workspaces.ensureTaskWorktree(row.project_id, mainBranch(row.id), null);
     const { known } = await this.remote(nodeId, "/agent-delegations/workspaces/known", { project: hint, commits: await recentCommits(integration) }) as { known: string | null };
     await withBundleFile(async (file) => {
-      const made = await exportBranch(main, mainBranch(row.id), known, file); const code = made ? await sendBundle(this.dependencies.federation, nodeId, file) : {};
-      await this.remote(nodeId, "/agent-delegations/workspaces/prepare", { project: hint, branch, commit, source: mainBranch(row.id), ...code }, made ? unpackTimeout(file, WORKSPACE_TIMEOUT_MS) : undefined);
+      const made = await exportBranch(main, mainBranch(row.id), known, file); const code = made ? await sendBundle(this.dependencies.federation, nodeId, file, stopped) : {};
+      await this.remote(nodeId, "/agent-delegations/workspaces/prepare", { project: hint, branch, commit, source: mainBranch(row.id), ...code }, made ? unpackTimeout(file, WORKSPACE_TIMEOUT_MS) : undefined, "upload" in code);
     });
   }
 
   // 다른 컴퓨터의 작업이 끝난 뒤, 그쪽에 새로 생긴 커밋을 이 저장소로 가져온다. 커밋하지 않은 파일을 돌려준다.
   private async fetchChanges(nodeId: string, project: { name: string; path: string }, branch: string, since: string | null): Promise<string[]> {
-    const { dirty, bundle, upload, size } = await this.remote(nodeId, "/agent-delegations/workspaces/changes", { project: await projectHint(project, undefined), branch, since, chunked: true }, COLLECT_TIMEOUT_MS) as TaskChanges;
+    // 옛 버전은 저장소를 맞추라고 답하지만, 맞춰도 풀리지 않는다.
+    const { dirty, bundle, upload, size } = await this.remote(nodeId, "/agent-delegations/workspaces/changes", { project: await projectHint(project, undefined), branch, since, chunked: true }, COLLECT_TIMEOUT_MS, true)
+      .catch((error: unknown) => { throw messageOf(error).includes("(최대 40MB)") ? tooBigForLegacy() : error; }) as TaskChanges;
     if (upload || bundle) await withBundleFile(async (file) => {
       if (upload) await fetchBundle(this.dependencies.federation, nodeId, { upload, size: size! }, file); else fs.writeFileSync(file, Buffer.from(bundle!, "base64"), { mode: 0o600 });
       await importBranch(project.path, branch, file);
@@ -363,11 +369,12 @@ export class OrchestrationService {
     return dirty;
   }
 
-  private async remote(nodeId: string, path: string, body: unknown, timeoutMs = WORKSPACE_TIMEOUT_MS): Promise<unknown> {
+  private async remote(nodeId: string, path: string, body: unknown, timeoutMs = WORKSPACE_TIMEOUT_MS, current = false): Promise<unknown> {
     const reply = await this.dependencies.federation.request(nodeId, path, "POST", body, timeoutMs);
     let value: unknown = {};
     try { value = JSON.parse(Buffer.from(reply.body).toString("utf8")); } catch { /* 옛 버전은 화면 HTML을 돌려준다. */ }
-    if (reply.status !== 200) throw replyError(value, { text: phrase("그 컴퓨터의 WAM 업데이트가 필요합니다.") });
+    // current는 옛 버전이 아닌 것을 이미 아는 때다. 이유 없는 답은 중간의 프록시가 한 것이다.
+    if (reply.status !== 200) throw replyError(value, current ? { text: phrase("그 컴퓨터가 HTTP {status}(으)로 답했습니다."), values: { status: reply.status } } : { text: phrase("그 컴퓨터의 WAM 업데이트가 필요합니다.") });
     return value;
   }
 
@@ -396,7 +403,9 @@ export class OrchestrationService {
       const { answer, error } = delegatedOutcome(view.result);
       if (error !== undefined) return this.recover(row, this.task(row.id, task.key)!, endedWithError(error), false);
       if (task.turn === 0 || !task.result) this.updateTask(task, { result: answer });
-      return this.integrate(row, this.task(row.id, task.key)!);
+      const key = taskId(task); if (task.node_id && (this.integrateAfter.get(key) ?? 0) > this.now()) return;
+      try { await this.integrate(row, this.task(row.id, task.key)!); this.integrateAfter.delete(key); } catch (failure) { this.integrateAfter.set(key, this.now() + ROUTE_RETRY_MS); throw failure; }
+      return;
     }
     // 연결이 끊긴 컴퓨터에서는 작업이 계속되고 있을 수 있어 다른 곳에 다시 맡기지 않는다.
     if (delegation.offline_since) { this.updateTask(task, { note: view.note ?? phrase("컴퓨터 연결이 끊겼습니다. 다시 연결되면 이어서 확인합니다.") }); return; }
@@ -430,9 +439,11 @@ export class OrchestrationService {
     return Boolean(row.base_commit) && !options.sideEffects && task.attempt < MAX_ATTEMPTS;
   }
 
-  private recover(row: OrchestrationRow, task: TaskRow, reason: Message, notStarted: boolean): void {
+  private async recover(row: OrchestrationRow, task: TaskRow, reason: Message, notStarted: boolean): Promise<void> {
     const options = JSON.parse(task.options_json) as TaskOptions;
     if (!this.canRerun(row, task, options)) return this.failTask(task, reason);
+    // 오류를 남기고도 이어 가는 CLI가 있다. 같은 폴더를 둘이 고치지 않게 앞 채팅부터 멈춘다.
+    if (!notStarted) await this.stopChat(task);
     this.retryAfter.set(taskId(task), this.now() + ROUTE_RETRY_MS);
     this.updateTask(task, { status: "waiting", delegation_id: null, resume_node: notStarted ? null : task.node_id ?? "", note: phrase("다시 맡깁니다. {reason}", { reason: typeof reason === "string" ? { text: reason } : reason }) });
   }
@@ -454,7 +465,7 @@ export class OrchestrationService {
       const { conflicts } = await mergeBranch(integration, task.branch, `${task.title} (${task.key})`);
       if (conflicts.length) {
         if (task.conflict_rounds >= MAX_CONFLICT_ROUNDS) return this.failTask(task, phrase("다른 작업과 충돌해 합치지 못했습니다: {files}. 작업 결과는 {branch} 브랜치에 있습니다.", { files: conflicts.slice(0, 10).join(", "), branch: task.branch! }));
-        if (task.node_id) await this.prepareRemote(row, task.node_id, project, null, (await branchCommit(project.path, mainBranch(row.id)))!);
+        if (task.node_id) await this.prepareRemote(row, task, task.node_id, project, null, (await branchCommit(project.path, mainBranch(row.id)))!);
         if (!this.updateTask(task, { conflict_rounds: task.conflict_rounds + 1, note: phrase("다른 작업과 충돌해 맡은 에이전트가 정리합니다.") })) return;
         return this.followUp(row, task, `먼저 끝난 다른 작업과 같은 곳을 고쳐 충돌합니다: ${conflicts.join(", ")}\n이 폴더에서 \`git merge ${mainBranch(row.id)}\`를 실행하고, 양쪽 의도를 모두 살려 충돌을 해결한 뒤 관련 테스트를 확인하고 커밋하세요. 어느 쪽 의도인지 알 수 없으면 추측하지 말고 부모에게 질문하세요.`);
       }
@@ -552,21 +563,40 @@ export class OrchestrationService {
       `작업별 결과(전체를 읽으세요):\n${file}`,
       ...(changed ? [`끝난 코드는 ${branch} 브랜치에 모았습니다. 지금 폴더에는 아직 들어오지 않았습니다. \`git diff ${row.base_commit!.slice(0, 12)}...${branch}\`로 검토하고 전체 테스트를 확인한 뒤 현재 브랜치에 합치세요. 사용자가 합치는 것까지 맡기지 않았으면 먼저 물어보세요.`] : []),
       ...(tasks.some((task) => task.status !== "completed") ? ["끝나지 못한 작업은 이유를 사용자에게 알리세요. 다시 하려면 web_agent_manager_update_orchestration의 retry를 쓰세요."] : []),
-      "결과를 그대로 믿지 말고 중요한 부분은 직접 확인한 뒤 사용자에게 정리해 주세요.",
+      "결과를 그대로 믿지 말고 중요한 부분은 직접 확인한 뒤 사용자의 언어로 정리해 주세요.",
     ].join("\n\n"));
     // 보내는 사이 사용자가 작업을 다시 시작했으면 다음에 끝날 때 새로 알린다.
     if (sent) database.prepare("UPDATE orchestrations SET reported_at = ? WHERE id = ? AND status = 'completed'").run(this.timestamp(), id);
   }
 
-  // 켠 사실을 에이전트에게 채팅마다 한 번 알린다. 꺼져 있을 때 쓰는 것은 서버가 막으므로 끈 사실은 알리지 않는다.
-  private async notifyEnabled(): Promise<void> {
-    const rows = this.dependencies.database.prepare("SELECT id FROM chats WHERE orchestration_enabled = 1 AND orchestration_notified_at IS NULL AND status = 'running' AND delete_requested_at IS NULL").all() as Array<{ id: number }>;
-    for (const { id } of rows) {
+  // 현재 대화가 마지막으로 들은 안내와 설정이 다르면 한 번 알린다(#417, #435).
+  private async notifySwitch(): Promise<void> {
+    const { database, sessions } = this.dependencies;
+    if (!sessions.sendPromptIfRunning) return;
+    const pending = `SELECT id, account_id, provider_session_id, orchestration_enabled FROM chats
+      WHERE status = 'running' AND delete_requested_at IS NULL AND orchestration_enabled <> (orchestration_notified_at IS NOT NULL)`;
+    const rows = database.prepare(pending).all() as Array<{ id: number; account_id: number | null; provider_session_id: string | null; orchestration_enabled: number }>;
+    for (const { id, account_id: account, provider_session_id: session, orchestration_enabled: enabled } of rows) {
       if (this.notifying.has(id) || !this.isIdle(id)) continue;
+      const text = enabled
+        ? "[WAM 오케스트레이션] 사용자가 이 채팅의 오케스트레이션을 켰습니다. 앞으로 따로 할 수 있는 부분이 둘 이상인 큰 작업은 web_agent_manager_start_orchestration으로 여러 공급자와 컴퓨터에 나눠 맡기세요. 이때 CLI에 들어 있는 하위 에이전트(Agent, Task 등)를 대신 쓰지 마세요. 작은 작업은 직접 하세요. 지금은 할 일이 없으니 \"확인했습니다\"라고만 답하세요."
+        : "[WAM 오케스트레이션] 사용자가 이 채팅의 오케스트레이션을 껐습니다. 앞서 받은 오케스트레이션 규칙은 더 따르지 않아도 됩니다. 큰 작업은 CLI에 들어 있는 하위 에이전트를 써도 됩니다. 이 메시지에는 짧게만 답하세요.";
+      // 대기열에서 차례가 올 때도 같은 대화에 같은 안내가 필요한지 확인한다.
+      const allowed = () => Boolean(database.prepare(pending + " AND id = ? AND account_id IS ? AND provider_session_id IS ? AND orchestration_enabled = ?")
+        .get(id, account, session, enabled));
       this.notifying.add(id);
-      const sent = await this.tell(id, "[WAM 오케스트레이션] 사용자가 이 채팅의 오케스트레이션을 켰습니다. 앞으로 따로 할 수 있는 부분이 둘 이상인 큰 작업은 web_agent_manager_start_orchestration으로 여러 공급자와 컴퓨터에 나눠 맡기세요. 이때 CLI에 들어 있는 하위 에이전트(Agent, Task 등)를 대신 쓰지 마세요. 작은 작업은 직접 하세요. 지금은 할 일이 없으니 \"확인했습니다\"라고만 답하세요.");
-      if (sent) this.dependencies.database.prepare("UPDATE chats SET orchestration_notified_at = ? WHERE id = ?").run(this.timestamp(), id);
-      this.notifying.delete(id);
+      try {
+        if (!allowed() || !await sessions.sendPromptIfRunning(id, text, null, allowed)) continue;
+        const at = enabled ? this.timestamp() : null;
+        // 대화 번호를 모르고 보냈으면, 그사이 처음 알게 된 번호는 같은 대화다.
+        const changed = database.prepare("UPDATE chats SET orchestration_notified_at = ? WHERE id = ? AND account_id IS ? AND provider_session_id IS COALESCE(?, provider_session_id)")
+          .run(at, id, account, session).changes;
+        // 전송을 마치기 전에 계정을 바꿨으면 안내를 받은 옛 대화에 적는다.
+        if (!changed && session) database.prepare("UPDATE chat_account_sessions SET orchestration_notified_at = ? WHERE chat_id = ? AND provider_session_id = ?")
+          .run(at, id, session);
+      } catch (error) {
+        console.warn("[web-agent-manager:orchestration]", "오케스트레이션 설정을 알리지 못했습니다", { chatId: id, error: messageOf(error) });
+      } finally { this.notifying.delete(id); }
     }
   }
 
@@ -601,14 +631,13 @@ export class OrchestrationService {
   // 이 작업이 만든 채팅만 멈춘다. 사용자가 직접 쓰기 시작한 채팅은 건드리지 않는다.
   private async stopChat(task: TaskRow): Promise<void> {
     try {
-      // 답을 못 받은 요청은 채팅 번호를 아직 모른다. 맡긴 기록으로 멈춰야 나중에라도 닫힌다. 답이 늦은 컴퓨터를 끝없이 기다리지는 않는다.
-      const delegationId = task.node_id ? task.delegation_id ?? this.findSent(task)?.id : undefined;
-      if (delegationId) {
-        const stopping = this.dependencies.stopRemote(delegationId);
-        if (await Promise.race([stopping, new Promise<boolean>((resolve) => { setTimeout(resolve, STOP_WAIT_MS, true).unref(); })])) return;
+      if (task.node_id) {
+        // 다른 컴퓨터의 채팅은 맡긴 기록으로 멈춘다. 답을 못 받아 채팅 번호를 몰라도 나중에 닫히고, 사용자가 이어 쓰는 채팅은 그대로 둔다. 답이 늦은 컴퓨터를 끝없이 기다리지는 않는다.
+        const delegationId = task.delegation_id ?? this.findSent(task)?.id;
+        if (delegationId && !await Promise.race([this.dependencies.stopRemote(delegationId), new Promise<boolean>((resolve) => { setTimeout(resolve, STOP_WAIT_MS, true).unref(); })])) throw new Error("그 컴퓨터의 채팅을 닫지 못했습니다.");
+        return;
       }
       if (!task.chat_id) return;
-      if (task.node_id) { await this.dependencies.federation.request(task.node_id, `/chats/${task.chat_id}/stop`, "POST", {}, STOP_WAIT_MS); return; }
       await closeDelegated(this.dependencies.database, this.dependencies.sessions, task.chat_id);
     } catch (error) { console.warn("[web-agent-manager:orchestration]", "stop-failed", { chatId: task.chat_id, error: messageOf(error) }); }
   }

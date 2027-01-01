@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ClaudeAdapter, ensureClaudeOnboardingComplete, ensureClaudeWorkspaceTrusted } from "../src/server/providers/claude";
-import { interruptedAt } from "../src/server/services/verification-tasks.js";
+import { recordedEnd } from "../src/server/services/turn-results.js";
 import type { TmuxIO } from "../src/server/providers/provider";
 import { USAGE_KEEPALIVE_PROMPT } from "../src/shared/usage-keepalive";
 import { splitMessageContent } from "../src/client/message-display";
@@ -503,7 +503,7 @@ describe("Claude 세션 기록 파싱", () => {
     const reply = (uuid: string, stop_reason: string) => record(uuid, "assistant", { role: "assistant", model: "<synthetic>", stop_reason, content: [{ type: "text", text: "No response requested." }] });
     fs.writeFileSync(file, [record("u1", "user", { role: "user", content: "계속" }), record("i1", "user", { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] }), reply("s1", "stop_sequence")].join("\n") + "\n");
     const { messages } = new ClaudeAdapter("", {}).parseHistoryFile(file)!;
-    expect(messages.at(-1)).toMatchObject({ role: "system", kind: "cli_note" }); expect(interruptedAt(messages, null)).toBe("2026-12-23T14:24:45.000Z");
+    expect(messages.at(-1)).toMatchObject({ role: "system", kind: "cli_note" }); expect(recordedEnd(messages, null)).toMatchObject({ outcome: "stopped", at: "2026-12-23T14:24:45.000Z" });
     // 생각만 하고 끝난 턴에도 같은 글이 붙는다. 이것은 턴의 끝이다.
     fs.writeFileSync(file, [record("u1", "user", { role: "user", content: "계속" }), reply("s1", "end_turn")].join("\n") + "\n");
     expect(new ClaudeAdapter("", {}).parseHistoryFile(file)!.messages.at(-1)).toMatchObject({ role: "assistant", kind: "turn_end" });

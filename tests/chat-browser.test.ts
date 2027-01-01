@@ -2175,4 +2175,39 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await service.command(1, "closeTab", 0);
     await until(() => last().running && last().url === "" && last().tabs.length === 1);
   }, 30_000);
+
+  it("확인창에 답하려던 요청이 그사이 끊기거나 사용자가 멈추면 답하지 않는다 (#396)", async () => {
+    await service.agentOpen(1, local); const inner = service as any; const { page } = inner.sessions.get(1);
+    const ends: Array<[string, (gone: AbortController) => unknown, string]> = [["첫째", (gone) => gone.abort(), "연결이 끊겨"], ["둘째", () => service.command(1, "pause"), "화면이 바뀌었습니다"]];
+    for (const [text, end, reason] of ends) {
+      void page.evaluate((said: string) => { setTimeout(() => { document.title = `${said} ${confirm(said)}`; }, 0); }, text); await until(() => last().dialog?.message === text);
+      expect(await service.agentRead(1, false)).toMatchObject({ status: "dialog" });
+      // 그 사이트를 조작해도 되는지 살피는 동안 일어난 일이다.
+      let pass = (): void => undefined; const held = vi.spyOn(inner, "mustAsk").mockImplementationOnce(() => new Promise<boolean>((resolve) => { pass = () => resolve(false); }));
+      const gone = new AbortController(); const answering = service.agentAct(1, { action: "accept_dialog" }, gone.signal); answering.catch(() => undefined); await vi.waitFor(() => expect(held).toHaveBeenCalledOnce(), { timeout: 8_000 });
+      await end(gone); pass(); await expect(answering).rejects.toThrow(reason); held.mockRestore();
+      // 확인창은 그대로 떠 있고, 사용자가 답한 것이 쓰인다. 떠 있는 동안에는 페이지의 제목을 읽을 수 없다.
+      expect(last().dialog?.message).toBe(text); await service.command(1, "resume"); await service.answerDialog(1, false, undefined); await vi.waitFor(async () => expect(await page.title()).toBe(`${text} false`), { timeout: 5_000 });
+    }
+  }, 40_000);
+
+  it("읽는 사이 요청한 쪽이 끊긴 화면은 에이전트가 본 것으로 적지 않는다 (#396)", async () => {
+    await service.agentOpen(1, local); const inner = service as any; const seen = (): unknown => inner.sessions.get(1).readAt.get(1); const before = seen(); const gone = new AbortController();
+    const held = vi.spyOn(inner, "collect").mockImplementationOnce(async () => { gone.abort(); return { url: local }; });
+    try { await expect(service.agentRead(1, false, gone.signal)).rejects.toThrow("연결이 끊겨"); expect(seen()).toBe(before); } finally { held.mockRestore(); }
+    await service.agentRead(1, false); expect(seen()).not.toBe(before);
+  }, 20_000);
+
+  it("이미 답한 승인도, 화면을 견주는 사이 요청이 끊기면 쓰지 않고 카드를 거둔다 (#396)", async () => {
+    await service.agentOpen(1, local); const inner = service as any; const session = inner.sessions.get(1); const gone = new AbortController();
+    const card = (key: string): object => ({ id: key, chatId: 1, chatTitle: "", kind: "action", site: "shop.example", summary: "결제", signature: JSON.stringify([1, "action", "shop.example", key]), decision: "allow", expiresAt: Date.now() + 60_000, look: inner.look(session), payment: null, settle: [] });
+    let pass = (): void => undefined; const held = vi.spyOn(inner, "compare").mockImplementationOnce(() => new Promise<string>((resolve) => { pass = () => resolve("same"); }));
+    try {
+      session.gone = gone.signal; session.approval = card("pay");
+      const asking = inner.askUser(session, { chatId: 1, kind: "action", site: "shop.example", summary: "결제" }, "pay"); asking.catch(() => undefined); expect(held).toHaveBeenCalledOnce();
+      gone.abort(); pass(); await expect(asking).rejects.toThrow("연결이 끊겨"); expect(session.approval).toBeNull();
+      // 이 요청이 묻던 것이 아닌 카드는 건드리지 않는다.
+      const other = session.approval = card("other"); await expect(inner.askUser(session, { chatId: 1, kind: "action", site: "shop.example", summary: "결제" }, "pay")).rejects.toThrow("연결이 끊겨"); expect(session.approval).toBe(other);
+    } finally { held.mockRestore(); session.gone = null; session.approval = null; }
+  }, 20_000);
 });

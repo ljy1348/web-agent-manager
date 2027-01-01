@@ -79,7 +79,7 @@ describe("프롬프트 명령 HTTP 계약", () => {
     expect(firstBody).toMatchObject({ accepted: true, replayed: false, command: { state: "delivered" } });
     expect(replayBody).toMatchObject({ accepted: true, replayed: true, command: { id: firstBody.command.id } });
     expect(sendPrompt).toHaveBeenCalledTimes(1);
-    expect(sendPrompt.mock.calls[0][3]).toEqual({ trackedDelivery: true, commandId: firstBody.command.id });
+    expect(sendPrompt.mock.calls[0][3]).toEqual({ trackedDelivery: true, commandId: firstBody.command.id, writtenAt: expect.any(Number) });
   });
 
   it("같은 키의 다른 본문은 409이며 원래 명령을 재실행하지 않는다", async () => {

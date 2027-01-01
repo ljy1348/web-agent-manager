@@ -3,6 +3,7 @@ import type { Json } from "../types";
 import { BrandMark, brandMarkSlotStyle } from "./BrandMark";
 import { t } from "../lib/i18n";
 import { withNodes } from "../lib/text-nodes";
+import { WAM_PAGE_ID } from "../../shared/phones";
 
 // 로그인 폼을 렌더링하고 성공한 웹 세션을 상위 앱에 전달한다.
 export function Login({ onLogin }: { onLogin: (data: Json) => void }): React.ReactElement {
@@ -84,8 +85,8 @@ export function Login({ onLogin }: { onLogin: (data: Json) => void }): React.Rea
     }
   }
 
-  if (checkingSetup) return <main className="login-shell"><div className="login-card"><h1>web-agent-manager</h1><p>{t("초기 상태를 확인하고 있습니다.")}</p></div></main>;
-  return <main className="login-shell">
+  if (checkingSetup) return <main id={WAM_PAGE_ID} className="login-shell"><div className="login-card"><h1>web-agent-manager</h1><p>{t("초기 상태를 확인하고 있습니다.")}</p></div></main>;
+  return <main id={WAM_PAGE_ID} className="login-shell">
     <form className="login-card" onSubmit={submit}>
       <div className="brand-mark" style={brandMarkSlotStyle}><BrandMark /></div><h1>web-agent-manager</h1><p>{setupRequired ? t("첫 관리자 계정을 설정합니다.") : t("Codex와 Claude를 한 곳에서 관리합니다.")}</p>
       {!setupRequired && !mfaChallenge && <div className="login-mode" role="tablist" aria-label={t("로그인 방식")}>

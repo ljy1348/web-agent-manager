@@ -6,7 +6,7 @@ import { Router, type Request } from "express";
 import type { AppDatabase } from "../core/database";
 import { isLimitedViewer, requireAdmin, requireRegularAccount, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
-import { ghEnvironment, runGitCommand, unlessOutsideRepository, withoutFailureSecrets, withoutUrlSecrets } from "../core/git-command";
+import { ghEnvironment, inRepositoryTurn, runGitCommand, unlessOutsideRepository, withoutFailureSecrets, withoutUrlSecrets } from "../core/git-command";
 import { writeAudit } from "../core/audit";
 import { assertNonSensitiveRelativePath, getProjectPath, resolveNonSensitiveProjectPath, resolveProjectPath } from "./helpers";
 import { assertGitBranch, type GitWorkspaceInfo, type GitWorkspaceService } from "../services/git-workspaces";
@@ -368,7 +368,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const decision = request.body?.decision as HunkDecision;
       if (!relativePath || !["accept", "reject"].includes(decision)) throw new TextError("파일과 accept/reject 결정이 필요합니다.");
       resolveNonSensitiveProjectPath(cwd, relativePath, false, gitFileAccess(request));
-      const result = await hunkReviews.decide(cwd, { path: relativePath, fileHash: String(request.body?.fileHash ?? ""), hunkId: String(request.body?.hunkId ?? ""), decision });
+      const result = await inRepositoryTurn(cwd, () => hunkReviews.decide(cwd, { path: relativePath, fileHash: String(request.body?.fileHash ?? ""), hunkId: String(request.body?.hunkId ?? ""), decision }));
       writeAudit(database, request.authUser!.id, `git.hunk_${decision}`, "project", projectId, { path: relativePath, fileHash: request.body.fileHash, hunkId: request.body.hunkId });
       response.json(result);
     } catch (error) { next(error); }
@@ -528,9 +528,9 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const message = String(request.body?.message ?? "").trim();
       if (!files.length || !message || message.length > 500) throw new TextError("커밋 파일과 메시지가 필요합니다.");
       for (const file of files) resolveProjectPath(cwd, file, false);
-      const { output, left } = await commitFiles(cwd, files, message);
+      const result = await commitFiles(cwd, files, message);
       writeAudit(database, request.authUser!.id, "git.commit", "project", projectId, { files, message });
-      response.json({ output, left });
+      response.json(result);
     } catch (error) {
       next(error);
     }
@@ -545,13 +545,16 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const files = Array.isArray(request.body?.files) ? request.body.files.filter((item: unknown) => typeof item === "string") as string[] : [];
       if (!files.length) throw new TextError("되돌릴 파일을 선택해주세요.");
       for (const file of files) resolveProjectPath(cwd, file, false);
-      const statusOutput = await run("git", [LITERAL_PATHS, "status", "--porcelain=v1", "-z", "--", ...files], cwd);
-      const untrackedFiles = parseStatus(statusOutput)
-        .filter((change) => change.indexStatus === "?" && change.worktreeStatus === "?")
-        .map((change) => change.path);
-      const trackedFiles = files.filter((file) => !untrackedFiles.includes(file));
-      if (trackedFiles.length) await run("git", [LITERAL_PATHS, "restore", "--source=HEAD", "--staged", "--worktree", "--", ...trackedFiles], cwd);
-      if (untrackedFiles.length) await run("git", [LITERAL_PATHS, "clean", "-fd", "--", ...untrackedFiles], cwd);
+      const untrackedFiles = await inRepositoryTurn(cwd, async () => {
+        const statusOutput = await run("git", [LITERAL_PATHS, "status", "--porcelain=v1", "-z", "--", ...files], cwd);
+        const untracked = parseStatus(statusOutput)
+          .filter((change) => change.indexStatus === "?" && change.worktreeStatus === "?")
+          .map((change) => change.path);
+        const tracked = files.filter((file) => !untracked.includes(file));
+        if (tracked.length) await run("git", [LITERAL_PATHS, "restore", "--source=HEAD", "--staged", "--worktree", "--", ...tracked], cwd);
+        if (untracked.length) await run("git", [LITERAL_PATHS, "clean", "-fd", "--", ...untracked], cwd);
+        return untracked;
+      });
       writeAudit(database, request.authUser!.id, "git.discard", "project", projectId, { files, untrackedFiles });
       response.status(204).end();
     } catch (error) {

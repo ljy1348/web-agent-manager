@@ -305,6 +305,8 @@ export async function restoreFullBackup(archive: string, destinationDataDir: str
 
 export class FullBackupService {
   private readonly root: string;
+  // 만들고 있는 백업의 수
+  private creating = 0;
 
   constructor(private readonly database: AppDatabase, private readonly dataDir: string) {
     this.root = path.join(dataDir, "full-backups");
@@ -317,7 +319,17 @@ export class FullBackupService {
     }
   }
 
+  // 백업을 만드는 중인지. 자동 업데이트가 도중에 끊지 않게 한다. 되돌리기는 서버가 아니라 따로 실행하는 명령(scripts/restore-full-backup.ts)이 한다.
+  busy(): boolean { return this.creating > 0; }
+
+  // 전체 백업을 만든다. 실패해도 만드는 중으로 남지 않는다.
   async create(passphrase: string): Promise<FullBackupSummary> {
+    this.creating += 1;
+    try { return await this.write(passphrase); } finally { this.creating -= 1; }
+  }
+
+  // DB와 키 파일을 암호화한 백업 파일 하나로 쓴다.
+  private async write(passphrase: string): Promise<FullBackupSummary> {
     assertPassphrase(passphrase);
     // 앱을 켤 때가 아니라 만들 때 제한한다. 제한하지 못하는 드라이브에서도 앱은 켜져야 한다(#245).
     restrictWindowsDirectory(this.root);
