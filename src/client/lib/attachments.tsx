@@ -223,8 +223,7 @@ function CopyableCodeBlock({ children }: { children?: React.ReactNode }): React.
   const [copied, setCopied] = useState(false);
   useEffect(() => () => window.clearTimeout(resetTimer.current), []);
   function copy(): void {
-    copyText((preRef.current?.textContent ?? "").replace(/\n$/, ""));
-    setCopied(true);
+    void copyText((preRef.current?.textContent ?? "").replace(/\n$/, "")).then(setCopied);
     window.clearTimeout(resetTimer.current);
     resetTimer.current = window.setTimeout(() => setCopied(false), 1500);
   }

@@ -7,7 +7,7 @@ import { ActionMenu } from "../../components/ActionMenu";
 import { isImagePath, MessageBody } from "../../lib/attachments";
 import { projectFileContentUrl, projectFileDownloadUrl, versionedUrl } from "../../lib/file-links";
 import { openImageLightbox } from "../../components/ImageLightbox";
-import { copyText } from "../../lib/clipboard";
+import { copyAndReport } from "../../lib/clipboard";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { bytes } from "../../lib/format";
 import { enabledProviders } from "../../lib/providers";
@@ -585,7 +585,7 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
       <a title={t("다운로드")} aria-label={t("{name} 다운로드", { name: preview.path })} href={projectFileDownloadUrl(project.id, preview.path, chat?.id)}><Download /></a>
       {draft === null && isEditable(preview) && <button type="button" title={t("편집")} aria-label={t("{name} 편집", { name: preview.path })} onClick={() => startEdit(preview.content || "", preview.modifiedAt)}><Pencil /></button>}
       <button type="button" title={t("이름 바꾸기·옮기기")} aria-label={t("{name} 이름 바꾸기", { name: preview.path })} onClick={() => askMove(preview.path, false)}><TextCursorInput /></button>
-      <button type="button" title={t("경로 복사")} aria-label={t("경로 복사")} onClick={() => { copyText(preview.path); setEditStatus(t("경로를 복사했습니다.")); }}><Copy /></button>
+      <button type="button" title={t("경로 복사")} aria-label={t("경로 복사")} onClick={() => void copyAndReport(preview.path, t("경로를 복사했습니다."), setEditStatus)}><Copy /></button>
       <button type="button" title={previewFullscreen ? t("전체화면 종료") : t("전체화면 보기")} aria-label={previewFullscreen ? t("전체화면 종료") : t("전체화면 보기")} aria-pressed={previewFullscreen} onClick={() => { if (previewFullscreen) dismissFullscreen(); else setPreviewFullscreen(true); }}>{previewFullscreen ? <Minimize2 /> : <Maximize2 />}</button>
       <button type="button" className="danger" title={t("삭제")} aria-label={t("{name} 삭제", { name: preview.path })} onClick={() => void deleteEntry(preview.path, false)}><Trash2 /></button>
       <button type="button" title={t("미리보기 닫기")} aria-label={t("미리보기 닫기")} onClick={closePreview}><X /></button>

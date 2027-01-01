@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { api } from "../../api";
 import { LoadingState } from "../../components/LoadingState";
+import { copyAndReport } from "../../lib/clipboard";
 import type { Json } from "../../types";
 import { PROVIDER_OPTIONS, type Provider } from "../../../shared/providers";
 import { serverLabel, t } from "../../lib/i18n";
@@ -50,10 +51,10 @@ function parseJsonField(value: string, label: string): Record<string, string> | 
   return parsed as Record<string, string>;
 }
 
-// MCP 서버 추가·수정·삭제·활성화 조작을 담당하는 편집 폼이다.
 // 실행 인자를 한 줄로 보인다.
 const argsText = (args: unknown): string => Array.isArray(args) ? args.join(" ") : "";
 
+// MCP 서버 추가·수정·삭제·활성화 조작을 담당하는 편집 폼이다.
 function McpEditor({ provider, project, selected, creating, reload, cancelCreate }: { provider: Provider; project: Json | null; selected: Json | null; creating: boolean; reload: () => Promise<void>; cancelCreate: () => void }): React.ReactElement {
   const config = selected?.details?.config || {};
   const [name, setName] = useState("");
@@ -175,6 +176,7 @@ export function ToolsView({ project }: { project: Json | null }): React.ReactEle
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const [creatingMcp, setCreatingMcp] = useState(false);
+  const [copyStatus, setCopyStatus] = useState("");
 
   // 현재 프로젝트 기준 도구 카탈로그를 읽고 최초 응답 전 상태를 실제 빈 결과와 구분한다.
   async function load(): Promise<void> {
@@ -206,6 +208,7 @@ export function ToolsView({ project }: { project: Json | null }): React.ReactEle
   const selected = filtered.find((item) => item.id === selectedId) || filtered[0] || null;
   const selectedMcpReadOnly = !creatingMcp && selected?.kind === "mcp" && selected?.details?.readOnly === true;
   useEffect(() => { setSelectedId(""); setCreatingMcp(false); }, [provider, kind, query, project?.id]);
+  useEffect(() => { setCopyStatus(""); }, [selected?.id]);
 
   return <section className="tools-shell">
     <div className="section-head"><div><h2>{t("도구")}</h2></div><div className="action-row">{kind === "mcp" && <button type="button" className="primary" onClick={() => setCreatingMcp(true)}>{t("새 MCP")}</button>}<button type="button" disabled={loading} onClick={() => void load()}>{loading && <LoaderCircle className="spin" size={14} aria-hidden="true" />}{loading ? t("불러오는 중") : t("새로고침")}</button></div></div>
@@ -234,7 +237,8 @@ export function ToolsView({ project }: { project: Json | null }): React.ReactEle
           {!creatingMcp && selected && detailRows(selected)}
           {kind === "mcp" && !selectedMcpReadOnly && <McpEditor provider={provider} project={project} selected={creatingMcp ? null : selected} creating={creatingMcp} reload={load} cancelCreate={() => setCreatingMcp(false)} />}
           <div className="tool-actions">
-            {!creatingMcp && selected?.kind === "commands" && selected.template && <button type="button" onClick={() => navigator.clipboard?.writeText(selected.template)}>{t("템플릿 복사")}</button>}
+            {!creatingMcp && selected?.kind === "commands" && selected.template && <button type="button" onClick={() => void copyAndReport(selected.template, t("복사했습니다."), setCopyStatus)}>{t("템플릿 복사")}</button>}
+            {copyStatus && <span className="inline-status" role="status">{copyStatus}</span>}
             {kind === "mcp" && selectedMcpReadOnly && <span className="inline-status">{t("이 항목은 provider CLI가 보고한 연결 상태입니다. 설정 편집은 아직 CLI/공급자 쪽에서 처리하세요.")}</span>}
             {kind === "mcp" && !selectedMcpReadOnly && <span className="inline-status">{t("기존 env/header 값은 웹에 표시하지 않습니다. 값을 바꾸려면 JSON으로 새로 입력하세요.")}</span>}
             {!creatingMcp && selected?.kind === "marketplace" && <span className="inline-status">{t("설치·제거는 다음 단계에서 provider CLI 위임 작업으로 연결합니다.")}</span>}

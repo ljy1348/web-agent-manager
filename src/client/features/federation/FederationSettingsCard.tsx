@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../../api";
-import { copyText } from "../../lib/clipboard";
+import { copyAndReport } from "../../lib/clipboard";
 import { formatDate, serverLabel, t } from "../../lib/i18n";
 import { canManage, type ConnectionAccess } from "../../../shared/computer-status";
 import { RemoteUpdate } from "./RemoteUpdate";
@@ -154,7 +154,7 @@ export function FederationSettingsCard({ nodes, refresh }: { nodes: ConnectedCom
       <strong>{t("다른 컴퓨터를 여기에 추가")}</strong>
       <p className="muted">{t("링크를 만들어 추가할 컴퓨터의 WAM에 붙여넣으세요. 앞으로 여기에서 그 컴퓨터를 함께 다룹니다.")}</p>
       {link
-        ? <div className="mfa-secret"><small>{t("한 번만 쓸 수 있는 링크 · {time}까지. 다른 사람에게 보내지 마세요.", { time: formatDate(new Date(link.expiresAt), { hour: "2-digit", minute: "2-digit" }) })}</small><code>{link.link}</code><button type="button" onClick={() => { copyText(link.link); setStatus(t("링크를 복사했습니다.")); }}>{t("복사")}</button><button type="button" onClick={() => setLink(null)}>{t("닫기")}</button></div>
+        ? <div className="mfa-secret"><small>{t("한 번만 쓸 수 있는 링크 · {time}까지. 다른 사람에게 보내지 마세요.", { time: formatDate(new Date(link.expiresAt), { hour: "2-digit", minute: "2-digit" }) })}</small><code>{link.link}</code><button type="button" onClick={() => void copyAndReport(link.link, t("링크를 복사했습니다."), setStatus)}>{t("복사")}</button><button type="button" onClick={() => setLink(null)}>{t("닫기")}</button></div>
         : <div className="slack-settings-actions"><button type="button" className="primary" disabled={busy} onClick={() => void createLink()}>{t("연결 링크 만들기")}</button></div>}
     </section>
     <form className="slack-settings-form federation-link" onSubmit={(event) => void connectToMain(event)}>
@@ -173,7 +173,7 @@ export function FederationSettingsCard({ nodes, refresh }: { nodes: ConnectedCom
     </>}
     <details className="federation-manual"><summary>{t("주소와 토큰으로 직접 연결 (같은 내부망·Tailscale)")}</summary>
     <div className="slack-settings-actions"><button type="button" disabled={busy} onClick={() => void issueToken()}>{t("이 컴퓨터의 연결 토큰 만들기")}</button><AccessSelect label={t("새 토큰으로 할 수 있는 일")} value={tokenAccess} disabled={busy} onChange={setTokenAccess} /></div>
-    {issuedToken && <div className="mfa-secret"><small>{t("한 번만 표시되는 연결 토큰")}</small><code>{issuedToken}</code><button type="button" onClick={() => { copyText(issuedToken); setStatus(t("토큰을 복사했습니다.")); }}>{t("복사")}</button><button type="button" onClick={() => setIssuedToken("")}>{t("가리기")}</button></div>}
+    {issuedToken && <div className="mfa-secret"><small>{t("한 번만 표시되는 연결 토큰")}</small><code>{issuedToken}</code><button type="button" onClick={() => void copyAndReport(issuedToken, t("토큰을 복사했습니다."), setStatus)}>{t("복사")}</button><button type="button" onClick={() => setIssuedToken("")}>{t("가리기")}</button></div>}
     {tokens.filter((item) => !item.revoked_at).map((item) => <div className="session-security-row" key={item.id}><span><strong>{t("발급된 토큰")}</strong><small>{item.created_at}</small></span><AccessSelect label={t("{time} 토큰으로 할 수 있는 일", { time: item.created_at })} value={item.access ?? "full"} disabled={busy} onChange={(value) => void changeAccess(item.id, value)} /><button type="button" disabled={busy} onClick={() => void revokeToken(item.id)}>{t("폐기||토큰")}</button></div>)}
     <form className="slack-settings-form" onSubmit={(event) => void addNode(event)}>
       <strong>{t("다른 컴퓨터 추가")}</strong>

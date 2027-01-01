@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../../api";
-import { copyText } from "../../lib/clipboard";
+import { copyAndReport } from "../../lib/clipboard";
 import type { ConnectedComputer } from "../federation/FederationSettingsCard";
 import { t } from "../../lib/i18n";
 
@@ -44,7 +44,7 @@ export function ProblemReportCard({ nodes }: { nodes: ConnectedComputer[] }): Re
       <p className="muted"><strong>{t("GitHub에 올리면 누구나 볼 수 있습니다.")}</strong> {t("남은 개인정보가 없는지 확인하고, 어떤 문제였는지 적어 주세요.")}</p>
       <div className="problem-report-actions">
         <a className={`primary${issueUrl ? "" : " disabled"}`} href={issueUrl || undefined} aria-disabled={!issueUrl} target="_blank" rel="noreferrer">{t("GitHub 신고 화면 열기")}</a>
-        <button type="button" onClick={() => { copyText(report); setStatus(t("복사했습니다.")); }}>{t("내용 복사")}</button>
+        <button type="button" onClick={() => void copyAndReport(report, t("복사했습니다."), setStatus)}>{t("내용 복사")}</button>
       </div>
     </>}
     {status && <span className="attachment-status" role="status">{status}</span>}

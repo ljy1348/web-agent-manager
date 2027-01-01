@@ -104,7 +104,7 @@ export function TokenUsageSection(): React.ReactElement {
   return <article className="dash-section token-usage" aria-busy={loading}>
     <div className="token-usage-top">
       <h3>{t("토큰 사용량")}</h3>
-      <button type="button" disabled={!rows.length || loading} onClick={() => { copyText(usageText(summary, rows, nameOf(periods(), period), nameOf(groups(), shownGroup), projectName)); setCopied(true); }}>
+      <button type="button" disabled={!rows.length || loading} onClick={() => void copyText(usageText(summary, rows, nameOf(periods(), period), nameOf(groups(), shownGroup), projectName)).then(setCopied)}>
         {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}{copied ? t("복사됨") : t("복사하기")}</button>
     </div>
     <div className="token-usage-filters">

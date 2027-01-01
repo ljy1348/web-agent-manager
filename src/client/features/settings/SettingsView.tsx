@@ -4,7 +4,7 @@ import type { TestAccessState } from "../../../shared/test-access";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Bell, Bug, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, Gauge, KeyRound, Languages, LockKeyhole, MessageSquare, Network, Power, Radar, Radio, ScanSearch, ScrollText, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
 import { api, getActiveFederationNode, requestReauthentication } from "../../api";
-import { copyText } from "../../lib/clipboard";
+import { copyAndReport } from "../../lib/clipboard";
 import { biometricStatus, enrollBiometric, removeBiometric } from "../../lib/biometric";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { formatDate, serverLabel, serverLabels, t, TRANSLATION_READY } from "../../lib/i18n";
@@ -266,12 +266,12 @@ function MfaSettingsCard({ onSignedOut }: { onSignedOut(): void }): React.ReactE
     try { await api("/auth/mfa/disable", { method: "POST", body: JSON.stringify({ currentPassword, code }) }); onSignedOut(); }
     catch (error: any) { setMessage(error?.message || t("MFA 해제에 실패했습니다.")); } finally { setBusy(false); }
   }
-  function copyRecoveryCodes(): void { copyText(recoveryCodes.join("\n")); setMessage(t("복구 코드를 복사했습니다. 안전한 곳에 별도로 보관하세요.")); }
+  function copyRecoveryCodes(): void { void copyAndReport(recoveryCodes.join("\n"), t("복구 코드를 복사했습니다. 안전한 곳에 별도로 보관하세요."), setMessage); }
   return <article className="card mfa-settings-card"><div className="card-top"><span>{t("2단계 인증")}</span><span className={`settings-status ${info?.enabled ? "ready" : ""}`}>{info === null ? t("확인 중") : info.enabled ? t("사용 중") : t("꺼짐")}</span></div>
     <p className="muted one-time-login-description">{t("인증 앱의 30초 TOTP 코드로 비밀번호 로그인을 한 번 더 확인합니다.")}</p>
     {recoveryCodes.length > 0 && <div className="mfa-recovery-codes" aria-label={t("MFA 복구 코드")}><strong>{t("복구 코드")}</strong><code>{recoveryCodes.join("\n")}</code><button type="button" onClick={copyRecoveryCodes}>{t("모두 복사")}</button></div>}
     {!info?.enabled && !setup && <form className="slack-settings-form" onSubmit={begin}><label>{t("MFA 현재 비밀번호")}<input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label><div className="slack-settings-actions"><button className="primary" disabled={busy || info === null}>{busy ? t("준비 중…") : t("TOTP 등록 시작")}</button></div></form>}
-    {!info?.enabled && setup && <form className="slack-settings-form" onSubmit={confirm}><div className="mfa-secret"><small>{t("수동 등록 키")}</small><code>{setup.secret}</code><button type="button" onClick={() => { copyText(setup.secret); setMessage(t("등록 키를 복사했습니다.")); }}>{t("복사")}</button></div><label>{t("MFA 6자리 확인 코드")}<input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))} required /></label><div className="slack-settings-actions"><button className="primary" disabled={busy}>{busy ? t("확인 중…") : t("MFA 활성화")}</button></div></form>}
+    {!info?.enabled && setup && <form className="slack-settings-form" onSubmit={confirm}><div className="mfa-secret"><small>{t("수동 등록 키")}</small><code>{setup.secret}</code><button type="button" onClick={() => void copyAndReport(setup.secret, t("등록 키를 복사했습니다."), setMessage)}>{t("복사")}</button></div><label>{t("MFA 6자리 확인 코드")}<input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))} required /></label><div className="slack-settings-actions"><button className="primary" disabled={busy}>{busy ? t("확인 중…") : t("MFA 활성화")}</button></div></form>}
     {info?.enabled && recoveryCodes.length === 0 && <form className="slack-settings-form" onSubmit={disable}><span className="muted">{t("남은 복구 코드 {count}개", { count: info.recoveryCodesRemaining })}</span><label>{t("MFA 현재 비밀번호")}<input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label><label>{t("MFA 코드 또는 복구 코드")}<input autoComplete="one-time-code" maxLength={64} value={code} onChange={(event) => setCode(event.target.value.slice(0, 64))} required /></label><div className="slack-settings-actions"><button disabled={busy}>{busy ? t("해제 중…") : t("MFA 해제·전체 로그아웃")}</button></div></form>}
     {message && <span className="attachment-status" aria-live="polite">{message}</span>}
   </article>;
@@ -580,8 +580,7 @@ function OneTimeLoginCard(): React.ReactElement {
   }
   function copy(): void {
     if (!issued?.oneTimeCode) return;
-    copyText(String(issued.oneTimeCode));
-    setStatus(t("코드를 복사했습니다."));
+    void copyAndReport(String(issued.oneTimeCode), t("코드를 복사했습니다."), setStatus);
   }
   return <article className="card one-time-login-card"><div className="card-top">{t("일회용 임시 로그인")}</div>
     <p className="muted one-time-login-description">{t("8자리 숫자 코드는 10분 안에 한 번만 사용할 수 있습니다. 로그인 후 1시간 동안 일반 사용자 권한만 제공하며 내부망 권한은 부여하지 않습니다.")}</p>

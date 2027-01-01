@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 import { useComputerApi } from "../../computer-scope";
 import type { Provider } from "../../../shared/types";
 import { t } from "../../lib/i18n";
+import { copyAndReport } from "../../lib/clipboard";
 import { withNodes } from "../../lib/text-nodes";
 
 type Service = "slack" | "discord";
@@ -86,7 +87,7 @@ export function MessengerSettingsCard(): React.ReactElement {
   }
 
   async function copyManifest(): Promise<void> {
-    try { await navigator.clipboard.writeText(SLACK_MANIFEST); setStatus(t("앱 설정을 복사했습니다.")); } catch { setStatus(t("복사하지 못했습니다. 아래 내용을 직접 선택해주세요.")); }
+    await copyAndReport(SLACK_MANIFEST, t("앱 설정을 복사했습니다."), setStatus, t("복사하지 못했습니다. 아래 내용을 직접 선택해주세요."));
   }
 
   return <article className="card messenger-card">
