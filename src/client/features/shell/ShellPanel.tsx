@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Bot, Plus, SquareTerminal, X } from "lucide-react";
-import type { ShellState } from "../../../shared/shells";
+import type { ShellApproval, ShellState } from "../../../shared/shells";
 import { api } from "../../api";
 import { LinkState } from "../../components/LinkState";
 import { useFreshCard } from "../../lib/fresh-card";
@@ -41,6 +41,17 @@ export function useChatShells(chatId: number | undefined, projectId: number | un
   return { state: state && belongs(state, chatId, projectId) ? state : null, setState: apply };
 }
 
+// 업데이트하면 무엇이 멈추는지 알린다(#463).
+function UpdateNotice({ source, stopsChats, working }: NonNullable<ShellApproval["update"]>): React.ReactElement {
+  // 채팅이 유지되는 컴퓨터에서도 실행 중인 명령과 시험은 끊긴다.
+  const stopped = working.filter((item) => stopsChats || item.kind !== "chat").map((item) => item.kind === "other" ? t("뒤에서 하는 작업") : item.name);
+  return <>
+    {source !== "official" && <small>{source === "preview" ? t("정식 버전이 아닌 시험용 프리뷰입니다.") : t("공개한 버전이 아니라 그 컴퓨터에서 직접 만든 앱입니다.")}</small>}
+    <small>{stopsChats ? t("실행 중인 채팅이 꺼지며, 다시 열어 이어갈 수 있습니다.") : t("실행 중인 채팅은 유지됩니다.")}</small>
+    {stopped.length > 0 && <small className="shell-request-place">{t("지금 하던 작업이 멈춥니다: {names}", { names: stopped.join(", ") })}</small>}
+  </>;
+}
+
 // 에이전트가 터미널에 넣으려는 글을 보여주고 허용을 받는다. 패널을 닫아 두어도 채팅 위에 보인다.
 export function ShellRequests({ chatId, state, onState }: { chatId: number; state: ShellState | null; onState: SetState }): React.ReactElement | null {
   const [error, setError] = useState("");
@@ -56,12 +67,13 @@ export function ShellRequests({ chatId, state, onState }: { chatId: number; stat
     try { onState((await api(`/chats/${approval.chatId}/shells/approval`, { method: "POST", body: JSON.stringify({ id: approval.id, decision }) })).shells); } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
   };
   return <div className="browser-requests" role="alert">
-    <div className="browser-request"><p><b>{approval.computer ? t("AI가 {computer}에서 명령을 실행하려고 합니다", { computer: approval.computer }) : t("AI가 터미널 {number}에 입력하려고 합니다", { number: approval.number })}</b>
-      <small>{approval.kind === "key" ? t("키 누르기") : approval.kind === "text" ? t("글만 넣기 · 실행하지 않음") : t("넣고 바로 실행")}</small>
+    <div className="browser-request"><p><b>{approval.update ? t("AI가 {computer}의 WAM을 업데이트하려고 합니다", { computer: approval.computer ?? "" }) : approval.computer ? t("AI가 {computer}에서 명령을 실행하려고 합니다", { computer: approval.computer }) : t("AI가 터미널 {number}에 입력하려고 합니다", { number: approval.number })}</b>
+      {!approval.update && <small>{approval.kind === "key" ? t("키 누르기") : approval.kind === "text" ? t("글만 넣기 · 실행하지 않음") : t("넣고 바로 실행")}</small>}
       {approval.place && <small className="shell-request-place">{approval.place}</small>}
       <code className="shell-request-input">{approval.input}</code>
+      {approval.update && <UpdateNotice {...approval.update} />}
       {approval.command && <small>{t("지금 {command} 실행 중", { command: approval.command })}</small>}</p>
-      <div><button type="button" disabled={busy || fresh} onClick={() => void decide("deny")}>{t("거절")}</button><button type="button" disabled={busy || fresh} title={approval.computer ? t("이 채팅은 이 컴퓨터에 묻지 않고 명령합니다") : t("이 채팅은 이 터미널에 묻지 않고 입력합니다")} onClick={() => void decide("always")}>{t("계속 허용")}</button><button type="button" className="primary" disabled={busy || fresh} onClick={() => void decide("once")}>{t("한 번 허용")}</button></div>
+      <div><button type="button" disabled={busy || fresh} onClick={() => void decide("deny")}>{t("거절")}</button><button type="button" disabled={busy || fresh} title={approval.computer ? t("이 채팅은 이 컴퓨터에 묻지 않고 명령하고 업데이트합니다") : t("이 채팅은 이 터미널에 묻지 않고 입력합니다")} onClick={() => void decide("always")}>{t("계속 허용")}</button><button type="button" className="primary" disabled={busy || fresh} onClick={() => void decide("once")}>{t("한 번 허용")}</button></div>
     </div>
     {error && <p className="browser-error">{error}</p>}
   </div>;

@@ -10,6 +10,9 @@ export interface ShellInfo {
   direct: boolean;
 }
 
+// 연결된 컴퓨터에서 지금 하고 있는 일. other는 기기 시험처럼 이름을 알 수 없는 일이다(#463).
+export interface ComputerWork { kind: "chat" | "command" | "other"; name: string }
+
 export interface ShellApproval {
   id: string;
   chatId: number;
@@ -23,6 +26,8 @@ export interface ShellApproval {
   computer?: string;
   // 그 컴퓨터에서 실행할 프로젝트, 폴더, 채팅
   place?: string;
+  // 명령이 아니라 그 컴퓨터의 WAM 업데이트면 그 내용. input에는 바뀌는 버전이 있다(#463).
+  update?: { source: "official" | "preview" | "local"; stopsChats: boolean; working: ComputerWork[] };
 }
 
 export interface ShellState { chatId: number; shells: ShellInfo[]; approval: ShellApproval | null }
