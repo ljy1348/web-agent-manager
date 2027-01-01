@@ -22,7 +22,8 @@ export interface SystemSnapshot {
   cpuPercent: number;
   loadAverage: number[];
   memory: { total: number; used: number; available: number; swapTotal: number; swapUsed: number };
-  disks: Array<{ mount: string; size: number; used: number; usePercent: number }>;
+  // 전체 현황과 같은 기준으로 고른 디스크. 맥의 시스템 볼륨과 설치 파일은 뺀다(#344).
+  disks: SummaryDisk[];
   network: { rxBytes: number; txBytes: number };
   processes: Array<{ pid: number; name: string; cpu: number; memory: number; chat: ProcessChatLink | null; group: ProcessGroup }>;
   uptimeSeconds: number;
@@ -332,9 +333,7 @@ export class SystemMetricsService {
           });
         this.lastProcessCollectionAt = collectedAt;
       }
-      let diskSnapshot = this.latest?.disks ?? [];
       if (diskResult) {
-        diskSnapshot = diskResult.map((disk) => ({ mount: disk.mount, size: disk.size, used: disk.used, usePercent: disk.use }));
         this.summaryDisks = meaningfulDisks(diskResult);
         this.lastDiskCollectionAt = collectedAt;
       }
@@ -351,7 +350,7 @@ export class SystemMetricsService {
         cpuPercent: load.currentLoad,
         loadAverage: [load.avgLoad, load.currentLoadUser, load.currentLoadSystem],
         memory: { total: memory.total, used: memory.used, available: memory.available, swapTotal: memory.swaptotal, swapUsed: memory.swapused },
-        disks: diskSnapshot,
+        disks: this.summaryDisks,
         network: networkSnapshot,
         processes: processSnapshot,
         uptimeSeconds: this.runtime.uptime(),
