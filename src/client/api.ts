@@ -167,24 +167,34 @@ async function requestApi(path: string, options: ApiOptions, retried: boolean, n
   }).finally(reply.stop);
   console.debug("[web-agent-manager:api]", method, path, response.status, { ms: Date.now() - startedAt, in: requestBody, out: UNLOGGED_REPLY.test(path) ? "[not logged]" : maskForLog(data) });
   if (!response.ok) {
-    const message = serverText(data) || `HTTP ${response.status}`;
-    // 원격 WAM이 중계한 응답은 이 WAM의 세션·네트워크로 해결할 수 없으므로 전역 처리하지 않는다.
-    const upstream = response.headers.get("x-wam-federation-upstream") === "1";
-    if (response.status === 401 && !upstream) notifyAuthenticationRequired();
-    if (response.status === 426 && !upstream && typeof window !== "undefined") window.dispatchEvent(new Event(UPDATE_REQUIRED_EVENT));
-    if (response.status === 403 && !upstream) {
-      if (data.reauthRequired === true && !retried) {
-        if (await requestReauthentication(message)) return requestApi(path, options, true, nodeId);
-      } else if (data.networkRestricted === true) void securityBlockHandler?.(data.mfaUnlocks === true ? "mfa" : "network", message);
-    }
-    throw new ApiError(message, response.status, typeof data.error === "string" ? data.error : message, upstream);
+    await handleFailure(response.status, response.headers.get(UPSTREAM_HEADER), data, retried);
+    return requestApi(path, options, true, nodeId);
   }
   return data;
 }
 
+// 연결된 컴퓨터가 직접 답한 것임을 알리는 응답 헤더
+const UPSTREAM_HEADER = "x-wam-federation-upstream";
+
+// 실패한 답을 판단한다. 로그인·필수 업데이트·차단 안내를 하고 오류를 던진다. 본인 확인을 마쳐 다시 보내도 되면 그냥 끝난다.
+// 보통 요청과 파일 올리기가 함께 쓴다.
+async function handleFailure(status: number, upstreamHeader: string | null, data: any, retried: boolean): Promise<void> {
+  const message = serverText(data) || `HTTP ${status}`;
+  // 원격 WAM이 중계한 응답은 이 WAM의 세션·네트워크로 해결할 수 없으므로 전역 처리하지 않는다.
+  const upstream = upstreamHeader === "1";
+  if (status === 401 && !upstream) notifyAuthenticationRequired();
+  if (status === 426 && !upstream && typeof window !== "undefined") window.dispatchEvent(new Event(UPDATE_REQUIRED_EVENT));
+  if (status === 403 && !upstream) {
+    if (data.reauthRequired === true && !retried) {
+      if (await requestReauthentication(message)) return;
+    } else if (data.networkRestricted === true) void securityBlockHandler?.(data.mfaUnlocks === true ? "mfa" : "network", message);
+  }
+  throw new ApiError(message, status, typeof data.error === "string" ? data.error : message, upstream);
+}
+
 // fetch는 업로드 진행률을 알려주지 않아 큰 파일은 진행 상황 없이 멈춘 것처럼 보인다.
 // XMLHttpRequest의 upload.onprogress로 퍼센트를 받아 onProgress에 전달한다.
-export function uploadFile(path: string, form: FormData, onProgress?: (fraction: number) => void, nodeId: string | null = activeFederationNodeId): Promise<any> {
+export function uploadFile(path: string, form: FormData, onProgress?: (fraction: number) => void, nodeId: string | null = activeFederationNodeId, retried = false): Promise<any> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", resolveApiUrl(path, nodeId));
@@ -197,10 +207,7 @@ export function uploadFile(path: string, form: FormData, onProgress?: (fraction:
       let data: any = {};
       try { data = xhr.responseText ? JSON.parse(xhr.responseText) : {}; } catch { /* 빈 응답 등은 무시 */ }
       if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-      else {
-        if (xhr.status === 401) notifyAuthenticationRequired();
-        reject(new ApiError(serverText(data) || `HTTP ${xhr.status}`, xhr.status));
-      }
+      else handleFailure(xhr.status, xhr.getResponseHeader(UPSTREAM_HEADER), data, retried).then(() => uploadFile(path, form, onProgress, nodeId, true)).then(resolve, reject);
     };
     xhr.send(form);
   });

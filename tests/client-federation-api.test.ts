@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { getActiveFederationNode, resolveApiUrl, setActiveFederationNode } from "../src/client/api";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError, getActiveFederationNode, resolveApiUrl, setActiveFederationNode, setSecurityBlockHandler, uploadFile } from "../src/client/api";
 import { attachmentUrl } from "../src/client/lib/attachments";
 import { projectFileContentUrl, projectFileDownloadUrl, sessionArtifactUrl } from "../src/client/lib/file-links";
 
 afterEach(() => {
+  setSecurityBlockHandler(null);
+  vi.unstubAllGlobals();
   setActiveFederationNode(null);
 });
 
@@ -41,5 +43,49 @@ describe("클라이언트 활성 컴퓨터 API 경로 분기", () => {
     for (const localOnly of ["/auth/me", "/auth/last-session", "/federation/nodes", "/admin/idle-chat-settings", "/mobile/push", "/logs/client"]) {
       expect(resolveApiUrl(localOnly)).toBe(`/api${localOnly}`);
     }
+  });
+});
+
+// 정한 응답을 차례로 돌려주는 가짜 XMLHttpRequest
+function stubUploads(replies: Array<{ status: number; body: unknown; upstream?: boolean }>): { events: string[]; sent: string[] } {
+  const events: string[] = [];
+  const sent: string[] = [];
+  vi.stubGlobal("window", { dispatchEvent: (event: Event) => { events.push(event.type); return true; } });
+  vi.stubGlobal("XMLHttpRequest", class {
+    upload = {}; status = 0; responseText = ""; onload: () => void = () => undefined; upstream = false;
+    open(_method: string, url: string): void { sent.push(url); }
+    setRequestHeader(): void { /* 헤더는 보지 않는다 */ }
+    getResponseHeader(name: string): string | null { return name === "x-wam-federation-upstream" && this.upstream ? "1" : null; }
+    send(): void {
+      const reply = replies[sent.length - 1]!;
+      Object.assign(this, { status: reply.status, responseText: JSON.stringify(reply.body), upstream: !!reply.upstream });
+      queueMicrotask(() => this.onload());
+    }
+  });
+  return { events, sent };
+}
+
+describe("파일 올리기의 실패 처리", () => {
+  it("연결이 풀린 다른 컴퓨터가 401로 답해도 메인은 로그아웃되지 않는다", async () => {
+    const { events } = stubUploads([{ status: 401, body: { error: "로그인이 필요합니다." }, upstream: true }]);
+    await expect(uploadFile("/chats/1/attachments", new FormData(), undefined, "mac")).rejects.toMatchObject({ status: 401, upstream: true });
+    expect(events).toEqual([]);
+  });
+
+  it("메인이 직접 401로 답하면 로그인 화면으로 보낸다", async () => {
+    const { events } = stubUploads([{ status: 401, body: { error: "로그인이 필요합니다." } }]);
+    await expect(uploadFile("/chats/1/attachments", new FormData(), undefined, null)).rejects.toBeInstanceOf(ApiError);
+    expect(events).toEqual(["web-agent-manager:authentication-required"]);
+  });
+
+  it("본인 확인이 필요하면 확인한 뒤 한 번만 다시 올린다", async () => {
+    const blocked = { status: 403, body: { error: "본인 확인이 필요합니다.", reauthRequired: true } };
+    setSecurityBlockHandler(async () => true);
+    const first = stubUploads([blocked, { status: 200, body: { uploads: [1] } }]);
+    await expect(uploadFile("/chats/1/attachments", new FormData(), undefined, null)).resolves.toEqual({ uploads: [1] });
+    expect(first.sent).toHaveLength(2);
+    const second = stubUploads([blocked, blocked]);
+    await expect(uploadFile("/chats/1/attachments", new FormData(), undefined, null)).rejects.toMatchObject({ status: 403 });
+    expect(second.sent).toHaveLength(2);
   });
 });
