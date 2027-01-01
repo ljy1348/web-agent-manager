@@ -21,6 +21,8 @@ const MAX_ATTEMPTS = 3;
 const MAX_CONFLICT_ROUNDS = 2;
 // 맡길 곳이 없으면 이 간격으로 다시 찾는다. 찾을 때마다 연결된 컴퓨터에 물어보기 때문이다.
 const ROUTE_RETRY_MS = 30_000;
+// 지금 빈자리가 없을 때 다시 찾는 간격. CPU 사용률을 재는 간격과 같아 이보다 자주 봐도 값이 바뀌지 않는다(#417).
+const PLACE_RETRY_MS = 10_000;
 // 아무 작업도 나아가지 못한 채 이 시간이 지나면 부모에게 한 번 알린다.
 const STALL_NOTICE_MS = 10 * 60_000;
 export const WORKSPACE_TIMEOUT_MS = 180_000;
@@ -111,6 +113,8 @@ export function isChatIdle(database: AppDatabase, chatId: number): boolean {
 export class OrchestrationService {
   private advancing = false;
   private readonly retryAfter = new Map<string, number>();
+  // 자식을 켜고 글을 넣는 중인 작업. CLI가 켜지는 데 10초 안팎이 걸려 다른 작업의 시작을 막지 않는다(#417).
+  private readonly launching = new Map<string, { computerId: string | null; done: Promise<void> }>();
   // 한도가 끝난 계정. 사용량 조회가 갱신되기 전에 같은 계정을 다시 고르지 않게 한다. 서버를 다시 켜면 사용량 값으로 판단한다.
   private readonly avoid = new Map<string, Place[]>();
   private readonly notifying = new Set<number>();
@@ -214,7 +218,10 @@ export class OrchestrationService {
     return this.view(id);
   }
 
-  // 진행 중인 작업을 한 단계씩 전진시킨다. 컴퓨터별 동시 실행 수를 함께 세므로 하나씩 처리한다.
+  // 켜는 중인 작업이 모두 켜질 때까지 기다린다.
+  async launched(): Promise<void> { await Promise.all([...this.launching.values()].map(({ done }) => done)); }
+
+  // 진행 중인 작업을 한 단계씩 전진시킨다. 컴퓨터별 동시 실행 수를 함께 세므로 맡길 곳은 하나씩 정하고, 켜는 것은 함께 한다.
   async advanceAll(): Promise<void> {
     if (this.advancing) return;
     this.advancing = true;
@@ -233,7 +240,7 @@ export class OrchestrationService {
     const row = this.find(id)!;
     if (row.status === "running") {
       if (!row.source_chat_id) { await this.cancel(id); return; }
-      for (const task of this.tasks(id).filter((item) => item.status === "running")) {
+      for (const task of this.tasks(id).filter((item) => item.status === "running" && !this.launching.has(taskId(item)))) {
         try { await this.collect(row, task); } catch (error) { this.updateTask(task, { note: phrase("상태를 확인하지 못했습니다: {error}", { error: errorValue(error) }) }); }
       }
       if (this.enabled(row.source_chat_id)) for (const task of this.ready(id)) await this.startTask(row, task);
@@ -246,7 +253,7 @@ export class OrchestrationService {
   private ready(id: string): TaskRow[] {
     const tasks = this.tasks(id);
     const done = new Set(tasks.filter((task) => task.status === "completed").map((task) => task.key));
-    return tasks.filter((task) => task.status === "waiting" && dependencies(task).every((key) => done.has(key)) && (this.retryAfter.get(taskId(task)) ?? 0) <= this.now());
+    return tasks.filter((task) => task.status === "waiting" && !this.launching.has(taskId(task)) && dependencies(task).every((key) => done.has(key)) && (this.retryAfter.get(taskId(task)) ?? 0) <= this.now());
   }
 
   // 알맞은 곳을 골라 전용 폴더를 만들고 작업을 맡긴다. 맡길 곳이 없으면 이유를 남기고 나중에 다시 찾는다.
@@ -255,7 +262,7 @@ export class OrchestrationService {
     let task = this.task(row.id, queued.key)!;
     if (task.status !== "waiting" || this.find(row.id)!.status !== "running" || !this.enabled(row.source_chat_id!)) return;
     const options = JSON.parse(task.options_json) as TaskOptions;
-    const later = (note: Message): void => { this.retryAfter.set(taskId(task), this.now() + ROUTE_RETRY_MS); this.updateTask(task, { note }); };
+    const later = (note: Message): void => { this.retryAfter.set(taskId(task), this.now() + PLACE_RETRY_MS); this.updateTask(task, { note }); };
     const project = database.prepare("SELECT id, name, path FROM projects WHERE id = ?").get(row.project_id) as { id: number; name: string; path: string };
     const named = this.namedComputer(options);
     if (named === undefined) return this.failTask(task, phrase("연결된 컴퓨터가 아닙니다: {computer}", { computer: options.computer! }));
@@ -275,25 +282,31 @@ export class OrchestrationService {
     // 맡길 곳을 찾는 사이 취소하거나 껐으면 시작하지 않는다.
     if (!this.enabled(row.source_chat_id!) || !this.updateTask(task, { status: "running", attempt, turn: 0, delegation_id: null, chat_id: null, node_id: route.computerId, node_name: route.computerId ? route.computerName : null, branch, route_json: JSON.stringify(route), note: null, error: null, resume_node: null, commit_asked: 0, conflict_rounds: 0, started_at: this.timestamp() })) return;
     task = this.task(row.id, task.key)!;
+    const failed = async (error: unknown): Promise<void> => {
+      // 보내다 실패했어도 자식 채팅은 떠 있을 수 있다. 같은 일을 두 곳에서 하지 않게 멈춘다.
+      const sent = this.findSent(task);
+      if (sent) await this.stopChat({ ...task, delegation_id: sent.id, chat_id: sent.chat });
+      this.recover(row, task, messageOf(error), true);
+    };
+    let worktree: { path: string; branch: string } | undefined;
     try {
-      let worktree: { path: string; branch: string } | undefined;
       if (branch) {
         const start = resumed && task.start_commit ? task.start_commit : (await branchCommit(project.path, mainBranch(row.id)))!;
         if (route.computerId) await this.prepareRemote(row, route.computerId, project, branch, start);
         else worktree = { path: await workspaces.ensureTaskWorktree(row.project_id, branch, start), branch };
         if (!this.updateTask(task, { start_commit: start })) return; // 폴더를 준비하는 사이 취소했다.
       }
+    } catch (error) { return failed(error); }
+    const launch = async (): Promise<void> => {
       const sent = await this.dependencies.send({
         sourceChatId: row.source_chat_id, projectId: row.project_id, createNew: true, prompt: this.buildPrompt(row, task, resumed), idempotencyKey: requestKey(task, 0),
         ...(route.computerId ? { computer: route.computerId } : {}), accountId: route.accountId, provider: route.provider, model: route.model ?? undefined, effort: route.effort ?? undefined,
       }, { route, worktree, ...(branch ? { workspaceBranch: branch } : {}) }) as DelegationView;
       if (!this.updateTask(task, { delegation_id: sent.delegation.id, chat_id: sent.delegation.target_chat_id })) await this.stopChat({ ...task, delegation_id: sent.delegation.id, chat_id: sent.delegation.target_chat_id });
-    } catch (error) {
-      // 보내다 실패했어도 자식 채팅은 떠 있을 수 있다. 같은 일을 두 곳에서 하지 않게 멈춘다.
-      const sent = this.findSent(task);
-      if (sent) await this.stopChat({ ...task, delegation_id: sent.id, chat_id: sent.chat });
-      this.recover(row, task, messageOf(error), true);
-    }
+    };
+    this.launching.set(taskId(task), { computerId: route.computerId, done: launch().catch(failed).catch((error: unknown) => {
+      console.warn("[web-agent-manager:orchestration]", "launch-failed", { orchestrationId: row.id, task: task.key, error: messageOf(error) });
+    }).finally(() => { this.launching.delete(taskId(task)); }) });
   }
 
   // 계획에 적은 컴퓨터를 찾는다. 자동이거나 이 컴퓨터면 null, 연결된 컴퓨터가 아니면 undefined다.
@@ -309,7 +322,9 @@ export class OrchestrationService {
     const limit = (computer: RoutingComputer): Message | null => {
       const here = running.filter((item) => item.node_id === computer.id);
       if (!row.base_commit && here.length) return phrase("Git 저장소가 아니라 한 번에 하나씩 합니다");
-      if (here.length >= taskLimit(computer.machine, here.length)) return phrase("이미 {count}개를 하고 있습니다", { count: here.length });
+      // 켜는 중인 작업은 메모리를 아직 다 쓰지 않아 남은 메모리에서 자리를 잡아 둔 것으로 센다.
+      const starting = [...this.launching.values()].filter((item) => item.computerId === computer.id).length;
+      if (here.length >= taskLimit(computer.machine, Math.max(0, here.length - starting))) return phrase("이미 {count}개를 하고 있습니다", { count: here.length });
       const heavy = here.filter((item) => (JSON.parse(item.options_json) as TaskOptions).work.heavy).length;
       return options.work.heavy && heavy >= heavyTaskLimit(computer.machine) ? phrase("무거운 작업을 하고 있습니다") : null;
     };

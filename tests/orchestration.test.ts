@@ -27,7 +27,7 @@ function commit(side: Side, chatId: number, file: string, content: string): void
 const later = (ms: number): void => { vi.setSystemTime(Date.now() + ms); };
 // 서버의 주기 작업을 차례로 돌린다.
 async function tick(times = 1): Promise<void> {
-  for (let index = 0; index < times; index += 1) { await main.bridge.settleOpenDelegations(); await main.remote.sync(); await service.advanceAll(); }
+  for (let index = 0; index < times; index += 1) { await main.bridge.settleOpenDelegations(); await main.remote.sync(); await service.advanceAll(); await service.launched(); }
 }
 const start = (tasks: Array<Record<string, unknown>>, params: Record<string, unknown> = {}): Promise<View> => main.bridge.execute({ method: "orchestration.start", params: { sourceChatId: 7, title: "주문 기능", tasks: tasks.map((task) => ({ work, title: task.key, prompt: `${String(task.key)} 하기`, ...task })), ...params } }) as Promise<View>;
 const update = (id: string, params: Record<string, unknown>): Promise<View> => main.bridge.execute({ method: "orchestration.update", params: { orchestrationId: id, sourceChatId: 7, ...params } }) as Promise<View>;
@@ -300,6 +300,28 @@ describe("취소", () => {
     await expect(update(orchestration.id, { sourceChatId: 99, cancelAll: true })).rejects.toThrow("이 채팅에서 나눠 맡긴 작업이 아닙니다");
   });
 
+  it("앞 작업의 CLI가 켜지는 동안 다음 작업도 켜고, 켜는 중인 작업을 다시 맡기지 않는다 (#417)", async () => {
+    main.state.reply = () => null;
+    const { dependencies } = service as any; const send = dependencies.send; const open: Array<() => void> = [];
+    dependencies.send = vi.fn(async (...args: any[]) => { await new Promise<void>((resolve) => { open.push(resolve); }); return send(...args); });
+    await start([{ key: "a", computer: "local" }, { key: "b", computer: "local" }, { key: "c", dependsOn: ["a"], computer: "local" }]);
+    await service.advanceAll(); expect(open).toHaveLength(2);
+    later(60_000); await service.advanceAll(); await service.advanceAll();
+    expect(dependencies.send).toHaveBeenCalledTimes(2);
+    expect(await status()).toMatchObject({ a: { status: "running", attempt: 1 }, b: { status: "running", attempt: 1 }, c: { status: "waiting" } });
+    open.forEach((resolve) => resolve()); await service.launched(); dependencies.send = send;
+    expect(Object.values(await status()).map((task) => Boolean(task.chatId))).toEqual([true, true, false]);
+  });
+
+  it("빈자리가 없으면 10초 뒤에 다시 찾는다 (#417)", async () => {
+    main.state.reply = () => null;
+    const { router } = (service as any).dependencies; const route = vi.spyOn(router, "route").mockRejectedValueOnce(new Error("CPU를 거의 다 쓰고 있습니다"));
+    await start([{ key: "a", computer: "local" }]); await tick();
+    expect((await status()).a).toMatchObject({ status: "waiting", note: expect.stringContaining("CPU") });
+    later(9_000); await tick(); expect(route).toHaveBeenCalledTimes(1);
+    later(1_000); await tick(); expect((await status()).a.status).toBe("running"); route.mockRestore();
+  });
+
   it("맡기는 도중에 취소해도 자식이 남아 일하지 않는다", async () => {
     let cancelled: Promise<unknown> | undefined;
     main.state.reply = () => { cancelled ??= service.act((main.database.prepare("SELECT id FROM orchestrations").get() as { id: string }).id, { action: "cancel", task: "a" }, null); return null; };
@@ -339,7 +361,7 @@ describe("취소", () => {
       const { orchestration } = await start([{ key: "a", computer: "맥미니" }]);
       const { dependencies } = service as any; const send = dependencies.send;
       if (lost) dependencies.send = async (...args: any[]) => { link.cut = true; try { return await send(...args); } finally { link.cut = false; } };
-      await service.advanceAll(); dependencies.send = send;
+      await service.advanceAll(); await service.launched(); dependencies.send = send;
       const { a } = await status(); expect([a.status, Boolean(a.chatId), running()], String(lost)).toEqual(["running", !lost, 1]);
       link.online = false; await update(orchestration.id, { cancelAll: true }); expect(running()).toBe(1);
       link.online = true; await tick(2);
