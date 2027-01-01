@@ -6,6 +6,7 @@ import { copyAndReport } from "../../lib/clipboard";
 import type { Json } from "../../types";
 import { PROVIDER_OPTIONS, type Provider } from "../../../shared/providers";
 import { serverLabel, t } from "../../lib/i18n";
+import { mcpForm, mcpSaveBody, savedMcpForm, type McpEdits, type McpForm } from "./mcp-form";
 
 type ToolKind = "commands" | "skills" | "marketplace" | "mcp";
 
@@ -39,82 +40,25 @@ function detailRows(item: Json): React.ReactElement {
   </dl>;
 }
 
-// MCP env/header 입력을 문자열 key/value JSON 객체로 검증한다.
-function parseJsonField(value: string, label: string): Record<string, string> | undefined {
-  const trimmed = value.trim();
-  if (!trimmed) return undefined;
-  const parsed = JSON.parse(trimmed);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(t("{name}는 JSON 객체여야 합니다.", { name: label }));
-  for (const [key, entry] of Object.entries(parsed)) {
-    if (!key || typeof entry !== "string") throw new Error(t("{name}는 문자열 key/value만 지원합니다.", { name: label }));
-  }
-  return parsed as Record<string, string>;
-}
-
-// 실행 인자를 한 줄로 보인다.
-const argsText = (args: unknown): string => Array.isArray(args) ? args.join(" ") : "";
-
-// 지금 설정을 편집 폼의 값으로 바꾼다. 저장할 때 무엇을 바꿨는지 이것과 견준다.
-function mcpForm(selected: Json | null): { transport: string; command: string; args: string; cwd: string; url: string; enabled: boolean } {
-  const config = selected?.details?.config || {};
-  return {
-    transport: String(config.type || config.transport || (config.url ? "http" : "stdio")), command: String(config.command || ""), args: argsText(config.args),
-    cwd: String(config.cwd || ""), url: String(config.url || ""), enabled: config.enabled !== false && selected?.status !== "disabled",
-  };
-}
-
-// MCP 서버 추가·수정·삭제·활성화 조작을 담당하는 편집 폼이다.
-function McpEditor({ provider, project, selected, creating, reload, cancelCreate }: { provider: Provider; project: Json | null; selected: Json | null; creating: boolean; reload: () => Promise<void>; cancelCreate: () => void }): React.ReactElement {
-  const config = selected?.details?.config || {};
+// MCP 서버 추가·수정·삭제·활성화 조작을 담당하는 편집 폼이다. 새 서버를 더할 때는 selected가 null이다.
+// 고친 칸만 기억하고 나머지는 늘 selected를 보인다. 그래서 저장하거나 새로고침하면 폼이 파일의 지금 값으로 바뀐다.
+function McpEditor({ provider, project, selected, reload, cancelCreate }: { provider: Provider; project: Json | null; selected: Json | null; reload: () => Promise<void>; cancelCreate: () => void }): React.ReactElement {
   const [name, setName] = useState("");
-  const [transport, setTransport] = useState("stdio");
-  const [command, setCommand] = useState("");
-  const [args, setArgs] = useState("");
-  const [cwd, setCwd] = useState("");
-  const [url, setUrl] = useState("");
-  const [env, setEnv] = useState("");
-  const [headers, setHeaders] = useState("");
-  const [enabled, setEnabled] = useState(true);
+  const [edits, setEdits] = useState<McpEdits>({});
   const [status, setStatus] = useState("");
-
-  useEffect(() => {
-    setName(creating ? "" : selected?.name || "");
-    const form = mcpForm(selected);
-    setTransport(form.transport);
-    setCommand(form.command);
-    setArgs(form.args);
-    setCwd(form.cwd);
-    setUrl(form.url);
-    setEnv("");
-    setHeaders("");
-    setEnabled(form.enabled);
-    setStatus("");
-  }, [selected?.id, creating]);
+  const saved = savedMcpForm(selected);
+  const { form } = mcpForm(saved, edits);
+  const change = (key: keyof McpForm, to: string | boolean): void => setEdits((current) => ({ ...current, [key]: { from: saved[key], to } }));
 
   async function save(): Promise<void> {
     setStatus(t("저장 중..."));
     try {
-      const before = mcpForm(selected);
-      const now = { transport, command, args, cwd, url, enabled };
-      const secrets = { env: parseJsonField(env, "env"), headers: parseJsonField(headers, "headers") };
-      const body = {
-        provider,
-        projectId: project?.id,
-        name,
-        transport,
-        command,
-        // 고치지 않았으면 받은 그대로 보낸다. 다시 나누면 띄어쓰기가 든 인자가 갈라진다.
-        args: args === before.args && Array.isArray(config.args) ? config.args : args.split(/\s+/).map((item) => item.trim()).filter(Boolean),
-        cwd,
-        url,
-        enabled,
-        ...secrets,
-        // 바꾼 항목만 고치게 한다. 이것을 모르는 이전 버전의 컴퓨터를 위해 값은 모두 보낸다.
-        changed: [...Object.keys(now), ...Object.keys(secrets)].filter((key) => key in secrets ? secrets[key as keyof typeof secrets] !== undefined : now[key as keyof typeof now] !== before[key as keyof typeof before]),
-      };
-      if (creating || !selected) await api("/tools/mcp", { method: "POST", body: JSON.stringify(body) });
-      else await api(`/tools/mcp/${selected.provider}/${selected.scope}/${encodeURIComponent(selected.name)}`, { method: "PUT", body: JSON.stringify(body) });
+      const body = JSON.stringify({ provider, projectId: project?.id, name: selected?.name ?? name, ...mcpSaveBody(selected, edits) });
+      if (!selected) await api("/tools/mcp", { method: "POST", body });
+      else await api(`/tools/mcp/${selected.provider}/${selected.scope}/${encodeURIComponent(selected.name)}`, { method: "PUT", body });
       await reload();
+      // 저장한 칸을 비워 비밀값이 화면에 남지 않게 한다. 저장하는 사이에 더 고친 칸은 둔다.
+      setEdits((current) => Object.fromEntries(Object.entries(current).filter(([key, edit]) => edit !== edits[key as keyof McpForm])));
       cancelCreate();
       setStatus(t("저장했습니다."));
     } catch (error: any) {
@@ -126,8 +70,8 @@ function McpEditor({ provider, project, selected, creating, reload, cancelCreate
     if (!selected) return;
     setStatus(t("변경 중..."));
     try {
-      await api(`/tools/mcp/${selected.provider}/${selected.scope}/${encodeURIComponent(selected.name)}/toggle`, { method: "POST", body: JSON.stringify({ projectId: project?.id, enabled: !enabled }) });
-      setEnabled(!enabled);
+      await api(`/tools/mcp/${selected.provider}/${selected.scope}/${encodeURIComponent(selected.name)}/toggle`, { method: "POST", body: JSON.stringify({ projectId: project?.id, enabled: !saved.enabled }) });
+      setEdits(({ enabled: _toggled, ...rest }) => rest);
       await reload();
       setStatus(t("변경했습니다."));
     } catch (error: any) {
@@ -148,32 +92,33 @@ function McpEditor({ provider, project, selected, creating, reload, cancelCreate
     }
   }
 
-  const envHint = selected?.details?.envKeys?.length ? t("기존 env keys: {keys}. 비워두면 보존됩니다.", { keys: selected.details.envKeys.join(", ") }) : t("예: {example}", { example: "{\"TOKEN\":\"...\"}" });
-  const headerHint = selected?.details?.headerKeys?.length ? t("기존 header keys: {keys}. 비워두면 보존됩니다.", { keys: selected.details.headerKeys.join(", ") }) : t("예: {example}", { example: "{\"Authorization\":\"Bearer ...\"}" });
+  const empty = "{}";
+  const envHint = saved.env ? t("기존 env keys: {keys}. 비워두면 보존되고, {empty}를 적으면 모두 지웁니다.", { keys: saved.env, empty }) : t("예: {example}", { example: "{\"TOKEN\":\"...\"}" });
+  const headerHint = saved.headers ? t("기존 header keys: {keys}. 비워두면 보존되고, {empty}를 적으면 모두 지웁니다.", { keys: saved.headers, empty }) : t("예: {example}", { example: "{\"Authorization\":\"Bearer ...\"}" });
 
-  // URL이나 command를 먼저 누르는 흐름에 맞춰 transport를 자동 보정한다.
-  function activateTransport(nextTransport: "stdio" | "http"): void {
-    if (transport !== nextTransport) setTransport(nextTransport);
+  // URL이나 command를 먼저 누르는 흐름에 맞춰 transport를 자동 보정한다. sse·ws 서버의 URL을 눌러도 http로 바꾸지 않는다.
+  function activateTransport(next: "stdio" | "http"): void {
+    if ((form.transport === "stdio") !== (next === "stdio")) change("transport", next === "http" && saved.transport !== "stdio" ? saved.transport : next);
   }
 
   return <form className="mcp-editor" onSubmit={(event) => { event.preventDefault(); void save(); }}>
     <div className="mcp-editor-grid">
-      <label>{t("이름")}<input value={name} disabled={!creating && !!selected} onChange={(event) => setName(event.target.value)} placeholder="github" /></label>
-      <label>Transport<select value={transport} onChange={(event) => setTransport(event.target.value)}><option value="stdio">stdio</option><option value="http">http</option><option value="sse">sse</option><option value="ws">ws</option></select></label>
-      <label className="span-2">Command<input value={command} onFocus={() => activateTransport("stdio")} onChange={(event) => { activateTransport("stdio"); setCommand(event.target.value); }} placeholder="npx" /></label>
-      <label className="span-2">Args<input value={args} onFocus={() => activateTransport("stdio")} onChange={(event) => { activateTransport("stdio"); setArgs(event.target.value); }} placeholder="-y @modelcontextprotocol/server-github" /></label>
-      <label className="span-2">URL<input value={url} onFocus={() => activateTransport("http")} onChange={(event) => { activateTransport("http"); setUrl(event.target.value); }} placeholder="https://example.com/mcp" /></label>
-      <label className="span-2">CWD<input value={cwd} onChange={(event) => setCwd(event.target.value)} placeholder="/path/to/project" /></label>
-      <label className="span-2">Env JSON<textarea value={env} onChange={(event) => setEnv(event.target.value)} placeholder={envHint} rows={3} /></label>
-      <label className="span-2">Headers JSON<textarea value={headers} onFocus={() => activateTransport("http")} onChange={(event) => { activateTransport("http"); setHeaders(event.target.value); }} placeholder={headerHint} rows={3} /></label>
-      {provider === "claude" ? <span className="inline-status">{t("Claude MCP는 공식 설정상 비활성 토글 대신 삭제/재추가로 관리합니다.")}</span> : <label className="mcp-enabled"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />{t("활성화")}</label>}
+      <label>{t("이름")}<input value={selected?.name ?? name} disabled={!!selected} onChange={(event) => setName(event.target.value)} placeholder="github" /></label>
+      <label>Transport<select value={form.transport} onChange={(event) => change("transport", event.target.value)}><option value="stdio">stdio</option><option value="http">http</option><option value="sse">sse</option><option value="ws">ws</option></select></label>
+      <label className="span-2">Command<input value={form.command} onFocus={() => activateTransport("stdio")} onChange={(event) => { activateTransport("stdio"); change("command", event.target.value); }} placeholder="npx" /></label>
+      <label className="span-2">Args<input value={form.args} onFocus={() => activateTransport("stdio")} onChange={(event) => { activateTransport("stdio"); change("args", event.target.value); }} placeholder="-y @modelcontextprotocol/server-github" /></label>
+      <label className="span-2">URL<input value={form.url} onFocus={() => activateTransport("http")} onChange={(event) => { activateTransport("http"); change("url", event.target.value); }} placeholder="https://example.com/mcp" /></label>
+      <label className="span-2">CWD<input value={form.cwd} onChange={(event) => change("cwd", event.target.value)} placeholder="/path/to/project" /></label>
+      <label className="span-2">Env JSON<textarea value={form.env} onChange={(event) => change("env", event.target.value)} placeholder={envHint} rows={3} /></label>
+      <label className="span-2">Headers JSON<textarea value={form.headers} onFocus={() => activateTransport("http")} onChange={(event) => { activateTransport("http"); change("headers", event.target.value); }} placeholder={headerHint} rows={3} /></label>
+      {provider === "claude" ? <span className="inline-status">{t("Claude MCP는 공식 설정상 비활성 토글 대신 삭제/재추가로 관리합니다.")}</span> : <label className="mcp-enabled"><input type="checkbox" checked={form.enabled} onChange={(event) => change("enabled", event.target.checked)} />{t("활성화")}</label>}
     </div>
     <div className="tool-actions">
-      <button className="primary" type="submit">{creating ? t("추가") : t("저장")}</button>
+      <button className="primary" type="submit">{selected ? t("저장") : t("추가")}</button>
       {/* Claude를 뺀 공급자는 설정 파일의 활성 토글을 지원하고 Claude만 삭제/재추가다. "codex가 아니면 Claude"로 묶으면 Grok이 Claude 취급된다. */}
-      {!creating && selected && provider !== "claude" && <button type="button" onClick={() => void toggle()}>{enabled ? t("비활성화") : t("활성화")}</button>}
-      {!creating && selected && <button className="danger" type="button" onClick={() => void remove()}>{t("삭제")}</button>}
-      {creating && <button type="button" onClick={cancelCreate}>{t("취소")}</button>}
+      {selected && provider !== "claude" && <button type="button" onClick={() => void toggle()}>{saved.enabled ? t("비활성화") : t("활성화")}</button>}
+      {selected && <button className="danger" type="button" onClick={() => void remove()}>{t("삭제")}</button>}
+      {!selected && <button type="button" onClick={cancelCreate}>{t("취소")}</button>}
       {provider === "antigravity" && <span className="inline-status">{t("agy는 비밀값 참조를 지원하지 않아 Env·Headers 값이 agy 설정 파일에 그대로 저장됩니다.")}</span>}
       {status && <span className="inline-status">{status}</span>}
     </div>
@@ -249,11 +194,11 @@ export function ToolsView({ project }: { project: Json | null }): React.ReactEle
           <div className="tool-detail-head"><div><h3>{creatingMcp ? t("새 {provider} MCP", { provider }) : selected.label}</h3></div>{!creatingMcp && selected && <span className={`tool-status ${selected.status}`}>{toolStatusLabel(selected.status)}</span>}</div>
           {!creatingMcp && selected && <p>{selected.description}</p>}
           {!creatingMcp && selected && detailRows(selected)}
-          {kind === "mcp" && !selectedMcpReadOnly && <McpEditor provider={provider} project={project} selected={creatingMcp ? null : selected} creating={creatingMcp} reload={load} cancelCreate={() => setCreatingMcp(false)} />}
+          {kind === "mcp" && !selectedMcpReadOnly && <McpEditor key={creatingMcp ? "new" : selected?.id} provider={provider} project={project} selected={creatingMcp ? null : selected} reload={load} cancelCreate={() => setCreatingMcp(false)} />}
           <div className="tool-actions">
             {!creatingMcp && selected?.kind === "commands" && selected.template && <button type="button" onClick={() => void copyAndReport(selected.template, t("복사했습니다."), setCopyStatus)}>{t("템플릿 복사")}</button>}
             {copyStatus && <span className="inline-status" role="status">{copyStatus}</span>}
-            {kind === "mcp" && selectedMcpReadOnly && <span className="inline-status">{t("이 항목은 provider CLI가 보고한 연결 상태입니다. 설정 편집은 아직 CLI/공급자 쪽에서 처리하세요.")}</span>}
+            {kind === "mcp" && selectedMcpReadOnly && <span className="inline-status">{selected?.scope === "project" ? t("여기서 고칠 수 없는 MCP 서버입니다. 설정 파일을 직접 고쳐주세요.") : t("이 항목은 provider CLI가 보고한 연결 상태입니다. 설정 편집은 아직 CLI/공급자 쪽에서 처리하세요.")}</span>}
             {kind === "mcp" && !selectedMcpReadOnly && <span className="inline-status">{t("기존 env/header 값은 웹에 표시하지 않습니다. 값을 바꾸려면 JSON으로 새로 입력하세요.")}</span>}
             {!creatingMcp && selected?.kind === "marketplace" && <span className="inline-status">{t("설치·제거는 다음 단계에서 provider CLI 위임 작업으로 연결합니다.")}</span>}
           </div>
