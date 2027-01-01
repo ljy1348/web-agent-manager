@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import express, { type NextFunction, type Response } from "express";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import { requireAuth, requireCsrf, type AuthenticatedRequest } from "../src/server/core/auth";
@@ -207,6 +207,18 @@ describe("project transfer to a connected computer", () => {
     const agreed = await receive(source, { install: true });
     expect(agreed.job.steps[0].status, agreed.job.steps[0].output).toBe("succeeded");
     expect(fs.existsSync(path.join(agreed.job.projectPath, "ran"))).toBe(true);
+  }, 60_000);
+
+  it("설치 스크립트에 서버용 환경변수를 넘기지 않는다 (#385)", async () => {
+    const source = tempDir("wam-transfer-env-");
+    put(source, "package.json", JSON.stringify({ name: "fixture", version: "1.0.0", scripts: { postinstall: "node env.cjs" } }));
+    put(source, "env.cjs", "const e = process.env; require('fs').writeFileSync('env.json', JSON.stringify([e.NODE_ENV, e.SLACK_BOT_TOKEN, e.MYAGENT_DATA_DIR, e.WEB_AGENT_MANAGER_PORT, e.CI, e.LC_TIME].map((value) => value ?? null)));");
+    for (const [name, value] of Object.entries({ NODE_ENV: "production", SLACK_BOT_TOKEN: "s", MYAGENT_DATA_DIR: "/data", WEB_AGENT_MANAGER_PORT: "1", LC_TIME: "C" })) vi.stubEnv(name, value);
+    try {
+      const { job } = await receive(source, { install: true });
+      expect(job.steps[0].status, job.steps[0].output).toBe("succeeded");
+      expect(JSON.parse(fs.readFileSync(path.join(job.projectPath, "env.json"), "utf8"))).toEqual([null, null, null, null, "1", "C"]);
+    } finally { vi.unstubAllEnvs(); }
   }, 60_000);
 
   it.skipIf(WINDOWS)("받은 링크를 지나 프로젝트 밖에서 설치하지 않는다", async () => {

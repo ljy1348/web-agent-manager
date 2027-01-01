@@ -9,6 +9,7 @@ import * as tar from "tar-stream";
 import type { FederationService } from "./federation";
 import { TarArchive } from "archiver";
 import type { AppConfig } from "../core/config";
+import { childEnvironment } from "../core/child-environment";
 import { hasPlainWorktreeRecords } from "../core/git-command";
 import { isInsideRoot, prepareNewPath } from "../core/security";
 import { resolveExecutableCommand } from "../core/windows-command";
@@ -379,8 +380,8 @@ export class ProjectTransferReceiver {
   }
 
   private async run(job: TransferJob, tasks: ReturnType<ProjectTransferReceiver["buildTasks"]>): Promise<void> {
-    // WAM 자체 비밀 환경변수는 프로젝트 설치 스크립트에 넘기지 않는다. CI=1은 pnpm 등의 대화형 확인을 막는다.
-    const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("WEB_AGENT_MANAGER_"))) as Record<string, string>;
+    // WAM 서버용 환경변수는 프로젝트 설치 스크립트에 넘기지 않는다. CI=1은 pnpm 등의 대화형 확인을 막는다.
+    const baseEnv = childEnvironment({ CI: "1" });
     for (const [index, task] of tasks.entries()) {
       const step = job.steps[index];
       if (task.skip) continue;
@@ -394,7 +395,7 @@ export class ProjectTransferReceiver {
           const resolved = resolveExecutableCommand(executable, item.args, findExecutable);
           step.output = (step.output + `$ ${item.command} ${item.args.join(" ")}\n`).slice(-OUTPUT_TAIL);
           await new Promise<void>((resolve, reject) => {
-            const child = spawn(resolved.command, resolved.args, { cwd: task.cwd, env: { ...baseEnv, CI: "1", ...item.env }, stdio: ["ignore", "pipe", "pipe"], windowsVerbatimArguments: resolved.verbatim, windowsHide: true });
+            const child = spawn(resolved.command, resolved.args, { cwd: task.cwd, env: { ...baseEnv, ...item.env }, stdio: ["ignore", "pipe", "pipe"], windowsVerbatimArguments: resolved.verbatim, windowsHide: true });
             const timer = setTimeout(() => child.kill("SIGTERM"), STEP_TIMEOUT_MS);
             const append = (chunk: Buffer) => { step.output = (step.output + chunk.toString()).slice(-OUTPUT_TAIL); };
             child.stdout.on("data", append);

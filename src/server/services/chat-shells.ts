@@ -111,11 +111,6 @@ export function userShell(platform: NodeJS.Platform = process.platform, env: Nod
   return { command, args: ["-l"] };
 }
 
-// WAM 서버가 자기용으로 받은 환경변수 이름. 비밀값이 섞여 있고, NODE_ENV가 남으면 npm이 개발용 패키지를 설치하지 않는다.
-export function serverOnlyVariables(names: string[]): string[] {
-  return [...new Set(names)].filter((name) => /^(?:WEB_AGENT_MANAGER_|MYAGENT_|SLACK_|NTFY_)\w+$|^NODE_ENV$/i.test(name));
-}
-
 // 입력한 글이 화면에 보이지 않는 상태인지 본다. 셸도 글자를 직접 그리려고 echo를 끄므로, 줄 단위로 받는 중일 때만 비밀번호로 본다.
 export function hidesInput(stty: string): boolean {
   return /(?:^|[\s;])-echo(?=[\s;]|$)/.test(stty) && /(?:^|[\s;])icanon(?=[\s;]|$)/.test(stty);
@@ -179,7 +174,7 @@ export class ChatShellService {
     if (usesDirectTerminals()) {
       let child: IPty;
       try {
-        child = spawnDirectTerminal(row.tmux_name, command, args, { cwd: workspace, env: Object.fromEntries(serverOnlyVariables(Object.keys(process.env)).map((name) => [name, ""])), cols: live.cols, rows: live.rows });
+        child = spawnDirectTerminal(row.tmux_name, command, args, { cwd: workspace, env: {}, cols: live.cols, rows: live.rows });
       } catch (error) { this.live.delete(id); throw error; }
       live.screen = new TerminalScreen({ cols: live.cols, rows: live.rows, scrollback: MAX_LINES });
       child.onData((data) => {
@@ -192,10 +187,7 @@ export class ChatShellService {
       });
       child.onExit(() => this.forget(row));
     } else {
-      // tmux는 서버를 처음 띄운 프로세스의 환경을 물려준다.
-      const inherited = spawnSync("tmux", ["show-environment", "-g"], { encoding: "utf8" }).stdout ?? "";
-      const hidden = serverOnlyVariables([...Object.keys(process.env), ...inherited.split("\n").map((line) => line.split("=")[0])]);
-      const started = startTmuxSession(row.tmux_name, { cols: live.cols, rows: live.rows, cwd: workspace, env: { WAM_TERMINAL: String(number) }, command: "env", args: [...hidden.flatMap((name) => ["-u", name]), command, ...args] });
+      const started = startTmuxSession(row.tmux_name, { cols: live.cols, rows: live.rows, cwd: workspace, env: { WAM_TERMINAL: String(number) }, command, args });
       if (started.status !== 0 || !this.exists(row)) { this.live.delete(id); throw started.stderr?.trim() ? new TextError("터미널을 열지 못했습니다. {error}", { error: started.stderr.trim() }) : new TextError("터미널을 열지 못했습니다."); }
       spawnSync("tmux", ["set-option", "-t", exactTmuxTarget(row.tmux_name), "status", "off"], { stdio: "ignore" });
       // 여러 화면이 함께 보면 가장 작은 화면에 맞춰야 어디에서도 잘리지 않는다.

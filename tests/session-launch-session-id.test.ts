@@ -111,7 +111,7 @@ const startedWith = (): string[][] => spawnSyncMock.mock.calls.filter((call) => 
   [...(call[2].input as string).matchAll(/"((?:\\.|[^"\\])*)"/g)].map(([, word]) => word.replace(/\\([0-7]{3}|.)/g, (_all, value: string) => value.length === 3 ? String.fromCharCode(parseInt(value, 8)) : value)));
 
 // 실제 tmux 없이 세션 ID 예약만 검증할 SessionManager와 채팅을 만든다.
-function buildManager(provider: "grok" | "codex" | "claude", supportsNewSessionId: boolean) {
+function buildManager(provider: "grok" | "codex" | "claude" | "antigravity", supportsNewSessionId: boolean) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-launch-id-"));
   const projectPath = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-launch-project-"));
   temporaryDirectories.push(dataDir, projectPath);
@@ -170,6 +170,39 @@ function buildManager(provider: "grok" | "codex" | "claude", supportsNewSessionI
   return { database, manager, chatId, createLaunch, tmuxName, notify, projectPath, setStoredHistory };
 }
 
+describe("서버용 환경변수를 채팅에 넘기지 않기 (#385)", () => {
+  const providers = ["claude", "codex", "grok", "antigravity"] as const;
+  beforeEach(() => { vi.stubEnv("NODE_ENV", "production"); vi.stubEnv("SLACK_BOT_TOKEN", "s"); vi.stubEnv("WEB_AGENT_MANAGER_CHAT_ID", "999"); vi.stubEnv("VOLTA_HOME", "/volta"); });
+  afterEach(() => { setTerminalBackend("tmux"); vi.unstubAllEnvs(); });
+
+  it.each(providers)("%s: tmux로 띄울 때", (provider) => {
+    const { database, manager, chatId } = buildManager(provider, false);
+    manager.start(chatId, false);
+    const words = startedWith()[0];
+    const removed = words.filter((_word, index) => words[index - 1] === "-u");
+    expect(removed).toEqual(expect.arrayContaining(["NODE_ENV", "SLACK_BOT_TOKEN"]));
+    expect(removed).not.toContain("VOLTA_HOME");
+    // 일부러 넘기는 값까지 빼면 훅과 MCP가 어느 채팅인지 모른다.
+    expect(removed).not.toContain("WEB_AGENT_MANAGER_CHAT_ID");
+    expect(words).toContain(`WEB_AGENT_MANAGER_CHAT_ID=${chatId}`);
+    expect(words.at(-1)).toBe(provider);
+    manager.close(); database.close();
+  });
+
+  it.each(providers)("%s: 직접 띄울 때", (provider) => {
+    setTerminalBackend("direct");
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "wam-cli-")); temporaryDirectories.push(bin);
+    for (const name of [provider, `${provider}.exe`]) fs.writeFileSync(path.join(bin, name), "", { mode: 0o755 });
+    vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH ?? ""}`);
+    const { database, manager, chatId } = buildManager(provider, false);
+    manager.start(chatId, false);
+    const { env } = ptySpawnMock.mock.calls[0][2] as { env: Record<string, string> };
+    expect(env).toMatchObject({ VOLTA_HOME: "/volta", WEB_AGENT_MANAGER_CHAT_ID: String(chatId) });
+    expect(env).not.toHaveProperty("NODE_ENV"); expect(env).not.toHaveProperty("SLACK_BOT_TOKEN");
+    manager.close(); database.close();
+  });
+});
+
 describe("SessionManager 새 세션 ID 예약", () => {
   it("공용 기억 인자를 새로 시작할 때 붙이고, 만들지 못해도 채팅은 시작한다", () => {
     const { manager, chatId } = buildManager("grok", true);
@@ -193,8 +226,8 @@ describe("SessionManager 새 세션 ID 예약", () => {
     manager.setLaunchModel(chatId, { model: "gpt-6.1-sol", effort: "high" });
     manager.start(chatId, false);
     const launchArgs = startedWith()[0];
-    const tail = launchArgs.slice(launchArgs.indexOf("--"));
-    expect(tail).toEqual(["--", "codex", "--model", "gpt-6.1-sol", "--config", "model_reasoning_effort='high'"]);
+    const tail = launchArgs.slice(launchArgs.indexOf("codex"));
+    expect(tail).toEqual(["codex", "--model", "gpt-6.1-sol", "--config", "model_reasoning_effort='high'"]);
     manager.close();
   });
 

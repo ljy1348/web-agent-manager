@@ -5,9 +5,9 @@ import path from "node:path";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import type { DeviceTestCommands, DeviceTestReport, DeviceTestStep } from "../../shared/device-tests";
+import { childEnvironment } from "../core/child-environment";
 import { createLogger } from "../core/logger";
 import { killProcessTree } from "../core/windows-command";
-import { serverOnlyVariables } from "./chat-shells";
 import { maskSecrets } from "./shared-memory";
 import { BundleStore } from "./code-bundles";
 import { createVerificationWorkspace } from "./verification-workspaces";
@@ -171,8 +171,7 @@ export class DeviceTestRunner {
     const place = fs.realpathSync(temporary);
     const output = fs.createWriteStream(path.join(this.folder, `${report.id}.log`), { mode: 0o600 });
     output.on("error", (error) => log.warn("시험 기록을 남기지 못했습니다", { error }));
-    const hidden = new Set([...serverOnlyVariables(Object.keys(process.env)), "TMUX", "TMUX_PANE"]);
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !hidden.has(name))), CI: "1", TMPDIR: place, TEMP: place, TMP: place, TMUX_TMPDIR: place };
+    const { TMUX: _tmux, TMUX_PANE: _pane, ...env } = childEnvironment({ CI: "1", TMPDIR: place, TEMP: place, TMP: place, TMUX_TMPDIR: place });
     try {
       for (const [index, step] of report.steps.entries()) {
         if (active.stopping) break;

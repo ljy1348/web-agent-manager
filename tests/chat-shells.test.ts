@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { ChatGrants } from "../src/server/services/chat-grants";
-import { ChatShellService, hidesInput, leavesUnsentText, serverOnlyVariables, userShell } from "../src/server/services/chat-shells";
+import { ChatShellService, hidesInput, leavesUnsentText, userShell } from "../src/server/services/chat-shells";
 import { setTerminalBackend } from "../src/server/services/direct-terminal";
 import { maskSecrets } from "../src/server/services/shared-memory";
 import type { ShellState } from "../src/shared/shells";
@@ -41,10 +41,6 @@ describe("채팅 옆 터미널의 판단(#313)", () => {
     expect(masked).not.toContain("abc");
     expect(masked).toContain("빌드 성공 12개");
     expect(masked).toContain("끝");
-  });
-
-  it("WAM 서버용 환경변수만 뺀다", () => {
-    expect(serverOnlyVariables(["PATH", "WEB_AGENT_MANAGER_ONE_TIME_CODE_SECRET", "NODE_ENV", "NODE_OPTIONS", "SLACK_BOT_TOKEN", "NODE_ENV", "MYAGENT_DATA_DIR"])).toEqual(["WEB_AGENT_MANAGER_ONE_TIME_CODE_SECRET", "NODE_ENV", "SLACK_BOT_TOKEN", "MYAGENT_DATA_DIR"]);
   });
 
   it("쓸 수 없는 로그인 셸은 건너뛴다", () => {

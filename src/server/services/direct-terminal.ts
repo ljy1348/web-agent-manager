@@ -1,4 +1,5 @@
 import type { IPty } from "node-pty";
+import { childEnvironment } from "../core/child-environment";
 import { spawnPty } from "../core/pty";
 import { configuredExecutable, killProcessTree, resolvePtyCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
@@ -39,7 +40,7 @@ export function resolveTerminalExecutable(command: string, platform: NodeJS.Plat
   return found;
 }
 
-// CLI를 PTY로 직접 실행하고 등록한다. 프로세스가 끝나면 등록에서 빠진다.
+// CLI를 PTY로 직접 실행하고 등록한다. 서버용 환경변수는 물려주지 않는다. 프로세스가 끝나면 등록에서 빠진다.
 export function spawnDirectTerminal(name: string, command: string, args: string[], options: { cwd: string; env: Record<string, string>; cols: number; rows: number; newlineKey?: string }): IPty {
   if (sessions.has(name)) throw new TextError("이미 실행 중인 터미널입니다.");
   const resolved = resolvePtyCommand(resolveTerminalExecutable(command), args);
@@ -48,7 +49,7 @@ export function spawnDirectTerminal(name: string, command: string, args: string[
     cols: options.cols,
     rows: options.rows,
     cwd: options.cwd,
-    env: { ...process.env, ...options.env, TERM: "xterm-256color" } as Record<string, string>,
+    env: childEnvironment({ ...options.env, TERM: "xterm-256color" }),
   });
   sessions.set(name, child);
   if (options.newlineKey) newlineKeys.set(name, options.newlineKey); else newlineKeys.delete(name);

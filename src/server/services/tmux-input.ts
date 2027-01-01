@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { serverOnlyVariables } from "../core/child-environment";
 import { directTerminalExists, pasteDirectTerminal, resizeDirectTerminal, writeDirectTerminal } from "./direct-terminal";
 
 // 직접 PTY(Windows 노드, #144)로 띄운 세션은 tmux 대신 같은 키를 제어 문자로 PTY에 쓴다.
@@ -30,9 +31,13 @@ function tmuxQuote(value: string): string {
 
 // CLI를 새 tmux 세션에서 띄운다. 명령 인자는 다른 계정도 프로세스 목록에서 볼 수 있고 tmux 서버를 처음 띄운 명령은 계속 남으므로,
 // 환경변수는 인자가 아니라 표준 입력으로 넘긴다. tmux 서버의 환경에도 넣지 않아 다른 채팅이 물려받지 않는다.
+// tmux는 서버를 처음 띄운 프로세스의 환경을 물려주므로, 이 세션에 일부러 넘기는 값이 아닌 서버용 환경변수는 실행할 때 뺀다(#385).
 export function startTmuxSession(name: string, options: { cols: number; rows: number; cwd: string; env: Record<string, string>; command: string; args: string[]; existingServerOnly?: boolean }): { status: number | null; stderr: string } {
+  const inherited = spawnSync("tmux", ["show-environment", "-g"], { encoding: "utf8" }).stdout ?? "";
+  const hidden = serverOnlyVariables([...Object.keys(process.env), ...inherited.split("\n").map((line) => line.split("=")[0])]).filter((variable) => !Object.hasOwn(options.env, variable));
+  const command = hidden.length ? ["env", ...hidden.flatMap((variable) => ["-u", variable]), options.command] : [options.command];
   const words = ["new-session", "-d", "-s", name, "-x", String(options.cols), "-y", String(options.rows), "-c", options.cwd,
-    ...Object.entries(options.env).flatMap(([key, value]) => ["-e", `${key}=${value}`]), "--", options.command, ...options.args];
+    ...Object.entries(options.env).flatMap(([key, value]) => ["-e", `${key}=${value}`]), "--", ...command, ...options.args];
   // source-file만으로는 꺼진 서버를 켜지 않는다.
   return spawnSync("tmux", options.existingServerOnly ? ["source-file", "-"] : ["start-server", ";", "source-file", "-"], { encoding: "utf8", input: `${words.map(tmuxQuote).join(" ")}\n` });
 }
