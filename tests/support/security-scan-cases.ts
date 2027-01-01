@@ -1186,6 +1186,14 @@ export function securityScanCases(part: number): void {
       expect(git(copy, "diff", "--name-only", "HEAD~1", "HEAD")).toBe("src/b.ts");
     });
 
+    it("일부를 보지 못한 검사는 다음 '최근 변경' 검사의 기준으로 쓰지 않고 빠진 곳을 알린다 (#433)", async () => {
+      const { database, start, reply, requests, work } = setup(); const head = git(work, "rev-parse", "HEAD");
+      await start({ depth: "quick" }); await reply(1, json({ findings: [] })); const settings = (): { complete?: boolean } => JSON.parse(database.prepare("SELECT settings_json FROM security_scans ORDER BY created_at LIMIT 1").pluck().get() as string); expect(settings().complete).toBe(true);
+      // 빠진 곳이 있었거나 있었는지 모르는 검사는 기준이 아니므로, 기본 브랜치와 갈라진 곳부터 다시 본다.
+      database.prepare("UPDATE security_scans SET settings_json = json_remove(settings_json, '$.complete')").run(); commit(work, "src/b.ts", "새 코드"); commit(work, "src/c.ts", "더 새 코드");
+      await start({ scope: "recent", depth: "quick" }).catch((error: Error) => expect(error.message).toContain("바뀐 코드를 찾지 못했습니다")); expect(requests.length === 1 || !requests[1].prompt.includes(head)).toBe(true);
+    });
+
     it("잘못된 설정, 진행 중인 과제가 있을 때의 고치기를 거절한다", async () => {
       const { service, work, start, reply, database } = setup();
       for (const [input, message] of [[{ depth: "무한" }, "범위와 깊이"], [{ scope: "example.com" }, "범위와 깊이"], [{ place: "없는 컴퓨터" }, "컴퓨터를 골라"], [{ finder: "x" }, "공급자"]] as const) await expect(service.start(1, input, user)).rejects.toThrow(message);
