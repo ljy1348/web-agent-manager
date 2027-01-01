@@ -199,6 +199,8 @@ const SOCKET_WATCHDOG_INTERVAL_MS = 10_000;
 const CHAT_LIST_REFRESH_GAP_MS = 3_000;
 const USAGE_REFRESH_GAP_MS = 30_000;
 const CORE_REFRESH_GAP_MS = 5 * 60_000;
+// 앱에 돌아온 뒤 실시간 연결이 다시 이어지기를 기다려 목록을 받는 시간
+const MISSED_LISTS_WAIT_MS = 1_000;
 const SOCKET_CONNECT_TIMEOUT_MS = 15_000;
 const SOCKET_RECONNECT_DELAY_MS = 2_000;
 // 열려 있다는 연결에 ping을 보내고 이만큼 아무것도 오지 않으면 죽은 것으로 본다(#378).
@@ -973,6 +975,25 @@ function App(): React.ReactElement {
       }, 120);
     }
 
+    // 떠나 있거나 끊긴 사이 놓친 것을 다시 받는다. 앱에 돌아왔을 때와 실시간 연결이 다시 이어졌을 때 함께 쓴다.
+    // 돌아오면 곧 연결도 새로 이어지므로 목록은 그때 한 번만 받고, 그 안에 이어지지 않으면 listsAfterMs 뒤에 받는다.
+    let missedTimer: ReturnType<typeof setTimeout> | null = null;
+    function receiveMissed(listsAfterMs: number, onMessagesFailed: () => void = () => undefined): void {
+      void refetchCurrentMessages().catch(onMessagesFailed);
+      if (missedTimer) clearTimeout(missedTimer);
+      missedTimer = setTimeout(() => {
+        missedTimer = null;
+        void refetchChats().catch(() => undefined);
+        // 공급자·설정처럼 잘 바뀌지 않는 정보는 잠깐 나갔다 온 경우 다시 받지 않는다(#248).
+        if (Date.now() - coreLoadedAt.current >= CORE_REFRESH_GAP_MS) { void loadCore().catch(() => undefined); return; }
+        usageRefresh.schedule();
+        refreshActiveChats();
+        refreshApprovals();
+      }, listsAfterMs);
+    }
+    // 화면을 연 뒤 처음 이어진 것이면 나머지는 loadCore가 받고 있다.
+    let connectedBefore = false;
+
     function receiveSocketMessage(ws: WebSocket, event: MessageEvent): void {
         // 어떤 메시지든 도착했다는 건 연결이 살아있다는 뜻이라, 종류를 따지기 전에 먼저 기록한다.
         lastMessageAt = Date.now();
@@ -1046,7 +1067,7 @@ function App(): React.ReactElement {
           setChats((items: Json[]) => items.map(patch));
           setChat((currentChat: Json | null) => currentChat ? patch(currentChat) : currentChat);
         }
-        if (["chat_busy", "chat_external_busy", "chat_title", "chat_workspace"].includes(message.type)) refreshActiveChats();
+        if (["chat_busy", "chat_status", "chat_deleted", "chat_external_busy", "chat_title", "chat_workspace"].includes(message.type)) refreshActiveChats();
         // task_completed는 실제 응답 완료에만 뜨는 별도 이벤트라(도구 호출 중간 턴 등은 제외) 그대로
         // 알림 트리거로 쓴다. rate_limit_reset은 계정 단위라 어느 채팅인지 특정하지 않는다.
         if (message.type === "task_completed") showNotification(t("작업이 완료됐습니다"), message.payload?.title || t("채팅을 확인해보세요."));
@@ -1085,6 +1106,8 @@ function App(): React.ReactElement {
         lastMessageAt = Date.now();
         (ws as WebSocket).send(JSON.stringify({ type: "screen_id", id: SCREEN_ID }));
         setSocket(ws as WebSocket);
+        if (connectedBefore) { receiveMissed(0); return; }
+        connectedBefore = true;
         void refetchChats().catch(() => undefined);
         void refetchCurrentMessages().catch(() => undefined);
       },
@@ -1112,16 +1135,10 @@ function App(): React.ReactElement {
 
     // Android onResume 훅과 visibilitychange가 같은 resume()을 타게 해 소켓을 연달아 두 번 갈아끼우지 않는다.
     const foregroundResume = createForegroundResume({
-      // 채팅 목록과 작업중 표시는 소켓을 새로 연 뒤 onOpen에서 맞춘다.
       refresh() {
         // 과거 구간을 찾아 읽던 중이면 최신 내용으로 바뀌지 않으므로 알리지 않는다.
         if (chatRef.current && newerChatIdRef.current !== chatRef.current.id) beginCatchUp(chatRef.current.id, messagesRef.current);
-        void refetchCurrentMessages().catch(failCatchUp);
-        // 공급자·설정처럼 잘 바뀌지 않는 정보는 잠깐 나갔다 온 경우 다시 받지 않는다(#248).
-        if (Date.now() - coreLoadedAt.current >= CORE_REFRESH_GAP_MS) { void loadCore().catch(() => undefined); return; }
-        usageRefresh.schedule();
-        refreshActiveChats();
-        refreshApprovals();
+        receiveMissed(MISSED_LISTS_WAIT_MS, failCatchUp);
       },
       recoverSocket: () => connection.recover("returned"),
     });
@@ -1143,6 +1160,7 @@ function App(): React.ReactElement {
       chatRefresh.dispose();
       usageRefresh.dispose();
       if (messageRefreshTimer) clearTimeout(messageRefreshTimer);
+      if (missedTimer) clearTimeout(missedTimer);
       window.removeEventListener("web-agent-manager:route-changed", changeRoute);
       forgetNetwork();
       connection.dispose();
@@ -1587,6 +1605,8 @@ function App(): React.ReactElement {
       });
       return next;
     });
+    // 위쪽 `답변 필요`와 진행 중 목록에서도 함께 뺀다.
+    setAllProjectActiveChats((items: Json[]) => items.filter((item) => !gone.has(item.id)));
     if (chat && gone.has(chat.id)) clearMessages();
     // 답이 늦었으면 그 사이 삭제에 실패해 되돌아온 채팅이 있을 수 있어 실제 목록으로 맞춘다(#308).
     if (uncertain) void refetchChats().catch(() => undefined);
