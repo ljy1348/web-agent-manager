@@ -53,7 +53,7 @@ describe("한도 도달 알림 event_id 안정성", () => {
 
   it("시각이 없는 안내는 사라졌다 다시 뜨면 새로 걸린 것으로 대기에 올린다 (#362)", () => {
     let summary: string | null = null; const waits: string[] = [];
-    const adapter = { ...stubAdapter(), detectApproval: () => summary && { requestType: "session_limit_notice", summary } } as unknown as ProviderAdapter;
+    const adapter = { ...stubAdapter(), isBusy: () => false, detectApproval: () => summary && { requestType: "session_limit_notice", summary } } as unknown as ProviderAdapter;
     const hub = { setTerminalHandlers: () => undefined } as any; const approvals = { setTerminalDecisionHandler: () => undefined, setTerminalLiveCheckHandler: () => undefined } as any;
     const manager = new SessionManager(stubDatabase(), [adapter], hub, approvals, { notify: async () => undefined }, { resolveForChat: () => ({ id: 1, config_dir: null }), environment: () => ({}) } as never) as any;
     vi.useFakeTimers(); const terminal = { approvalFingerprint: null }; const chat = { id: 121, provider: "codex" };

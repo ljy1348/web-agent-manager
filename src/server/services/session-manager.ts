@@ -1037,7 +1037,8 @@ export class SessionManager {
       if (!deliveryUnknown && !chat.busy) setChatBusy(this.database, this.realtime, chatId, false);
       throw error;
     }
-    if (slashCommand) {
+    if (!slashCommand) this.forgetLimitNotice(terminal);
+    else {
       const slash = { sentAt: Date.now(), clearBusy: !chat.busy, worked: false };
       this.slashCommands.set(chatId, slash);
       // 창이 열린 화면은 더 바뀌지 않아 5초 주기 검사만 기다리면 작업 중이 10초 가까이 남는다. 창이 뜰 시간 뒤 한 번 바로 본다.
@@ -1835,15 +1836,16 @@ export class SessionManager {
   // 같은 이유로, "지금 화면에 실제로 떠 있는가"만 봐야 하므로 tmux가 그려주는 현재 스냅샷만 사용한다.
   private detectTerminalApproval(chat: ChatWithProject, terminal: ManagedTerminal, snapshot?: string): void {
     const approvalSnapshot = snapshot ?? this.captureSnapshot(chat.id);
-    const hint = this.adapters.get(chat.provider)?.detectApproval(approvalSnapshot);
+    const adapter = this.adapters.get(chat.provider);
+    const hint = adapter?.detectApproval(approvalSnapshot);
     this.logStateCheck("approval", chat.id, approvalSnapshot, hint ?? null);
     if (!hint) {
       // 화면이 사라진 뒤 같은 명령·플랜 검토가 다시 요청되면 별도 승인으로 처리한다.
       if (/^(tool_permission_prompt|terminal_approval|generic_permission_prompt|plan_sidebar_review):/.test(terminal.approvalFingerprint ?? "")) {
         terminal.approvalFingerprint = null;
       }
-      // 시각이 없는 한도 안내는 다음에 다시 걸려도 문구가 같다. 사라졌다 다시 뜨면 새로 걸린 것이다(#362).
-      if (/^session_limit_notice:.*try again later/is.test(terminal.approvalFingerprint ?? "")) terminal.approvalFingerprint = null;
+      // 시각이 없는 안내는 다음에 다시 걸려도 문구가 같아, 사라지기만 해도 잊는다(#362).
+      if (adapter?.isBusy(approvalSnapshot) || /try again later/i.test(terminal.approvalFingerprint ?? "")) this.forgetLimitNotice(terminal);
       terminal.autoApprovedFingerprint = null;
       terminal.autoApprovedAt = undefined;
       terminal.autoApproveRetryCount = 0;
@@ -1874,6 +1876,12 @@ export class SessionManager {
     // 짧게 기다린 뒤 같은 프롬프트가 여전히 현재 화면 하단에 있는 경우에만 승인 카드로 만든다.
     terminal.approvalVerifyTimer = setTimeout(() => this.confirmTerminalApproval(chat.id, fingerprint), 900);
     terminal.approvalVerifyTimer.unref();
+  }
+
+  // 새 턴이 시작됐으면 지난 한도 안내를 잊는다. 그 뒤에 같은 문구가 뜨면 새로 걸린 것이다(#362, #400).
+  // 시각이 적힌 안내는 화면이 잠깐 가려졌다 다시 보인 것일 수 있어, 사라진 것만으로는 잊지 않는다.
+  private forgetLimitNotice(terminal: ManagedTerminal): void {
+    if (/^(rate_limit_options|session_limit_notice):/.test(terminal.approvalFingerprint ?? "")) terminal.approvalFingerprint = null;
   }
 
   // 같은 승인 화면이 계속 보일 때만 웹 요청을 생성하고 관리자 정책을 적용한다.
