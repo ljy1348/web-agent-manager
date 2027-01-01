@@ -52,7 +52,13 @@ final class AuthenticatedApiClient {
 
     // 인증 세션으로 JSON API를 호출하고 상태 코드와 본문을 반환한다.
     static Response request(Session session, String path, String method, JSONObject body) throws Exception {
+        return request(session, path, method, body, 10_000);
+    }
+
+    // 서버가 할 일이 생길 때까지 붙들고 있는 API는 더 오래 기다린다(#372).
+    static Response request(Session session, String path, String method, JSONObject body, int readTimeoutMs) throws Exception {
         HttpURLConnection connection = open(session.context, session.baseUrl + path, session.cookies, method);
+        connection.setReadTimeout(readTimeoutMs);
         connection.setRequestProperty("x-csrf-token", session.csrfToken);
         return send(connection, body);
     }

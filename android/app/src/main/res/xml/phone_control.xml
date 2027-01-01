@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 채팅의 AI가 휴대폰을 조작하는 접근성 서비스(#372). 쓰지 않는 동안에는 화면 변화를 받지 않게 이벤트는 비워 두고, 조작을 시작할 때 코드에서 켠다. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
+    android:description="@string/phone_control_description"
+    android:notificationTimeout="100"
+    android:settingsActivity="com.webagentmanager.android.MainActivity"
+    android:summary="@string/phone_control_summary" />

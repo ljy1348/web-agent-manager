@@ -22,6 +22,8 @@ public final class WebAgentMessagingService extends FirebaseMessagingService {
     @Override
     public void onMessageReceived(RemoteMessage message) {
         super.onMessageReceived(message);
+        // 휴대폰 조작을 시키려고 깨운 것은 알림으로 띄우지 않는다(#372).
+        if ("phone_wake".equals(message.getData().get("eventType"))) { PhoneControlService.wake(); return; }
         String title = message.getNotification() != null ? message.getNotification().getTitle() : message.getData().get("title");
         String body = message.getNotification() != null ? message.getNotification().getBody() : message.getData().get("body");
         NotificationHelper.show(this, title == null ? "웹 에이전트 관리자" : title, body == null ? "새 알림이 있습니다." : body, message.getData().get(NotificationHelper.EXTRA_CHAT_ID));

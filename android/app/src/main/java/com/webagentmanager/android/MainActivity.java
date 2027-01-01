@@ -5,6 +5,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -18,6 +19,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.WindowInsets;
 import android.view.ViewGroup;
@@ -271,6 +273,8 @@ public final class MainActivity extends Activity {
         runOnUiThread(() -> {
             schedule.finish(attempt, ok, SystemClock.elapsedRealtime());
             planSync();
+            // 기기 인증이나 알림 번호가 정해지면 휴대폰 조작의 상태도 서버에 맞춘다(#372).
+            if (ok) PhoneLink.register(this, PhoneControlService.enabled(this));
         });
     }
 
@@ -333,6 +337,34 @@ public final class MainActivity extends Activity {
         }
     }
 
+    // 채팅의 AI가 이 휴대폰을 조작하게 켜는 방법을 알린다. 앱이 스스로 켤 수 없어 사용자가 접근성 설정에서 켠다(#372).
+    private void showPhoneDialog() {
+        boolean trusted = AppTrustManager.hasRegistration(this);
+        String guide = PhoneControlService.enabled(this)
+                ? "켜져 있습니다. 채팅에서 시키면 AI가 이 휴대폰을 조작합니다. 끄려면 접근성 설정에서 'WAM 휴대폰 조작'을 끄세요."
+                : "채팅에서 시킨 AI가 이 휴대폰을 대신 조작하게 합니다. 다른 앱도 다루고, 결제와 카드 입력은 먼저 묻습니다.\n\n"
+                + "1. '접근성 설정'을 누르고 설치된 앱에서 'WAM 휴대폰 조작'을 켜세요.\n"
+                + (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ? "2. '제한된 설정'이라고 나오면 '앱 정보'를 누르고 오른쪽 위 메뉴에서 '제한된 설정 허용'을 고른 뒤 1번을 다시 하세요.\n" : "")
+                + "\n조작하는 동안 화면 위에 표시가 뜨고, 거기서 바로 멈출 수 있습니다.";
+        if (!trusted) guide = "먼저 앞 화면에서 '이 기기 앱 인증'을 눌러 관리자 계정에 등록하세요.\n\n" + guide;
+        new AlertDialog.Builder(this)
+                .setTitle("휴대폰 조작")
+                .setMessage(guide)
+                .setPositiveButton("접근성 설정", (target, which) -> openSettings(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
+                .setNeutralButton("앱 정보", (target, which) -> openSettings(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null))))
+                .setNegativeButton("닫기", null)
+                .show();
+    }
+
+    // 설정 화면이 없는 기기에서도 앱이 꺼지지 않게 한다.
+    private void openSettings(Intent intent) {
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException missing) {
+            Toast.makeText(this, "휴대폰 설정의 접근성에서 'WAM 휴대폰 조작'을 켜 주세요.", Toast.LENGTH_LONG).show();
+        }
+    }
+
     // 첫 실행 또는 설정 버튼에서 서버 주소 입력 대화상자를 연다.
     private void showServerDialog(boolean required) {
         EditText input = new EditText(this);
@@ -355,6 +387,11 @@ public final class MainActivity extends Activity {
         revokeTrustButton.setText("이 기기 인증 해제");
         revokeTrustButton.setEnabled(AppTrustManager.hasRegistration(this));
         wrapper.addView(revokeTrustButton, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        Button phoneButton = new Button(this);
+        phoneButton.setText(PhoneControlService.enabled(this) ? "휴대폰 조작: 켜짐" : "휴대폰 조작: 꺼짐");
+        phoneButton.setEnabled(!ServerConfig.getBaseUrl(this).isEmpty());
+        phoneButton.setOnClickListener(view -> showPhoneDialog());
+        wrapper.addView(phoneButton, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
                 .setTitle("web-agent-manager 서버")
                 .setMessage("내부망에서 관리자 로그인 후 기기를 인증하면 외부망에서도 내부망 기능을 사용할 수 있습니다.")
