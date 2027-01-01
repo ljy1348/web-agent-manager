@@ -181,7 +181,8 @@ test("양 끝이 모두 줄 밖인 선택도 화면을 벗어난 뒤 그대로 �
   await list.evaluate((el) => { el.scrollTop = 0; }); await expect(page.getByText("[0-0]")).toBeInViewport();
   await push(text(59, 12)); expect(await selection(page)).toBe(picked);
   await page.keyboard.press("Control+c");
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(picked);
+  // 윈도우의 클립보드는 줄바꿈을 CRLF로 바꿔 담는다.
+  expect((await page.evaluate(() => navigator.clipboard.readText())).replaceAll("\r\n", "\n")).toBe(picked);
 });
 
 test("휴대폰에서 포인터를 놓는 신호 없이 손잡이로 대화 밖까지 늘린 선택도 고정된다 (#374)", async ({ page }) => {
