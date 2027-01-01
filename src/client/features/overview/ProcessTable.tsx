@@ -3,6 +3,7 @@ import { useComputerApi } from "../../computer-scope";
 import { bytes } from "../../lib/format";
 import type { Json } from "../../types";
 import { t } from "../../lib/i18n";
+import { stopChatTerminal } from "../../lib/stop-chat";
 
 // 프로세스 표 정렬 키에 맞춰 비교값을 뽑아낸다.
 function processSortValue(process: Json, key: string): string | number {
@@ -112,17 +113,13 @@ export function ProcessTable({ processes, admin }: { processes: Json[]; admin: b
     if (failures.length) window.alert(`${t("일부 프로세스를 종료하지 못했습니다.")}\n\n${failures.join("\n")}`);
   }
   // 채팅 묶음은 PID별 신호 대신 세션 관리자의 정상 터미널 종료 경로를 사용한다.
-  async function stopChatTerminal(group: ProcessGroupRow): Promise<void> {
+  async function stopChat(group: ProcessGroupRow): Promise<void> {
     if (!group.chatId) return;
-    if (!window.confirm(t("\"{name}\" 채팅 터미널을 종료할까요?\n\n진행 중인 작업과 리밋 재개 대기도 함께 종료됩니다.", { name: group.label }))) return;
-    setKillingGroup(group.key);
-    try {
-      await api(`/chats/${group.chatId}/stop`, { method: "POST" });
-    } catch (error: any) {
-      window.alert(error?.message || t("터미널 종료에 실패했습니다."));
-    } finally {
-      setKillingGroup(null);
-    }
+    await stopChatTerminal(group.label, () => {
+      setKillingGroup(group.key);
+      return api(`/chats/${group.chatId}/stop`, { method: "POST" });
+    });
+    setKillingGroup(null);
   }
 
   return <article className="dash-section process-card"><h3>{t("에이전트 프로세스")}</h3><div className="table-wrap"><table><thead><tr>
@@ -148,7 +145,7 @@ export function ProcessTable({ processes, admin }: { processes: Json[]; admin: b
           {admin && <td className="process-actions">
             {/* 시스템 묶음에는 서버 본체와 이를 띄운 watch 프로세스가 들어 있어 종료하면 앱이 내려간다. */}
             {group.kind === "system" ? <span className="muted process-protected">{t("앱 구동에 필요")}</span> : group.kind === "chat" ?
-              <button disabled={killingGroup === group.key} onClick={() => void stopChatTerminal(group)}>{killingGroup === group.key ? t("종료 중…") : t("터미널 종료")}</button> : <>
+              <button disabled={killingGroup === group.key} onClick={() => void stopChat(group)}>{killingGroup === group.key ? t("종료 중…") : t("터미널 종료")}</button> : <>
               <button disabled={killingGroup === group.key} onClick={() => void killGroup(group, false)}>{killingGroup === group.key ? t("종료 중…") : t("묶음 종료")}</button>
               <button className="danger" disabled={killingGroup === group.key} onClick={() => void killGroup(group, true)}>{t("강제")}</button>
             </>}

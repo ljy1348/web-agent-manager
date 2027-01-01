@@ -44,6 +44,7 @@ import { preloadDetail } from "../../lib/detail-views";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { compactProviderLabel, enabledProviders } from "../../lib/providers";
 import { locale, serverLabel, t, tLabel } from "../../lib/i18n";
+import { stopChatTerminal } from "../../lib/stop-chat";
 
 // 맨 위에서 이 픽셀 이내로 스크롤하면 이전 대화를 더 불러온다.
 const TOP_LOAD_THRESHOLD_PX = 200;
@@ -1540,7 +1541,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
         }}>{rewinding ? t("여는 중…") : t("되감기(터미널)")}</button>}
         <button type="button" onClick={() => void handleBackup()}>{t("세션 백업")}</button>
         <hr />
-        {!["stopped", "error"].includes(selectedChat.status) && <button type="button" className="danger" onClick={() => stop(selectedChat.id)}>{structuredChat ? t("세션 종료") : t("터미널 종료")}</button>}
+        {!["stopped", "error"].includes(selectedChat.status) && <button type="button" className="danger" onClick={() => void stopChatTerminal(selectedChat.title, () => stop(selectedChat.id))}>{structuredChat ? t("세션 종료") : t("터미널 종료")}</button>}
         <button type="button" className="danger" onClick={() => void handleDeleteOnly()}>{t("삭제")}</button>
         <button type="button" className="danger" onClick={() => void handleDelete()}>{t("백업 후 삭제")}</button>
   </>;
@@ -1617,7 +1618,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
         </select>}
       {selectedChat && usageSummary}</div></div>{selectedChat && user?.role === "admin" && <div className="workspace-head-actions">
         {!phone && modeTabs}
-        {["stopped", "error"].includes(selectedChat.status) && <button type="button" className="primary" onClick={() => startChat(selectedChat.id)}>{structuredChat ? t("세션 시작") : t("터미널 시작")}</button>}
+        {["stopped", "error"].includes(selectedChat.status) && <button type="button" className="primary" onClick={() => void startChat(selectedChat.id).catch((error: any) => window.alert(error?.message || t("시작하지 못했습니다.")))}>{structuredChat ? t("세션 시작") : t("터미널 시작")}</button>}
         <button type="button" className="icon-button subagent-header-button" aria-label={t("서브 에이전트 관리")} title={t("서브 에이전트 · 스웜 관리")} aria-expanded={subagentOpen} onClick={() => setSubagentOpen(true)}>
           <Bot size={19} aria-hidden="true" />
           {(workingSubagentCounts[selectedChat.id] ?? 0) > 0 && <span className="chat-subagent-badge">{workingSubagentCounts[selectedChat.id]}</span>}

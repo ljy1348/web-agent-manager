@@ -1606,7 +1606,8 @@ function App(): React.ReactElement {
     await apiOn(nodeId, `/session-backups/${id}`, { method: "DELETE" });
     if (activeNodeIdRef.current === nodeId) await loadSessionBackups(projectRef.current?.id);
   }
-  async function stop(id: number): Promise<void> { await api(`/chats/${id}/stop`, { method: "POST" }); await loadCore(); }
+  // 채팅의 터미널을 끈다. 뒤이어 목록을 다시 받지 못한 것은 끄지 못한 것으로 보지 않는다.
+  async function stop(id: number): Promise<void> { await api(`/chats/${id}/stop`, { method: "POST" }); await loadCore().catch(() => undefined); }
   // 진행 중인 응답을 ESC로 중단한다. 서버가 잠시 후 터미널 상태를 다시 확인해 chat_busy를 정리해 알려준다.
   async function interrupt(id: number): Promise<void> { await api(`/chats/${id}/interrupt`, { method: "POST" }); }
   // Shift+Tab을 보내 Claude Code CLI의 기본·auto-accept edits·plan mode를 순환 전환한다.

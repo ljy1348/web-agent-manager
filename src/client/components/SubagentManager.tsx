@@ -12,6 +12,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { DiscussionView, discussionRounds } from "./DiscussionView";
 import { OrchestrationCard, orchestrationActivity, orchestrationTaskActivity } from "./OrchestrationCard";
 import { locale, serverLabel, serverList, t, tLabel } from "../lib/i18n";
+import { stopChatMessage } from "../lib/stop-chat";
 
 interface SubagentManagerProps {
   project: Json;
@@ -152,7 +153,7 @@ function delegationRequestKey(): string {
 
 // 다른 채팅의 살아있는 PTY를 끊기 전에 대상 번호를 보여 확인받는다.
 export function subagentStopConfirmMessage(chatId: number): string {
-  return t("채팅 #{id} 터미널을 종료할까요?\n\n진행 중인 작업이 끊깁니다.", { id: chatId });
+  return stopChatMessage(`#${chatId}`);
 }
 
 function messageRoleLabel(role: string): string {

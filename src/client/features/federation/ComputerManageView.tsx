@@ -7,6 +7,7 @@ import { bytes } from "../../lib/format";
 import { formatNumber, t } from "../../lib/i18n";
 import type { Json, Tab } from "../../types";
 import { CliVersions } from "../overview/CliVersions";
+import { stopChatTerminal } from "../../lib/stop-chat";
 import { ProcessTable } from "../overview/ProcessTable";
 import { TokenUsageSection } from "../overview/TokenUsageSection";
 import { UsageList } from "../overview/UsageList";
@@ -80,18 +81,12 @@ function TerminalSection({ onOpenChat }: { onOpenChat(chatId: number): void }): 
   const api = useComputerApi();
   const { data, error, reload } = useComputerData<{ chats: Json[] }>("/chats?scope=active", STATUS_REFRESH_MS);
   const [opened, setOpened] = useState<number | null>(null);
-  const [status, setStatus] = useState("");
   const chats = (data?.chats ?? []).filter((chat) => ["starting", "running", "resuming", "stopping"].includes(chat.status));
 
-  // 진행 중인 작업도 함께 끝나므로 먼저 묻는다.
-  async function stop(chat: Json): Promise<void> {
-    if (!window.confirm(t("\"{title}\" 채팅의 터미널을 종료할까요?\n\n진행 중인 작업도 함께 끝납니다.", { title: chat.title }))) return;
-    setStatus("");
-    try { await api(`/chats/${chat.id}/stop`, { method: "POST" }); reload(); } catch (caught: any) { setStatus(caught?.message || t("종료하지 못했습니다.")); }
-  }
+  const stop = (chat: Json): Promise<void> => stopChatTerminal(chat.title, async () => { await api(`/chats/${chat.id}/stop`, { method: "POST" }); reload(); });
 
   return <>
-    {(error || status) && <p className="error-text" role="alert">{error || status}</p>}
+    {error && <p className="error-text" role="alert">{error}</p>}
     {data && !chats.length && <p className="muted">{t("열려 있는 터미널이 없습니다.")}</p>}
     <ul className="computer-manage-list">{chats.map((chat) => <li key={chat.id}>
       <div className="computer-manage-row">
