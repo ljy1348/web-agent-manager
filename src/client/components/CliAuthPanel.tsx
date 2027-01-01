@@ -108,8 +108,10 @@ export function CliAuthPanel({ open, user, socket, onClose, onRequireOpen, onPen
 
   // 계정 슬롯을 지운다. 인증이 든 폴더까지 지울지는 따로 확인받는다(되돌릴 수 없음).
   async function removeAccount(account: Json): Promise<void> {
-    if (!window.confirm(t("'{name}' 계정을 목록에서 제거할까요?", { name: serverLabel(account.label) }))) return;
-    const removeFiles = window.confirm(t("이 계정 폴더에 저장된 인증 정보도 함께 삭제할까요?\n\n확인을 누르면 폴더가 완전히 삭제되어 되돌릴 수 없습니다. 취소를 누르면 목록에서만 제거하고 폴더는 남겨둡니다."));
+    // 다른 계정으로 옮긴 채팅이 이 계정에 남겨 둔 대화가 있으면 어떻게 되는지 함께 알린다(#435).
+    const saved = account.savedConversations ? `\n\n${t("이 계정에서 나누던 앞 대화 {count}개는 백업한 뒤 제거합니다. 백업에서 복원하면 기본 계정의 채팅이 됩니다.", { count: account.savedConversations })}` : "";
+    if (!window.confirm(t("'{name}' 계정을 목록에서 제거할까요?", { name: serverLabel(account.label) }) + saved)) return;
+    const removeFiles = window.confirm(t("이 계정 폴더에 저장된 인증 정보와 대화 기록도 함께 삭제할까요?\n\n확인을 누르면 폴더가 완전히 삭제되어 되돌릴 수 없습니다. 취소를 누르면 목록에서만 제거하고 폴더는 남겨둡니다."));
     setError("");
     try {
       await api(`/agent-accounts/${account.id}${removeFiles ? "?removeFiles=1" : ""}`, { method: "DELETE" });

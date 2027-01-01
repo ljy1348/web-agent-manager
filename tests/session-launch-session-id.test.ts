@@ -16,7 +16,7 @@ let ptyExitCallback: ((event: { exitCode: number; signal?: number }) => void) | 
 vi.mock("node:child_process", () => ({ spawnSync: spawnSyncMock, execFile: vi.fn() }));
 vi.mock("node-pty", () => ({ spawn: ptySpawnMock }));
 
-const { openDatabase } = await import("../src/server/core/database");
+const { chatConversations, openDatabase } = await import("../src/server/core/database");
 const { SessionManager, exitReason } = await import("../src/server/services/session-manager");
 const { setTerminalBackend } = await import("../src/server/services/direct-terminal");
 
@@ -295,6 +295,36 @@ describe("SessionManager 새 세션 ID 예약", () => {
     else fs.writeFileSync(file, "other");
     expect(manager.assignAccount(chatId, null, user)).toEqual({ resumed: provider === "codex", lost: provider !== "codex" });
     expect(database.prepare("SELECT history_file FROM chats").pluck().get()).toBe(provider === "codex" ? file + ".zst" : null);
+    manager.close(); database.close();
+  });
+
+  it("한 계정에서 나눈 대화가 여럿이어도 계정을 바꿀 수 있고, 되돌아오면 마지막 대화를 잇는다 (#435)", () => {
+    const { accounts, database, manager, chatId, setStoredHistory } = buildManager("codex", false); const work = accounts.create("codex", "work").id;
+    setStoredHistory("first"); manager.assignAccount(chatId, work, user);
+    // 첫 계정에 적어 둔 대화가 있는데 채팅이 그 계정의 새 대화를 갖게 된 상태다.
+    database.prepare("UPDATE chats SET account_id = ?").run(accounts.defaultAccount("codex").id); setStoredHistory("later");
+    expect(manager.assignAccount(chatId, work, user)).toEqual({ resumed: false, lost: false });
+    expect(manager.assignAccount(chatId, null, user)).toEqual({ resumed: true, lost: false }); expect(database.prepare("SELECT provider_session_id FROM chats").pluck().get()).toBe("later");
+    // 앞의 대화도 이 채팅의 것으로 남아 있다.
+    expect(chatConversations(database, { provider: "codex", sessionId: "first" })).toMatchObject([{ chat_id: chatId, active: 0 }]);
+    manager.close(); database.close();
+  });
+
+  it("잠시 읽지 못한 대화는 새 대화로 시작해도 이 채팅의 것으로 남긴다 (#435)", () => {
+    const { accounts, database, manager, chatId, setStoredHistory } = buildManager("grok", false); const file = setStoredHistory("first"); const summary = path.join(path.dirname(file), "summary.json");
+    manager.assignAccount(chatId, accounts.create("grok", "work").id, user); fs.renameSync(summary, `${summary}.away`);
+    expect(manager.assignAccount(chatId, null, user)).toEqual({ resumed: false, lost: true }); expect(chatConversations(database, { provider: "grok", sessionId: "first" })).toMatchObject([{ chat_id: chatId, active: 0 }]);
+    manager.close(); database.close();
+  });
+
+  it("적어 둔 사이 채팅의 폴더를 옮겼으면, 되돌아올 때 대화가 기억하는 폴더도 옮긴다 (#267, #435)", () => {
+    const { accounts, database, manager, chatId, projectPath, setStoredHistory } = buildManager("grok", false); const file = setStoredHistory("first"); const work = accounts.create("grok", "work").id;
+    const relocateSession = vi.fn((_session: object, _from: string, _to: string): string => `${file}.moved`); Object.assign((manager as any).getAdapter("grok"), { relocateSession });
+    // 폴더가 그대로면 건드리지 않는다.
+    manager.assignAccount(chatId, work, user); manager.assignAccount(chatId, null, user); expect(relocateSession).not.toHaveBeenCalled();
+    manager.assignAccount(chatId, work, user); const moved = fs.mkdtempSync(path.join(os.tmpdir(), "wam-moved-")); temporaryDirectories.push(moved); database.prepare("UPDATE chats SET worktree_path = ?").run(moved);
+    expect(manager.assignAccount(chatId, null, user)).toEqual({ resumed: true, lost: false }); expect(relocateSession).toHaveBeenCalledExactlyOnceWith({ sessionId: "first", historyFile: file }, projectPath, moved);
+    expect(database.prepare("SELECT history_file FROM chats").pluck().get()).toBe(`${file}.moved`);
     manager.close(); database.close();
   });
 

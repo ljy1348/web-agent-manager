@@ -5,10 +5,10 @@ import { ApiError, apiOn } from "../api";
 import { useComputerApi } from "../computer-scope";
 import { useDialogHistory } from "../lib/dialog-history";
 import { confirmRestore, restoreWarning, type RestoredBackup } from "../lib/backup-restore";
-import { formatDate, t } from "../lib/i18n";
+import { formatDate, serverLabel, t } from "../lib/i18n";
 
 interface SearchHit { messageId: string; role: "user" | "assistant"; createdAt: string; snippet: string }
-interface SearchResult { chatId: number | null; title: string; provider: string; projectId: number | null; projectName: string; updatedAt: string; titleMatch: boolean; count: number; hits: SearchHit[]; backup?: { id: string; backedUpAt: string } }
+interface SearchResult { chatId: number | null; title: string; provider: string; projectId: number | null; projectName: string; updatedAt: string; titleMatch: boolean; count: number; hits: SearchHit[]; backup?: { id: string; backedUpAt: string }; earlierAccount?: string }
 interface SearchResponse { terms: string[]; results: SearchResult[]; truncated: boolean; indexing: boolean; indexedAt: string | null }
 
 // 찾아볼 컴퓨터. projectId는 지금 프로젝트와 같은 프로젝트가 그 컴퓨터에 있을 때만 있다.
@@ -116,7 +116,8 @@ export function ChatSearchDialog({ project, places, providerLabel, onClose, onOp
   async function openResult(result: PlacedResult, messageId: string | null): Promise<void> {
     const { nodeId } = result.place;
     const { chatId, backup } = result;
-    if (!backup) return chatId === null ? undefined : dismiss(() => onOpen(chatId, messageId, nodeId));
+    // 앞 계정에서 나눈 글은 지금 대화에 없어 채팅만 연다.
+    if (!backup) return chatId === null ? undefined : dismiss(() => onOpen(chatId, result.earlierAccount === undefined ? messageId : null, nodeId));
     if ((restore && !restore.error) || !confirmRestore()) return;
     const { id } = backup;
     setRestore({ id });
@@ -151,10 +152,10 @@ export function ChatSearchDialog({ project, places, providerLabel, onClose, onOp
       {missed.length > 0 && <div className={results.length ? "chat-search-missed" : "error"} role="alert">{missed.map(({ place, error }) => <div key={placeKey(place)}>{everywhere.length > 1 ? `${place.computer}: ${error}` : error}</div>)}</div>}
       <p className="chat-search-status" role="status">{status}</p>
       <div className="chat-search-results">
-        {results.map((result) => <article key={`${placeKey(result.place)}:${result.backup?.id ?? result.chatId}`}>
+        {results.map((result) => <article key={`${placeKey(result.place)}:${result.backup?.id ?? result.chatId}${result.earlierAccount === undefined ? "" : `:${result.hits[0]?.messageId}`}`}>
           <button type="button" className="chat-search-chat" onClick={() => void openResult(result, null)}>
             <strong><Marked text={result.title} terms={terms} /></strong>
-            <span>{everywhere.length > 1 && <em>{result.place.computer}</em>}{result.backup && <em>{t("백업")}</em>}{result.projectName} · {providerLabel(result.provider)} · {shortDate(result.hits[0]?.createdAt || result.updatedAt)}</span>
+            <span>{everywhere.length > 1 && <em>{result.place.computer}</em>}{result.backup && <em>{t("백업")}</em>}{result.earlierAccount !== undefined && <em>{t("앞 계정 {name}의 대화", { name: serverLabel(result.earlierAccount) })}</em>}{result.projectName} · {providerLabel(result.provider)} · {shortDate(result.hits[0]?.createdAt || result.updatedAt)}</span>
           </button>
           {result.hits.map((hit) => <button type="button" className="chat-search-hit" key={hit.messageId} onClick={() => void openResult(result, hit.messageId)}>
             <b>{hit.role === "user" ? t("나") : providerLabel(result.provider)}</b><span><Marked text={hit.snippet} terms={terms} /></span>

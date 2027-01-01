@@ -7,6 +7,7 @@ import { writeAudit } from "../core/audit";
 import type { AgentAccountService } from "../services/agent-accounts";
 import type { CliAuthManager } from "../services/cli-auth";
 import type { UsageMonitor } from "../services/usage-monitor";
+import type { SessionBackupService } from "../services/session-backups";
 import type { SessionManager } from "../services/session-manager";
 import type { AgentAccountSummary, Provider, UsageMonitorScope } from "../../shared/types";
 import { TextError } from "../core/text-error";
@@ -22,6 +23,7 @@ export function createAgentAccountRouter(
   cliAuth: CliAuthManager,
   usage: UsageMonitor,
   sessions: SessionManager,
+  backups: Pick<SessionBackupService, "backupAccountConversations">,
 ): Router {
   const router = Router();
 
@@ -34,6 +36,7 @@ export function createAgentAccountRouter(
         ...account,
         authenticated: authenticated.get(`${account.provider}:${account.id}`) ?? false,
         chatCount: accounts.chatCount(account.id),
+        savedConversations: accounts.savedConversationCount(account.id),
       }));
       response.json({ accounts: summaries, usageScope: accounts.usageScope() });
     } catch (error) {
@@ -70,7 +73,7 @@ export function createAgentAccountRouter(
     try {
       const id = Number(request.params.id);
       const removeFiles = request.query.removeFiles === "1";
-      accounts.remove(id, removeFiles);
+      accounts.remove(id, removeFiles, (accountId) => backups.backupAccountConversations(accountId, request.authUser!.id));
       usage.applyScopeChange();
       writeAudit(database, request.authUser!.id, "agent_account.delete", "agent_account", id, { removeFiles });
       response.status(204).end();

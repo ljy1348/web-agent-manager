@@ -44,7 +44,7 @@ async function mockApi(page: Page) {
       if (state.unsupported) return route.fulfill({ status: 404, json: { error: "채팅을 찾을 수 없습니다." } });
       state.searches.push(url.search);
       const q = url.searchParams.get("q")!;
-      const found = q.includes("환불") ? [{ chatId: null, title: "지운 환불 채팅", provider: "claude", projectId: 1, projectName: "shop-web", updatedAt: "2026-12-20 01:00:00", titleMatch: true, count: 1, hits: [{ messageId: "x1", role: "user", createdAt: "2026-12-20T00:00:00.000Z", snippet: "환불 화면" }], backup: { id: "b1", backedUpAt: "2026-12-21T00:00:00.000Z" } }] : q.includes("결제") ? [
+      const found = q.includes("옮긴") ? [{ chatId: 2, title: "로그인 화면 정리", provider: "codex", projectId: 1, projectName: "shop-web", updatedAt: "2026-12-20 01:00:00", titleMatch: false, count: 1, earlierAccount: "회사 계정", hits: [{ messageId: "earlier", role: "assistant", createdAt: "2026-12-10T05:00:00.000Z", snippet: "옮긴 계정에서 나눈 답변" }] }] : q.includes("환불") ? [{ chatId: null, title: "지운 환불 채팅", provider: "claude", projectId: 1, projectName: "shop-web", updatedAt: "2026-12-20 01:00:00", titleMatch: true, count: 1, hits: [{ messageId: "x1", role: "user", createdAt: "2026-12-20T00:00:00.000Z", snippet: "환불 화면" }], backup: { id: "b1", backedUpAt: "2026-12-21T00:00:00.000Z" } }] : q.includes("결제") ? [
         { chatId: 1, title: "주문 중복 막기", provider: "claude", projectId: 1, projectName: "shop-web", updatedAt: "2026-12-20 01:00:00", titleMatch: false, count: 41, hits: [
           { messageId: `m${FOUND}`, role: "assistant", createdAt: "2026-12-01T05:00:00.000Z", snippet: "중복 결제는 멱등 키로 막았습니다." },
           { messageId: "m6", role: "assistant", createdAt: "2026-12-01T00:06:00.000Z", snippet: `…${LINE.repeat(2)}…` },
@@ -169,6 +169,12 @@ test("검색에서 백업을 되돌리면 채팅 목록과 백업 목록에도 �
   await expect(page.getByText("되돌린 환불 채팅").first()).toBeVisible();
   expect(state.restores).toBe(1);
   expect(state.backupLists).toBe(before + 1);
+});
+
+test("계정을 바꾸기 전에 나눈 대화는 어느 계정인지 보이고, 누르면 복원하지 않고 그 채팅을 연다 (#435)", async ({ page }) => {
+  const state = await mockApi(page); await page.goto("/?chat=1"); await expect(page.getByText("마지막 답")).toBeVisible(); const dialog = page.getByRole("dialog", { name: "대화 검색" });
+  await openSearch(page); await dialog.getByLabel("찾을 말").fill("옮긴"); await expect(dialog.getByText("앞 계정 회사 계정의 대화")).toBeVisible();
+  await dialog.getByRole("button", { name: /옮긴 계정에서 나눈 답변/ }).click(); await expect(dialog).toBeHidden(); await expect(page).toHaveURL(/chat=2/); await expect(page.getByText("로그인 화면을 정리해줘")).toBeVisible(); expect(state.restores).toBe(0);
 });
 
 test("프로젝트 하나로 좁히고, 이전 버전 컴퓨터에서는 업데이트를 안내한다", async ({ page }) => {

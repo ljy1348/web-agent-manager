@@ -17,7 +17,7 @@ const REFRESH_AFTER_MS = 60_000;
 
 export interface SearchHit { messageId: string; role: "user" | "assistant"; createdAt: string; snippet: string }
 // 백업으로만 남아 채팅 행이 없으면 chatId가 null이다.
-export interface SearchResult { chatId: number | null; title: string; provider: Provider; projectId: number | null; projectName: string; updatedAt: string; titleMatch: boolean; count: number; hits: SearchHit[]; backup?: { id: string; backedUpAt: string } }
+export interface SearchResult { chatId: number | null; title: string; provider: Provider; projectId: number | null; projectName: string; updatedAt: string; titleMatch: boolean; count: number; hits: SearchHit[]; backup?: { id: string; backedUpAt: string }; earlierAccount?: string }
 export interface SearchResponse { terms: string[]; results: SearchResult[]; truncated: boolean; indexing: boolean; indexedAt: string | null }
 
 // 지난 대화 내용에서 글을 찾는다. 색인은 별도 파일이고 원본은 공급자의 대화 기록이다(#162).
@@ -104,7 +104,7 @@ export class ChatSearchService {
     `).all(searchExpression(terms), JSON.stringify([...visible.keys()]), MAX_MATCHES + 1) as Array<{ session: string; message_id: string; role: "user" | "assistant"; created_at: string; text: string }>;
     const results = new Map<string, SearchResult>();
     const entry = (item: VisibleConversation): SearchResult => {
-      const found = results.get(item.key) ?? { chatId: item.chatId, title: item.title || "제목 없음", provider: item.provider, projectId: item.projectId, projectName: item.projectName, updatedAt: item.updatedAt, titleMatch: false, count: 0, hits: [], ...(item.backup ? { backup: { id: item.backup.id, backedUpAt: item.backup.backedUpAt } } : {}) };
+      const found = results.get(item.key) ?? { chatId: item.chatId, title: item.title || "제목 없음", provider: item.provider, projectId: item.projectId, projectName: item.projectName, updatedAt: item.updatedAt, titleMatch: false, count: 0, hits: [], ...(item.backup ? { backup: { id: item.backup.id, backedUpAt: item.backup.backedUpAt } } : {}), ...(item.earlierAccount === undefined ? {} : { earlierAccount: item.earlierAccount }) };
       results.set(item.key, found);
       return found;
     };
@@ -116,7 +116,8 @@ export class ChatSearchService {
       found.count += 1;
       if (found.hits.length < HITS_PER_CHAT) found.hits.push({ messageId: row.message_id, role: row.role, createdAt: row.created_at, snippet: searchSnippet(row.text, terms) });
     }
-    for (const item of visible.values()) if (terms.every((term) => normalizeSearchText(item.title ?? "").includes(term))) entry(item).titleMatch = true;
+    // 앞 계정의 대화는 제목이 지금 채팅과 같아 글이 맞을 때만 보인다.
+    for (const item of visible.values()) if (item.earlierAccount === undefined && terms.every((term) => normalizeSearchText(item.title ?? "").includes(term))) entry(item).titleMatch = true;
     const ordered = [...results.values()].sort((left, right) => Number(right.titleMatch) - Number(left.titleMatch) || (right.hits[0]?.createdAt ?? "").localeCompare(left.hits[0]?.createdAt ?? ""));
     return { ...state, results: ordered.slice(0, MAX_CHATS), truncated: rows.length > MAX_MATCHES || ordered.length > MAX_CHATS };
   }

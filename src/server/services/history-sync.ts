@@ -28,6 +28,9 @@ import { restMs } from "../core/startup-progress";
 import { runningLoop, RUNNING_LOOPS } from "./chat-loops";
 import { INTERRUPTED_BY_USER, isUserTurn, matchesQuestion, recordTurnEnds, resumeTurnResults, settleTurns, type TurnResult } from "./turn-results";
 
+// 새 대화를 이어 붙일 빈 채팅의 조건. 공급자와 계정을 차례로 넣는다. 다른 계정에서 생긴 대화를 붙이면 채팅의 계정이 뒤바뀐다(#435).
+const BLANK_CHAT = "c.provider = ? AND c.provider_session_id IS NULL AND (c.account_id = ? OR c.account_id IS NULL)";
+
 // 세션 저장소 아래의 JSONL 파일을 재귀적으로 찾는다. Task 도구로 뜬 서브에이전트 기록
 // (`<세션ID>/subagents/agent-*.jsonl`)은 내부 레코드에 자기 고유 ID 없이 부모 세션의 sessionId를
 // 그대로 들고 있어, 이걸 포함해서 스캔하면 persist()가 "같은 세션"으로 보고 부모 채팅의
@@ -742,8 +745,9 @@ export class HistorySynchronizer {
         if (this.database.prepare("SELECT 1 FROM chat_conversations WHERE provider = ? AND provider_session_id = ?").get(session.provider, session.sessionId)) return null;
       }
       // worktree 채팅은 프로젝트 경로가 아니라 worktree 경로로 찾아야 아래 경로 매칭에서 놓치지 않는다.
+      // 밖에서 만든 대화가 같은 폴더에 먼저 등록됐을 수 있어, 그 폴더의 마지막 채팅이 아니라 비어 있는 채팅을 찾는다.
       if (!chat && worktreeOwner) {
-        chat = this.database.prepare("SELECT id FROM chats WHERE id = ? AND provider_session_id IS NULL").get(worktreeOwner.id) as { id: number } | undefined;
+        chat = this.database.prepare(`SELECT c.id FROM chats c WHERE ${BLANK_CHAT} AND c.worktree_path = ? ORDER BY c.id DESC LIMIT 1`).get(session.provider, accountId, normalizedPath) as { id: number } | undefined;
       }
       if (!chat) {
         // 일반 웹 채팅도 실제로 전달한 첫 프롬프트를 짧게 영속 보존한다. Codex처럼 새 session ID를
@@ -758,10 +762,10 @@ export class HistorySynchronizer {
             FROM chat_history_claims h
             JOIN chats c ON c.id = h.chat_id
             JOIN projects p ON p.id = c.project_id
-            WHERE c.provider = ? AND c.provider_session_id IS NULL AND p.path = ?
-              AND c.worktree_path IS NULL AND (c.account_id = ? OR c.account_id IS NULL)
+            WHERE ${BLANK_CHAT} AND p.path = ?
+              AND c.worktree_path IS NULL
               AND c.status IN ('starting', 'running', 'resuming', 'stopped')
-          `).all(session.provider, normalizedPath, accountId) as Array<{ id: number; createdAt: string; prompt: string }>;
+          `).all(session.provider, accountId, normalizedPath) as Array<{ id: number; createdAt: string; prompt: string }>;
           const firstUserAt = Date.parse(firstUserMessage.createdAt);
           const matched = claims
             .filter((candidate) => promptsMatch(firstUserMessage.content, candidate.prompt))
@@ -783,10 +787,10 @@ export class HistorySynchronizer {
             FROM delegations d
             JOIN chats c ON c.id = d.target_chat_id
             JOIN projects p ON p.id = c.project_id
-            WHERE c.provider = ? AND c.provider_session_id IS NULL AND p.path = ?
+            WHERE ${BLANK_CHAT} AND p.path = ?
               AND c.worktree_path IS NULL AND d.status IN ('pending', 'sent')
             ORDER BY d.created_at DESC, d.rowid DESC
-          `).all(session.provider, normalizedPath) as Array<{ id: number; deliveredPrompt: string }>;
+          `).all(session.provider, accountId, normalizedPath) as Array<{ id: number; deliveredPrompt: string }>;
           const firstUserRaw = session.messages.find((message) => message.role === "user")?.content ?? "";
           const matched = candidates.find((candidate) => promptsMatch(firstUserRaw, candidate.deliveredPrompt));
           if (matched) chat = { id: matched.id };
@@ -803,14 +807,14 @@ export class HistorySynchronizer {
         // 상태끼리는 기존 FIFO를 유지해 동시에 시작된 세션을 오래된 순서로 스캔해도 회전하지 않게 한다.
         chat = this.database.prepare(`
           SELECT c.id FROM chats c JOIN projects p ON p.id = c.project_id
-          WHERE c.provider = ? AND c.provider_session_id IS NULL AND p.path = ? AND c.worktree_path IS NULL
+          WHERE ${BLANK_CHAT} AND p.path = ? AND c.worktree_path IS NULL
           ORDER BY
             CASE WHEN c.status IN ('starting', 'resuming', 'running') THEN 0 ELSE 1 END,
             c.busy DESC,
             c.created_at ASC,
             c.id ASC
           LIMIT 1
-        `).get(session.provider, normalizedPath) as { id: number } | undefined;
+        `).get(session.provider, accountId, normalizedPath) as { id: number } | undefined;
       }
       // 공급자가 주는 더 나은 표시 제목(displayTitle: Claude는 claude --resume 화면과 같은 CLI 표시
       // 이름, 없으면 aiTitle)이 있으면 그걸, 없으면 원래대로 첫 메시지 기반 제목을 쓴다.

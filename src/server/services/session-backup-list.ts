@@ -54,9 +54,10 @@ export function readBackupFolder(root: string): BackupFolder {
 }
 
 // 검색에 보일 대화. backup이 있으면 원본이 없어 백업으로 보이고, chatId는 채팅 행이 남아 있을 때만 있다.
-export interface VisibleConversation { key: string; provider: Provider; title: string | null; chatId: number | null; historyFile: string | null; projectId: number | null; projectName: string; updatedAt: string; backup: ChatBackupMetadata | null }
+// earlierAccount는 채팅이 다른 계정으로 옮기기 전에 나눈 대화의 계정 이름이다(#435). 채팅을 열어도 그 글로는 갈 수 없다.
+export interface VisibleConversation { key: string; provider: Provider; title: string | null; chatId: number | null; historyFile: string | null; projectId: number | null; projectName: string; updatedAt: string; backup: ChatBackupMetadata | null; earlierAccount?: string }
 
-interface ConversationRow { id: number; provider: Provider; provider_session_id: string | null; title: string | null; history_file: string | null; updated_at: string; project_id: number; project_name: string; visible: number }
+interface ConversationRow { id: number; active: number; account_label: string | null; provider: Provider; provider_session_id: string | null; title: string | null; history_file: string | null; updated_at: string; project_id: number; project_name: string; visible: number }
 
 // 대화마다 채팅으로 보일지, 백업으로 보일지, 보이지 않을지를 정한다. 색인과 검색이 함께 쓴다(#405).
 // 채팅 행이 남아 있으면 백업에도 그 채팅의 조건(위임, 지운 프로젝트, 지우는 중)을 그대로 적용한다.
@@ -64,9 +65,9 @@ interface ConversationRow { id: number; provider: Provider; provider_session_id:
 export function visibleConversations(database: Database.Database, root: string, isHidden: (provider: Provider, historyFile: string) => boolean = () => false): Map<string, VisibleConversation> {
   const orphans = new Map(readBackupFolder(root).latest);
   const result = new Map<string, VisibleConversation>();
-  const rows = database.prepare(`SELECT c.id, c.provider, c.provider_session_id, c.title, c.history_file, c.updated_at, c.project_id, p.name AS project_name,
+  const rows = database.prepare(`SELECT c.id, s.active, a.label AS account_label, s.provider, s.provider_session_id, c.title, s.history_file, c.updated_at, c.project_id, p.name AS project_name,
     (c.origin = 'user' AND c.delete_requested_at IS NULL AND p.active = 1) AS visible
-    FROM chats c JOIN projects p ON p.id = c.project_id ORDER BY c.updated_at DESC`).all() as ConversationRow[];
+    FROM chat_conversations s JOIN chats c ON c.id = s.chat_id JOIN projects p ON p.id = c.project_id LEFT JOIN agent_accounts a ON a.id = s.account_id ORDER BY c.updated_at DESC`).all() as ConversationRow[];
   for (const row of rows) {
     // 세션 번호를 아직 모르는 채팅은 채팅 번호로 구분한다.
     const key = row.provider_session_id ? sessionKey(row.provider, row.provider_session_id) : `chat:${row.id}`;
@@ -76,7 +77,7 @@ export function visibleConversations(database: Database.Database, root: string, 
     // 원본이 없는 채팅은 열어도 비어 있으므로 되돌릴 수 있는 백업을 대신 보여준다.
     const backup = saved && !hasOriginal(row.history_file) ? saved : null;
     if (!backup && row.history_file && isHidden(row.provider, row.history_file)) continue;
-    result.set(key, { key, provider: row.provider, title: row.title, chatId: row.id, historyFile: row.history_file, projectId: row.project_id, projectName: row.project_name, updatedAt: row.updated_at, backup });
+    result.set(key, { key, provider: row.provider, title: row.title, chatId: row.id, historyFile: row.history_file, projectId: row.project_id, projectName: row.project_name, updatedAt: row.updated_at, backup, ...(row.active ? {} : { earlierAccount: row.account_label ?? "" }) });
   }
   const projects = new Map((database.prepare("SELECT id, name, path, active FROM projects").all() as Array<{ id: number; name: string; path: string; active: number }>).map((project) => [project.path, project]));
   for (const [key, backup] of orphans) {

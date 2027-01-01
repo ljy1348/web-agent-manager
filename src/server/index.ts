@@ -652,7 +652,7 @@ async function main(): Promise<void> {
   app.use("/api", createCliPromptRouter(database, cliPrompts, () => { chatBrowser.releaseAuto(); chatPhones.releaseAuto(); return browserComputers.allowanceChanged(); }));
   app.use("/api", createAgentIntegrationRouter(database, agentIntegrations));
   app.use("/api", createCliAuthRouter(database, cliAuth));
-  app.use("/api", createAgentAccountRouter(database, accounts, cliAuth, usage, sessions));
+  app.use("/api", createAgentAccountRouter(database, accounts, cliAuth, usage, sessions, backups));
   app.use("/api", createAgentDelegationRouter(database, agentBridge, nativeSubagents, history, workRouter));
   app.use("/api", createOperationsRouter(database, approvals, usage, metrics, slack, ntfy, adapters, idleChatReaper, undefined, cliUpdates, codexShadow, systemSecurity));
   app.use("/api", createMobileRouter(database, usage, metrics, fcm, adapters));

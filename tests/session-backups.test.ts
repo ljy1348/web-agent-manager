@@ -177,25 +177,46 @@ function prepareSearch(provider: Provider, separate = false) {
 }
 
 describe("세션 백업/삭제/복원", () => {
-  it.each(["claude", "codex", "grok"] as const)("%s 앞 계정의 대화를 복원하면 새 채팅만 그 대화를 소유한다 (#435)", (provider) => {
+  it.each(["claude", "codex", "grok"] as const)("%s 앞 계정의 대화는 원본이 있으면 가진 채팅을 열고, 없을 때만 새 채팅으로 복원한다 (#435)", (provider) => {
     const { service, addChat, switchAway, projectId, account, database } = prepareSearch(provider, true);
     const { chatId, file, session } = addChat();
     const backup = service.backupChat(chatId, 1);
     switchAway(chatId);
     expect.soft(service.listProjectBackups(projectId)[0].chatExists).toBe(true);
+    // 새 채팅을 만들면 그 채팅이 대화를 가져가, 계정을 되돌려도 이어 갈 수 없다.
+    expect(service.restoreBackup(backup.id, 1)).toMatchObject({ chat: { id: chatId }, resumable: true }); expect(service.sessionIds(chatId)).toEqual([session]); expect(database.prepare("SELECT COUNT(*) FROM chats").pluck().get()).toBe(1);
+    fs.rmSync(file);
     const restored = service.restoreBackup(backup.id, 1).chat;
     expect(restored.id).not.toBe(chatId);
-    expect.soft(restored).toMatchObject({ account_id: account.id, history_file: file });
+    expect.soft(restored).toMatchObject({ account_id: account.id }); expect.soft(fs.realpathSync(String(restored.history_file))).toBe(fs.realpathSync(file));
     expect.soft(service.sessionIds(chatId)).toEqual([]);
     service.deleteChat(chatId, 1);
     expect(fs.existsSync(file)).toBe(true);
     expect(database.prepare("SELECT id FROM chats WHERE provider_session_id = ?").pluck().get(session)).toBe(restored.id);
   });
 
+  it.each(["claude", "codex", "grok"] as const)("%s 계정을 지우기 전에, 다른 계정으로 옮긴 채팅이 남겨 둔 대화를 백업하고 못 하면 지우지 않는다 (#435)", (provider) => {
+    const { service, addChat, switchAway, accounts, account, database, projectId, update, find } = prepareSearch(provider, true);
+    const { chatId, file, session } = addChat(); switchAway(chatId); expect([accounts.chatCount(account.id), accounts.savedConversationCount(account.id)]).toEqual([0, 1]);
+    const backUp = (id: number): void => service.backupAccountConversations(id, 1);
+    const broken = vi.spyOn(service as any, "backupConversation").mockImplementationOnce(() => { throw new Error("디스크가 가득 찼습니다."); });
+    expect(() => accounts.remove(account.id, true, backUp)).toThrow("디스크가 가득"); broken.mockRestore(); expect(accounts.get(account.id)).toBeTruthy(); expect(fs.existsSync(file)).toBe(true); expect(service.sessionIds(chatId)).toEqual([session]);
+    accounts.remove(account.id, true, backUp); expect(fs.existsSync(file)).toBe(false);
+    const [backup] = service.listProjectBackups(projectId); expect(backup).toMatchObject({ providerSessionId: session, chatExists: false }); update(); expect(find()).toMatchObject([{ chatId: null, backup: { id: backup.id } }]);
+  });
+
+  it.each(["claude", "codex", "grok"] as const)("%s 앞 계정의 대화는 백업이 없어도 가진 채팅으로 찾고, 어느 계정의 대화인지 알린다 (#435)", (provider) => {
+    const { addChat, switchAway, account, database, update, find, search } = prepareSearch(provider, true);
+    const { chatId } = addChat(); switchAway(chatId); update(); expect(find()).toMatchObject([{ chatId, earlierAccount: account.label }]); expect(find()[0]!.backup).toBeUndefined();
+    database.prepare("UPDATE chats SET title = '제목으로만 찾기'").run(); expect(search.search("제목으로만").results).toMatchObject([{ chatId, titleMatch: true, hits: [] }]);
+    // 채팅을 지우는 중이면 앞 계정의 대화도 나오지 않는다.
+    database.exec("UPDATE chats SET delete_requested_at = CURRENT_TIMESTAMP"); expect(find()).toEqual([]);
+  });
+
   it("백업한 계정을 지운 뒤에는 기본 계정으로 되돌린다 (#435)", () => {
     const { service, addChat, accounts, account, database } = prepareSearch("claude", true);
     const { chatId } = addChat(); const backup = service.backupChat(chatId, 1); service.deleteChat(chatId, 1);
-    accounts.remove(account.id, true);
+    accounts.remove(account.id, true, (id) => service.backupAccountConversations(id, 1));
     // 시험이 실제 ~/.claude에 쓰지 않게, 기본 계정의 폴더를 임시 폴더로 바꿔 둔다.
     const base = accounts.defaultAccount("claude"); const home = path.join(path.dirname(account.config_dir!), "default");
     database.prepare("UPDATE agent_accounts SET config_dir = ? WHERE id = ?").run(home, base.id);

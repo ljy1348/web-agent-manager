@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import * as pty from "node-pty";
 import type { IPty } from "node-pty";
 import { configuredExecutable } from "../core/windows-command";
@@ -19,7 +20,7 @@ import type { AgentAccountService } from "./agent-accounts";
 import type { CredentialVault } from "./credential-vault";
 import { writeAudit } from "../core/audit";
 import type { OpenElsewhere } from "../../shared/cross-session";
-import { stripAnsi } from "../core/security";
+import { canonicalPath, stripAnsi } from "../core/security";
 import { setChatBusy } from "../core/chat-busy";
 import { createLogger } from "../core/logger";
 import { promptsMatch } from "../core/prompt-match";
@@ -847,14 +848,16 @@ export class SessionManager {
     const current = conversations.at(-1)!;
     if (account.id === current.account_id) return { resumed: false, lost: false };
     const result = this.database.transaction(() => {
-      const kept = conversations.find((row) => row.account_id === account.id);
+      const adapter = this.getAdapter(chat.provider);
+      const kept = conversations.filter((row) => !row.active && row.account_id === account.id).at(-1);
       // 글만 남고 이어 갈 파일이 없는 대화는 다시 쓸 수 없으므로 새 대화로 시작한다. 안내를 들었는지는 대화를 따라간다.
-      const usable = kept && this.hasResumableHistory(kept, this.getAdapter(chat.provider))
+      const usable = kept && this.hasResumableHistory(kept, adapter)
         && canResumeSession(chat.provider, currentRolloutFile(kept.history_file!), kept.provider_session_id!) ? kept : null;
       this.database.prepare(`UPDATE chats SET account_id = ?, provider_session_id = ?, history_file = ?, orchestration_notified_at = ?
-        WHERE id = ?`).run(account.id, usable?.provider_session_id ?? null, usable?.history_file ? currentRolloutFile(usable.history_file) : null,
+        WHERE id = ?`).run(account.id, usable?.provider_session_id ?? null, usable ? this.followWorkspace(adapter, usable.provider_session_id!, currentRolloutFile(usable.history_file!), chat.workspace_path) : null,
           usable?.orchestration_notified_at ?? null, chatId);
-      if (kept && !usable) this.database.prepare("DELETE FROM chat_account_sessions WHERE chat_id = ? AND account_id = ?").run(chatId, account.id);
+      // 잠시 읽지 못한 대화는 이 채팅의 것으로 남긴다. 파일이 없어진 것만 잊는다.
+      if (kept && !usable && !fs.existsSync(currentRolloutFile(kept.history_file!))) this.database.prepare("DELETE FROM chat_account_sessions WHERE provider = ? AND provider_session_id = ?").run(chat.provider, kept.provider_session_id);
       if (current.provider_session_id && current.history_file) {
         this.database.prepare(`INSERT INTO chat_account_sessions(chat_id, account_id, provider, provider_session_id, history_file, orchestration_notified_at)
           VALUES (?, ?, ?, ?, ?, ?)`).run(chatId, current.account_id, chat.provider, current.provider_session_id, current.history_file, current.orchestration_notified_at);
@@ -864,6 +867,13 @@ export class SessionManager {
     this.realtime.broadcast("chat_account", { chatId, accountId: account.id });
     writeAudit(this.database, user.id, "chat.assign_account", "chat", chatId, { accountId: account.id, label: account.label, ...result });
     return result;
+  }
+
+  // 적어 둔 사이 채팅의 작업 폴더가 바뀌었으면 대화가 기억하는 폴더도 맞추고, 기록 파일의 지금 위치를 돌려준다(#267, #435).
+  private followWorkspace(adapter: ProviderAdapter, sessionId: string, historyFile: string, workspace: string): string {
+    const cwd = adapter.relocateSession && adapter.parseHistoryFile(historyFile)?.cwd;
+    if (!cwd || path.resolve(cwd) === path.resolve(workspace) || fs.existsSync(cwd) && canonicalPath(cwd) === canonicalPath(workspace)) return historyFile;
+    return adapter.relocateSession!({ sessionId, historyFile }, cwd, workspace) ?? historyFile;
   }
 
   // /model 화면이 실제로 열린 뒤에만 다음 번호 키를 보내도록 대기한다.

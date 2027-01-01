@@ -273,7 +273,7 @@ export class AgentHookEventService {
   // 여기로 온다. 기록 파일은 새 JSONL이 생기면 기존 동기화가 session ID로 찾아 붙이므로 비워 둔다.
   // 옛 JSONL은 삭제하지 않으며, 동기화기가 잊게 해 다음 전체 스캔에서 숨김 외부 채팅으로 보존되게 한다.
   private bindSession(provider: HookProvider, chatId: number, previous: string | null, previousFile: string | null, next: string, source: string | null): void {
-    const owner = this.database.prepare("SELECT id FROM chats WHERE provider = ? AND provider_session_id = ? AND id <> ?").get(provider, next, chatId) as
+    const owner = this.database.prepare("SELECT chat_id AS id FROM chat_conversations WHERE provider = ? AND provider_session_id = ? AND chat_id <> ?").get(provider, next, chatId) as
       { id: number } | undefined;
     if (owner) {
       // 이미 다른 채팅이 쓰는 ID(TUI 안에서 다른 채팅의 세션을 resume 등)는 그 채팅에서 떼어 오지 않는다.

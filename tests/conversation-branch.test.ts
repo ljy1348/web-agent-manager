@@ -374,6 +374,21 @@ describe("ConversationBranchService (네이티브 Fork · Rewind)", () => {
     env.database.close();
   });
 
+  it("삭제가 중간에 실패해 목록으로 돌아온 채팅의 대화는, 그것을 이어 쓰던 분기를 지워도 남는다 (#435)", () => {
+    const env = createTestEnv(); const codexHome = path.join(env.dir, ".codex"); const sessions = path.join(codexHome, "sessions", "2026", "12", "21"); fs.mkdirSync(sessions, { recursive: true }); const adapter = new CodexAdapter([codexHome]);
+    const write = (id: string, base?: object): string => { const file = path.join(sessions, `rollout-2026-12-21T00-00-00-${id}.jsonl`); fs.writeFileSync(file, `${[{ type: "session_meta", payload: { id, cwd: env.projectDir, ...base } }, { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: id }] } }].map((line) => JSON.stringify({ timestamp: "2026-12-21T00:00:00.000Z", ...line })).join("\n")}\n`); return file; };
+    const saved = write("saved"); const now = write("now"); const fork = write("fork", { history_base: { thread_id: "saved", end_byte_offset: fs.statSync(saved).size, end_ordinal_exclusive: 2 } });
+    const chat = (session: string, file: string): number => Number(env.database.prepare("INSERT INTO chats(project_id, provider, provider_session_id, tmux_name, status, title, history_file) VALUES (?, 'codex', ?, ?, 'stopped', 't', ?)").run(env.projectId, session, `t-${session}`, file).lastInsertRowid);
+    const first = chat("now", now); const second = chat("fork", fork); const base = env.accounts.defaultAccount("codex").id;
+    env.database.prepare("INSERT INTO chat_account_sessions(chat_id, account_id, provider, provider_session_id, history_file) VALUES (?, ?, 'codex', 'saved', ?)").run(first, base, saved);
+    const backups = new SessionBackupService(env.config, env.database, [adapter], env.historyCache, env.accounts);
+    // 윈도우에서 파일이 잠겨 지금 대화를 지우지 못했다. 분기가 이어 쓰는 앞 대화는 이미 남기기로 한 뒤다.
+    const locked = vi.spyOn(backups as any, "removeRecord").mockImplementationOnce(() => { throw new Error("EBUSY"); }); expect(() => backups.deleteChat(first, env.user.id)).toThrow("EBUSY"); locked.mockRestore(); expect(backups.sessionIds(first)).toEqual(["saved", "now"]);
+    backups.deleteChat(second, env.user.id); expect([saved, now, fork].map((file) => fs.existsSync(file))).toEqual([true, true, false]);
+    // 다시 지우면 모두 정리된다.
+    backups.deleteChat(first, env.user.id); expect([saved, now].map((file) => fs.existsSync(file))).toEqual([false, false]); env.database.close();
+  });
+
   it("10단 연속 Codex 분기 체인에서도 최초 대화를 보존하고, 톰스톤 원본은 같은 프로젝트의 빈 채팅을 덮어쓰지 않는다", () => {
     const env = createTestEnv();
     const codexHome = path.join(env.dir, ".codex");

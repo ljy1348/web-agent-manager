@@ -122,14 +122,21 @@ export class AgentAccountService {
     return row.count;
   }
 
+  // 다른 계정으로 옮긴 채팅이 이 계정에 남겨 둔 대화의 수(#435). 계정을 지우면 이어 갈 수 없어 먼저 백업한다.
+  savedConversationCount(id: number): number {
+    return this.database.prepare("SELECT COUNT(*) FROM chat_conversations WHERE account_id = ? AND active = 0").pluck().get(id) as number;
+  }
+
   // 계정 슬롯을 지운다. 기본 계정과 사용 중인 계정은 거부하고, 인증이 들어 있는 디렉터리는
   // 호출부가 명시적으로 요청했을 때만 지운다(되돌릴 수 없는 동작이라 기본값은 보존).
-  remove(id: number, removeFiles: boolean): void {
+  // backUp은 남겨 둔 대화를 백업하는 일이다. 던지면 아무것도 지우지 않는다.
+  remove(id: number, removeFiles: boolean, backUp: (accountId: number) => void): void {
     const account = this.get(id);
     if (!account) throw new TextError("계정을 찾을 수 없습니다.");
     if (account.is_default) throw new TextError("기본 계정은 삭제할 수 없습니다.");
     const used = this.chatCount(id);
     if (used > 0) throw new TextError("이 계정을 쓰는 채팅이 {count}개 있습니다. 채팅의 계정을 먼저 옮겨주세요.", { count: used });
+    backUp(id);
     this.database.prepare("DELETE FROM agent_accounts WHERE id = ?").run(id);
     this.database.prepare("DELETE FROM usage_status WHERE account_id = ?").run(id);
     if (removeFiles && account.config_dir && this.isManagedDir(account.config_dir)) {

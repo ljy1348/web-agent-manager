@@ -22,6 +22,9 @@ import { TextError } from "../core/text-error";
 
 const log = createLogger("session-backups");
 
+// 지웠다는 표시가 있어도 아직 채팅이 가진 대화는 정리하지 않는다.
+const UNOWNED = "NOT EXISTS (SELECT 1 FROM chat_conversations c WHERE c.provider = retained_deleted_sessions.provider AND c.provider_session_id = retained_deleted_sessions.provider_session_id)";
+
 export interface ChatBackupMetadata {
   version: 1;
   id: string;
@@ -193,6 +196,12 @@ export class SessionBackupService {
     return this.conversations(chatId).map((chat) => this.backupBeforeDeletion(chat, userId)).at(-1) ?? null;
   }
 
+  // 계정을 지우기 전에, 다른 계정으로 옮긴 채팅이 그 계정에 남겨 둔 대화를 백업한다(#435). 하나라도 백업하지 못하면 던져서 계정을 지우지 않게 한다.
+  backupAccountConversations(accountId: number, userId: number | null): void {
+    const saved = this.database.prepare("SELECT chat_id AS chatId, provider_session_id AS sessionId FROM chat_conversations WHERE account_id = ? AND active = 0").all(accountId) as Array<{ chatId: number; sessionId: string }>;
+    for (const { chatId, sessionId } of saved) this.backupBeforeDeletion(this.conversations(chatId).find((chat) => chat.provider_session_id === sessionId)!, userId);
+  }
+
   // 이 채팅에서 나눈 대화들. 계정을 바꾸기 전에 하던 대화가 먼저이고 지금 대화가 마지막이다(#435).
   private conversations(chatId: number): ChatWithProject[] {
     const chat = this.database.prepare(`
@@ -303,6 +312,11 @@ export class SessionBackupService {
     // 지우는 중인 채팅에 되돌리면 이어지는 삭제가 되돌린 기록까지 지운다(#405).
     const [owner] = chatConversations(this.database, { provider: metadata.provider, sessionId: metadata.providerSessionId });
     if (owner && this.database.prepare("SELECT 1 FROM chats WHERE id = ? AND delete_requested_at IS NOT NULL").get(owner.chat_id)) throw new TextError("삭제 중인 채팅입니다.");
+    // 계정을 바꾼 채팅이 적어 둔 대화이고 원본도 있으면 되돌릴 것이 없다. 새 채팅을 만들면 그 채팅이 대화를 잃는다(#435).
+    if (owner && !owner.active && sessionExists(this.database, metadata.provider, metadata.providerSessionId)) {
+      const chat = this.database.prepare("SELECT * FROM chats WHERE id = ?").get(owner.chat_id) as Record<string, unknown>;
+      return { chat, backup: { ...metadata, chatExists: true }, resumable: canResumeSession(metadata.provider, currentRolloutFile(owner.history_file!), metadata.providerSessionId), permissionsUnknown: false };
+    }
     const adapter = this.getAdapter(metadata.provider);
     const backupFile = path.join(this.backupDir(id), "session.jsonl");
     if (!fs.existsSync(backupFile)) throw new TextError("백업 세션 파일을 찾을 수 없습니다.");
@@ -312,11 +326,9 @@ export class SessionBackupService {
     const account = this.accounts.resolveForChat(metadata.provider, owner?.account_id ?? metadata.accountId);
     const root = this.historyRootFor(metadata.provider, account.id, adapter, true);
     const relative = metadata.historyRelativePath || `${metadata.provider}/restored-${id}.jsonl`;
-    // 앞 계정에서 이어 쓰던 최신 기록은 사본을 만들지 않고 복원한 채팅으로 옮긴다.
-    const saved = owner && !owner.active && owner.history_file ? currentRolloutFile(owner.history_file) : null;
-    const wanted = saved && fs.existsSync(saved) ? fs.realpathSync(saved) : path.resolve(root, relative);
+    const wanted = path.resolve(root, relative);
     assertInside(root, wanted);
-    const reuse = (saved !== null || metadata.provider === "grok" || metadata.provider === "antigravity") && fs.existsSync(wanted);
+    const reuse = (metadata.provider === "grok" || metadata.provider === "antigravity") && fs.existsSync(wanted);
     const target = reuse ? wanted : availableRestorePath(wanted, id);
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
     // 쓰지 않은 분기는 본문 없이 되돌린다. 빈 기록 파일을 만들면 CLI가 쓰던 모양과 달라진다.
@@ -368,8 +380,14 @@ export class SessionBackupService {
     const ids = new Set(conversations.map((item) => item.provider_session_id));
     const cleanup = chat.delete_backup === 0 ? readBackupFolder(this.root).all.filter((copy) => copy.auto && copy.provider === chat.provider && ids.has(copy.providerSessionId)) : [];
     for (const item of conversations) this.recordChatUsage(item);
-    const retainedBaseRollout = conversations.map((item) => this.removeConversation(item, adapter)).at(-1)!;
+    const removed = conversations.map((item) => ({ item, kept: this.removeConversation(item, adapter) }));
+    const retainedBaseRollout = removed.at(-1)!.kept !== null;
     this.database.transaction(() => {
+      // 지웠다는 표시는 채팅과 함께 적는다. 먼저 적으면 중간에 실패한 채팅이 아직 가진 대화를 나중의 정리가 지운다(#435).
+      // 되감기(thread/revert)로 남은 Codex의 이전 롤아웃도 이 표시가 있어야 다시 등록되거나 빈 채팅에 붙지 않는다.
+      for (const { item, kept } of removed) if (item.provider_session_id && (kept !== null || item.provider === "codex")) this.database.prepare(`
+        INSERT OR REPLACE INTO retained_deleted_sessions(provider, provider_session_id, history_file, deleted_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+      `).run(item.provider, item.provider_session_id, kept ?? "");
       for (const copy of cleanup) this.database.prepare("INSERT OR IGNORE INTO pending_auto_backup_cleanup(backup_id) VALUES (?)").run(copy.id);
       this.tokenUsage?.markChatDeleted(chatId);
       this.database.prepare("DELETE FROM chats WHERE id = ?").run(chatId);
@@ -385,35 +403,16 @@ export class SessionBackupService {
     } catch (error) { log.warn("남겨 둔 원본 대화를 정리하지 못했습니다", { provider: chat.provider, error: String(error) }); }
   }
 
-  // 대화 하나의 기록과 딸린 파일을 지운다. 분기한 다른 대화가 이어 써서 남겼으면 true다.
-  private removeConversation(chat: ChatWithProject, adapter: ProviderAdapter): boolean {
-    let retainedBaseRollout = false;
+  // 대화 하나의 기록과 딸린 파일을 지운다. 분기한 다른 대화가 이어 써서 남겼으면 그 파일을, 아니면 null을 돌려준다.
+  private removeConversation(chat: ChatWithProject, adapter: ProviderAdapter): string | null {
     // 기록이 없어도 딸린 파일이 남아 있을 수 있다. 앞서 지우다 만 것이나, 분기만 하고 쓰지 않은 agy 대화다.
     const historyFile = this.recordFile(chat, adapter);
-    if (historyFile) {
-      if (chat.provider === "codex" ? this.isCodexRolloutReferencedByOtherChats(chat.id, historyFile)
-        : chat.provider === "antigravity" && hasAgyFork(agyAppDataDir(historyFile), chat.provider_session_id ?? "")) {
-        retainedBaseRollout = true;
-        if (chat.provider_session_id) {
-          this.database.prepare(`
-            INSERT OR REPLACE INTO retained_deleted_sessions(provider, provider_session_id, history_file, deleted_at)
-            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-          `).run(chat.provider, chat.provider_session_id, historyFile);
-        }
-      } else {
-        this.removeRecord(chat.provider, historyFile, chat.provider_session_id);
-      }
-      this.historyCache.invalidate(historyFile);
-    }
-    // 되감기(thread/revert) 이후 디스크에 남아 있을 수 있는 이전 롤아웃 파일이 삭제된 Codex 세션을
-    // 재등록하거나 빈 채팅에 덮어쓰지 않도록 세션 톰스톤을 남긴다.
-    if (chat.provider === "codex" && chat.provider_session_id && !retainedBaseRollout) {
-      this.database.prepare(`
-        INSERT OR REPLACE INTO retained_deleted_sessions(provider, provider_session_id, history_file, deleted_at)
-        VALUES (?, ?, '', CURRENT_TIMESTAMP)
-      `).run(chat.provider, chat.provider_session_id);
-    }
-    return retainedBaseRollout;
+    if (!historyFile) return null;
+    const kept = chat.provider === "codex" ? this.isCodexRolloutReferencedByOtherChats(chat.id, historyFile)
+      : chat.provider === "antigravity" && hasAgyFork(agyAppDataDir(historyFile), chat.provider_session_id ?? "");
+    if (!kept) this.removeRecord(chat.provider, historyFile, chat.provider_session_id);
+    this.historyCache.invalidate(historyFile);
+    return kept ? historyFile : null;
   }
 
   // 이 채팅의 기록이 있거나 있던 자리. 기록 폴더가 아예 없거나 찾을 자리를 모르면 null이다.
@@ -442,7 +441,7 @@ export class SessionBackupService {
 
   // 지웠지만 분기한 대화 때문에 남겨 둔 agy 원본 가운데 이제 아무도 쓰지 않는 것을 지운다. 분기가 이어져 있으면 뒤에서부터 풀린다.
   private cleanupRetainedAgySources(root: string): void {
-    const rows = this.database.prepare("SELECT provider_session_id AS id, history_file AS file FROM retained_deleted_sessions WHERE provider = 'antigravity' AND history_file <> ''").all() as Array<{ id: string; file: string }>;
+    const rows = this.database.prepare(`SELECT provider_session_id AS id, history_file AS file FROM retained_deleted_sessions WHERE provider = 'antigravity' AND history_file <> '' AND ${UNOWNED}`).all() as Array<{ id: string; file: string }>;
     for (let pending = rows.filter(({ file }) => isInsideRoot(file, root)), removed = true; removed;) {
       const free = pending.filter(({ id, file }) => !hasAgyFork(agyAppDataDir(file), id));
       for (const { id, file } of free) {
@@ -476,7 +475,7 @@ export class SessionBackupService {
   // 삭제된 원본 채팅의 기반 롤아웃 중 이제 어떤 살아있는 분기 채팅도 참조하지 않는 파일을 정리한다.
   private cleanupUnreferencedRetainedCodexBases(adapter: ProviderAdapter, accountId: number | null | undefined): void {
     const retainedRows = this.database.prepare(
-      "SELECT provider_session_id, history_file FROM retained_deleted_sessions WHERE provider = 'codex' AND history_file <> ''",
+      `SELECT provider_session_id, history_file FROM retained_deleted_sessions WHERE provider = 'codex' AND history_file <> '' AND ${UNOWNED}`,
     ).all() as Array<{ provider_session_id: string; history_file: string }>;
     if (!retainedRows.length) return;
     const stillReferenced = this.referencedCodexBasePaths();

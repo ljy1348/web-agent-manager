@@ -147,6 +147,19 @@ describe("history-sync 신규 세션 귀속", () => {
     expect((database.prepare("SELECT COUNT(*) AS count FROM chat_history_claims").get() as { count: number }).count).toBe(0);
   });
 
+  it.each(["프로젝트", "작업 폴더", "위임"])("계정을 바꿔 비어 있는 채팅에, 앞 계정에서 밖의 CLI가 만든 대화를 붙이지 않는다 (%s) (#435)", (kind) => {
+    const projectDir = makeDir("wam-claim-account-project-"); const worktree = makeDir("wam-claim-account-tree-"); const historyRoot = makeDir("wam-claim-account-history-"); const dataDir = makeDir("wam-claim-account-data-");
+    const config = { dataDir, allowedRoots: [projectDir, worktree] } as unknown as AppConfig; const { database, sync } = buildSynchronizer(config, historyRoot); const second = new AgentAccountService(config, database).create("claude", "second");
+    const project = Number(database.prepare("INSERT INTO projects(name, path, source) VALUES ('p', ?, 'manual')").run(projectDir).lastInsertRowid);
+    const chatId = Number(database.prepare("INSERT INTO chats(project_id, provider, account_id, tmux_name, status, title, worktree_path) VALUES (?, 'claude', ?, 'web_agent_manager_switched', 'stopped', '계정을 바꾼 채팅', ?)").run(project, second.id, kind === "작업 폴더" ? worktree : null).lastInsertRowid);
+    if (kind === "위임") database.prepare("INSERT INTO delegations(id, idempotency_key, target_chat_id, prompt, history_prompt, status) VALUES ('d', 'k', ?, '같은 요청', '같은 요청', 'sent')").run(chatId);
+    writeSession(historyRoot, "outside-session", kind === "작업 폴더" ? worktree : projectDir, recentClaimTimes().recordedAt, "같은 요청"); sync.syncAll(false);
+    expect(database.prepare("SELECT provider_session_id AS session, account_id AS account FROM chats WHERE id = ?").get(chatId)).toEqual({ session: null, account: second.id });
+    // 그 계정에서 만든 대화는 붙는다.
+    const own = path.join(second.config_dir!, "projects"); fs.mkdirSync(own, { recursive: true }); writeSession(own, "own-session", kind === "작업 폴더" ? worktree : projectDir, recentClaimTimes().recordedAt, "같은 요청"); sync.syncAll(false);
+    expect(database.prepare("SELECT provider_session_id AS session, account_id AS account FROM chats WHERE id = ?").get(chatId)).toEqual({ session: "own-session", account: second.id });
+  });
+
   it("앞선 미전송 위임 채팅이 남아도 첫 user 프롬프트가 일치하는 대상에 새 세션을 붙인다", () => {
     const projectDir = makeDir("wam-claim-delegation-project-");
     const historyRoot = makeDir("wam-claim-delegation-history-");

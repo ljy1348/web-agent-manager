@@ -16,12 +16,14 @@ interface ChatConversation {
   history_file: string | null;
   orchestration_notified_at: string | null;
   active: number;
+  // 계정을 바꾸며 적어 둔 때. 지금 대화는 null이다.
+  saved_at: string | null;
 }
 
-// 채팅별로는 이전 계정부터 현재 계정까지, 대화별로는 소유한 채팅 하나만 돌려준다(#435).
+// 채팅별로는 먼저 적어 둔 대화부터 지금 대화까지, 대화별로는 소유한 채팅 하나만 돌려준다(#435).
 export function chatConversations(database: AppDatabase, key: { chatId: number } | { provider: Provider; sessionId: string }): ChatConversation[] {
   const sql = "SELECT s.*, a.label AS account_label FROM chat_conversations s LEFT JOIN agent_accounts a ON a.id = s.account_id";
-  if ("chatId" in key) return database.prepare(sql + " WHERE s.chat_id = ? ORDER BY s.active, s.account_id").all(key.chatId) as ChatConversation[];
+  if ("chatId" in key) return database.prepare(sql + " WHERE s.chat_id = ? ORDER BY s.active, s.saved_at").all(key.chatId) as ChatConversation[];
   return database.prepare(sql + " WHERE s.provider = ? AND s.provider_session_id = ?").all(key.provider, key.sessionId) as ChatConversation[];
 }
 
@@ -2930,27 +2932,35 @@ function migrateAgentAccounts(database: AppDatabase): void {
       paused_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
   `);
-  // 채팅의 계정을 바꾸기 전에 쓰던 대화. 그 계정으로 되돌리면 이어 간다(#435).
-  database.exec(`
-    CREATE TABLE IF NOT EXISTS chat_account_sessions (
-      chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
-      account_id INTEGER NOT NULL REFERENCES agent_accounts(id) ON DELETE CASCADE,
-      provider TEXT NOT NULL,
-      provider_session_id TEXT NOT NULL,
-      history_file TEXT NOT NULL,
-      PRIMARY KEY (chat_id, account_id)
-    );
-  `);
-  const savedColumns = database.prepare("PRAGMA table_info(chat_account_sessions)").all() as Array<{ name: string }>;
-  if (!savedColumns.some((column) => column.name === "orchestration_notified_at")) {
-    database.exec("ALTER TABLE chat_account_sessions ADD COLUMN orchestration_notified_at TEXT");
-  }
+  // 채팅의 계정을 바꾸기 전에 쓰던 대화. 그 계정으로 되돌리면 이어 간다(#435). 한 계정에서 여러 대화를 했을 수 있어 대화마다 한 줄이다.
+  const savedColumns = (database.prepare("PRAGMA table_info(chat_account_sessions)").all() as Array<{ name: string }>).map((column) => column.name);
+  // 미리보기 버전은 채팅과 계정마다 한 줄만 적었다. 같은 대화가 두 번 적혀 있으면 나중 것을 남긴다.
+  const savedBefore = savedColumns.length > 0 && !savedColumns.includes("saved_at");
+  database.transaction(() => {
+    if (savedBefore) database.exec(`DROP VIEW IF EXISTS chat_conversations; DROP TRIGGER IF EXISTS claim_new_conversation; DROP TRIGGER IF EXISTS claim_changed_conversation;
+      DROP INDEX IF EXISTS idx_saved_session_owner; ALTER TABLE chat_account_sessions RENAME TO chat_account_sessions_before;`);
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS chat_account_sessions (
+        chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        account_id INTEGER NOT NULL REFERENCES agent_accounts(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL,
+        provider_session_id TEXT NOT NULL,
+        history_file TEXT NOT NULL,
+        orchestration_notified_at TEXT,
+        saved_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        PRIMARY KEY (provider, provider_session_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_saved_session_chat ON chat_account_sessions(chat_id);
+    `);
+    if (savedBefore) database.exec(`INSERT OR REPLACE INTO chat_account_sessions(chat_id, account_id, provider, provider_session_id, history_file, orchestration_notified_at)
+      SELECT chat_id, account_id, provider, provider_session_id, history_file, ${savedColumns.includes("orchestration_notified_at") ? "orchestration_notified_at" : "NULL"} FROM chat_account_sessions_before ORDER BY rowid;
+      DROP TABLE chat_account_sessions_before;`);
+  })();
   // 예전 복원으로 중복된 연결은 현재 채팅을 우선한다. 현재 대화가 되면 이전 연결도 같은 문장에서 끊는다.
   database.exec(`
     DELETE FROM chat_account_sessions AS s WHERE EXISTS (
       SELECT 1 FROM chats c WHERE c.provider = s.provider AND c.provider_session_id = s.provider_session_id
-    ) OR rowid NOT IN (SELECT MAX(rowid) FROM chat_account_sessions GROUP BY provider, provider_session_id);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_saved_session_owner ON chat_account_sessions(provider, provider_session_id);
+    );
     CREATE TRIGGER IF NOT EXISTS claim_new_conversation AFTER INSERT ON chats WHEN NEW.provider_session_id IS NOT NULL
     BEGIN
       DELETE FROM chat_account_sessions WHERE provider = NEW.provider AND provider_session_id = NEW.provider_session_id;
@@ -2967,9 +2977,9 @@ function migrateAgentAccounts(database: AppDatabase): void {
     CREATE VIEW IF NOT EXISTS chat_conversations AS
       SELECT id AS chat_id, provider, provider_session_id,
         COALESCE(account_id, (SELECT id FROM agent_accounts a WHERE a.provider = chats.provider AND a.is_default = 1)) AS account_id,
-        history_file, orchestration_notified_at, 1 AS active FROM chats
+        history_file, orchestration_notified_at, 1 AS active, NULL AS saved_at FROM chats
       UNION ALL
-      SELECT chat_id, provider, provider_session_id, account_id, history_file, orchestration_notified_at, 0 FROM chat_account_sessions s
+      SELECT chat_id, provider, provider_session_id, account_id, history_file, orchestration_notified_at, 0, saved_at FROM chat_account_sessions s
       WHERE NOT EXISTS (SELECT 1 FROM chats c WHERE c.provider = s.provider AND c.provider_session_id = s.provider_session_id);
   `);
   // 삭제된 Codex 원본 채팅이 살아있는 분기(history_base)의 기반 롤아웃으로 남아 있어야 할 때,

@@ -206,6 +206,9 @@ describe("AgentHookEventService SessionStart 연결", () => {
     service.handle("claude", String(claudeChat), { hook_event_name: "SessionStart", session_id: "taken", source: "resume" });
 
     expect(chatSession(database, claudeChat)).toEqual({ sessionId: "session-a", historyFile: "/tmp/session-a.jsonl" });
+    // 다른 채팅이 계정을 바꾸며 적어 둔 대화도 그 채팅의 것이다(#435).
+    database.exec("INSERT INTO chat_account_sessions(chat_id, account_id, provider, provider_session_id, history_file) SELECT c.id, a.id, 'claude', 'saved', '/tmp/saved.jsonl' FROM chats c, agent_accounts a WHERE c.provider_session_id = 'taken' AND a.provider = 'claude' AND a.is_default = 1");
+    service.handle("claude", String(claudeChat), { hook_event_name: "SessionStart", session_id: "saved", source: "resume" }); expect(chatSession(database, claudeChat)).toEqual({ sessionId: "session-a", historyFile: "/tmp/session-a.jsonl" });
     expect(released).toEqual([]);
   });
 });
