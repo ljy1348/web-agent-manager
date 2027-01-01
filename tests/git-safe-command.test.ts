@@ -63,7 +63,7 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", { timeout: 60_000 }, () =
     try { execFileSync("git", ["status", "--porcelain"], { cwd: work, stdio: "ignore" }); } catch { /* 시험용 명령이 제대로 된 변환이 아니라 실패한다. */ }
     expect(fs.existsSync(marker)).toBe(true); fs.rmSync(marker);
     const get = await serve(work, { role: "admin" });
-    for (const url of ["git", "git/changes?stats=1", "git/diff", "git/review?file=tracked.txt", "git/commit/HEAD"]) {
+    for (const url of ["git", "git/changes?stats=1", "git/changes", "git/diff", "git/review?file=tracked.txt", "git/commit/HEAD"]) {
       expect(await get(url), url).toMatchObject({ status: 200 });
     }
     expect((await get("git/diff")).body).toContain("+바뀜");

@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { assertAllowedPath, prepareNewPath, safeBasename } from "../core/security";
-import { ghEnvironment, runGitCommand } from "../core/git-command";
+import { ghEnvironment, runGitCommand, withoutFailureSecrets } from "../core/git-command";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
 import { GitDataCache } from "./git-cache";
@@ -57,7 +57,7 @@ async function runCommand(command: string, args: string[], cwd: string): Promise
     const resolved = resolveExecutableCommand(command, args, findExecutable);
     execFile(resolved.command, resolved.args, { cwd, timeout: 120_000, maxBuffer: 8 * 1024 * 1024, env, windowsVerbatimArguments: resolved.verbatim, windowsHide: true }, (error, stdout, stderr) => {
       if (error) {
-        reject(new Error(String(stderr || stdout || error.message).trim()));
+        reject(withoutFailureSecrets(new Error(String(stderr || stdout || error.message).trim())));
         return;
       }
       resolve(String(stdout || "").trim());

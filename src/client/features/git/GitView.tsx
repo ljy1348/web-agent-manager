@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { LoaderCircle } from "lucide-react";
-import { api, apiOn, getActiveFederationNode } from "../../api";
+import { api, ApiError, apiOn, getActiveFederationNode } from "../../api";
 import { LoadingState } from "../../components/LoadingState";
 import { GithubRepositoryList } from "../../components/GithubRepositoryList";
 import { GitBranchControl } from "../../components/GitBranchControl";
@@ -451,8 +451,11 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   const [githubLoading, setGithubLoading] = useState(false);
   const [githubLoaded, setGithubLoaded] = useState(false);
   const githubRequest = useRef(0);
+  const gitRequest = useRef(0);
   const noRepository = useRef(false);
   const [commitMessage, setCommitMessage] = useState("");
+  // 커밋이나 롤백을 하고 화면을 다시 읽을 때까지는 다시 누르지 못하게 한다.
+  const [committing, setCommitting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   // 좁은 화면 전용 사이드바 접기 상태(넓은 화면에서는 CSS가 항상 펼친 상태로 되돌린다).
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -478,6 +481,9 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   const [commitDetail, setCommitDetail] = useState<Json | null>(null);
   const [commitLoading, setCommitLoading] = useState(false);
   const selectedSet = useMemo(() => new Set(selectedFiles), [selectedFiles]);
+  // 고른 파일과 목록에서 본 상태. 내용이 바뀌어 상태가 달라지면 보여주는 diff도 다시 읽는다.
+  const selectedStates = useMemo(() => { const states = new Map(changes.map((change) => [change.path, change.state])); return selectedFiles.map((file): [string, unknown] => [file, states.get(file)]); }, [selectedFiles, changes]);
+  const selectionKey = JSON.stringify(selectedStates);
   // "선택한 채팅 기준" 같은 서술형 대신 실제 브랜치명을 보여주기 위해 상태 텍스트에서 뽑아둔다(실사용
   // 요청: 지금 어느 브랜치를 보고 있는지 드롭다운 문구만 보고는 알 수 없었다).
   const currentBranchName = useMemo(() => currentBranchFromStatus(git.status || ""), [git.status]);
@@ -529,7 +535,9 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   // 로컬 저장소 상태(브랜치·커밋 목록·변경 파일)만 다시 읽는다.
   // 커밋 "더 보기"는 GitHub 목록까지 다시 읽을 이유가 없어 이쪽만 따로 부른다.
   async function loadGit(force = false): Promise<void> {
-    if (!project) return;
+    // 이미 다른 프로젝트나 채팅으로 옮겼으면 앞 화면의 답으로 덮어쓰지 않는다.
+    if (!project || shownScope.current !== scopeKey) return;
+    const request = ++gitRequest.current;
     const refresh = force ? 1 : null;
     const node = getActiveFederationNode();
     let gitPath = withQuery(`/projects/${project.id}/git`, "refresh", refresh);
@@ -541,6 +549,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
       if (isNotRepository(error)) return [{ repository: false }, {}] as Json[];
       throw error;
     });
+    if (gitRequest.current !== request || shownScope.current !== scopeKey) return;
     noRepository.current = isNotRepository(gitData);
     const nextChanges = changeData.changes || [];
     setGit(gitData);
@@ -552,7 +561,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   // 저장소 상태와 GitHub 데이터를 동시에 다시 읽는다. force는 서버 캐시를 건너뛰고 실제 CLI를 기다린다.
   async function load(force = false): Promise<void> {
     await loadGit(force);
-    void loadGithub(force);
+    if (shownScope.current === scopeKey) void loadGithub(force);
   }
 
   // 프로젝트가 바뀌면 고를 수 있는 작업공간 목록을 다시 읽고 선택은 기본값(채팅 기준)으로 되돌린다.
@@ -578,7 +587,18 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   // 조회 대상이 바뀌면 "더 보기"로 늘려 둔 개수를 기본값으로 되돌린다. effect가 아니라 렌더 중에
   // 맞춰야, 새 대상을 옛 개수로 한 번 조회한 뒤 기본 개수로 다시 조회하는 낭비가 생기지 않는다.
   const scopeKey = `${project?.id ?? ""}|${chat?.id ?? ""}|${workspacePath}|${commitRef}`;
+  const shownScope = useRef(scopeKey);
+  shownScope.current = scopeKey;
+  // 커밋할 곳. 커밋 내역만 다른 브랜치로 바꿔 보는 것은 같은 곳이다.
+  const placeKey = `${project?.id ?? ""}|${chat?.id ?? ""}|${workspacePath}`;
   const [loadedScope, setLoadedScope] = useState(scopeKey);
+  const [loadedPlace, setLoadedPlace] = useState(placeKey);
+  // 다른 프로젝트나 채팅의 같은 이름 파일을 커밋하지 않게, 고른 것과 목록을 그곳의 것으로 바꾼다.
+  if (loadedPlace !== placeKey) {
+    setLoadedPlace(placeKey);
+    const last = lastView<Json>(`git|${placeKey}`);
+    setGit(last?.git ?? {}); setChanges(last?.changes ?? []); setSelectedFiles([]); setCommitMessage("");
+  }
   if (loadedScope !== scopeKey) {
     setLoadedScope(scopeKey);
     setCommitLimit(COMMIT_PAGE);
@@ -634,7 +654,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
       .then((data) => { if (active) setDiff(data.diff || ""); })
       .catch((error) => { if (active) setDiffError(error instanceof Error ? error.message : t("diff를 불러오지 못했습니다.")); });
     return () => { active = false; };
-  }, [project?.id, chat?.id, workspacePath, selectedFiles.join("\n"), reviewRevision]);
+  }, [project?.id, chat?.id, workspacePath, selectionKey, reviewRevision]);
 
   // 의사결정 대상은 HEAD 전체가 아니라 index→worktree의 아직 stage되지 않은 text hunk다.
   // 승인 뒤에도 HEAD diff에는 남을 수 있으므로 별도 snapshot/hash를 받아 stale 결정을 막는다.
@@ -650,7 +670,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
       .then((data) => { if (active) setReview(data); })
       .catch((error) => { if (active) setReviewStatus(error instanceof Error ? error.message : t("hunk 검토를 불러오지 못했습니다.")); });
     return () => { active = false; };
-  }, [project?.id, chat?.id, workspacePath, selectedFiles.join("\n"), reviewRevision, user?.role]);
+  }, [project?.id, chat?.id, workspacePath, selectionKey, reviewRevision, user?.role]);
 
   // Actions 탭 전용 워크플로 조회. `gh run list`가 가장 느려서 목록 조회와 분리해 두었다.
   async function loadGithubRuns(force = false): Promise<void> {
@@ -680,7 +700,12 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
     if (!project) return null;
     let result: Json | null;
     try { result = await api(`/projects/${project.id}${path}`, { method: "POST", body: JSON.stringify(chatBody(body, chat?.id)) }) ?? null; }
-    catch (error) { window.alert(error instanceof Error ? error.message : t("작업 실패")); return null; }
+    catch (error) {
+      window.alert(error instanceof Error ? error.message : t("작업 실패"));
+      // 본 뒤에 바뀌었다는 거절이면 바뀐 내용을 바로 보여준다.
+      if (error instanceof ApiError && error.status === 409) await loadGit(true).catch(() => undefined);
+      return null;
+    }
     // 작업은 이미 끝났다. 화면을 다시 읽지 못한 것을 작업 실패로 알리지 않는다.
     await load().catch(() => undefined);
     return result;
@@ -743,21 +768,26 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
 
   // 현재 선택한 파일 목록을 한 번에 커밋한다.
   async function commitSelected(): Promise<void> {
-    if (!selectedFiles.length || !commitMessage.trim()) return;
-    const result = await mutate("/git/commit", { files: selectedFiles, message: commitMessage.trim() });
+    if (committing || !selectedFiles.length || !commitMessage.trim()) return;
+    // 상태를 알려 주지 않는 이전 버전의 서버에는 보내지 않는다.
+    const seen = selectedStates.every(([, state]) => typeof state === "string") ? Object.fromEntries(selectedStates) : undefined;
+    setCommitting(true);
+    const result = await mutate("/git/commit", { files: selectedFiles, message: commitMessage.trim(), seen }).finally(() => setCommitting(false));
     // 커밋이 안 됐으면 다시 누를 수 있게 메시지를 남겨 둔다.
     if (!result) return;
-    setCommitMessage("");
+    // 승인하지 않고 남긴 변경이 다음 커밋에 딸려 가지 않게 선택도 비운다.
+    if (shownScope.current === scopeKey) { setCommitMessage(""); setSelectedFiles([]); }
     if (result.left?.length) window.alert(t("승인하지 않은 변경은 커밋하지 않고 남겨 두었습니다: {files}", { files: result.left.join(", ") }));
     if (result.stale?.length) window.alert(t("커밋은 됐지만 다른 Git 작업이 색인을 잠그고 있어 올려 둔 상태를 새 커밋에 맞추지 못했습니다. 그 작업이 끝난 뒤 터미널에서 git reset -- <파일>을 실행해 주세요. 그 전에 다시 커밋하면 방금 커밋한 내용이 되돌려질 수 있습니다. 파일: {files}", { files: result.stale.join(", ") }));
   }
 
   // 선택한 파일·폴더의 커밋되지 않은 변경을 되돌린다. 커밋 손실과 같은 급으로 되돌릴 수 없어 먼저 확인받는다.
   async function discardSelected(): Promise<void> {
-    if (!selectedFiles.length) return;
+    if (committing || !selectedFiles.length) return;
     if (!window.confirm(t("선택한 파일 {count}개의 변경을 되돌릴까요?\n\n커밋되지 않은 내용은 복구할 수 없습니다.", { count: selectedFiles.length }))) return;
-    await mutate("/git/discard", { files: selectedFiles });
-    setSelectedFiles([]);
+    setCommitting(true);
+    await mutate("/git/discard", { files: selectedFiles }).finally(() => setCommitting(false));
+    if (shownScope.current === scopeKey) setSelectedFiles([]);
   }
 
   // 최근 커밋을 클릭했을 때 해당 커밋의 패치와 메타 정보를 읽는다.
@@ -954,7 +984,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
             </label>}
             {items.map((change) => <label key={change.path} className={`git-file-row${folder ? " nested" : ""}${selectedSet.has(change.path) ? " active" : ""}`}><input type="checkbox" checked={selectedSet.has(change.path)} onChange={() => toggleFile(change.path)} /><span>{folder ? change.path.slice(folder.length + 1) : change.path}</span><b>{changeLabel(change)}</b></label>)}
           </div>)}</div> : <p className="muted">{t("변경 파일 없음")}</p>}
-          <div className="commit-form"><textarea value={commitMessage} onChange={(event) => setCommitMessage(event.target.value)} placeholder={t("커밋 메시지")} disabled={viewingOnly} /><button className="primary" disabled={viewingOnly || !selectedFiles.length || !commitMessage.trim()} onClick={() => void commitSelected()}>{t("선택 파일 커밋")}</button><button className="danger" disabled={viewingOnly || !selectedFiles.length} onClick={() => void discardSelected()}>{t("선택 파일 롤백")}</button>{viewingOnly && <p className="muted view-only-note">{t("다른 작업공간·브랜치를 보는 중에는 커밋·롤백할 수 없습니다. 하려면 \"기본값으로\"를 누르세요.")}</p>}</div>
+          <div className="commit-form"><textarea value={commitMessage} onChange={(event) => setCommitMessage(event.target.value)} placeholder={t("커밋 메시지")} disabled={viewingOnly} /><button className="primary" disabled={viewingOnly || committing || !selectedFiles.length || !commitMessage.trim()} onClick={() => void commitSelected()}>{t("선택 파일 커밋")}</button><button className="danger" disabled={viewingOnly || committing || !selectedFiles.length} onClick={() => void discardSelected()}>{t("선택 파일 롤백")}</button>{viewingOnly && <p className="muted view-only-note">{t("다른 작업공간·브랜치를 보는 중에는 커밋·롤백할 수 없습니다. 하려면 \"기본값으로\"를 누르세요.")}</p>}</div>
         </section>
         <section className="git-box"><h3>{t("최근 커밋")}</h3>
           <div className="commit-list">{(git.commits || []).map((commit: Json) => <button key={commit.hash} className={selectedCommit?.hash === commit.hash ? "active" : ""} onClick={() => void openCommit(commit)}><code>{commit.hash}</code><span>{commit.subject}</span><small>{commit.author} · {shortDate(commit.date)}</small></button>)}</div>

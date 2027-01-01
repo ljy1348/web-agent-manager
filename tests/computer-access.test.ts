@@ -308,6 +308,11 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     expect(() => service.decide(1, moved.job, "once", 1)).toThrow("다른 말을 해서"); expect(service.approval(1)?.id).toBe(moved.job); expect(fs.readFileSync(file, "utf8").trim()).toBe("x"); expect(kit.sent).toHaveLength(1);
   }, 60_000);
 
+  it("승인 알림에는 명령에 적힌 비밀값을 가려 보낸다 (#431)", async () => {
+    const { service } = await connect(); const approvals = (service as unknown as { approvals: ToolApprovals }).approvals; vi.spyOn(approvals, "wait").mockResolvedValue(undefined); const announce = vi.spyOn(approvals, "announce");
+    await service.command(1, { computer: "윈도우", command: `deploy --token ghp_${"a1".repeat(18)} now` }); expect(announce).toHaveBeenCalledOnce(); expect(announce.mock.calls[0]!.at(-1)).toContain("[가림]"); expect(JSON.stringify(announce.mock.calls[0]!.slice(1))).not.toContain("a1a1");
+  }, 60_000);
+
   it("차례를 기다리는 동안 채팅을 멈추거나 도구가 끊기면 시작하지 않고, 기록에 실패해도 다음 명령은 돈다 (#363)", async () => {
     const { service, main, approve } = await connect(); setTerminalBackend("direct"); const { database } = main;
     database.exec("INSERT OR IGNORE INTO projects(id, name, path) VALUES (1, 'a', '/a')"); database.exec("INSERT OR IGNORE INTO chats(id, project_id, provider, title, tmux_name, status) VALUES (1, 1, 'codex', 'm', 'm1', 'running')");

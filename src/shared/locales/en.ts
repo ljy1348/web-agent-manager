@@ -4390,6 +4390,7 @@ export default {
   "화면 크기는 fit, phone, tablet, desktop 중 하나입니다.": "The screen size must be fit, phone, tablet or desktop.",
   "화면 키보드 열기": "Open the on-screen keyboard",
   "화면과 입력이 메인 주소를 거쳐 갑니다": "The screen and input go through the main address",
+  "화면에서 본 뒤에 바뀐 파일이 있어 커밋하지 않았습니다. 바뀐 내용을 확인한 뒤 다시 커밋해 주세요: {files}": "Nothing was committed because some files changed after you saw them. Review the changes and commit again: {files}",
   "화면에서 한 일이 서버와 DB에 저장되고 다시 열어도 남아 있다": "What you do on screen is saved to the server and database and is still there after reopening",
   "화면을 불러오는 중…": "Loading the screen…",
   "화면의 요청이 바뀌어 이 카드로는 답할 수 없습니다. 새로 뜬 카드를 확인해 주세요.": "The request on screen changed, so this card can't be used to answer. Check the new card.",

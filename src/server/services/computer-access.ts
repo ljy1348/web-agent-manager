@@ -213,7 +213,7 @@ export class ComputerAccessService {
       else {
         job.ticket = this.approvals.open("computer", chatId, {}, { id: job.approval.id });
         this.dependencies.changed(chatId);
-        this.approvals.announce(job.ticket, "computer-command", `${computer.name}에서 명령 실행 승인 필요`, "다른 컴퓨터 명령 승인 필요", `${computer.name}: ${command.slice(0, 100)}`);
+        this.approvals.announce(job.ticket, "computer-command", `${computer.name}에서 명령 실행 승인 필요`, "다른 컴퓨터 명령 승인 필요", `${computer.name}: ${maskSecrets(command).slice(0, 100)}`);
       }
     }
     return this.deliver(job, signal, whenSent);

@@ -12,7 +12,7 @@ import { assertNonSensitiveRelativePath, getProjectPath, resolveNonSensitiveProj
 import { assertGitBranch, type GitWorkspaceInfo, type GitWorkspaceService } from "../services/git-workspaces";
 import type { ChatMoveService } from "../services/chat-move";
 import { GitDataCache } from "../services/git-cache";
-import { commitFiles } from "../services/commit-selection";
+import { commitFiles, readChangeStates } from "../services/commit-selection";
 import { GitHunkReviewService, type HunkDecision } from "../services/git-hunk-review";
 import { GithubAutoMergeService } from "../services/github-auto-merge";
 import { TextError } from "../core/text-error";
@@ -25,6 +25,8 @@ interface GitChange {
   oldPath?: string;
   indexStatus: string;
   worktreeStatus: string;
+  // 커밋할 때 본 그대로인지 견줄 값. 읽지 못했으면 비어 있다.
+  state?: string;
 }
 
 interface GitCommit {
@@ -301,7 +303,9 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       // 채팅 옆 상세 정보 칸은 파일별 줄 수도 함께 보여준다(#130).
       const withStats = request.query.stats === "1";
       const cached = await unlessOutsideRepository(cwd, () => cache.read(withStats ? "git-changes-stats" : "git-changes", projectId, cwd, async () => {
-        const changes = parseStatus(await run("git", ["status", "--porcelain=v1", "-z"], cwd));
+        // 상태를 목록보다 먼저 읽어, 그사이에 바뀐 파일은 커밋할 때 다시 묻게 한다.
+        const states = withStats ? null : await readChangeStates(cwd).catch(() => new Map<string, string>());
+        const changes = parseStatus(await run("git", ["status", "--porcelain=v1", "-z"], cwd)).map((change) => states ? { ...change, state: states.get(change.path.replace(/\/$/, "")) ?? "" } : change);
         // 첫 커밋 전이면 비교할 HEAD가 없으므로 줄 수 없이 목록만 돌려준다.
         const stats = withStats && changes.length ? parseNumstat(await run("git", ["diff", "--numstat", "-z", "HEAD"], cwd).catch(() => "")) : null;
         return { changes: stats ? changes.map((change) => ({ ...change, ...stats.get(change.path) })) : changes };
@@ -528,7 +532,9 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const message = String(request.body?.message ?? "").trim();
       if (!files.length || !message || message.length > 500) throw new TextError("커밋 파일과 메시지가 필요합니다.");
       for (const file of files) resolveProjectPath(cwd, file, false);
-      const result = await commitFiles(cwd, files, message);
+      // 상태를 보내지 않는 이전 버전의 화면은 지금까지처럼 다룬다.
+      const seen = request.body?.seen && typeof request.body.seen === "object" ? request.body.seen as Record<string, unknown> : undefined;
+      const result = await commitFiles(cwd, files, message, seen);
       writeAudit(database, request.authUser!.id, "git.commit", "project", projectId, { files, message });
       response.json(result);
     } catch (error) {

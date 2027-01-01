@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { posix } from "node:path";
-import { gitInvocation, runGitCommand } from "../core/git-command";
+import { gitInvocation, runGitCommand, withoutFailureSecrets } from "../core/git-command";
 import { TextError } from "../core/text-error";
 import { phrase } from "../../shared/i18n";
 
@@ -110,7 +110,7 @@ async function applyPatch(cwd: string, patch: string, decision: HunkDecision): P
     child.once("close", (code) => {
       clearTimeout(timeout);
       if (code === 0) resolve();
-      else reject(stderr.trim() ? Object.assign(new Error(stderr.trim()), { statusCode: 409 }) : new TextError("Git hunk 적용에 실패했습니다.", {}, 409));
+      else reject(stderr.trim() ? withoutFailureSecrets(Object.assign(new Error(stderr.trim()), { statusCode: 409 })) : new TextError("Git hunk 적용에 실패했습니다.", {}, 409));
     });
     child.stdin.end(`${patch.replace(/\n+$/, "")}\n`);
   });
