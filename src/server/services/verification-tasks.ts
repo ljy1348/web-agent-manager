@@ -8,7 +8,7 @@ import { phrase, type Message } from "../../shared/i18n";
 const STALL_MS = 3 * 60_000;
 
 // 새로 받은 코드로 일할 채팅을 여는 요청. place가 빈 글이면 이 컴퓨터다. targetChatId가 있으면 그 채팅에 이어서 시킨다.
-export interface VerificationRequest { chatId: number; place: string; branch: string; bundle: string; prompt: string; provider: Provider; key: string; targetChatId?: number;
+export interface VerificationRequest { chatId: number; place: string; branch: string; bundleFile: string; prompt: string; provider: Provider; key: string; targetChatId?: number;
   // 준비를 마치고 실제로 시작하기 직전에 다시 본다. 코드를 보내거나 폴더를 만드는 사이 멈췄으면 시작하지 않는다.
   valid?: () => boolean }
 export interface DelegationState { delegation: { id: string; status: string; error?: string | null; target_chat_id: number | null; offline_since?: string | null; attention?: string | null }; result?: { response?: string; messages?: Array<{ role: string; kind: string; content: string }> } | null }

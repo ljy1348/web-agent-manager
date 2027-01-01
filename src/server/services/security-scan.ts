@@ -381,7 +381,7 @@ export class SecurityScanService {
 
   // 사본을 만들 수 있는지 채팅을 열기 전에 확인한다.
   private async checkSource(source: { cwd: string; ref: string | null }, base: string | null, files: string[]): Promise<void> {
-    await exportSnapshot(source.cwd, base, source.ref, files).catch((error: unknown) => { throw error instanceof TextError ? error : new Error(messageOf(error)); });
+    await exportSnapshot(source.cwd, null, base, source.ref, files).catch((error: unknown) => { throw error instanceof TextError ? error : new Error(messageOf(error)); });
   }
 
   // 고치기를 시키지 않고, 고른 브랜치나 작업 폴더의 코드로 다시 확인만 한다. 이미 고쳐 둔 코드를 반영하기 전에 볼 때 쓴다(#262).
@@ -488,9 +488,9 @@ export class SecurityScanService {
     const next = tasks.filter((task) => task.state === "pending" && (task.retryAt ?? 0) <= this.now()).slice(0, Math.max(0, free));
     if (next.length) {
       if (!save()) return this.stopTasks(tasks);
-      const bundle = await this.roundCopy(row, settings, chat.workspace);
-      if (bundle === null) return this.stopTasks(tasks);
-      await Promise.all(next.map((task) => this.openTask(row, task, bundle, tasks, findings)));
+      const file = await this.roundCopy(row, settings, chat.workspace);
+      if (file === null) return this.stopTasks(tasks);
+      await Promise.all(next.map((task) => this.openTask(row, task, file, tasks, findings)));
     }
     // 맡기는 사이 사용자가 멈췄으면 막 연 채팅을 닫는다.
     if (!save()) return this.stopTasks(tasks);
@@ -498,19 +498,21 @@ export class SecurityScanService {
     this.nextPhase(this.find(row.id)!, tasks, findings);
   }
 
-  // 한 회차에서 쓰는 사본. 정리, 찾기, 확인과 다시 시키기가 모두 처음 만든 것 하나를 본다. 그사이 코드가 바뀌어도 서로 다른 코드를 보고 판정하지 않는다. 고친 뒤에는 새로 만든다. 만드는 사이 멈췄으면 null이다.
+  // 한 회차에서 쓰는 사본의 묶음 파일. 정리, 찾기, 확인과 다시 시키기가 모두 처음 만든 것 하나를 본다. 그사이 코드가 바뀌어도 서로 다른 코드를 보고 판정하지 않는다. 고친 뒤에는 새로 만든다. 만드는 사이 멈췄으면 null이다.
   private async roundCopy(row: ScanRow, settings: Settings, workspace: string): Promise<string | null> {
-    const file = path.join(this.dependencies.scanFolder, `${this.copyName(row)}${row.phase === "retest" ? `retest-${row.round}` : "find"}`);
-    if (fs.existsSync(file)) return fs.readFileSync(file, "utf8");
+    const file = path.join(this.dependencies.scanFolder, `${this.copyName(row)}${row.phase === "retest" ? `retest-${row.round}` : "find"}.bundle`);
+    if (fs.existsSync(file)) return file;
     const source = await this.source(workspace, settings.code);
-    const bundle = await this.snapshot(row, settings, source);
-    if (!this.alive(row)) return null;
-    this.noteSeparate(row, source);
     this.dropCopies(row);
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     // 쓰다가 꺼지면 잘린 사본을 쓰게 되므로 다 쓴 뒤에 이름을 붙인다.
-    fs.writeFileSync(`${file}.tmp`, bundle, { mode: 0o600 }); fs.renameSync(`${file}.tmp`, file);
-    return bundle;
+    try {
+      await this.snapshot(row, settings, source, `${file}.tmp`);
+      if (!this.alive(row)) return null;
+      this.noteSeparate(row, source);
+      fs.chmodSync(`${file}.tmp`, 0o600); fs.renameSync(`${file}.tmp`, file);
+    } finally { fs.rmSync(`${file}.tmp`, { force: true }); }
+    return file;
   }
 
   private copyName(run: Run): string { return `copy-${run.id}-${run.run_id}-`; }
@@ -534,8 +536,8 @@ export class SecurityScanService {
     return [...new Set(await Promise.all([cwd, ...folders].map(folderName)))];
   }
 
-  // 검사 채팅에 보낼 사본을 만든다.
-  private async snapshot(row: ScanRow, settings: Settings, source: { cwd: string; ref: string | null }): Promise<string> {
+  // 검사 채팅에 보낼 사본을 이 파일에 만든다.
+  private async snapshot(row: ScanRow, settings: Settings, source: { cwd: string; ref: string | null }, file: string): Promise<void> {
     const ref = source.ref ?? "HEAD";
     for (let attempt = 0; attempt < 5; attempt += 1) {
       this.assertWithin(settings, await folderName(source.cwd));
@@ -543,13 +545,13 @@ export class SecurityScanService {
       const top = await folderName(source.cwd); const allowed = [...settings.seen?.[top] ?? [], ...Object.keys(settings.fixed?.[top] ?? {})];
       const entries = source.ref || !allowed.length ? new Map<string, string>() : await snapshotEntries(source.cwd); const carried = await this.carried(memory, settings.seen, source.cwd, entries);
       for (const [file, id] of Object.entries(settings.fixed?.[top] ?? {})) if (entries.has(file) && entries.get(file) !== id) carried.add(file);
-      const bundle = await exportSnapshot(source.cwd, row.phase === "retest" ? null : settings.base, source.ref, allowed.filter((file) => !carried.has(file)), held, source.ref ? null : entries).catch((error: unknown) => { if (error instanceof SnapshotChangedError) return null; throw error; });
+      const made = await exportSnapshot(source.cwd, file, row.phase === "retest" ? null : settings.base, source.ref, allowed.filter((file) => !carried.has(file)), held, source.ref ? null : entries).then(() => true).catch((error: unknown) => { if (error instanceof SnapshotChangedError) return false; throw error; });
       // 가릴 파일을 고른 뒤에 바뀌거나 새로 커밋된 것이 있으면 그 내용은 보지 못했으므로 다시 만든다.
-      if (bundle === null || head !== await headCommit(source.cwd, ref)) continue;
+      if (!made || head !== await headCommit(source.cwd, ref)) continue;
       const known = new Set(memory.held.map((item) => item.file));
       await this.remember(source, { held, unseen }); this.noteHidden(row, allowed.filter((file) => carried.has(file)), shown.filter((file) => !known.has(file)));
       if (!source.ref) this.noteUnconverted(row, await unconvertedFiles(source.cwd));
-      return bundle;
+      return;
     }
     throw new TextError("사본을 만드는 동안 코드가 계속 바뀌어 멈췄습니다. 작업이 끝난 뒤 다시 눌러주세요.");
   }
@@ -561,12 +563,12 @@ export class SecurityScanService {
     return await this.dependencies.startVerification({ ...request, valid }) as DelegationState;
   }
 
-  private async openTask(row: ScanRow, task: Task, bundle: string, tasks: Task[], findings: Finding[]): Promise<void> {
+  private async openTask(row: ScanRow, task: Task, bundleFile: string, tasks: Task[], findings: Finding[]): Promise<void> {
     const { scope } = this.settings(row); const recent = scope === "recent"; const mine = findings.filter((item) => task.ids.includes(item.id));
     const prompt = row.phase === "map" ? mapPrompt(this.areaLimit(row), recent) : row.phase === "find" ? findPrompt(task.area, row.overview, recent) : row.phase === "confirm" ? confirmPrompt(mine) : retestPrompt(mine);
     task.startedAt = this.now();
     try {
-      const sent = await this.ask(row, { chatId: row.chat_id, place: task.place, branch: `wam/${row.id.slice(0, 8)}/scan-${task.key.slice(0, 8)}`, bundle, prompt, provider: task.provider, key: `scan:${task.key}` });
+      const sent = await this.ask(row, { chatId: row.chat_id, place: task.place, branch: `wam/${row.id.slice(0, 8)}/scan-${task.key.slice(0, 8)}`, bundleFile, prompt, provider: task.provider, key: `scan:${task.key}` });
       Object.assign(task, { state: "running", error: "", delegationId: sent.delegation.id, chatId: sent.delegation.target_chat_id });
     } catch (error) {
       log.warn("task_start_failed", { scanId: row.id, phase: row.phase, remote: Boolean(task.place), error: messageOf(error) });
@@ -609,7 +611,7 @@ export class SecurityScanService {
       if (!task.retried && task.chatId) {
         task.retried = true;
         try {
-          const sent = await this.ask(row, { chatId: row.chat_id, place: task.place, branch: "", bundle: "", prompt: RETRY_PROMPT, provider: task.provider, key: `scan:${task.key}:again`, targetChatId: task.chatId });
+          const sent = await this.ask(row, { chatId: row.chat_id, place: task.place, branch: "", bundleFile: "", prompt: RETRY_PROMPT, provider: task.provider, key: `scan:${task.key}:again`, targetChatId: task.chatId });
           Object.assign(task, { delegationId: sent.delegation.id, idleSince: null });
           return;
         } catch (caught) { error = errorValue(caught); }

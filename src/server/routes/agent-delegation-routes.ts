@@ -13,7 +13,7 @@ import type { ChatRecord } from "../../shared/types";
 import { TextError } from "../core/text-error";
 import { phrase } from "../../shared/i18n";
 
-// 다른 컴퓨터가 보내는 코드 묶음은 커서, 기본 본문 제한 대신 인증을 마친 뒤 이 경로에서만 크게 읽는다(#170).
+// 나눠 보내지 못하는 옛 버전의 메인은 코드 묶음을 본문에 담아 보낸다. 커서 기본 본문 제한 대신 인증을 마친 뒤 이 경로에서만 크게 읽는다(#170).
 // 코드를 받는 경로는 본문이 커서 인증 뒤에 따로 읽는다.
 export const WORKSPACE_UPLOAD_PATHS = ["/api/agent-delegations/workspaces/prepare", "/api/agent-delegations/workspaces/receive"];
 const workspaceParser = express.json({ limit: "64mb" });
@@ -229,6 +229,15 @@ export function createAgentDelegationRouter(
       bridge.externalWorkspaces[action](request.body ?? {}).then((result) => response.json(result)).catch(next);
     });
   }
+  // 코드 묶음을 나눠 받고 나눠 준다. 크기를 제한하지 않는다(#397).
+  router.post("/agent-delegations/bundles/:id/chunks/:index", requireAdmin, requireMain, (request, response, next) => {
+    if (!bridge.externalWorkspaces) { response.status(404).json({ error: phrase("이 컴퓨터의 WAM은 나눠 맡긴 작업을 지원하지 않습니다.") }); return; }
+    bridge.externalWorkspaces.bundles.receive(request.params.id, Number(request.params.index), request).then((result) => response.json(result)).catch(next);
+  });
+  router.get("/agent-delegations/bundles/:id/chunks/:index", requireAdmin, requireMain, (request, response, next) => {
+    if (!bridge.externalWorkspaces) { response.status(404).json({ error: phrase("이 컴퓨터의 WAM은 나눠 맡긴 작업을 지원하지 않습니다.") }); return; }
+    bridge.externalWorkspaces.bundles.read(String(request.params.id), Number(request.params.index)).then((data) => response.type("application/octet-stream").send(data)).catch(next);
+  });
   // 채팅마다 오케스트레이션을 켜고 끈다. 에이전트가 스스로 켤 수 없게 로그인한 웹 요청으로만 받는다(#170).
   router.put("/chats/:id/orchestration", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {

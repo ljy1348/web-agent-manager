@@ -2,16 +2,15 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
 import { isDeviceTestActive, type DeviceTestCommands, type DeviceTestReport, type DeviceTestRun, type DeviceTestState, type DeviceTestStatus } from "../../shared/device-tests";
 import { writeAudit } from "../core/audit";
 import type { AppDatabase } from "../core/database";
 import { createLogger } from "../core/logger";
 import { parseDeviceTestCommands, pendingSteps, type DeviceTestRunner } from "./device-test-runner";
+import { readAnswer, Refusal, sendChunks, uploadChunk } from "./code-bundles";
 import type { FederationService } from "./federation";
-import { CHUNK_BYTES } from "./project-transfer";
 import { repositoryPrefix, sourceCommit, writeSnapshotFile } from "./task-workspaces";
-import { isUnreachable, OUTDATED_COMPUTER, type Computer } from "./verification-tasks";
+import { isUnreachable, type Computer } from "./verification-tasks";
 import { TextError } from "../core/text-error";
 import { phrase } from "../../shared/i18n";
 
@@ -33,9 +32,6 @@ const ACTIVE = "status IN ('sending', 'running')";
 const SUMMARY_FAILURES = 6_000;
 
 interface RunRow { id: string; batch_id: string; project_id: number; notify_chat_id: number | null; place: string; place_name: string; commit_id: string | null; stop_requested: number; status: DeviceTestStatus; report_json: string; offline_since: string | null; created_at: string; finished_at: string | null }
-// 시험할 컴퓨터가 이유를 알려 주고 거절한 것
-class Refusal extends Error {}
-
 export interface DeviceTestDependencies {
   database: AppDatabase;
   federation: Pick<FederationService, "request" | "upload" | "get">;
@@ -47,7 +43,6 @@ export interface DeviceTestDependencies {
 }
 
 interface Answer { run?: DeviceTestReport; error?: string; missing?: boolean }
-const parse = (body: Uint8Array): Answer | null => { try { return JSON.parse(Buffer.from(body).toString("utf8")); } catch { return null; } };
 const emptyReport = (id: string, commands: DeviceTestCommands): DeviceTestReport => ({ id, status: "running", steps: pendingSteps(commands), failures: [], tail: "", error: null });
 
 // package.json을 보고 처음 채워 둘 명령을 고른다.
@@ -269,21 +264,13 @@ export class DeviceTestService {
     let asked = false;
     try {
       if (stopping()) return;
-      let index = 0;
-      for await (const chunk of fs.createReadStream(file, { highWaterMark: CHUNK_BYTES })) {
-        const body = Readable.from([chunk]);
-        if (!row.place) await runner.receive(row.id, index, body);
-        else {
-          const reply = await federation.upload(row.place, `/device-tests/uploads/${row.id}/chunks/${index}`, body, { "Content-Type": "application/octet-stream" }, SEND_TIMEOUT_MS);
-          // 이 기능이 없는 버전은 주소를 몰라 화면 HTML이나 404로 답한다. 첫 조각을 받았으면 이 기능이 있는 것이다.
-          if (index === 0 && (reply.status === 404 || (reply.status < 300 && !parse(reply.body)))) throw new Refusal(OUTDATED_COMPUTER);
-          this.answer(reply);
-        }
-        index += 1;
-        if (stopping()) return;
-      }
+      const sent = await sendChunks(file, async (index, body) => {
+        if (row.place) return uploadChunk(federation, row.place, `/device-tests/uploads/${row.id}/chunks/${index}`, body);
+        await runner.receive(row.id, index, body); return null;
+      }, stopping);
+      if (!sent) return;
       asked = true;
-      const run = row.place ? this.answer(await federation.request(row.place, "/device-tests/runs", "POST", request, SEND_TIMEOUT_MS)).run : runner.start(request);
+      const run = row.place ? readAnswer<Answer>(await federation.request(row.place, "/device-tests/runs", "POST", request, SEND_TIMEOUT_MS)).run : runner.start(request);
       if (!run) throw new TextError("그 컴퓨터가 시험 상태를 알려 주지 않았습니다.");
       this.apply(row, run);
     } catch (error) {
@@ -297,19 +284,10 @@ export class DeviceTestService {
     }
   }
 
-  // 답을 읽는다. WAM이 이유를 적어 거절한 것(Refusal)과, 중간의 프록시가 답했거나 알 수 없는 것을 구분한다. 모르는 답으로는 아무것도 정하지 않는다.
-  private answer(reply: { status: number; body: Uint8Array }): Answer {
-    const body = parse(reply.body);
-    if (body && (reply.status < 300 || body.missing)) return body;
-    // 507은 이 기능이 디스크가 부족할 때 쓴다. 나머지 5xx는 프록시도 같은 모양으로 답할 수 있다.
-    if (body?.error && (reply.status < 500 || reply.status === 507)) throw new Refusal(body.error);
-    throw new TextError("그 컴퓨터가 HTTP {status}(으)로 답했습니다.", { status: reply.status });
-  }
-
   // 시험하는 컴퓨터에 상태를 묻거나 멈추게 한다. 그 컴퓨터가 이 시험을 모른다고 했을 때만 null이다.
   private async ask(row: RunRow, method: "GET" | "DELETE"): Promise<DeviceTestReport | null> {
     if (!row.place) return method === "GET" ? this.dependencies.runner.report(row.id) : this.dependencies.runner.stop(row.id);
-    const { run, missing } = this.answer(await this.dependencies.federation.request(row.place, `/device-tests/runs/${row.id}`, method, undefined, STATUS_TIMEOUT_MS));
+    const { run, missing } = readAnswer<Answer>(await this.dependencies.federation.request(row.place, `/device-tests/runs/${row.id}`, method, undefined, STATUS_TIMEOUT_MS));
     if (missing) return null;
     if (!run) throw new TextError("그 컴퓨터가 시험 상태를 알려 주지 않았습니다.");
     return run;

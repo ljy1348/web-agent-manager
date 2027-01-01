@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -123,7 +124,8 @@ describe("나눠 맡기고 모으기", () => {
     expect(main.state.nudged.filter((text) => text.startsWith("[WAM 오케스트레이션 결과]"))).toHaveLength(1);
   });
 
-  it("다른 컴퓨터에 코드를 보내고 돌려받으며, 충돌하면 맡은 에이전트가 정리한다", async () => {
+  it.each([["나눠 주고받는 버전", false], ["옛 버전", true]])("다른 컴퓨터에 코드를 보내고 돌려받으며, 충돌하면 맡은 에이전트가 정리한다(%s)", async (_label, legacy) => {
+    link.legacy = legacy;
     main.usage.remaining = 3; // 이 컴퓨터의 한도가 부족해 다른 컴퓨터로 간다.
     pc.state.reply = (chatId, text) => {
       const cwd = folder(pc, chatId);
@@ -146,6 +148,14 @@ describe("나눠 맡기고 모으기", () => {
     expect(fs.existsSync(path.join(pc.directory(1), "new.txt"))).toBe(false);
     expect(pc.state.received.filter((item) => item.text.includes("충돌합니다"))).toHaveLength(1);
   });
+
+  it("40MB가 넘는 결과도 다른 컴퓨터에서 가져온다 (#397)", async () => {
+    main.usage.remaining = 3; const size = 45 * 1024 * 1024;
+    pc.state.reply = (chatId) => { const cwd = folder(pc, chatId); fs.writeFileSync(path.join(cwd, "big.bin"), crypto.randomBytes(size)); git(cwd, "add", "."); git(cwd, "commit", "-q", "-m", "큰 파일"); return "끝"; };
+    const { orchestration } = await start([{ key: "a", computer: "맥미니" }]); await tick(4);
+    expect((await status()).a.status).toBe("completed");
+    expect(git(main.directory(1), "cat-file", "-s", `${orchestration.branch}:big.bin`)).toBe(String(size)); expect(pc.bundles()).toEqual([]);
+  }, 60_000);
 
   it("커밋을 빠뜨렸으면 한 번 더 시키고, 끝내 남은 파일은 알린다", async () => {
     main.state.reply = (chatId) => { fs.writeFileSync(path.join(folder(main, chatId), "left.txt"), "x"); return "끝"; };

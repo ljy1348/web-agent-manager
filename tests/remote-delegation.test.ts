@@ -1,4 +1,6 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { normalizeGitRemote } from "../src/server/services/remote-delegation";
@@ -86,7 +88,7 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
   it("검사 채팅에는 다시 물을 때도 질문 안내를 붙이지 않고, 옛 버전에서 온 질문은 부모를 깨우지 않고 답한다 (#257)", async () => {
     const child = await send(); const verify = main.bridge as unknown as { startVerification(request: Record<string, unknown>): Promise<Sent> };
     pc.state.reply = (_chatId, text) => text.includes("질문에 답했습니다") ? "확인하지 못했습니다" : null;
-    const again = await verify.startVerification({ chatId: 7, place: "node-1", branch: "", bundle: "", prompt: "다시 답하세요.", provider: "codex", key: "scan:a:again", targetChatId: child.delegation.target_chat_id });
+    const again = await verify.startVerification({ chatId: 7, place: "node-1", branch: "", bundleFile: "", prompt: "다시 답하세요.", provider: "codex", key: "scan:a:again", targetChatId: child.delegation.target_chat_id });
     expect(pc.state.received.at(-1)!.text).toBe("다시 답하세요.");
     const received = pc.database.prepare("SELECT id, target_chat_id FROM delegations ORDER BY rowid DESC LIMIT 1").get() as { id: string; target_chat_id: number };
     const pcBridge = pc.bridge(); pcBridge.enableDelivery();
@@ -187,10 +189,27 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
     main.federation.request = async (...args) => { const reply = await request(...args); if (args[1].endsWith("/workspaces/receive")) running = false; return reply; };
     const folder = main.directory(1);
     for (const args of [["config", "user.email", "a@example.com"], ["config", "user.name", "a"], ["commit", "-q", "--allow-empty", "-m", "처음"]]) execFileSync("git", ["-C", folder, ...args]);
-    const bundle = await exportHead(folder);
-    await expect((main.bridge as unknown as { startVerification(request: unknown): Promise<unknown> }).startVerification({ chatId: 7, place: "node-1", branch: "wam/12345678/scan-1", bundle, prompt: "확인", provider: "codex", key: "scan:1", valid: () => running })).rejects.toThrow("그사이 멈춘");
+    const bundleFile = path.join(folder, "..", "code.bundle"); await exportHead(folder, bundleFile);
+    await expect((main.bridge as unknown as { startVerification(request: unknown): Promise<unknown> }).startVerification({ chatId: 7, place: "node-1", branch: "wam/12345678/scan-1", bundleFile, prompt: "확인", provider: "codex", key: "scan:1", valid: () => running })).rejects.toThrow("그사이 멈춘");
     expect(running).toBe(false); expect(chatCount()).toBe(0); expect(main.database.prepare("SELECT * FROM remote_delegations").all()).toEqual([]);
   });
+
+  it("40MB가 넘는 코드도 이 컴퓨터와 다른 컴퓨터에서 확인하고, 나눠 받지 못하는 옛 버전이면 이유를 알린다 (#397)", async () => {
+    const folder = main.directory(1); const size = 45 * 1024 * 1024; const bundleFile = path.join(folder, "..", "code.bundle");
+    fs.writeFileSync(path.join(folder, "big.bin"), crypto.randomBytes(size));
+    for (const args of [["config", "user.email", "a@example.com"], ["config", "user.name", "a"], ["add", "."], ["commit", "-q", "-m", "큰 파일"]]) execFileSync("git", ["-C", folder, ...args]);
+    await exportHead(folder, bundleFile); const { startVerification } = (main.bridge.securityScans as unknown as { dependencies: { startVerification(request: object): Promise<Sent> } }).dependencies;
+    const verify = (place: string, key: string): Promise<Sent> => startVerification({ chatId: 7, place, branch: "wam/12345678/scan-1", bundleFile, prompt: "확인", provider: "codex", key });
+    for (const [place, side] of [["", main], ["node-1", pc]] as const) {
+      const { delegation } = await verify(place, `scan:${place}`);
+      const { workspace } = side.database.prepare("SELECT worktree_path AS workspace FROM chats WHERE id = ?").get(delegation.target_chat_id) as { workspace: string };
+      expect(fs.statSync(path.join(workspace, "big.bin")).size, place).toBe(size);
+    }
+    // 다 쓴 묶음은 남기지 않는다.
+    expect(pc.bundles()).toEqual([]);
+    link.legacy = true; await expect(verify("node-1", "scan:old")).rejects.toThrow("옛 버전이라 40MB까지만");
+    expect(chatCount()).toBe(1);
+  }, 60_000);
 
   it("첫 답을 잃은 뒤 저쪽 프로젝트를 빼도 이미 시작한 작업의 결과를 가져온다", async () => {
     link.cut = true; const sent = await send(); link.cut = false;

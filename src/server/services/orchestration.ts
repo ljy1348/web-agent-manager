@@ -6,11 +6,13 @@ import { writeAudit } from "../core/audit";
 import { heavyTaskLimit, taskLimit, type RoutingComputer, type WorkRequest } from "../../shared/work-routing";
 import type { Provider } from "../../shared/types";
 import { writeChatAttachment } from "./chat-prompt";
+import fs from "node:fs";
 import type { FederationService } from "./federation";
 import type { GitWorkspaceService } from "./git-workspaces";
 import { projectHint } from "./remote-delegation";
 import type { SessionManager } from "./session-manager";
-import { branchCommit, changeSummary, exportBranch, headCommit, importBranch, mergeBranch, recentCommits, uncommittedFiles } from "./task-workspaces";
+import { fetchBundle, sendBundle, unpackTimeout, withBundleFile } from "./code-bundles";
+import { branchCommit, changeSummary, exportBranch, headCommit, importBranch, mergeBranch, recentCommits, uncommittedFiles, type TaskChanges } from "./task-workspaces";
 import { parseWorkRequest, type WorkRouter, type WorkRouteResult } from "./work-router";
 import { TextError, replyError, errorValue, savedText } from "../core/text-error";
 import { phrase, plainText, type Message } from "../../shared/i18n";
@@ -26,6 +28,8 @@ const PLACE_RETRY_MS = 10_000;
 // 아무 작업도 나아가지 못한 채 이 시간이 지나면 부모에게 한 번 알린다.
 const STALL_NOTICE_MS = 10 * 60_000;
 export const WORKSPACE_TIMEOUT_MS = 180_000;
+// 끝난 작업의 커밋을 그 컴퓨터가 묶는 시간. 얼마나 큰지 미리 알 수 없어 넉넉히 둔다.
+const COLLECT_TIMEOUT_MS = 10 * 60_000;
 const RESULT_PREVIEW = 1_500;
 
 type TaskStatus = "waiting" | "running" | "completed" | "failed" | "cancelled";
@@ -54,7 +58,7 @@ export interface OrchestrationDependencies {
   database: AppDatabase;
   sessions: Partial<Pick<SessionManager, "stop" | "sendPromptIfRunning">>;
   workspaces: Pick<GitWorkspaceService, "ensureTaskWorktree" | "removeWorktree" | "workspacePath">;
-  federation: Pick<FederationService, "list" | "request">;
+  federation: Pick<FederationService, "list" | "request" | "upload">;
   router: Pick<WorkRouter, "route">;
   // 고른 곳에 새 채팅을 만들거나 같은 채팅에 이어서 보낸다.
   send(params: Record<string, unknown>, options: { route?: WorkRouteResult; worktree?: { path: string; branch: string }; workspaceBranch?: string }): Promise<unknown>;
@@ -342,11 +346,24 @@ export class OrchestrationService {
     const main = this.dependencies.workspaces.workspacePath(row.project_id);
     const integration = await this.dependencies.workspaces.ensureTaskWorktree(row.project_id, mainBranch(row.id), null);
     const { known } = await this.remote(nodeId, "/agent-delegations/workspaces/known", { project: hint, commits: await recentCommits(integration) }) as { known: string | null };
-    await this.remote(nodeId, "/agent-delegations/workspaces/prepare", { project: hint, branch, commit, source: mainBranch(row.id), bundle: await exportBranch(main, mainBranch(row.id), known) });
+    await withBundleFile(async (file) => {
+      const made = await exportBranch(main, mainBranch(row.id), known, file); const code = made ? await sendBundle(this.dependencies.federation, nodeId, file) : {};
+      await this.remote(nodeId, "/agent-delegations/workspaces/prepare", { project: hint, branch, commit, source: mainBranch(row.id), ...code }, made ? unpackTimeout(file, WORKSPACE_TIMEOUT_MS) : undefined);
+    });
   }
 
-  private async remote(nodeId: string, path: string, body: unknown): Promise<unknown> {
-    const reply = await this.dependencies.federation.request(nodeId, path, "POST", body, WORKSPACE_TIMEOUT_MS);
+  // 다른 컴퓨터의 작업이 끝난 뒤, 그쪽에 새로 생긴 커밋을 이 저장소로 가져온다. 커밋하지 않은 파일을 돌려준다.
+  private async fetchChanges(nodeId: string, project: { name: string; path: string }, branch: string, since: string | null): Promise<string[]> {
+    const { dirty, bundle, upload, size } = await this.remote(nodeId, "/agent-delegations/workspaces/changes", { project: await projectHint(project, undefined), branch, since, chunked: true }, COLLECT_TIMEOUT_MS) as TaskChanges;
+    if (upload || bundle) await withBundleFile(async (file) => {
+      if (upload) await fetchBundle(this.dependencies.federation, nodeId, { upload, size: size! }, file); else fs.writeFileSync(file, Buffer.from(bundle!, "base64"), { mode: 0o600 });
+      await importBranch(project.path, branch, file);
+    });
+    return dirty;
+  }
+
+  private async remote(nodeId: string, path: string, body: unknown, timeoutMs = WORKSPACE_TIMEOUT_MS): Promise<unknown> {
+    const reply = await this.dependencies.federation.request(nodeId, path, "POST", body, timeoutMs);
     let value: unknown = {};
     try { value = JSON.parse(Buffer.from(reply.body).toString("utf8")); } catch { /* 옛 버전은 화면 HTML을 돌려준다. */ }
     if (reply.status !== 200) throw replyError(value, { text: phrase("그 컴퓨터의 WAM 업데이트가 필요합니다.") });
@@ -423,11 +440,8 @@ export class OrchestrationService {
     if (!row.base_commit || !task.branch) return this.completeTask(task);
     const project = database.prepare("SELECT name, path FROM projects WHERE id = ?").get(row.project_id) as { name: string; path: string };
     let dirty: string[];
-    if (task.node_id) {
-      const changes = await this.remote(task.node_id, "/agent-delegations/workspaces/changes", { project: await projectHint(project, undefined), branch: task.branch, since: task.start_commit }) as { dirty: string[]; bundle: string | null };
-      dirty = changes.dirty;
-      if (changes.bundle) await importBranch(project.path, task.branch, changes.bundle);
-    } else dirty = await uncommittedFiles(await workspaces.ensureTaskWorktree(row.project_id, task.branch, null));
+    if (task.node_id) dirty = await this.fetchChanges(task.node_id, project, task.branch, task.start_commit);
+    else dirty = await uncommittedFiles(await workspaces.ensureTaskWorktree(row.project_id, task.branch, null));
     if (dirty.length && !task.commit_asked) {
       if (!this.updateTask(task, { commit_asked: 1 })) return;
       return this.followUp(row, task, `커밋하지 않은 파일이 있습니다: ${dirty.slice(0, 20).join(", ")}\n결과에 필요한 파일은 지금 브랜치(${task.branch})에 커밋하고, 필요 없는 파일은 지우세요. 다른 작업은 하지 마세요.`);

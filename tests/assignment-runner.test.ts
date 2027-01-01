@@ -327,13 +327,15 @@ describe("확인용 폴더 (#211)", () => {
     const { work, root, database } = setup();
     git(work, "init", "-q"); commit(work, "a.txt", "a"); fs.writeFileSync(path.join(work, "secret.env"), "x");
     const project = projectlessProject(database, { dataDir: root });
-    const folder = await createVerificationWorkspace(project.path, { branch: "wam/0123abcd/verify-1", bundle: await exportHead(work) });
+    const bundle = path.join(root, "code.bundle"); await exportHead(work, bundle);
+    const folder = await createVerificationWorkspace(project.path, "wam/0123abcd/verify-1", bundle);
     expect(fs.readdirSync(folder).sort()).toEqual([".git", "a.txt"]);
     expect(git(folder, "rev-parse", "HEAD")).toBe(git(work, "rev-parse", "HEAD"));
     expect(requireVerificationWorkspace(database, folder)).toBe(folder);
     for (const value of [work, root, undefined, path.join(folder, "..")]) expect(() => requireVerificationWorkspace(database, value)).toThrow("확인용으로 만든 폴더");
-    await expect(createVerificationWorkspace(project.path, { branch: "main", bundle: "x" })).rejects.toThrow("작업 브랜치");
-    await expect(createVerificationWorkspace(project.path, { branch: "wam/0123abcd/verify-2", bundle: "bm90IGEgYnVuZGxl" })).rejects.toThrow();
+    await expect(createVerificationWorkspace(project.path, "main", bundle)).rejects.toThrow("작업 브랜치");
+    fs.writeFileSync(path.join(root, "bad.bundle"), "not a bundle");
+    await expect(createVerificationWorkspace(project.path, "wam/0123abcd/verify-2", path.join(root, "bad.bundle"))).rejects.toThrow();
     const day = path.dirname(folder);
     expect(fs.readdirSync(day)).toEqual([path.basename(folder)]);
     const mine = path.join(day, "chat-5-abc"); fs.mkdirSync(mine);
@@ -386,7 +388,8 @@ describe("연결된 컴퓨터에서 과제 확인 (#211)", () => {
 
   it("컴퓨터에 닿지 못한 것과 그 컴퓨터가 거절한 것을 구분해 알린다 (#266)", async () => {
     const { main, link, assignments } = await world(); const { startVerification } = (assignments as unknown as { dependencies: { startVerification(request: object): Promise<unknown> } }).dependencies;
-    const send = (): Promise<unknown> => startVerification({ chatId: 7, place: "node-1", branch: "wam/x", bundle: "x", prompt: "확인", provider: "codex", key: "scan:x" });
+    const bundleFile = path.join(main.directory(1), "code.bundle"); fs.writeFileSync(bundleFile, "x");
+    const send = (): Promise<unknown> => startVerification({ chatId: 7, place: "node-1", branch: "wam/x", bundleFile, prompt: "확인", provider: "codex", key: "scan:x" });
     link.online = false; await expect(send()).rejects.toBeInstanceOf(ComputerUnreachableError);
     link.online = true; await expect(send()).rejects.not.toBeInstanceOf(ComputerUnreachableError);
     expect(main.database.prepare("SELECT COUNT(*) AS count FROM remote_delegations").get()).toEqual({ count: 0 });

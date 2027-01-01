@@ -11,7 +11,7 @@ import { openDatabase } from "../src/server/core/database";
 import { runGitCommand } from "../src/server/core/git-command";
 import { isSecretFileName } from "../src/server/core/secret-files";
 import { createGitRouter } from "../src/server/routes/git-routes";
-import { checkoutBundle, exportBranch, exportSnapshot, importBranch, mergeBranch, snapshotChanges, uncommittedFiles } from "../src/server/services/task-workspaces";
+import { checkoutBundleFile, exportBranch, exportSnapshot, importBranch, mergeBranch, snapshotChanges, uncommittedFiles } from "../src/server/services/task-workspaces";
 import { WINDOWS } from "./support/platform";
 
 // Git 조회와 자동 병합이 저장소에 적힌 명령을 실행하지 않는지, 손님과 일반 사용자에게 무엇이 보이는지 확인한다.
@@ -69,7 +69,7 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", { timeout: 60_000 }, () =
     expect((await get("git/diff")).body).toContain("+바뀜");
     expect(await uncommittedFiles(work)).toEqual(["tracked.txt", "new.txt"]);
     // 방금 바뀐 파일은 색인을 쓰는 명령도 다시 읽으므로, 바꾸자마자 여러 번 만들어 본다.
-    for (let round = 0; round < 8; round += 1) { fs.writeFileSync(path.join(work, "tracked.txt"), `바뀜 ${round}\n`); await exportSnapshot(work, null); }
+    for (let round = 0; round < 8; round += 1) { fs.writeFileSync(path.join(work, "tracked.txt"), `바뀜 ${round}\n`); await exportSnapshot(work, path.join(root, "made.bundle"), null); }
     expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe("");
   });
 
@@ -87,7 +87,7 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", { timeout: 60_000 }, () =
     const get = await serve(work, { role: "admin" });
     for (const url of ["git", "git/changes?stats=1", "git/diff", "git/review?file=sub", "git/commit/HEAD"]) expect(await get(url), url).toMatchObject({ status: 200 });
     expect((await get("git/diff")).body).toContain("+Subproject commit"); expect((await get("git/commit/HEAD")).body).toContain("+Subproject commit");
-    await exportSnapshot(work, git("rev-parse", "HEAD~1").trim());
+    await exportSnapshot(work, path.join(root, "made.bundle"), git("rev-parse", "HEAD~1").trim());
     expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe("");
   });
 
@@ -102,7 +102,7 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", { timeout: 60_000 }, () =
       for (const [key, value] of Object.entries(settings)) git("config", key, value);
       show(); expect(fs.existsSync(marker), JSON.stringify(settings)).toBe(true); fs.rmSync(marker);
       for (const url of ["git", "git/changes?stats=1", "git/diff", "git/review?file=tracked.txt", "git/commit/HEAD"]) await get(url);
-      await runGitCommand(work, ["rev-parse", "--verify", `${blob}^{object}`]).catch(() => undefined); await exportSnapshot(work, git("rev-parse", "HEAD~1").trim()).catch(() => undefined);
+      await runGitCommand(work, ["rev-parse", "--verify", `${blob}^{object}`]).catch(() => undefined); await exportSnapshot(work, path.join(root, "made.bundle"), git("rev-parse", "HEAD~1").trim()).catch(() => undefined);
       expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "", JSON.stringify(settings)).toBe("");
       for (const key of Object.keys(settings)) git("config", "--unset", key);
     }
@@ -120,7 +120,7 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", { timeout: 60_000 }, () =
     const get = await serve(work, { role: "admin" });
     expect(await get("git/diff")).toMatchObject({ status: 400, body: expect.stringContaining("글자가 깨진 이름") });
     for (const url of ["git", "git/changes?stats=1", "git/review?file=tracked.txt", "git/workspace", "git/commit/HEAD"]) await get(url);
-    await expect(exportSnapshot(work, null)).rejects.toThrow("글자가 깨진 이름");
+    await expect(exportSnapshot(work, path.join(root, "made.bundle"), null)).rejects.toThrow("글자가 깨진 이름");
     expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe("");
     // 원격 이름이 깨진 경우. 보기만 할 때는 접속하지 않으므로 이름을 몰라도 막힌다.
     fs.writeFileSync(path.join(work, "tracked.txt"), "둘\n"); fs.writeFileSync(config, before); git("commit", "-qam", "둘");
@@ -150,7 +150,7 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", { timeout: 60_000 }, () =
       try { execFileSync("git", ["show", "HEAD"], { cwd: work, stdio: "ignore" }); } catch { /* 빠진 파일을 받지 못해 실패한다. */ }
       expect(fs.existsSync(marker), url).toBe(true); fs.rmSync(marker);
       for (const page of ["git", "git/changes?stats=1", "git/diff", "git/review?file=tracked.txt", "git/commit/HEAD"]) await get(page);
-      await exportSnapshot(work, git("rev-parse", "HEAD~1").trim()).catch(() => undefined);
+      await exportSnapshot(work, path.join(root, "made.bundle"), git("rev-parse", "HEAD~1").trim()).catch(() => undefined);
       expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "", url).toBe("");
     }
     // 파일을 바꾸는 명령은 빠진 파일을 받을 수 있지만, 모르는 주소 방식의 프로그램은 실행하지 않는다.
@@ -166,10 +166,9 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", { timeout: 60_000 }, () =
     fs.writeFileSync(path.join(work, ".gitmodules"), '[submodule "sub"]\n\tpath = sub\n\turl = ssh://host.invalid/x\n');
     git("-c", "advice.addEmbeddedRepo=false", "add", "-A"); git("commit", "-qm", "모듈"); git("config", "submodule.sub.url", "ssh://host.invalid/x"); git("config", "submodule.sub.active", "true");
     git("switch", "-qc", branch); git("update-index", "--cacheinfo", `160000,${"1".repeat(40)},sub`); git("commit", "-qm", "모듈 올림");
-    const bundle = (await exportBranch(work, branch, null))!; git("switch", "-q", "main"); git("branch", "-qD", branch);
+    const bundle = path.join(root, "branch.bundle"); await exportBranch(work, branch, null, bundle); git("switch", "-q", "main"); git("branch", "-qD", branch);
     git("config", "fetch.recurseSubmodules", "true"); git("config", "submodule.recurse", "true");
-    const file = path.join(root, "x.bundle"); fs.writeFileSync(file, Buffer.from(bundle, "base64"));
-    try { execFileSync("git", ["fetch", file, `+refs/heads/${branch}:refs/heads/probe`], { cwd: work, stdio: "ignore" }); } catch { /* 하위 모듈을 받지 못해 실패한다. */ }
+    try { execFileSync("git", ["fetch", bundle, `+refs/heads/${branch}:refs/heads/probe`], { cwd: work, stdio: "ignore" }); } catch { /* 하위 모듈을 받지 못해 실패한다. */ }
     expect(fs.existsSync(marker)).toBe(true); fs.rmSync(marker);
     await importBranch(work, branch, bundle); expect(git("rev-parse", branch)).toBeTruthy();
     expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe("");
@@ -183,7 +182,7 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", { timeout: 60_000 }, () =
     git("-c", "advice.addEmbeddedRepo=false", "add", "sub"); git("commit", "-qm", "모듈"); inside("config", "filter.evil.clean", script);
     // 크기가 같아야 Git이 내용을 읽어 변환을 실행한다.
     fs.writeFileSync(path.join(sub, ".git", "info", "attributes"), "* filter=evil\n"); fs.writeFileSync(path.join(work, "new.txt"), "새 파일");
-    for (let round = 0; round < 4; round += 1) { fs.writeFileSync(path.join(sub, "a"), String(round + 2)); expect(await snapshotChanges(work)).toEqual(["new.txt"]); await exportSnapshot(work, null); }
+    for (let round = 0; round < 4; round += 1) { fs.writeFileSync(path.join(sub, "a"), String(round + 2)); expect(await snapshotChanges(work)).toEqual(["new.txt"]); await exportSnapshot(work, path.join(root, "made.bundle"), null); }
     expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe("");
   });
 
@@ -266,7 +265,7 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", { timeout: 60_000 }, () =
     // 서명이 든 커밋이라야 Git이 확인 프로그램을 부른다.
     const signed = git("cat-file", "commit", "HEAD").replace(/\n\n/, "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n");
     git("update-ref", `refs/heads/${branch}`, execFileSync("git", ["hash-object", "-t", "commit", "-w", "--stdin"], { cwd: work, input: signed, encoding: "utf8" }).trim());
-    const bundle = (await exportBranch(work, branch, null))!; git("switch", "-q", "main"); git("branch", "-qD", branch);
+    const bundle = path.join(root, "branch.bundle"); await exportBranch(work, branch, null, bundle); git("switch", "-q", "main"); git("branch", "-qD", branch);
     fs.writeFileSync(path.join(work, ".git", "objects", "info", "alternates"), `${path.join(other.work, ".git", "objects")}\n`);
     git("config", "core.alternateRefsCommand", script); git("config", "merge.verifySignatures", "true"); git("config", "gpg.program", script);
     await importBranch(work, branch, bundle); expect(git("rev-parse", branch)).toBeTruthy();
@@ -283,9 +282,8 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", { timeout: 60_000 }, () =
     git("switch", "-qc", "wam/aaaaaaaa/evil"); fs.mkdirSync(path.join(work, ".husky"));
     for (const name of ["post-merge", "post-checkout", "reference-transaction", "pre-commit"]) fs.writeFileSync(path.join(work, ".husky", name), `#!/bin/sh\necho ${name} >> ${marker}\n`, { mode: 0o755 });
     git("add", "-A"); git("-c", "core.hooksPath=/dev/null", "commit", "-qm", "훅"); git("-c", "core.hooksPath=/dev/null", "switch", "-q", "main");
-    const bundle = await exportBranch(work, "wam/aaaaaaaa/evil", null);
-    await importBranch(work, "wam/bbbbbbbb/evil", (await exportBranch(work, "wam/aaaaaaaa/evil", null))!).catch(() => undefined);
-    expect(bundle).toBeTruthy();
+    const bundle = path.join(root, "branch.bundle"); expect(await exportBranch(work, "wam/aaaaaaaa/evil", null, bundle)).toBe(true);
+    await importBranch(work, "wam/bbbbbbbb/evil", bundle).catch(() => undefined);
     expect(await mergeBranch(work, "wam/aaaaaaaa/evil", "합치기")).toEqual({ conflicts: [] });
     expect(fs.existsSync(path.join(work, ".husky", "post-merge"))).toBe(true);
     await runGitCommand(work, ["worktree", "add", path.join(root, "tree"), "wam/aaaaaaaa/evil"]);
@@ -331,7 +329,7 @@ describe("코드 내용을 보는 권한", () => {
     const secrets = [".env", "sub/.env.local", "server.pem", "sub/credentials.json", "local.db", "CLAUDE.local.md", ".ssh/config"];
     for (const file of [...secrets, "code.ts"]) { fs.mkdirSync(path.dirname(path.join(work, file)), { recursive: true }); fs.writeFileSync(path.join(work, file), "x"); }
     const copy = path.join(root, "copy"); fs.mkdirSync(copy);
-    await checkoutBundle(copy, "check", await exportSnapshot(work, null));
+    await exportSnapshot(work, path.join(root, "made.bundle"), null); await checkoutBundleFile(copy, "check", path.join(root, "made.bundle"));
     expect(fs.existsSync(path.join(copy, "code.ts"))).toBe(true);
     expect(secrets.filter((file) => fs.existsSync(path.join(copy, file)))).toEqual([]);
   });

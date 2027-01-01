@@ -3,15 +3,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import type { DeviceTestCommands, DeviceTestReport, DeviceTestStep } from "../../shared/device-tests";
 import { createLogger } from "../core/logger";
 import { killProcessTree } from "../core/windows-command";
 import { serverOnlyVariables } from "./chat-shells";
 import { maskSecrets } from "./shared-memory";
-import { checkoutBundleFile } from "./task-workspaces";
-import { newVerificationFolder } from "./verification-workspaces";
+import { BundleStore } from "./code-bundles";
+import { createVerificationWorkspace } from "./verification-workspaces";
 import { TextError } from "../core/text-error";
 import { phrase } from "../../shared/i18n";
 
@@ -25,9 +24,6 @@ const KEEP_TEMPORARY_MS = 24 * 60 * 60_000;
 const TAIL_CHARS = 12_000;
 const LOG_LIMIT = 50 * 1024 * 1024;
 const MAX_FAILURES = 50;
-// 보내는 쪽이 사라진 것으로 보고 다른 업로드를 받는 시간
-const UPLOAD_IDLE_MS = 60_000;
-export const MAX_CHUNK_BYTES = 32 * 1024 * 1024;
 const KEEP_RUNS = 20;
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f-]{27}$/;
 // 시험 도구들이 실패한 시험 하나를 적는 모양(Vitest·Jest, Playwright, TAP, pytest, Go, Rust)
@@ -62,7 +58,6 @@ const plain = (text: string): string => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,
 // 보여줄 단계. 명령에 적힌 비밀값은 여기서 가려, 화면·에이전트·알림·기록 어디에도 원문이 가지 않게 한다. 실행에는 원문을 쓴다.
 export const pendingSteps = (commands: DeviceTestCommands): DeviceTestStep[] => [commands.prepare, ...commands.tests].filter(Boolean).map((command) => ({ command: maskSecrets(command), status: "pending", seconds: null }));
 
-interface Upload { id: string; next: number; bytes: number; chunk: { abort: AbortController; done: Promise<void> } | null; at: number }
 interface Active { report: DeviceTestReport; child: ChildProcess | null; stopping: boolean; logged: number; done: Promise<void> }
 export interface DeviceTestRunnerDependencies { dataDir: string; homeDir: string; workspaceRoot: () => string; stepLimitMs?: number }
 
@@ -71,42 +66,25 @@ export class DeviceTestRunner {
   private active: Active | null = null;
   // 멈추라고 한 시험. 늦게 도착한 조각이나 시작 요청이 다시 살리지 못하게 한다.
   private readonly cancelled = new Set<string>();
-  private upload: Upload | null = null;
+  private uploadId: string | null = null;
+  private readonly bundles: BundleStore;
   // 마지막으로 끝난 시험. 결과를 파일에 적지 못했어도 물어보면 알려 준다.
   private finished: DeviceTestReport | null = null;
   private readonly folder: string;
 
-  constructor(private readonly dependencies: DeviceTestRunnerDependencies) { this.folder = path.join(dependencies.dataDir, "device-tests"); }
+  constructor(private readonly dependencies: DeviceTestRunnerDependencies) { this.folder = path.join(dependencies.dataDir, "device-tests"); this.bundles = new BundleStore(this.folder); }
 
-  // 코드 묶음의 조각을 순서대로 이어 붙인다. 전체 크기는 제한하지 않고, 풀 자리가 남는지만 본다.
+  // 시험할 코드를 나눠 받는다. 한 번에 한 시험 것만 받는다.
   async receive(id: unknown, index: number, body: Readable): Promise<{ bytes: number }> {
     if (typeof id !== "string" || !RUN_ID.test(id)) throw new TextError("시험 번호가 올바르지 않습니다.");
     if (this.cancelled.has(id)) throw refused(CANCELLED);
-    if (this.active || (this.upload && this.upload.id !== id && this.uploading())) throw refused(BUSY);
-    if (index === 0 && this.upload?.id !== id) { this.dropUpload(); fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 }); this.forgetOld(); this.upload = { id, next: 0, bytes: 0, chunk: null, at: Date.now() }; }
-    const upload = this.upload;
-    if (upload?.id !== id || upload.chunk || index !== upload.next) throw new TextError("코드를 받는 순서가 맞지 않습니다. 처음부터 다시 시작해 주세요.", {}, 409);
-    const abort = new AbortController(); const done = this.append(upload, body, abort.signal);
-    upload.chunk = { abort, done };
-    try { await done; } finally { upload.chunk = null; }
-    return { bytes: upload.bytes };
+    if (this.active || (this.uploadId !== id && this.uploading())) throw refused(BUSY);
+    if (index === 0 && this.uploadId !== id) { this.dropUpload(); fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 }); this.forgetOld(); this.uploadId = id; }
+    try { return await this.bundles.receive(id, index, body); } catch (error) { throw this.cancelled.has(id) ? refused(CANCELLED) : error; }
   }
 
-  // 조각 하나를 파일에 붙인다. 실패하거나 멈추면 받은 것을 모두 버린다.
-  private async append(upload: Upload, body: Readable, signal: AbortSignal): Promise<void> {
-    try {
-      const { bavail, bsize } = await fs.promises.statfs(this.folder);
-      if (bavail * bsize < upload.bytes * 2 + MAX_CHUNK_BYTES) throw new TextError("그 컴퓨터의 디스크 공간이 부족합니다.", {}, 507);
-      let size = 0;
-      await pipeline(body, async function* (source) { for await (const chunk of source as AsyncIterable<Buffer>) { size += chunk.length; if (size > MAX_CHUNK_BYTES) throw new TextError("조각이 너무 큽니다.", {}, 413); yield chunk; } }, fs.createWriteStream(this.bundle(upload.id), { flags: "a", mode: 0o600 }), { signal });
-      upload.next += 1; upload.bytes += size; upload.at = Date.now();
-    } catch (error) { this.dropUpload(); throw signal.aborted ? refused(CANCELLED) : error; }
-  }
-
-  private bundle(id: string): string { return path.join(this.folder, `${id}.bundle`); }
-  private dropUpload(): void { if (this.upload) fs.rmSync(this.bundle(this.upload.id), { force: true }); this.upload = null; }
-  // 코드를 받는 중인지. 다음 조각이 오랫동안 없으면 보내는 쪽이 사라진 것으로 본다.
-  private uploading(): boolean { return this.upload !== null && (this.upload.chunk !== null || Date.now() - this.upload.at < UPLOAD_IDLE_MS); }
+  private dropUpload(): void { if (this.uploadId) this.bundles.remove(this.uploadId); this.uploadId = null; }
+  private uploading(): boolean { return this.uploadId !== null && this.bundles.receiving(this.uploadId); }
 
   // 받은 코드로 시험을 등록하고 바로 돌려준다. 푸는 것부터는 뒤에서 이어가므로, 실패한 이유도 시험 결과에 남는다.
   // 같은 번호로 다시 오면 앞서 시작한 것을 돌려준다.
@@ -116,7 +94,7 @@ export class DeviceTestRunner {
     if (known) return known;
     if (this.active) throw refused(BUSY);
     if (this.cancelled.has(input.id)) throw refused(CANCELLED);
-    if (this.upload?.id !== input.id || this.upload.chunk) throw new TextError("받은 코드가 없습니다. 처음부터 다시 시작해 주세요.", {}, 409);
+    if (!this.bundles.has(input.id)) throw new TextError("받은 코드가 없습니다. 처음부터 다시 시작해 주세요.", {}, 409);
     try {
       const inside = typeof input.folder === "string" ? input.folder : "";
       if (path.isAbsolute(inside) || inside.split(/[\\/]/).includes("..")) throw new TextError("시험할 폴더가 올바르지 않습니다.");
@@ -145,7 +123,7 @@ export class DeviceTestRunner {
     if (!RUN_ID.test(id)) return null;
     this.cancelled.add(id);
     // 받는 중이면 끊고, 받던 것을 다 버린 뒤에 답한다. 답을 받은 쪽은 바로 다음 시험을 시작할 수 있다.
-    if (this.upload?.id === id && !this.active) { const { chunk } = this.upload; chunk?.abort.abort(); await chunk?.done.catch(() => undefined); this.dropUpload(); }
+    if (this.uploadId === id && !this.active) { await this.bundles.cancel(id); this.uploadId = null; }
     if (this.active?.report.id === id) { const { active } = this; active.stopping = true; if (active.child) void this.endGroup(active.child); await Promise.race([active.done, delay(waitMs)]); }
     return this.report(id);
   }
@@ -163,7 +141,7 @@ export class DeviceTestRunner {
     const temporaryRoot = path.join(this.dependencies.homeDir, ".wam-test"); const temporary = path.join(temporaryRoot, report.id.slice(0, 8));
     try {
       this.forgetTemporary(temporaryRoot);
-      try { workspace = await newVerificationFolder(this.dependencies.workspaceRoot(), branch, (folder, name) => checkoutBundleFile(folder, name, this.bundle(report.id), true)); } finally { this.dropUpload(); }
+      try { workspace = await this.bundles.use(report.id, (file) => createVerificationWorkspace(this.dependencies.workspaceRoot(), branch, file)); } finally { this.dropUpload(); }
       if (!active.stopping) await this.runSteps(active, path.join(workspace, inside), temporary, lines, prepared);
     } catch (error) { report.error = maskSecrets(error instanceof Error ? error.message : String(error)); }
     for (const step of report.steps) if (step.status === "pending" || step.status === "running") step.status = "skipped";
@@ -269,7 +247,6 @@ export class DeviceTestRunner {
 
   // 오래된 결과와 기록, 받다 만 코드를 지운다.
   private forgetOld(): void {
-    for (const name of fs.readdirSync(this.folder)) if (name.endsWith(".bundle") && name !== `${this.upload?.id}.bundle`) fs.rmSync(path.join(this.folder, name), { force: true });
     const saved = fs.readdirSync(this.folder).filter((name) => RUN_ID.test(name.replace(/\.json$/, "")) && name.endsWith(".json")).map((name) => ({ id: name.slice(0, -5), at: fs.statSync(path.join(this.folder, name)).mtimeMs })).sort((a, b) => b.at - a.at);
     for (const { id } of saved.slice(KEEP_RUNS - 1)) for (const kind of ["json", "log"]) fs.rmSync(path.join(this.folder, `${id}.${kind}`), { force: true });
   }

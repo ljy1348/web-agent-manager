@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import crypto, { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +9,7 @@ import type { AppConfig } from "../../src/server/core/config";
 import { openDatabase } from "../../src/server/core/database";
 import { SecurityScanService } from "../../src/server/services/security-scan";
 import { parseDeclined, parseFindings, parseJudgements, parseMap, RETRY_PROMPT } from "../../src/server/services/security-scan-prompts";
-import { codeAge, codePlaces, changeBase, checkoutBundle, exportSnapshot, findCode, snapshotChanges, stashedFiles, writeSnapshotFile, checkoutBundleFile, headCommit, snapshotEntries, SnapshotChangedError } from "../../src/server/services/task-workspaces";
+import { codeAge, codePlaces, changeBase, exportSnapshot, findCode, snapshotChanges, stashedFiles, writeSnapshotFile, checkoutBundleFile, headCommit, snapshotEntries, SnapshotChangedError } from "../../src/server/services/task-workspaces";
 import { GitWorkspaceService } from "../../src/server/services/git-workspaces";
 import { ComputerUnreachableError, type VerificationRequest } from "../../src/server/services/verification-tasks";
 import { connect, installation, runCleanups } from "./two-computers";
@@ -36,7 +36,8 @@ function setup(cores = 4, remoteCores: number | null = null) {
   database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'demo', ?)").run(work);
   database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (1, 1, 'claude', 't1', 'running', '주문')").run();
   const world = { docker: (): "ready" | null => "ready", now: Date.parse("2026-12-25T03:00:00Z"), answer: null as string | null, failure: "", fail: "", offline: false, tries: 0, secret: Buffer.alloc(32, 1), states: new Map<string, { status: string; response?: string; attention?: string; messages?: unknown[] }>() };
-  const requests: VerificationRequest[] = []; const prompts: string[] = [];
+  // 사본은 회차가 끝나면 지워지므로, 받은 묶음 파일을 따로 복사해 둔다.
+  const requests: Array<VerificationRequest & { bundle: string }> = []; const received = path.join(root, "received"); fs.mkdirSync(received); const prompts: string[] = [];
   const sessions = { stop: vi.fn(async (chat: number, _user: null) => { database.prepare("UPDATE chats SET status = 'stopped' WHERE id = ?").run(chat); }), deliverPromptIfRunning: vi.fn(async (_chat: number, text: string) => { prompts.push(text); return text; }) };
   const notify = vi.fn(async (..._args: unknown[]) => undefined);
   const service = new SecurityScanService({
@@ -44,7 +45,8 @@ function setup(cores = 4, remoteCores: number | null = null) {
     startVerification: async (request) => {
       if (world.offline) { world.tries += 1; throw new ComputerUnreachableError("연결이 끊겼습니다."); }
       if (world.fail) throw new Error(world.fail);
-      requests.push(request); const id = request.targetChatId ?? 100 + requests.length;
+      const bundle = path.join(received, `${requests.length}.bundle`); if (fs.existsSync(request.bundleFile)) fs.copyFileSync(request.bundleFile, bundle);
+      requests.push({ ...request, bundle }); const id = request.targetChatId ?? 100 + requests.length;
       if (!request.targetChatId) database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, busy, origin) VALUES (?, 1, 'codex', ?, 'running', '검사', 1, 'delegation')").run(id, `t${id}`);
       const key = `d${requests.length}-${id}`; world.states.set(key, { status: "sent" });
       return { delegation: { id: key, status: "sent", target_chat_id: id } };
@@ -76,7 +78,7 @@ export function securityScanCases(part: number): void {
 
   describe("검사 사본에 들어갈 파일", { timeout: LIMIT }, () => {
     const unpack = async (bundle: string): Promise<(file: string) => string | null> => {
-      const folder = temporary(); await checkoutBundle(folder, "check", bundle);
+      const folder = temporary(); await checkoutBundleFile(folder, "check", bundle);
       return (file) => fs.existsSync(path.join(folder, file)) ? fs.readFileSync(path.join(folder, file), "utf8") : null;
     };
 
@@ -86,7 +88,7 @@ export function securityScanCases(part: number): void {
       for (const file of secrets) write(work, file, "비밀");
       const normal = ["migrations/001_init.sql", "src/db.ts", "src/dbdump.ts", ".claude/settings.json"]; for (const file of normal) write(work, file, "코드");
       expect((await snapshotChanges(work)).sort()).toEqual([...normal].sort());
-      const read = await unpack(await exportSnapshot(work, null));
+      const made = path.join(temporary(), "made.bundle"); await exportSnapshot(work, made, null); const read = await unpack(made);
       for (const file of secrets) expect(read(file), file).toBeNull();
       for (const file of normal) expect(read(file), file).toBe("코드");
     });
@@ -231,7 +233,7 @@ export function securityScanCases(part: number): void {
       // 새 검사에서도 앞 검사에서 가린 것을 기억한다.
       const count = requests.length; await start({ depth: "quick", scope: "recent", files: [] }).catch(() => undefined);
       if (requests.length === count) { commit(work, "src/b.ts", "더"); await start({ depth: "quick", scope: "recent", files: [] }); }
-      const folder = temporary(); await checkoutBundle(folder, "check", requests.at(-1)!.bundle);
+      const folder = temporary(); await checkoutBundleFile(folder, "check", requests.at(-1)!.bundle);
       expect(git(folder, "rev-list", "--count", "HEAD")).toBe("2");
       const contents = git(folder, "rev-list", "--objects", "--all").split("\n").map((line) => line.split(" ")[0]).map((id) => git(folder, "cat-file", "-p", id));
       expect(contents.join("\n")).not.toContain("비밀 주소"); expect(contents.join("\n")).toContain("고침");
@@ -363,7 +365,7 @@ export function securityScanCases(part: number): void {
       fs.writeFileSync(raw(work), "깨진 이름의 비밀"); write(work, '"따옴표".txt', "따옴표 비밀"); write(work, "줄\n바꿈.txt", "줄바꿈 비밀");
       const odd = [shown, '"\\"\\353\\224\\260\\354\\230\\264\\355\\221\\234\\".txt"', '"\\354\\244\\204\\012\\353\\260\\224\\352\\277\\210.txt"'];
       expect((await service.files(1, null)).files).toEqual(expect.arrayContaining(odd));
-      const has = async (index: number): Promise<boolean[]> => { const folder = temporary(); await checkoutBundle(folder, "check", requests[index].bundle); return [fs.existsSync(raw(folder)), fs.existsSync(path.join(folder, '"따옴표".txt')), fs.existsSync(path.join(folder, "줄\n바꿈.txt"))]; };
+      const has = async (index: number): Promise<boolean[]> => { const folder = temporary(); await checkoutBundleFile(folder, "check", requests[index].bundle); return [fs.existsSync(raw(folder)), fs.existsSync(path.join(folder, '"따옴표".txt')), fs.existsSync(path.join(folder, "줄\n바꿈.txt"))]; };
       let count = requests.length; await start({ depth: "quick", files: [] }); expect(await has(count)).toEqual([false, false, false]); await reply(count + 1, json({ findings: [finding("하나")] })); await reply(count + 2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
       // 고치면서 커밋에 들어가거나 이름을 바꿔도 알아보고, 골랐을 때만 넣는다.
       service.fix(1, { ids: [1] }, user); await settled(); fs.copyFileSync(raw(work), path.join(work, "사본.txt")); commitAll(); await service.stop(1, user);
@@ -410,7 +412,7 @@ export function securityScanCases(part: number): void {
     });
 
     // 본 적 없는 내용이 어느 이름으로든 사본에 들어갔는지 보려고 사본의 모든 내용을 이어 붙인다.
-    const contents = async (bundle: string): Promise<string> => { const folder = temporary(); await checkoutBundle(folder, "check", bundle); return git(folder, "ls-files", "-s", "-z").split("\0").filter(Boolean).map((line) => git(folder, "cat-file", "-p", line.split(" ")[1])).join("\n"); };
+    const contents = async (bundle: string): Promise<string> => { const folder = temporary(); await checkoutBundleFile(folder, "check", bundle); return git(folder, "ls-files", "-s", "-z").split("\0").filter(Boolean).map((line) => git(folder, "cat-file", "-p", line.split(" ")[1])).join("\n"); };
     // 검사하고 고치기를 시킨 뒤, change가 고친 것을 답하고 다시 확인에 보낸 사본을 돌려준다.
     const rounds = (world: ReturnType<typeof setup>) => {
       const { service, settled, reply, requests, start } = world;
@@ -921,7 +923,7 @@ export function securityScanCases(part: number): void {
       expect(latest()).toMatchObject({ phase: "fix", findings: [{ retest: "fixing" }, { retest: "fixing" }, { retest: null }] });
       // 커밋하지 않은 수정도 다시 확인하는 사본에 들어간다.
       write(work, "src/a.ts", "고친 코드"); world.answer = "고쳤습니다"; await service.advanceAll(); await service.advanceAll();
-      const copy = path.join(root, "copy"); fs.mkdirSync(copy); await checkoutBundle(copy, requests[2].branch, requests[2].bundle);
+      const copy = path.join(root, "copy"); fs.mkdirSync(copy); await checkoutBundleFile(copy, requests[2].branch, requests[2].bundle);
       expect(fs.readFileSync(path.join(copy, "src/a.ts"), "utf8")).toBe("고친 코드");
       expect(requests[2]).toMatchObject({ provider: "codex", prompt: expect.stringContaining("[WAM 취약점 검사 · 다시 확인]") });
       await reply(3, json({ results: [{ id: 1, verdict: "fixed", evidence: "막힘" }] }));
@@ -947,7 +949,7 @@ export function securityScanCases(part: number): void {
 
     // 사본을 풀어 그 안의 파일을 읽는다. 확인하는 쪽이 실제로 받는 코드다.
     const received = async (root: string, bundle: string, file: string): Promise<string> => {
-      const copy = fs.mkdtempSync(path.join(root, "copy-")); await checkoutBundle(copy, "wam/12345678/scan-1", bundle);
+      const copy = fs.mkdtempSync(path.join(root, "copy-")); await checkoutBundleFile(copy, "wam/12345678/scan-1", bundle);
       return fs.readFileSync(path.join(copy, file), "utf8");
     };
 
@@ -1180,7 +1182,7 @@ export function securityScanCases(part: number): void {
       await expect(service.start(1, { scope: "recent" }, user)).rejects.toThrow("바뀐 코드를 찾지 못했습니다");
       commit(work, "src/b.ts", "새 코드"); await start({ scope: "recent", depth: "quick" });
       expect(requests[1].prompt).toContain("git diff HEAD~1 HEAD");
-      const copy = path.join(root, "copy"); fs.mkdirSync(copy); await checkoutBundle(copy, requests[1].branch, requests[1].bundle);
+      const copy = path.join(root, "copy"); fs.mkdirSync(copy); await checkoutBundleFile(copy, requests[1].branch, requests[1].bundle);
       expect(git(copy, "diff", "--name-only", "HEAD~1", "HEAD")).toBe("src/b.ts");
     });
 
@@ -1195,7 +1197,7 @@ export function securityScanCases(part: number): void {
 
     it("Git이 없는 폴더도 그 폴더에 아무것도 만들지 않고 검사하고, 고친 뒤 다시 확인한다", async () => {
       const { root, work, service, requests, prompts, world, start, reply, latest, settled } = setup();
-      const unpack = async (index: number): Promise<string[]> => { const folder = temporary(); await checkoutBundle(folder, "check", requests[index].bundle); return git(folder, "ls-files").split("\n").map((file) => `${file}=${fs.readFileSync(path.join(folder, file), "utf8")}`); };
+      const unpack = async (index: number): Promise<string[]> => { const folder = temporary(); await checkoutBundleFile(folder, "check", requests[index].bundle); return git(folder, "ls-files").split("\n").map((file) => `${file}=${fs.readFileSync(path.join(folder, file), "utf8")}`); };
       fs.rmSync(path.join(work, ".git"), { recursive: true }); write(work, "node_modules/x/index.js", "설치된 것"); write(work, ".env", "비밀"); write(work, "메모.txt", "빼기");
       const list = fs.readdirSync(work).sort();
       expect(await service.options(1)).toMatchObject({ code: null });
@@ -1237,9 +1239,18 @@ export function securityScanCases(part: number): void {
       expect(copies()).toHaveLength(1);
       write(work, "src/a.ts", "다른 채팅이 고침");
       await reply(1, json({ findings: [finding("하나")] }));
-      expect(requests).toHaveLength(2); expect(requests[1].bundle).toBe(requests[0].bundle);
+      expect(requests).toHaveLength(2); expect(fs.readFileSync(requests[1].bundle).equals(fs.readFileSync(requests[0].bundle))).toBe(true);
       await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
       expect(latest().status).toBe("done"); expect(copies()).toEqual([]);
+    });
+
+    it("40MB가 넘는 코드도 검사한다 (#397)", async () => {
+      const { work, service, requests } = setup();
+      fs.rmSync(path.join(work, ".git"), { recursive: true }); fs.writeFileSync(path.join(work, "큰 자료.bin"), crypto.randomBytes(45 * 1024 * 1024));
+      await service.start(1, { depth: "quick", files: ["src/a.ts", "큰 자료.bin"] }, user);
+      await vi.waitFor(() => expect(requests).toHaveLength(1), { timeout: 60_000 });
+      const folder = temporary(); await checkoutBundleFile(folder, "check", requests[0].bundle);
+      expect(fs.statSync(path.join(folder, "큰 자료.bin")).size).toBe(45 * 1024 * 1024);
     });
 
     it("보낼 파일을 하나도 고르지 않으면 빈 사본으로 검사하지 않는다", async () => {
@@ -1251,18 +1262,18 @@ export function securityScanCases(part: number): void {
 
     it("살펴본 뒤에 파일이 바뀌면 살펴보지 않은 내용으로 사본을 만들지 않는다", async () => {
       const { work } = setup(); write(work, "src/a.ts", "살펴본 것");
-      const checked = await snapshotEntries(work); await exportSnapshot(work, null, null, ["src/a.ts"], [], checked);
+      const checked = await snapshotEntries(work); await exportSnapshot(work, null, null, null, ["src/a.ts"], [], checked);
       write(work, "src/a.ts", "그 뒤에 바뀐 것");
-      await expect(exportSnapshot(work, null, null, ["src/a.ts"], [], checked)).rejects.toThrow(SnapshotChangedError);
+      await expect(exportSnapshot(work, null, null, null, ["src/a.ts"], [], checked)).rejects.toThrow(SnapshotChangedError);
       // 커밋된 내용으로 되돌아가거나 사라진 것도 바뀐 것이다. 보내지 않는 파일은 상관없다.
-      write(work, "src/a.ts", "코드"); await expect(exportSnapshot(work, null, null, ["src/a.ts"], [], checked)).rejects.toThrow(SnapshotChangedError);
-      write(work, "src/a.ts", "살펴본 것"); write(work, "기록.log", "계속 바뀜"); await exportSnapshot(work, null, null, ["src/a.ts"], [], checked);
+      write(work, "src/a.ts", "코드"); await expect(exportSnapshot(work, null, null, null, ["src/a.ts"], [], checked)).rejects.toThrow(SnapshotChangedError);
+      write(work, "src/a.ts", "살펴본 것"); write(work, "기록.log", "계속 바뀜"); await exportSnapshot(work, null, null, null, ["src/a.ts"], [], checked);
     });
 
     it("고치는 사이 폴더를 Git 저장소로 만들어도 보내지 않기로 한 파일은 계속 뺀다", async () => {
       for (const [where, commits] of [["", false], ["", true], ["..", false], ["..", true]] as const) {
         const { work, service, requests, world, start, reply, latest, settled, database } = setup();
-        const files = (index: number): Promise<string[]> => { const folder = temporary(); return checkoutBundle(folder, "check", requests[index].bundle).then(() => git(folder, "ls-files").split("\n").sort()); };
+        const files = (index: number): Promise<string[]> => { const folder = temporary(); return checkoutBundleFile(folder, "check", requests[index].bundle).then(() => git(folder, "ls-files").split("\n").sort()); };
         fs.rmSync(path.join(work, ".git"), { recursive: true }); write(work, "자료.txt", "큰 자료 ".repeat(200_000)); write(work, "메모.txt", "비밀 메모"); write(work, "node_modules/x/index.js", "설치된 것");
         await start({ depth: "quick", files: ["src/a.ts"] }); await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
         service.fix(1, { ids: [1] }, user); await settled();
@@ -1354,13 +1365,13 @@ export function securityScanCases(part: number): void {
 
     it("커밋하지 않은 파일까지 담고 .gitignore와 첨부는 빼며, 작업 폴더와 스테이징은 그대로 둔다", async () => {
       const root = temporary(); const work = path.join(root, "work"); fs.mkdirSync(work); git(work, "init", "-q", "-b", "main");
-      write(work, "처음.txt", "커밋 전"); await expect(exportSnapshot(work, null)).resolves.toBeTruthy();
+      write(work, "처음.txt", "커밋 전"); const bundle = path.join(root, "made.bundle"); await exportSnapshot(work, bundle, null); expect(fs.statSync(bundle).size).toBeGreaterThan(0);
       commit(work, ".gitignore", ".env\n"); commit(work, "a.txt", "1"); commit(work, "지운 파일.txt", "x");
       write(work, "a.txt", "2"); git(work, "add", "a.txt"); write(work, "a.txt", "3"); write(work, ".env", "SECRET=1"); write(work, ".web-agent-manager-uploads/1/첨부.txt", "x"); fs.rmSync(path.join(work, "지운 파일.txt"));
       const before = [git(work, "status", "--porcelain"), git(work, "rev-parse", "HEAD"), git(work, "for-each-ref")];
-      const bundle = await exportSnapshot(work, null);
+      await exportSnapshot(work, bundle, null);
       expect([git(work, "status", "--porcelain"), git(work, "rev-parse", "HEAD"), git(work, "for-each-ref")]).toEqual(before);
-      const copy = path.join(root, "copy"); fs.mkdirSync(copy); await checkoutBundle(copy, "wam/12345678/scan-1", bundle);
+      const copy = path.join(root, "copy"); fs.mkdirSync(copy); await checkoutBundleFile(copy, "wam/12345678/scan-1", bundle);
       expect(git(copy, "-c", "core.quotePath=false", "ls-files").split("\n").sort()).toEqual([".gitignore", "a.txt", "처음.txt"].sort());
       expect(fs.readFileSync(path.join(copy, "a.txt"), "utf8")).toBe("3");
       expect(git(copy, "rev-list", "--count", "HEAD")).toBe("1");

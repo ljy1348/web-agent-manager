@@ -9,6 +9,7 @@ import { parseVerdict, type Verdict } from "./goal-loop";
 import type { Notifier } from "./notifier";
 import { isChatIdle } from "./orchestration";
 import type { SessionManager } from "./session-manager";
+import { withBundleFile } from "./code-bundles";
 import { exportHead, headCommit, hideManagedFiles, repositoryPrefix, uncommittedFiles } from "./task-workspaces";
 import type { DockerState } from "../../shared/work-routing";
 import { placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type TurnOutcome, type VerificationRequest } from "./verification-tasks";
@@ -266,11 +267,11 @@ export class AssignmentService {
 
   private async openCheck(row: AssignmentRow, check: Check, workspace: string, save: () => boolean): Promise<void> {
     try {
-      const sent = await this.dependencies.startVerification({
-        chatId: row.chat_id, place: check.place, branch: `wam/${row.id.slice(0, 8)}/verify-${row.round}`, bundle: await exportHead(workspace),
+      const sent = await withBundleFile(async (bundleFile) => { await exportHead(workspace, bundleFile); return this.dependencies.startVerification({
+        chatId: row.chat_id, place: check.place, branch: `wam/${row.id.slice(0, 8)}/verify-${row.round}`, bundleFile,
         prompt: verifyPrompt(this.context(row), await repositoryPrefix(workspace)), provider: this.settings(row).judgeProvider, key: `assignment:${check.key}`,
         valid: () => { const now = this.find(row.id); return now?.status === "running" && now.phase === "verify" && now.round === row.round; },
-      }) as DelegationState;
+      }); }) as DelegationState;
       Object.assign(check, { state: "running", delegationId: sent.delegation.id, chatId: sent.delegation.target_chat_id });
     } catch (error) {
       log.warn("verify_start_failed", { assignmentId: row.id, remote: Boolean(check.place), error: messageOf(error) });

@@ -435,6 +435,7 @@ async function main(): Promise<void> {
     socketPath: agentSocketPath(config.dataDir),
     scanSecret: () => serverSecret(config.dataDir, "security-scan-secret"),
     scanFolder: path.join(config.dataDir, "scan-git"),
+    bundleFolder: path.join(config.dataDir, "code-bundles"),
   });
   const agentIntegrations = new AgentIntegrationManager(config, database);
   cliAuth = new CliAuthManager(config, realtime, accounts, undefined, (provider, accountId) => usage.notifyAuthenticated(provider, accountId));

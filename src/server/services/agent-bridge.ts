@@ -25,6 +25,7 @@ import { askParentFooter, DelegationQuestionService } from "./delegation-questio
 import { allowsNoProject, REMOTE_SEND_TIMEOUT_MS, resolveMatchingProject, type RemoteDelegationService, projectHint } from "./remote-delegation";
 import type { WorkRouter, WorkRouteResult } from "./work-router";
 import type { AgentAccountService } from "./agent-accounts";
+import { BundleStore, readJson, sendBundle, unpackTimeout } from "./code-bundles";
 import type { FederationService } from "./federation";
 import type { GitWorkspaceService } from "./git-workspaces";
 import { chatAttention, OrchestrationService, WORKSPACE_TIMEOUT_MS } from "./orchestration";
@@ -111,7 +112,7 @@ interface AgentBridgeDependencies {
   workspaces?: Pick<GitWorkspaceService, "ensureTaskWorktree" | "removeWorktree" | "workspacePath" | "cleanOldTaskWorktrees" | "cleanFixWorktrees">;
   // 확인용 폴더를 만들 '프로젝트 없음' 프로젝트(#211). 없으면 과제를 확인할 수 없다.
   projectlessProject?: () => { id: number; path: string };
-  federation?: Pick<FederationService, "list" | "request">;
+  federation?: Pick<FederationService, "list" | "request" | "upload">;
   notifications?: Notifier;
   // 에이전트가 자기 채팅을 다른 worktree로 옮기는 서비스(#267).
   moves?: { request(chatId: number, folder: string, user: null): Promise<ChatMoveResult> };
@@ -127,6 +128,8 @@ interface AgentBridgeDependencies {
   // 취약점 검사가 고쳐 둔 글의 지문에 섞을 비밀키. 없으면 실행할 때마다 새로 만든다.
   scanSecret?: () => Buffer;
   scanFolder?: string;
+  // 다른 컴퓨터와 주고받는 코드 묶음을 잠시 두는 폴더
+  bundleFolder?: string;
   // 소켓 요청이 어느 채팅에서 왔는지 확인한다.
   callers?: Pick<ChatCallerRegistry, "identify">;
 }
@@ -234,7 +237,7 @@ export class AgentBridge {
       defaultJudge: (provider) => this.defaultJudge(provider),
     });
     const { database, sessions, workspaces, federation, router, projectlessProject } = dependencies;
-    this.externalWorkspaces = workspaces ? new ExternalTaskWorkspaces(database, workspaces, projectlessProject && ((input) => createVerificationWorkspace(projectlessProject().path, input))) : null;
+    this.externalWorkspaces = workspaces ? new ExternalTaskWorkspaces(database, workspaces, new BundleStore(dependencies.bundleFolder ?? path.join(os.tmpdir(), `wam-bundles-${crypto.randomUUID()}`)), projectlessProject && ((branch, file) => createVerificationWorkspace(projectlessProject().path, branch, file))) : null;
     // 받은 코드로 다른 채팅이 확인하는 두 기능(#211, #213)이 함께 쓴다.
     const verification = {
       database, sessions, notifications: dependencies.notifications,
@@ -663,17 +666,17 @@ export class AgentBridge {
     return typeof cores === "number" && cores > 0 ? cores : null;
   }
 
-  private async startVerification({ chatId, place, branch, bundle, prompt, provider, key, targetChatId, valid }: VerificationRequest): Promise<unknown> {
+  private async startVerification({ chatId, place, branch, bundleFile, prompt, provider, key, targetChatId, valid }: VerificationRequest): Promise<unknown> {
     const { database, remote, federation, projectlessProject } = this.dependencies;
     const params = { sourceChatId: chatId, prompt, idempotencyKey: key, ...(targetChatId ? { targetChatId } : { createNew: true, provider }) };
     if (place) {
       if (!remote || !federation) throw new TextError("이 서버에서는 다른 컴퓨터에서 확인할 수 없습니다.");
       const context = { sourceChatId: chatId, depth: this.resolveDelegationLineage(null, chatId).depth + 1, project: database.prepare("SELECT p.id, p.name, p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { id: number; name: string; path: string } };
       if (targetChatId || database.prepare("SELECT 1 FROM remote_delegations WHERE idempotency_key = ?").get(key)) return remote.send({ ...params, computer: place }, { ...context, noQuestions: true, valid });
-      const reply = await federation.request(place, "/agent-delegations/workspaces/receive", "POST", { branch, bundle }, WORKSPACE_TIMEOUT_MS)
+      const deliver = async () => federation.request(place, "/agent-delegations/workspaces/receive", "POST", { branch, ...await sendBundle(federation, place, bundleFile, () => valid?.() === false) }, unpackTimeout(bundleFile, WORKSPACE_TIMEOUT_MS));
+      const reply = await deliver()
         .catch((error: unknown) => { throw isUnreachable(error) ? new ComputerUnreachableError("그 컴퓨터와 연결이 끊겨 코드를 보내지 못했습니다.", { cause: error }) : error; });
-      let received: { folder?: string; error?: string } = {};
-      try { received = JSON.parse(Buffer.from(reply.body).toString("utf8")) as typeof received; } catch { /* 옛 버전은 화면 HTML을 돌려준다. */ }
+      const received = readJson<{ folder?: string; error?: string }>(reply.body) ?? {};
       // 옛 버전은 이 주소를 몰라 본문 크기 오류(413)나 화면 HTML로 답한다(#241).
       if (reply.status === 413) throw new Error(OUTDATED_COMPUTER);
       if (reply.status !== 200 || !received.folder) throw new Error(received.error ?? OUTDATED_COMPUTER);
@@ -683,7 +686,7 @@ export class AgentBridge {
     if (!projectlessProject) throw new TextError("이 서버에서는 받은 코드를 확인할 수 없습니다.");
     const project = projectlessProject();
     const sent = database.prepare("SELECT 1 FROM delegations WHERE idempotency_key = ?").get(key);
-    const worktree = sent ? undefined : { path: await createVerificationWorkspace(project.path, { branch, bundle }), branch };
+    const worktree = sent ? undefined : { path: await createVerificationWorkspace(project.path, branch, bundleFile), branch };
     return this.sendDelegation({ ...params, projectId: project.id }, { allowQuestions: false, automatic: true, worktree, valid });
   }
 

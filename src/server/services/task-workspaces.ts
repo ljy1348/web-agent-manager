@@ -8,14 +8,13 @@ import { blockedFilters, runGitCommand } from "../core/git-command";
 import { SNAPSHOT_EXCLUDES } from "../core/secret-files";
 import { ATTACHMENTS_DIRNAME } from "./chat-prompt";
 import type { GitWorkspaceService } from "./git-workspaces";
+import { legacyBundle, requireSpace, withBundleFile, type BundleStore } from "./code-bundles";
 import { resolveMatchingProject } from "./remote-delegation";
 import { TextError, errorValue } from "../core/text-error";
 import { phrase } from "../../shared/i18n";
 
 const GIT_TIMEOUT_MS = 120_000;
 const LONG_GIT_TIMEOUT_MS = 30 * 60_000;
-// 컴퓨터끼리 주고받는 코드 묶음의 최대 크기. 본문으로 보낼 때 약 1.3배가 된다.
-export const MAX_BUNDLE_BYTES = 40 * 1024 * 1024;
 // 상대가 이미 가진 커밋을 찾을 때 보여 줄 최근 커밋 수.
 const KNOWN_COMMIT_LIMIT = 300;
 const COMMIT = /^[0-9a-f]{40,64}$/;
@@ -179,38 +178,23 @@ export async function newestKnownCommit(cwd: string, commits: unknown): Promise<
   return wanted.find((commit) => known.has(commit)) ?? null;
 }
 
-async function withTemporaryFile<Result>(work: (file: string) => Promise<Result>): Promise<Result> {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "wam-bundle-"));
-  try { return await work(path.join(directory, `${crypto.randomUUID()}.bundle`)); } finally { fs.rmSync(directory, { recursive: true, force: true }); }
-}
-
-// 브랜치에서 상대에게 없는 커밋만 파일 하나로 묶는다. 새 커밋이 없으면 null이다.
-export async function exportBranch(cwd: string, branch: string, known: string | null): Promise<string | null> {
+// 브랜치에서 상대에게 없는 커밋만 파일 하나로 묶는다. 새 커밋이 없으면 false다.
+export async function exportBranch(cwd: string, branch: string, known: string | null, file: string): Promise<boolean> {
   const range = [`refs/heads/${branch}`, ...(known ? [`^${known}`] : [])];
-  if (await git(cwd, ["rev-list", "--count", ...range]) === "0") return null;
-  return createBundle(cwd, range, phrase("그 컴퓨터의 저장소를 먼저 최신으로 맞춰 주세요."));
-}
-
-// 커밋을 파일 하나로 묶어 base64로 돌려준다. 너무 크면 할 일을 함께 알린다.
-async function createBundle(cwd: string, range: string[], hint: string): Promise<string> {
-  return withTemporaryFile(async (file) => {
-    await git(cwd, ["bundle", "create", file, ...range]);
-    if (fs.statSync(file).size > MAX_BUNDLE_BYTES) throw new TextError("컴퓨터끼리 주고받을 코드가 너무 큽니다(최대 {max}MB). {hint}", { max: MAX_BUNDLE_BYTES / 1024 / 1024, hint: { text: hint } });
-    return fs.readFileSync(file).toString("base64");
-  });
+  if (await git(cwd, ["rev-list", "--count", ...range]) === "0") return false;
+  await longGit(cwd, ["bundle", "create", file, ...range]);
+  return true;
 }
 
 // 현재 커밋까지의 기록 전체를 묶는다. 저장소가 없는 곳에서도 새로 받은 것처럼 열 수 있다(#211).
-export async function exportHead(cwd: string): Promise<string> {
-  return createBundle(cwd, ["HEAD"], phrase("큰 파일을 저장소에서 빼 주세요."));
-}
+export async function exportHead(cwd: string, file: string): Promise<void> { await longGit(cwd, ["bundle", "create", file, "HEAD"]); }
 
 export class SnapshotChangedError extends Error {}
 
 // 커밋하지 않은 파일까지 지금 작업 폴더의 사본을 묶는다. 작업 폴더와 스테이징은 건드리지 않고, .gitignore에 있는 파일과 커밋하지 않은 비밀 파일과 지난 커밋 기록은 넣지 않는다(#213).
 // allowed는 사용자가 보고 보내기로 한 커밋하지 않은 파일이다. 나머지는 커밋된 내용으로 넣고, null이면 가리지 않는다. held는 사용자가 본 적 없이 커밋된 내용이라 커밋된 것이라도 되돌리거나 뺀다. base를 주면 그 시점의 파일을 앞 커밋으로 넣어 받는 쪽이 바뀐 곳을 볼 수 있다. ref를 주면 작업 폴더가 없는 브랜치의 커밋된 파일을 묶는다.
-// checked는 앞에서 살펴본 파일별 내용번호다. 그 뒤에 바뀌었으면 SnapshotChangedError로 알린다.
-export async function exportSnapshot(cwd: string, base: string | null, source: string | null = null, allowed: string[] | null = null, held: HeldFile[] = [], checked: Map<string, string> | null = null): Promise<string> {
+// checked는 앞에서 살펴본 파일별 내용번호다. 그 뒤에 바뀌었으면 SnapshotChangedError로 알린다. file이 null이면 묶지 않고 만들 수 있는지만 본다.
+export async function exportSnapshot(cwd: string, file: string | null, base: string | null, source: string | null = null, allowed: string[] | null = null, held: HeldFile[] = [], checked: Map<string, string> | null = null): Promise<void> {
   const identity = Object.fromEntries(["AUTHOR", "COMMITTER"].flatMap((who) => [[`GIT_${who}_NAME`, "web-agent-manager"], [`GIT_${who}_EMAIL`, "web-agent-manager@localhost"]]));
   const ref = `refs/web-agent-manager/snapshot-${crypto.randomUUID()}`;
   return withSnapshotIndex(cwd, source, async (top, index) => {
@@ -225,11 +209,12 @@ export async function exportSnapshot(cwd: string, base: string | null, source: s
     if (checked && allowed) { const now = new Map((await indexChanges(top, index)).map((item) => [item.file, item.id])); if (allowed.some((file) => checked.get(file) !== now.get(file))) throw new SnapshotChangedError(); }
     const tree = await treeWithoutHeld(top, index, held);
     if (tree === await git(top, ["hash-object", "-t", "tree", "--stdin"], undefined, undefined, "")) throw new TextError("검사할 파일이 없습니다. 보낼 파일을 하나 이상 골라 주세요.");
+    if (!file) return;
     // 이전 코드에도 가려야 할 파일이 커밋돼 있을 수 있다.
     const parent = base ? await git(top, ["commit-tree", "--no-gpg-sign", "-m", "이전 코드", await withSnapshotIndex(top, assertCommit(base), (_top, before) => treeWithoutHeld(top, before, held))], env) : null;
     const commit = await git(top, ["commit-tree", "--no-gpg-sign", "-m", "검사할 코드", ...(parent ? ["-p", parent] : []), tree], env);
     await git(top, ["update-ref", ref, commit]);
-    try { return await createBundle(top, [ref], phrase("큰 파일을 .gitignore에 넣어 주세요.")); } finally { await git(top, ["update-ref", "-d", ref]).catch(() => undefined); }
+    try { await longGit(top, ["bundle", "create", file, ref]); } finally { await git(top, ["update-ref", "-d", ref]).catch(() => undefined); }
   });
 }
 
@@ -729,18 +714,11 @@ export async function codeAge(cwd: string): Promise<CodeAge | null> {
   } catch { return null; }
 }
 
-// 묶음을 빈 폴더에 새로 받은 저장소로 푼다.
-export async function checkoutBundle(folder: string, branch: string, bundle: string): Promise<void> {
-  await withTemporaryFile(async (file) => {
-    fs.writeFileSync(file, Buffer.from(bundle, "base64"), { mode: 0o600 });
-    await checkoutBundleFile(folder, branch, file);
-  });
-}
-
-// 묶음 파일을 빈 폴더에 푼다. exact면 Windows의 Git이 줄 끝을 바꾸거나 긴 경로에서 멈추지 않게 커밋한 그대로 푼다(#306).
-export async function checkoutBundleFile(folder: string, branch: string, file: string, exact = false): Promise<void> {
+// 묶음 파일을 빈 폴더에 새로 받은 저장소로 푼다. Windows의 Git이 줄 끝을 바꾸거나 긴 경로에서 멈추지 않게 커밋한 그대로 푼다(#306).
+export async function checkoutBundleFile(folder: string, branch: string, file: string): Promise<void> {
+  await requireSpace(folder, fs.statSync(file).size * 2);
   await git(folder, ["init", "--quiet"]);
-  if (exact) for (const [name, value] of [["core.autocrlf", "false"], ["core.longpaths", "true"]]) await git(folder, ["config", name, value]);
+  for (const [name, value] of [["core.autocrlf", "false"], ["core.longpaths", "true"]]) await git(folder, ["config", name, value]);
   const [, ref] = (await git(folder, ["bundle", "list-heads", file])).split("\n")[0].split(" ");
   await longGit(folder, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", file, `${ref}:refs/heads/${branch}`]);
   await longGit(folder, ["checkout", "--quiet", branch]);
@@ -815,11 +793,8 @@ export async function repositoryPrefix(cwd: string): Promise<string> {
 }
 
 // 받은 묶음에서 정해진 브랜치 하나만 가져온다.
-export async function importBranch(cwd: string, branch: string, bundle: string): Promise<void> {
-  await withTemporaryFile(async (file) => {
-    fs.writeFileSync(file, Buffer.from(bundle, "base64"), { mode: 0o600 });
-    await git(cwd, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", file, `+refs/heads/${branch}:refs/heads/${branch}`]);
-  });
+export async function importBranch(cwd: string, branch: string, file: string): Promise<void> {
+  await longGit(cwd, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", file, `+refs/heads/${branch}:refs/heads/${branch}`]);
 }
 
 export async function branchCommit(cwd: string, branch: string): Promise<string | null> {
@@ -831,9 +806,19 @@ export async function changeSummary(cwd: string, from: string, to: string): Prom
   return git(cwd, ["diff", "--stat=100", "--stat-count=40", `${from}...${to}`]).catch(() => "");
 }
 
+// 끝난 작업의 커밋. upload면 나눠 가져갈 묶음의 번호고, bundle이면 옛 버전이 본문에 담은 것(base64)이다. 둘 다 없으면 새 커밋이 없다.
+export interface TaskChanges { dirty: string[]; bundle: string | null; upload?: string; size?: number }
+
 // 메인이 나눠 맡긴 작업의 코드를 이 컴퓨터에서 받고 돌려준다. GitHub를 거치지 않는다(#170).
 export class ExternalTaskWorkspaces {
-  constructor(private readonly database: AppDatabase, private readonly workspaces: Pick<GitWorkspaceService, "ensureTaskWorktree" | "workspacePath">, private readonly createFolder?: (input: Record<string, unknown>) => Promise<string>) {}
+  constructor(private readonly database: AppDatabase, private readonly workspaces: Pick<GitWorkspaceService, "ensureTaskWorktree" | "workspacePath">, readonly bundles: BundleStore, private readonly createFolder?: (branch: unknown, file: string) => Promise<string>) {}
+
+  // 요청에 담긴 코드를 파일로 쓴다. 나눠 받아 둔 것이거나, 옛 버전의 메인이 본문에 담은 것(base64)이다.
+  private withCode<Result>({ upload, bundle }: Record<string, unknown>, work: (file: string) => Promise<Result>): Promise<Result> {
+    if (typeof upload === "string") return this.bundles.use(upload, work);
+    if (typeof bundle !== "string" || !bundle) throw new Error("확인할 코드가 올바르지 않습니다.");
+    return withBundleFile((file) => { fs.writeFileSync(file, Buffer.from(bundle, "base64"), { mode: 0o600 }); return work(file); });
+  }
 
   private async project(hint: unknown): Promise<{ id: number; path: string }> {
     const id = await resolveMatchingProject(this.database, hint);
@@ -849,7 +834,7 @@ export class ExternalTaskWorkspaces {
   async prepare(input: Record<string, unknown>): Promise<{ ready: true }> {
     const project = await this.project(input.project);
     const source = assertTaskBranch(input.source); const commit = assertCommit(input.commit);
-    if (typeof input.bundle === "string") await importBranch(project.path, source, input.bundle);
+    if (typeof input.bundle === "string" || input.upload) await this.withCode(input, (file) => importBranch(project.path, source, file));
     else await git(project.path, ["update-ref", `refs/heads/${source}`, commit]);
     if (input.branch) await this.workspaces.ensureTaskWorktree(project.id, assertTaskBranch(input.branch), commit);
     return { ready: true };
@@ -858,13 +843,16 @@ export class ExternalTaskWorkspaces {
   // 프로젝트로 등록하지 않은 코드를 새 폴더에 받는다. 제출할 과제를 이 컴퓨터에서 확인할 때 쓴다(#211).
   async receive(input: Record<string, unknown>): Promise<{ folder: string }> {
     if (!this.createFolder) throw new TextError("이 컴퓨터의 WAM은 과제 확인을 지원하지 않습니다.");
-    return { folder: await this.createFolder(input) };
+    const { createFolder } = this;
+    return { folder: await this.withCode(input, (file) => createFolder(input.branch, file)) };
   }
 
-  // 작업 브랜치에 새로 생긴 커밋과, 아직 커밋하지 않은 파일을 돌려준다.
-  async changes(input: Record<string, unknown>): Promise<{ dirty: string[]; bundle: string | null }> {
+  // 작업 브랜치에 새로 생긴 커밋과, 아직 커밋하지 않은 파일을 돌려준다. chunked면 커밋은 묶음으로 만들어 두고 나눠 가져가게 한다. 옛 버전의 메인에는 본문에 담아 준다.
+  async changes(input: Record<string, unknown>): Promise<TaskChanges> {
     const project = await this.project(input.project);
     const branch = assertTaskBranch(input.branch);
-    return { dirty: await uncommittedFiles(await this.workspaces.ensureTaskWorktree(project.id, branch, null)), bundle: await exportBranch(project.path, branch, assertCommit(input.since)) };
+    const dirty = await uncommittedFiles(await this.workspaces.ensureTaskWorktree(project.id, branch, null)); const since = assertCommit(input.since);
+    if (input.chunked) return { dirty, bundle: null, ...await this.bundles.offer((file) => exportBranch(project.path, branch, since, file)) };
+    return { dirty, bundle: await withBundleFile(async (file) => await exportBranch(project.path, branch, since, file) ? legacyBundle(file) : null) };
   }
 }
