@@ -10,7 +10,7 @@ import { requireTrustedNetworkOrMfa } from "../core/network";
 import { foldFileName, safeBasename } from "../core/security";
 import { writeAudit } from "../core/audit";
 import { ATTACHMENTS_DIRNAME } from "../services/chat-prompt";
-import { assertNonSensitiveRelativePath, chatWorkspacePath, getProjectPath, resolveNonSensitiveProjectPath, assertNoSymlinkPath, resolveProjectPath, writeFileAtomic, type FilePathAccess } from "./helpers";
+import { assertNonSensitiveRelativePath, changedSinceOpened, chatWorkspacePath, fileModifiedAt, getProjectPath, resolveNonSensitiveProjectPath, assertNoSymlinkPath, resolveProjectPath, writeFileAtomic, type FilePathAccess } from "./helpers";
 import type { GitWorkspaceService } from "../services/git-workspaces";
 import { processMultipartFiles, streamToFile } from "../core/uploads";
 import { resolveSessionArtifactPath } from "../services/session-artifacts";
@@ -504,13 +504,13 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       if (kind !== "text" && kind !== "markdown") throw new TextError("텍스트 형식이 아닌 파일은 편집할 수 없습니다.");
       if (!mayWrite(request, target)) return requestReauthentication(response);
       // 편집하는 사이 에이전트가 같은 파일을 고쳤으면 그 내용을 말없이 지우지 않는다(#301).
-      if (typeof request.body?.modifiedAt === "string" && request.body.modifiedAt !== stat.mtime.toISOString()) {
+      if (changedSinceOpened(target, request.body?.modifiedAt)) {
         response.status(409).json({ error: phrase("편집하는 사이 파일이 바뀌었습니다.") });
         return;
       }
       writeFileAtomic(target, content);
       writeAudit(database, request.authUser!.id, "file.write", "project", projectId, { path: relativePath, bytes: size });
-      response.json({ saved: true, size, modifiedAt: fs.statSync(target).mtime.toISOString() });
+      response.json({ saved: true, size, modifiedAt: fileModifiedAt(target) });
     } catch (error) {
       next(error);
     }

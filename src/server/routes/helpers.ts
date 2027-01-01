@@ -31,6 +31,16 @@ export function writeFileAtomic(target: string, content: string): void {
   }
 }
 
+// 파일을 고친 시각. 화면이 연 뒤 바뀌었는지 견주는 값이며, 파일이 없으면 null이다.
+export function fileModifiedAt(target: string): string | null {
+  return fs.existsSync(target) ? fs.statSync(target).mtime.toISOString() : null;
+}
+
+// 화면이 파일을 연 뒤 다른 곳에서 고쳤는지 본다(#301, #398). 시각을 보내지 않는 옛 화면이면 확인하지 않는다.
+export function changedSinceOpened(target: string, opened: unknown): boolean {
+  return (typeof opened === "string" || opened === null) && opened !== fileModifiedAt(target);
+}
+
 // 선택한 채팅이 전용 worktree를 쓰면 그 경로를, 아니면 프로젝트 공유 checkout을 돌려준다.
 // 파일 탭·지침처럼 "지금 이 채팅이 실제로 보고 있는 폴더"를 기준으로 동작해야 하는 API가 쓴다.
 export function chatWorkspacePath(

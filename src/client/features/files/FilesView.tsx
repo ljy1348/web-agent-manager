@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft, Copy, Download, File, FileArchive, FilePlus2, FileText, Film, FolderOpen, Image, Link2, Maximize2, Minimize2, Music, PanelTopOpen, Pencil, Plus, TextCursorInput, Trash2, Upload, X,
 } from "lucide-react";
-import { api, apiOn, ApiError, getActiveFederationNode } from "../../api";
+import { api, apiOn, getActiveFederationNode } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { isImagePath, MessageBody } from "../../lib/attachments";
 import { projectFileContentUrl, projectFileDownloadUrl, versionedUrl } from "../../lib/file-links";
@@ -11,6 +11,7 @@ import { copyText } from "../../lib/clipboard";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { bytes } from "../../lib/format";
 import { enabledProviders } from "../../lib/providers";
+import { saveUnlessChanged } from "../../lib/save-unless-changed";
 import type { Json } from "../../types";
 import { FileNameDialog } from "./FileNameDialog";
 import "./files-panel.css";
@@ -457,25 +458,23 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     setEditStatus("");
     try {
       let content = draft;
-      let expected = editBase;
-      let saved: Json | null = null;
-      while (!saved) {
-        try {
-          saved = await call(`/projects/${project.id}/files/content?chatId=${chat?.id ?? ""}`, { method: "PUT", body: JSON.stringify({ path: preview.path, content, modifiedAt: expected }) }) as Json;
-        } catch (error) {
-          if (!(error instanceof ApiError) || error.status !== 409) throw error;
-          // 다른 파일로 옮겼거나 화면을 닫았으면 묻지 않는다. 쓰던 글은 남아 있어 다시 열면 바뀌었다고 알린다(#308).
-          if (!stillEditing()) return;
+      const saved = await saveUnlessChanged<Json, string | undefined>({
+        name: preview.path,
+        base: editBase,
+        active: stillEditing,
+        // 덮어쓸지 묻는 사이 더 쓴 글까지 함께 저장한다. 묻지 않기로 하면 쓰던 글은 남아 있어 다시 열 때 바뀌었다고 알린다(#308).
+        put: (modifiedAt) => {
+          if (stillEditing()) content = editingNow.current?.draft ?? content;
+          return call(`/projects/${project.id}/files/content?chatId=${chat?.id ?? ""}`, { method: "PUT", body: JSON.stringify({ path: preview.path, content, modifiedAt }) });
+        },
+        readBase: async () => {
           setChangedOutside(true);
-          // 지금 있는 버전만 덮어쓰도록 확인한다. 묻는 사이 또 바뀌면 다시 묻는다.
-          const current = await call(`/projects/${project.id}/files/preview?path=${encodeURIComponent(preview.path)}${chatQuery}`);
-          if (!stillEditing() || !window.confirm(`${t("편집하는 사이 에이전트나 다른 곳에서 이 파일을 고쳤습니다. 내 편집으로 덮어쓸까요?")}\n${preview.path}`)) return;
-          expected = current.modifiedAt;
-          content = editingNow.current?.draft ?? content;
-        }
-      }
+          return (await call(`/projects/${project.id}/files/preview?path=${encodeURIComponent(preview.path)}${chatQuery}`)).modifiedAt;
+        },
+      });
+      if (!saved) return;
       // 시각을 알려주지 않는 이전 버전이면 앞의 시각을 두어 다음 저장에서 덮어쓸지 묻게 한다.
-      const base = saved?.modifiedAt ?? editBase;
+      const base = saved.modifiedAt ?? editBase;
       const kept = keptDrafts.get(key);
       if (kept?.edit === edit && kept.content === content) keptDrafts.delete(key);
       else if (kept?.edit === edit) keptDrafts.set(key, { ...kept, base });

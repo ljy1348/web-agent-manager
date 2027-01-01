@@ -60,6 +60,36 @@ describe("별도 작업 폴더를 쓰는 채팅의 지침 (#386)", () => {
   });
 });
 
+describe("그 사이 바뀐 지침 (#398)", () => {
+  it("연 뒤에 바뀐 파일은 409로 알리고, 시각을 보내지 않는 이전 화면은 그대로 저장한다", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-instructions-"));
+    const file = path.join(root, "AGENTS.md");
+    const baseUrl = await startInstructionApi(root);
+    const read = async (): Promise<any> => (await fetch(`${baseUrl}/instructions?scope=project&name=AGENTS.md&projectId=1`)).json();
+    const save = (content: string, modifiedAt?: string | null) => fetch(`${baseUrl}/instructions`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ scope: "project", name: "AGENTS.md", projectId: 1, content, modifiedAt }) });
+
+    // 없던 파일이 그 사이 생겼다.
+    expect(await read()).toMatchObject({ exists: false, content: "", modifiedAt: null });
+    fs.writeFileSync(file, "에이전트가 만든 글");
+    expect((await save("내 글", null)).status).toBe(409);
+    expect(fs.readFileSync(file, "utf8")).toBe("에이전트가 만든 글");
+
+    const opened = await read();
+    const saved = await save("내 글", opened.modifiedAt);
+    expect(saved.status).toBe(200);
+    const { modifiedAt } = await saved.json();
+    expect((await save("이어서 쓴 글", modifiedAt)).status).toBe(200);
+
+    // 연 뒤에 에이전트가 고쳤다.
+    fs.writeFileSync(file, "에이전트가 고친 글");
+    fs.utimesSync(file, new Date(), new Date(Date.now() + 5_000));
+    expect((await save("늦은 글", modifiedAt)).status).toBe(409);
+    expect(fs.readFileSync(file, "utf8")).toBe("에이전트가 고친 글");
+    expect((await save("이전 화면의 글")).status).toBe(200);
+    expect(fs.readFileSync(file, "utf8")).toBe("이전 화면의 글");
+  });
+});
+
 describe("전역 지침 경로 (#146)", () => {
   it("전역 Codex 지침은 WAM의 CODEX_HOME에서 읽고 쓰며, 공통 지침 import도 그 파일을 가리킨다", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-global-"));

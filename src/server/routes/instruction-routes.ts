@@ -5,12 +5,13 @@ import { Router } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, requireRegularAccount, type AuthenticatedRequest } from "../core/auth";
 import { writeAudit } from "../core/audit";
-import { chatWorkspacePath, resolveProjectPath, writeFileAtomic } from "./helpers";
+import { changedSinceOpened, chatWorkspacePath, fileModifiedAt, resolveProjectPath, writeFileAtomic } from "./helpers";
 import type { GitWorkspaceService } from "../services/git-workspaces";
 import { PROJECT_INSTRUCTION_FILES } from "../core/instruction-files";
 import { disabledProviders } from "../services/provider-preferences";
 import type { Provider } from "../../shared/types";
 import { TextError } from "../core/text-error";
+import { phrase } from "../../shared/i18n";
 
 const projectInstructions = PROJECT_INSTRUCTION_FILES;
 
@@ -82,7 +83,9 @@ export function createInstructionRouter(database: AppDatabase, workspaces?: GitW
       const name = String(request.query.name ?? "");
       const projectId = Number(request.query.projectId) || undefined;
       const target = resolveInstruction(globalInstructions, database, workspaces, scope, name, projectId, Number(request.query.chatId) || null);
-      response.json({ scope, name, exists: fs.existsSync(target), content: fs.existsSync(target) ? fs.readFileSync(target, "utf8") : "" });
+      // 읽는 사이 바뀌면 옛 시각을 주어 저장할 때 묻게 한다.
+      const modifiedAt = fileModifiedAt(target);
+      response.json({ scope, name, exists: modifiedAt !== null, content: modifiedAt === null ? "" : fs.readFileSync(target, "utf8"), modifiedAt });
     } catch (error) {
       next(error);
     }
@@ -95,9 +98,14 @@ export function createInstructionRouter(database: AppDatabase, workspaces?: GitW
       const content = typeof request.body?.content === "string" ? request.body.content : "";
       if (Buffer.byteLength(content) > 512 * 1024) throw new TextError("지침 파일은 512KiB를 초과할 수 없습니다.");
       const target = resolveInstruction(globalInstructions, database, workspaces, scope, name, projectId, Number(request.body?.chatId) || null);
+      // 편집하는 사이 에이전트가 같은 지침을 고쳤으면 그 내용을 말없이 지우지 않는다(#398).
+      if (changedSinceOpened(target, request.body?.modifiedAt)) {
+        response.status(409).json({ error: phrase("편집하는 사이 파일이 바뀌었습니다.") });
+        return;
+      }
       writeFileAtomic(target, content);
       writeAudit(database, request.authUser!.id, "instruction.write", "instruction", `${scope}:${name}`, { projectId, bytes: Buffer.byteLength(content) });
-      response.json({ saved: true });
+      response.json({ saved: true, modifiedAt: fileModifiedAt(target) });
     } catch (error) {
       next(error);
     }
