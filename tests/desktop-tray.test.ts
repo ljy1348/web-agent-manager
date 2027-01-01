@@ -34,7 +34,7 @@ async function launch(platform: "win32" | "darwin", mode: "local" | "remote" | "
   const trays: any[] = [];
   const handlers = new Map<string, (event: unknown, input?: unknown) => Promise<unknown>>();
   const blockers = new Set<number>();
-  const state = { quit: 0, killed: 0, tmuxStarts: 0, notices: [] as any[], appMenu: [] as Item[], opened: [] as string[], copied: "", down: [] as string[] };
+  const state = { quit: 0, killed: 0, tmuxStarts: 0, notices: [] as any[], appMenu: [] as Item[], opened: [] as string[], copied: "", down: [] as string[], report: null as null | (() => Promise<unknown>), asked: [] as unknown[][], exitServer: () => undefined as unknown };
   const permissions: { request?: any; check?: any } = {};
   class FakeWindow extends EventEmitter {
     visible = false;
@@ -78,6 +78,7 @@ async function launch(platform: "win32" | "darwin", mode: "local" | "remote" | "
     quit: () => { state.quit += 1; app.emit("before-quit"); },
   });
   const electron = {
+    session: { defaultSession: { fetch: async (...args: unknown[]) => { state.asked.push(args); if (!state.report) throw new Error("연결 안 됨"); return state.report(); }, setCertificateVerifyProc: () => undefined, setProxy: async () => undefined } },
     app, BrowserWindow: FakeWindow, Tray: FakeTray, clipboard: { writeText: (text: string) => { state.copied = text; } }, shell: { openExternal: async (url: string) => { state.opened.push(url); } }, ipcMain: { handle: (channel: string, handler: (event: unknown, input?: unknown) => Promise<unknown>) => { handlers.set(channel, handler); } },
     powerSaveBlocker: { start: (type: string) => { expect(type).toBe("prevent-app-suspension"); blockers.add(0); return 0; }, stop: (id: number) => blockers.delete(id) },
     dialog: { showMessageBox: async (...args: any[]) => { state.notices.push(args.at(-1)); return { response: 0 }; } },
@@ -85,7 +86,11 @@ async function launch(platform: "win32" | "darwin", mode: "local" | "remote" | "
     nativeImage: { createFromPath: () => ({ resize: () => ({}) }) },
   };
   const childProcess = {
-    spawn: () => Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 0, kill: () => { state.killed += 1; } }),
+    spawn: () => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 0, kill: () => { state.killed += 1; } });
+      state.exitServer = () => child.emit("exit", 1);
+      return child;
+    },
     spawnSync: () => ({ status: 1 }),
   };
   // 처음 상태 확인은 포트가 비었는지 보는 것이라 실패해야 한다.
@@ -224,6 +229,37 @@ describe("앱 기록과 문제 신고 #180 #181", () => {
     expect(state.copied).toBe(report);
     // 다른 화면에서는 부를 수 없다.
     expect(() => invoke("connect.html", "web-agent-manager:problem-report")).toThrow(/사용할 수 없는/);
+  });
+
+  // 어제 날짜로 남은 서버 기록을 만든다.
+  function writeOldLog(userData: string) {
+    const logs = path.join(userData, "data", "logs"); fs.mkdirSync(logs, { recursive: true });
+    fs.writeFileSync(path.join(logs, "server-2026-12-22.log"), "2026-12-22T00:00:00.000Z ERROR [startup] 더 오래된 실패\n");
+    fs.writeFileSync(path.join(logs, "server-2026-12-23.log"), `2026-12-23T00:00:00.000Z ERROR [startup] 시작 작업이 실패했습니다 {"title":"월급표 정리","error":"EADDRINUSE moonbase"}\n`);
+  }
+
+  it("서버가 켜져 있으면 창의 로그인으로 서버가 만든 글을 받고, 로그인하지 않았으면 이름이 들어갈 수 있는 값을 뺀다 #385", async () => {
+    const { userData, state, invoke } = await launch("darwin", "local");
+    writeOldLog(userData);
+    const ask = () => invoke("report.html", "web-agent-manager:problem-report") as Promise<string>;
+    state.report = async () => ({ ok: true, json: async () => ({ report: "서버가 만든 글" }) });
+    expect(await ask()).toBe("서버가 만든 글");
+    expect(state.asked).toEqual([["http://127.0.0.1:4317/api/admin/problem-report", expect.objectContaining({ credentials: "include" })]]);
+    state.report = async () => ({ ok: false, json: async () => ({ error: "로그인이 필요합니다." }) });
+    const report = await ask();
+    expect(report).toContain("시작 작업이 실패했습니다");
+    for (const secret of ["월급표", "moonbase"]) expect(report).not.toContain(secret);
+  });
+
+  it("서버가 꺼졌으면 묻지 않고, 오늘 것이 아니어도 가장 최근 기록으로 만든다 #385", async () => {
+    const { userData, state, invoke } = await launch("darwin", "local");
+    writeOldLog(userData);
+    state.exitServer();
+    const report = await invoke("report.html", "web-agent-manager:problem-report") as string;
+    expect(state.asked).toEqual([]);
+    expect(report).toContain("시작 작업이 실패했습니다"); expect(report).toContain("EADDRINUSE"); expect(report).toContain("서버가 스스로 꺼졌습니다");
+    expect(report).toContain("이름 목록을 읽지 못해"); expect(report).not.toContain("더 오래된 실패");
+    for (const secret of ["월급표", "moonbase"]) expect(report).not.toContain(secret);
   });
 });
 

@@ -53,14 +53,71 @@ function pickProblems(text, limit = MAX_LINES) {
   return lines.filter((line) => { const level = LEVEL.exec(line)?.[1]; if (level) keep = level === "WARN" || level === "ERROR"; return keep; }).slice(-limit);
 }
 
-// 신고 내용을 만든다. 사용자가 보고 고칠 수 있게 GitHub 신고 양식과 같은 모양의 글로 만든다.
-function buildReport({ version, installKind, platform = process.platform, release = "", arch = process.arch, logs = [], names = [] }) {
-  const sections = logs.map(({ title, text }) => ({ title, lines: pickProblems(text) })).filter(({ lines }) => lines.length)
+// 파일 이름 목록에서 그 종류의 날짜별 기록이 있는 날짜를 최신순으로 고른다.
+function logDates(files, kind) {
+  const pattern = new RegExp(`^${kind}-(\\d{4}-\\d{2}-\\d{2})\\.log$`);
+  return files.map((name) => pattern.exec(name)?.[1]).filter(Boolean).sort().reverse();
+}
+
+const OMITTED = "<뺀 값>";
+const OMITTED_NOTE = "(이름 목록을 읽지 못해, 프로젝트 이름이나 채팅 제목이 들어 있을 수 있는 값은 뺐습니다. 서버를 켜고 앱에서 관리자로 로그인한 뒤 신고하면 더 자세히 담깁니다.)";
+// 이름일 수 없는 오류 종류와 코드. 목록에 없는 것은 이름일 수 있어 남기지 않는다.
+const ERROR_CLUES = /(?<![\w-])(?:(?:Type|Range|Syntax|Reference|URI|Aggregate|Sqlite|Abort|Timeout)?Error|E(?:ACCES|ADDRINUSE|ADDRNOTAVAIL|AGAIN|BUSY|CONNABORTED|CONNREFUSED|CONNRESET|EXIST|HOSTUNREACH|INVAL|IO|ISDIR|MFILE|NETUNREACH|NOENT|NOMEM|NOSPC|NOTDIR|NOTEMPTY|NOTFOUND|PERM|PIPE|ROFS|TIMEDOUT)|(?:ERR|SQLITE)_[A-Z_]+)(?![\w-])/g;
+// 스택 줄에서 이 프로그램이나 Node 안의 위치. 앞쪽 폴더에는 이름이 있을 수 있어 가장 뒤의 것만 쓴다.
+const STACK_PLACE = /^\s+at .*(?<![\w-])((?:node:[\w/]+|(?:node_modules|electron|assets|dist[\\/](?:server|client))[\\/][\w@.\\/+-]+):\d+:\d+)\)?$/;
+const LOG_LINE = /^(\d{4}-\d{2}-\d{2}T[\d:.]+Z (?:DEBUG|INFO|WARN|ERROR)\s+\[[\w:-]+\]) (.*)$/;
+// 서버 코드에 적힌 낱말만 들어가는 항목.
+const CODE_KEYS = new Set(["code", "eventName", "method", "outcome", "phase", "provider", "service", "signal", "step", "version"]);
+
+// 어떤 이름이 들었는지 모르는 글에서 오류 종류, 코드, 스택 위치만 남긴다.
+function clues(text) {
+  const places = text.split(/\r?\n/).flatMap((line) => STACK_PLACE.exec(line)?.[1].replace(/\\+/g, "/") ?? []);
+  return [...new Set(text.match(ERROR_CLUES) ?? []), OMITTED, ...places.slice(0, 5).map((place) => `at ${place}`)].join(" ");
+}
+
+// 기록에 딸린 항목 하나에서 이름일 수 없는 값만 남긴다.
+function omitValue(key, value) {
+  if (value === null || typeof value === "number" || typeof value === "boolean") return value;
+  if (typeof value === "object") return typeof value.stack === "string" ? clues(`${value.name}: ${value.message}\n${value.stack}`) : OMITTED;
+  if (CODE_KEYS.has(key) && /^[\w.:-]{1,40}$/.test(value)) return value;
+  // 요청 주소는 뒤쪽에 이름이 올 수 있어 어떤 API인지만 남긴다.
+  const api = key === "path" ? /^\/api\/[a-z-]+(?=[/?]|$)/.exec(value) : null;
+  return api ? (api[0] === value ? value : `${api[0]}/…`) : clues(value);
+}
+
+// 서버 기록의 문구 뒤에 딸린 JSON에서 이름이 들어갈 수 있는 값을 뺀다. 읽을 수 없으면 통째로 뺀다.
+function omitDetails(text) {
+  let details;
+  try { details = JSON.parse(text); } catch { return clues(text); }
+  if (!details || typeof details !== "object" || Array.isArray(details) || typeof details.stack === "string") return String(omitValue("", details));
+  return JSON.stringify(Object.fromEntries(Object.entries(details).map(([key, value]) => [key, omitValue(key, value)])));
+}
+
+// 이름 목록 없이 기록 한 줄에서 이름이 들어갈 수 있는 값을 뺀다. 종류를 모르는 기록은 문구까지 뺀다.
+function omitNamed(line, kind) {
+  // 앱 기록은 앱이 스스로 적은 것이라 프로젝트나 채팅 이름이 없다. 어디에 있는 폴더든 경로만 가린다.
+  if (kind === "app") return line.replace(/(?<![\w:/.>\\])(?:\/[^\s/'"()]+\/|\\\\[^\s\\'"()]+\\)[^\r\n'"()]*/g, hidePath);
+  const [, head, body] = LOG_LINE.exec(line) ?? [];
+  if (!head) { const place = STACK_PLACE.exec(line)?.[1]; return place ? `    at ${place.replace(/\\+/g, "/")}` : clues(line); }
+  if (kind !== "server") return `${head} ${clues(body)}`;
+  // 서버 기록의 문구는 코드에 적힌 글이고 값은 뒤의 JSON에 있다. console은 아무 글이나 오므로 머리표와 사건 이름만 믿는다.
+  const fixed = (head.endsWith("[console]") ? /^\[web-agent-manager:[\w-]+\] [a-z-]+(?= |$)/ : /^[^{["]*/).exec(body)?.[0].trimEnd() ?? "";
+  const rest = body.slice(fixed.length).trim();
+  return [head, fixed, rest && (fixed ? omitDetails(rest) : clues(rest))].filter(Boolean).join(" ");
+}
+
+// 신고 내용을 만든다. 사용자가 보고 고칠 수 있게 GitHub 신고 양식과 같은 모양의 글로 만든다. 가릴 이름을 다 모르면 namesKnown을 false로 넘긴다.
+function buildReport({ version, installKind, platform = process.platform, release = "", arch = process.arch, logs = [], names = [], namesKnown = true }) {
+  const sections = logs.map(({ title, kind, text }) => {
+    const lines = pickProblems(text);
+    // 남은 것이 없는 줄이 이어지면 하나만 둔다.
+    return { title, lines: namesKnown ? lines : lines.map((line) => omitNamed(line, kind)).filter((line, index, all) => line !== OMITTED || all[index - 1] !== OMITTED) };
+  }).filter(({ lines }) => lines.length)
     .map(({ title, lines }) => `### ${title}\n\`\`\`text\n${redact(lines.map((line) => line.length > 600 ? `${line.slice(0, 600)}…` : line).join("\n"), names).replace(/```/g, "'''")}\n\`\`\``);
   return [
     "## 현상\n(어떤 문제가 있었는지 적어 주세요)", "## 재현 방법\n(어떻게 하면 다시 생기는지 적어 주세요)",
     `## 환경\n- WAM: v${version}\n- 설치 방식: ${installKind}\n- 운영체제: ${platform} ${release} (${arch})`,
-    `## 최근 오류\n${sections.length ? sections.join("\n\n") : "기록된 오류가 없습니다."}`,
+    `## 최근 오류\n${namesKnown ? "" : `${OMITTED_NOTE}\n\n`}${sections.length ? sections.join("\n\n") : "기록된 오류가 없습니다."}`,
   ].join("\n\n");
 }
 
@@ -82,4 +139,4 @@ function issueUrl(report) {
   return make(lines.join("\n"));
 }
 
-module.exports = { redact, pickProblems, buildReport, issueUrl };
+module.exports = { redact, pickProblems, logDates, buildReport, issueUrl };

@@ -9,7 +9,7 @@ const { appendCapped, readTail, createAppLog } = require("./app-log.cjs");
 const { normalizeServerUrl, isUnencryptedPublic, readSavedServer, saveServer, readOpensMain, saveOpensMain, probeServer } = require("./connection.cjs");
 const { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpdate, launchUpdate, hasPrevious, launchRevert, settleOnStart, localBuildsDir } = require("./desktop-update.cjs");
 const { applyMainRoutes, routeKey } = require("./main-route.cjs");
-const { buildReport, issueUrl } = require("./problem-report.cjs");
+const { buildReport, issueUrl, logDates } = require("./problem-report.cjs");
 const { ensureTmuxFromTerminal } = require("./mac-tmux.cjs");
 const { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, readKeepAwake, saveKeepAwake, bundledNode, readLoginShellPath, macLaunchEnvironment, findCommand } = require("./local-node.cjs");
 
@@ -710,16 +710,35 @@ handleFrom("mode.html", "web-agent-manager:choose-local", async (_event, input) 
   return { ok: true, serverUrl };
 });
 
-// 앱과 서버의 최근 오류로 신고 내용을 만든다. 보내는 일은 사용자가 GitHub 화면에서 직접 한다(#181).
-handleFrom("report.html", "web-agent-manager:problem-report", () => {
-  const folder = app.getPath("userData"); const logs = path.join(dataDir(), "logs"); const today = new Date().toISOString().slice(0, 10);
+// 켜져 있는 이 컴퓨터의 서버에서 이름까지 가린 신고 글을 받는다. 창과 같은 로그인을 쓰므로, 관리자로 로그인하지 않았으면 빈 글이다.
+async function readServerReport() {
+  if (!serverProcess) return "";
+  try {
+    const response = await session.defaultSession.fetch(`${serverUrl}/api/admin/problem-report`, { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(5000) });
+    const report = response.ok ? (await response.json()).report : "";
+    return typeof report === "string" ? report : "";
+  } catch { return ""; }
+}
+
+// 이 컴퓨터의 기록으로 신고 글을 직접 만든다. 프로젝트 이름과 채팅 제목을 알 수 없어, 들어 있을 수 있는 값은 뺀다.
+function buildLocalReport() {
+  const folder = app.getPath("userData"); const logs = path.join(dataDir(), "logs");
+  let files = [];
+  try { files = fs.readdirSync(logs); } catch { /* 서버를 켠 적이 없으면 폴더가 없다. */ }
+  // 서버가 어제 꺼졌어도 원인이 담기게 가장 최근 날짜의 기록을 쓴다.
+  const recent = (kind) => { const [date] = logDates(files, kind); return date ? readTail(path.join(logs, `${kind}-${date}.log`)) : ""; };
   return buildReport({
     version: app.getVersion(), installKind: remoteMode ? "데스크톱 앱(다른 WAM에 접속)" : updateTarget?.portable ? "데스크톱 앱(포터블)" : "데스크톱 앱", release: os.release(),
-    logs: [["앱 기록", path.join(folder, "app.log")], ["서버 시작 기록", path.join(folder, "server.log")], ["서버 기록", path.join(logs, `server-${today}.log`)], ["화면 기록", path.join(logs, `client-${today}.log`)]]
-      .map(([title, file]) => ({ title, text: readTail(file) })),
-    names: [os.hostname(), os.userInfo().username],
+    logs: [
+      { title: "앱 기록", kind: "app", text: readTail(path.join(folder, "app.log")) }, { title: "서버 시작 기록", kind: "server", text: readTail(path.join(folder, "server.log")) },
+      { title: "서버 기록", kind: "server", text: recent("server") }, { title: "화면 기록", kind: "client", text: recent("client") },
+    ],
+    names: [os.hostname(), os.userInfo().username], namesKnown: false,
   });
-});
+}
+
+// 신고 내용을 만든다. 보내는 일은 사용자가 GitHub 화면에서 직접 한다(#181).
+handleFrom("report.html", "web-agent-manager:problem-report", async () => (await readServerReport()) || buildLocalReport());
 handleFrom("report.html", "web-agent-manager:open-issue", (_event, report) => shell.openExternal(issueUrl(String(report).slice(0, 200_000))));
 handleFrom("report.html", "web-agent-manager:copy-report", (_event, report) => clipboard.writeText(String(report).slice(0, 200_000)));
 

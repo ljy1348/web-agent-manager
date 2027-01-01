@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
+import { logDates } from "../../../electron/problem-report.cjs";
 import type { AuthenticatedRequest } from "./auth";
 import { readProductEnv } from "./config";
 import { phrase } from "../../shared/i18n";
@@ -265,8 +266,7 @@ export function parseLogQuery(query: Record<string, unknown>, today = new Date()
 // 디렉터리에 있는 해당 종류 로그의 날짜 목록을 최신순으로 돌려준다.
 export function listLogDates(directory: string, kind: LogKind): string[] {
   try {
-    const pattern = new RegExp(`^${kind}-(\\d{4}-\\d{2}-\\d{2})\\.log$`);
-    return fs.readdirSync(directory).map((name) => name.match(pattern)?.[1]).filter((date): date is string => !!date).sort().reverse();
+    return logDates(fs.readdirSync(directory), kind);
   } catch {
     return [];
   }
