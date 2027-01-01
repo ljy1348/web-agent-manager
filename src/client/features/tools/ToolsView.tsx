@@ -54,6 +54,15 @@ function parseJsonField(value: string, label: string): Record<string, string> | 
 // 실행 인자를 한 줄로 보인다.
 const argsText = (args: unknown): string => Array.isArray(args) ? args.join(" ") : "";
 
+// 지금 설정을 편집 폼의 값으로 바꾼다. 저장할 때 무엇을 바꿨는지 이것과 견준다.
+function mcpForm(selected: Json | null): { transport: string; command: string; args: string; cwd: string; url: string; enabled: boolean } {
+  const config = selected?.details?.config || {};
+  return {
+    transport: String(config.type || config.transport || (config.url ? "http" : "stdio")), command: String(config.command || ""), args: argsText(config.args),
+    cwd: String(config.cwd || ""), url: String(config.url || ""), enabled: config.enabled !== false && selected?.status !== "disabled",
+  };
+}
+
 // MCP 서버 추가·수정·삭제·활성화 조작을 담당하는 편집 폼이다.
 function McpEditor({ provider, project, selected, creating, reload, cancelCreate }: { provider: Provider; project: Json | null; selected: Json | null; creating: boolean; reload: () => Promise<void>; cancelCreate: () => void }): React.ReactElement {
   const config = selected?.details?.config || {};
@@ -70,20 +79,24 @@ function McpEditor({ provider, project, selected, creating, reload, cancelCreate
 
   useEffect(() => {
     setName(creating ? "" : selected?.name || "");
-    setTransport(String(config.type || config.transport || (config.url ? "http" : "stdio")));
-    setCommand(String(config.command || ""));
-    setArgs(argsText(config.args));
-    setCwd(String(config.cwd || ""));
-    setUrl(String(config.url || ""));
+    const form = mcpForm(selected);
+    setTransport(form.transport);
+    setCommand(form.command);
+    setArgs(form.args);
+    setCwd(form.cwd);
+    setUrl(form.url);
     setEnv("");
     setHeaders("");
-    setEnabled(config.enabled !== false && selected?.status !== "disabled");
+    setEnabled(form.enabled);
     setStatus("");
   }, [selected?.id, creating]);
 
   async function save(): Promise<void> {
     setStatus(t("저장 중..."));
     try {
+      const before = mcpForm(selected);
+      const now = { transport, command, args, cwd, url, enabled };
+      const secrets = { env: parseJsonField(env, "env"), headers: parseJsonField(headers, "headers") };
       const body = {
         provider,
         projectId: project?.id,
@@ -91,12 +104,13 @@ function McpEditor({ provider, project, selected, creating, reload, cancelCreate
         transport,
         command,
         // 고치지 않았으면 받은 그대로 보낸다. 다시 나누면 띄어쓰기가 든 인자가 갈라진다.
-        args: args === argsText(config.args) && Array.isArray(config.args) ? config.args : args.split(/\s+/).map((item) => item.trim()).filter(Boolean),
+        args: args === before.args && Array.isArray(config.args) ? config.args : args.split(/\s+/).map((item) => item.trim()).filter(Boolean),
         cwd,
         url,
         enabled,
-        env: parseJsonField(env, "env"),
-        headers: parseJsonField(headers, "headers"),
+        ...secrets,
+        // 바꾼 항목만 고치게 한다. 이것을 모르는 이전 버전의 컴퓨터를 위해 값은 모두 보낸다.
+        changed: [...Object.keys(now), ...Object.keys(secrets)].filter((key) => key in secrets ? secrets[key as keyof typeof secrets] !== undefined : now[key as keyof typeof now] !== before[key as keyof typeof before]),
       };
       if (creating || !selected) await api("/tools/mcp", { method: "POST", body: JSON.stringify(body) });
       else await api(`/tools/mcp/${selected.provider}/${selected.scope}/${encodeURIComponent(selected.name)}`, { method: "PUT", body: JSON.stringify(body) });

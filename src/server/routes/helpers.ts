@@ -17,18 +17,26 @@ export interface FilePathAccess {
 }
 
 // 임시 파일에 먼저 쓰고 rename으로 교체해 중간에 실패해도 원본이 반쯤 덮인 상태로 남지 않게 한다.
-// 기존 파일이 있으면 실행 권한 등 원래 모드를 유지하고, 새로 만들 때만 0600을 적용한다.
+// 기존 파일이 있으면 실행 권한 등 원래 모드와 소유자를 유지하고, 새로 만들 때만 0600을 적용한다.
 export function writeFileAtomic(target: string, content: string): void {
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  const mode = fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : 0o600;
+  const original = fs.existsSync(target) ? fs.statSync(target) : null;
+  const mode = original ? original.mode & 0o777 : 0o600;
   const temporary = `${target}.web-agent-manager-${crypto.randomUUID()}`;
   fs.writeFileSync(temporary, content, { mode });
+  // 서버가 다른 계정으로 돌면 새 파일의 소유자가 바뀌어 원래 주인이 읽지 못한다. 되돌릴 권한이 없으면 그대로 저장한다.
+  if (original) try { fs.chownSync(temporary, original.uid, original.gid); } catch { /* 저장은 이어 간다 */ }
   try {
     fs.renameSync(temporary, target);
   } catch (error) {
     fs.rmSync(temporary, { force: true });
     throw error;
   }
+}
+
+// CLI 설정 파일을 바꾼다. 링크로 관리하는 파일이면 링크를 둔 채 실제 파일을 바꾼다.
+export function replaceConfigFile(file: string, content: string): void {
+  writeFileAtomic(fs.existsSync(file) ? fs.realpathSync(file) : file, content);
 }
 
 // 파일을 고친 시각. 화면이 연 뒤 바뀌었는지 견주는 값이며, 파일이 없으면 null이다.

@@ -5,6 +5,7 @@ import type { AppDatabase } from "../core/database";
 import type { Provider } from "../../shared/types";
 import { openToOthers, restrictWindowsDirectory } from "../core/owner-only";
 import { TextError } from "../core/text-error";
+import type { McpChange } from "./mcp-change";
 
 const KEY_BYTES = 32;
 const LEASE_SECONDS = 30;
@@ -21,12 +22,8 @@ interface VaultRow {
   version: number;
 }
 
-export interface McpSecretReferences {
-  env?: Record<string, string>;
-  headers?: Record<string, string>;
-  envVars?: string[];
-  envHttpHeaders?: Record<string, string>;
-}
+// 비밀값을 보관함으로 옮긴 뒤 설정 파일에 적을 참조. 새로 적지 않은 종류는 들어 있지 않고, 지울 것은 빈 값이다.
+export type McpSecretReferences = Pick<McpChange, "env" | "headers" | "envVars" | "envHttpHeaders">;
 
 // WAM이 직접 관리하는 비밀만 암호화한다. Claude/Codex/Grok 로그인 디렉터리는 읽지 않는다.
 export class CredentialVault {
@@ -135,24 +132,15 @@ export class CredentialVault {
   // 명시적으로 전달된 env/header만 교체한다. undefined는 기존 참조를 유지하고 빈 객체는 모두 지운다.
   replaceMcpSecrets(provider: Provider, projectId: number, serverName: string, env?: Record<string, string>, headers?: Record<string, string>): McpSecretReferences {
     const result: McpSecretReferences = {};
-    if (env !== undefined) result.env = this.replaceMcpKind(provider, projectId, serverName, "env", env);
-    if (headers !== undefined) result.headers = this.replaceMcpKind(provider, projectId, serverName, "header", headers);
-    const bindings = this.database.prepare(`SELECT field_kind, field_name, env_var FROM credential_vault_mcp_bindings
-      WHERE provider = ? AND project_id = ? AND server_name = ? ORDER BY field_kind, field_name`).all(provider, projectId, serverName) as Array<{ field_kind: "env" | "header"; field_name: string; env_var: string }>;
-    const envBindings = bindings.filter((row) => row.field_kind === "env");
-    const headerBindings = bindings.filter((row) => row.field_kind === "header");
-    if (provider === "codex") {
-      if (env !== undefined || envBindings.length) {
-        result.env = undefined;
-        result.envVars = envBindings.map((row) => row.env_var);
-      }
-      if (headers !== undefined || headerBindings.length) {
-        result.headers = undefined;
-        result.envHttpHeaders = Object.fromEntries(headerBindings.map((row) => [row.field_name, row.env_var]));
-      }
-    } else {
-      if (env !== undefined || envBindings.length) result.env = Object.fromEntries(envBindings.map((row) => [row.field_name, `\${${row.env_var}}`]));
-      if (headers !== undefined || headerBindings.length) result.headers = Object.fromEntries(headerBindings.map((row) => [row.field_name, `\${${row.env_var}}`]));
+    if (env !== undefined) {
+      const references = this.replaceMcpKind(provider, projectId, serverName, "env", env);
+      if (provider === "codex") Object.assign(result, { env: {}, envVars: Object.keys(references) });
+      else result.env = references;
+    }
+    if (headers !== undefined) {
+      const references = this.replaceMcpKind(provider, projectId, serverName, "header", headers);
+      if (provider === "codex") Object.assign(result, { headers: {}, envHttpHeaders: references });
+      else result.headers = references;
     }
     return result;
   }

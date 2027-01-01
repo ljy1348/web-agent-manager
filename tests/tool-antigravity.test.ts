@@ -43,6 +43,9 @@ describe("도구 탭의 agy MCP와 공급자별 스킬(#229)", () => {
     expect((await call("/antigravity/user/docs/toggle", "POST", { enabled: false })).status).toBe(200);
     expect(saved().mcpServers.docs.disabled).toBe(true);
     expect((await call("/antigravity/user/docs", "PUT", { transport: "http", url: "https://example.com/mcp" })).status).toBe(200);
+    // 요청에 적지 않은 것(꺼 둔 상태, env)은 그대로 둔다(#399).
+    expect(saved().mcpServers.docs).toEqual({ url: "https://example.com/mcp", env: { KEY: "v" }, disabled: true });
+    expect((await call("/antigravity/user/docs", "PUT", { transport: "http", url: "https://example.com/mcp", enabled: true })).status).toBe(200);
     expect(saved().mcpServers.docs).toEqual({ url: "https://example.com/mcp", env: { KEY: "v" } });
     expect((await call("", "POST", { provider: "antigravity", name: "old", transport: "sse", url: "https://example.com/sse" })).ok).toBe(false);
     expect((await call("/antigravity/user/docs", "DELETE")).status).toBe(204);

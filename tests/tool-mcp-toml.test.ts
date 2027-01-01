@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { putTomlServer, readTomlMcpServers, removeTomlServerBlock, setTomlServerEnabled, type TomlMcpServer } from "../src/server/services/toml-mcp";
+import { changeTomlServer, readTomlMcpServers, removeTomlServerBlock, setTomlServerEnabled, type TomlMcpServer } from "../src/server/services/toml-mcp";
 
 // 실제 `grok mcp add -e ... --header ...`가 남긴 형식(따옴표 없는 이름 + 서브테이블). 우리 자동 연동이
 // 정확히 이 파일을 만들기 때문에, 여기서 깨지면 도구 카탈로그에 유령 서버가 올라온다.
@@ -92,7 +92,7 @@ describe("MCP 설정을 고쳐도 모르는 항목을 지우지 않는다 (#399)
       env: { ROOT: "C:\\data", TOKEN_NAME: "a,b=\"c\"" },
     });
     let text = HAND_WRITTEN;
-    for (let turn = 0; turn < 3; turn += 1) text = putTomlServer(text, docs(text), "codex");
+    for (let turn = 0; turn < 3; turn += 1) text = changeTomlServer(text, "docs", docs(text), "codex");
     expect(text).toBe(HAND_WRITTEN);
   });
 
@@ -106,14 +106,14 @@ describe("MCP 설정을 고쳐도 모르는 항목을 지우지 않는다 (#399)
   });
 
   it("값을 고치면 그 값만 바뀌고 주석과 하위 표와 다른 블록이 남는다", () => {
-    const next = putTomlServer(HAND_WRITTEN, { ...docs(HAND_WRITTEN), args: ["--path", "D:\\새 폴더"], cwd: "/work" }, "codex");
+    const next = changeTomlServer(HAND_WRITTEN, "docs", { args: ["--path", "D:\\새 폴더"], cwd: "/work" }, "codex");
     expect(docs(next)).toMatchObject({ args: ["--path", "D:\\새 폴더"], cwd: "/work", env: { ROOT: "C:\\data" } });
     const changed = next.split("\n").filter((line) => !HAND_WRITTEN.split("\n").includes(line));
     expect(changed).toEqual(["args = [\"--path\", \"D:\\\\새 폴더\"] # 인자", "cwd = \"/work\""]);
   });
 
   it("연결 방식을 바꾸면 앞 방식의 항목만 지운다", () => {
-    const next = putTomlServer(HAND_WRITTEN, { name: "docs", url: "https://docs.example/mcp", headers: { "X-Key": "v" } }, "codex");
+    const next = changeTomlServer(HAND_WRITTEN, "docs", { remote: true, url: "https://docs.example/mcp", headers: { "X-Key": "v" } }, "codex");
     expect(docs(next)).toEqual({ name: "docs", url: "https://docs.example/mcp", headers: { "X-Key": "v" } });
     expect(next).toContain("startup_timeout_sec = 30");
     expect(next).toContain("[mcp_servers.docs.tools.search]");
@@ -139,12 +139,16 @@ describe("MCP 설정을 고쳐도 모르는 항목을 지우지 않는다 (#399)
   it("읽지 못하는 줄이 있으면 바꾸지 않고 알린다", () => {
     const broken = `${HAND_WRITTEN}\n[mcp_servers.bad]\nargs = ["닫지 않음\n`;
     expect(docs(broken).command).toBe("C:\\Tools\\docs.exe");
-    for (const change of [() => setTomlServerEnabled(broken, "docs", false), () => removeTomlServerBlock(broken, "docs"), () => putTomlServer(broken, { name: "docs", command: "x" }, "codex")]) expect(change).toThrow("읽지 못하는 줄");
+    for (const change of [() => setTomlServerEnabled(broken, "docs", false), () => removeTomlServerBlock(broken, "docs"), () => changeTomlServer(broken, "docs", { command: "x" }, "codex")]) expect(change).toThrow("읽지 못하는 줄");
   });
 
   it("새 서버는 파일 끝에 더하고 공급자마다 맞는 헤더 이름을 쓴다", () => {
-    const server = { name: "remote", url: "https://r.example", headers: { "X-A": "1" } };
-    expect(putTomlServer("a = 1", server, "codex")).toBe("a = 1\n\n[mcp_servers.\"remote\"]\nurl = \"https://r.example\"\nhttp_headers = { X-A = \"1\" }\n");
-    expect(putTomlServer("", server, "grok")).toContain("\nheaders = { X-A = \"1\" }");
+    const server = { url: "https://r.example", headers: { "X-A": "1" } };
+    expect(changeTomlServer("a = 1", "remote", server, "codex")).toBe("a = 1\n\n[mcp_servers.\"remote\"]\nurl = \"https://r.example\"\nhttp_headers = { X-A = \"1\" }\n");
+    expect(changeTomlServer("", "remote", server, "grok")).toContain("\nheaders = { X-A = \"1\" }");
+  });
+
+  it("CLI가 거부할 겹친 표가 있는 파일은 고치지 않는다", () => {
+    for (const text of [`${WAM_CONFIG}\n${WAM_CONFIG}`, "mcp_servers.docs.command = \"node\"\n\n[mcp_servers.docs]\ncwd = \"/a\"\n", "mcp_servers = { }\n\n[mcp_servers.docs]\ncommand = \"node\"\n"]) expect(() => changeTomlServer(text, "docs", { cwd: "/b" }, "codex")).toThrow("바꾸지 않았습니다");
   });
 });

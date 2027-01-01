@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { TextError } from "../core/text-error";
+import { replaceConfigFile } from "../routes/helpers";
 
 export interface AntigravityMcpServer extends Record<string, unknown> { command?: string; args?: string[]; env?: Record<string, string>; url?: string; headers?: Record<string, string>; disabled?: boolean }
 interface McpFile extends Record<string, unknown> { mcpServers: Record<string, AntigravityMcpServer> }
@@ -32,10 +33,8 @@ export function updateAntigravityMcp(name: string, change: (current?: Antigravit
   const next = change(Object.hasOwn(data.mcpServers, name) ? data.mcpServers[name] : undefined);
   if (next) data.mcpServers[name] = next;
   else delete data.mcpServers[name];
-  // 링크로 관리하는 파일이면 링크를 유지한 채 실제 파일을 바꾼다.
-  const target = fs.existsSync(file) ? fs.realpathSync(file) : file;
-  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-  const temporary = `${target}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(temporary, target);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  // agy는 비밀값을 글자 그대로 적으므로 다른 계정이 읽지 못하게 한다.
+  if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
+  replaceConfigFile(file, `${JSON.stringify(data, null, 2)}\n`);
 }

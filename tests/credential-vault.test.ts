@@ -86,6 +86,10 @@ describe("WAM credential vault", () => {
     expect(httpBlock).toContain("env_http_headers");
     expect(`${stdioBlock}${httpBlock}`).not.toContain("codex-secret");
 
+    // 새로 적지 않은 종류는 돌려주지 않아, 설정 파일의 그 항목을 건드리지 않게 한다(#399).
+    expect(vault.replaceMcpSecrets("codex", projectId, "stdio-api", undefined, undefined)).toEqual({});
+    expect(vault.replaceMcpSecrets("claude", projectId, "api", undefined, undefined)).toEqual({});
+
     let environment: Record<string, string> = {};
     vault.withMcpEnvironment("claude", projectId, "test:launch", (value) => { environment = { ...value }; });
     expect(Object.values(environment)).toContain("claude-secret");

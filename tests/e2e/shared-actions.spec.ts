@@ -210,7 +210,7 @@ test("실시간 연결이 다시 이어지면 놓친 목록과 승인과 사용�
   expect(requests).not.toContain("GET /providers");
 });
 
-test("쉬던 채팅이 오류로 꺼지거나 지워지면 답변 필요 목록을 다시 받는다", async ({ page }) => {
+test("쉬던 채팅이 오류로 꺼지거나 지워지거나 지우지 못하면 답변 필요 목록을 다시 받는다", async ({ page }) => {
   const { requests, sockets } = await open(page, "/?chat=1", 1440, 900);
   await expect(page.getByText("준비됐습니다.")).toBeVisible();
   for (const [type, payload] of [["chat_status", { chatId: 5, status: "error", error: "CLI가 꺼졌습니다." }], ["chat_deleted", { chatId: 6, reason: "delete_requested" }], ["chat_delete_failed", { chatId: 6, title: "채팅 6", message: "커밋하지 않은 변경" }]] as const) {
@@ -232,5 +232,5 @@ test("고치지 않은 MCP 인자는 띄어쓰기가 있어도 그대로 저장�
   await page.getByRole("button", { name: /^MCP/ }).click();
   await page.getByLabel("CWD").fill("/work");
   await page.getByRole("button", { name: "저장", exact: true }).click();
-  await expect.poll(() => saved).toMatchObject({ args, cwd: "/work" });
+  await expect.poll(() => saved).toMatchObject({ args, cwd: "/work", changed: ["cwd"] });
 });
