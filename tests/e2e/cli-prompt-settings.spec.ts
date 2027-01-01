@@ -83,6 +83,8 @@ test("권한 요청의 답을 기다리는 시간을 고르고, 이 값을 주�
   elsewhere({ approvalWaitMinutes: 45 });
   const card = await openCard(page); const wait = card.getByLabel("권한 요청의 답을 기다리는 시간");
   await expect(wait).toHaveValue("45");
+  // 옆의 입력 칸처럼 손가락으로 누를 만한 높이다.
+  expect((await wait.boundingBox())!.height).toBeGreaterThanOrEqual(36);
   await wait.selectOption("180");
   await card.getByRole("button", { name: "저장", exact: true }).click();
   await expect(card.getByText("저장했습니다.", { exact: true })).toBeVisible();
