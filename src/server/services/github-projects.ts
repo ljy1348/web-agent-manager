@@ -209,7 +209,11 @@ export class GithubProjectService {
       return { project: { ...pathProject, active: 1 }, reused: true };
     }
     if (fs.existsSync(destination) && fs.readdirSync(destination).length > 0) throw new TextError("clone 대상 경로가 비어 있지 않습니다.");
-    await this.runtime.run("gh", ["repo", "clone", repository, destination], this.config.homeDir);
+    try { await this.runtime.run("gh", ["repo", "clone", repository, destination], this.config.homeDir); } catch (error) {
+      // gh가 없는 컴퓨터도 git에 GitHub 로그인이 되어 있으면 받을 수 있다(#417).
+      if (!/\bENOENT\b/.test(String(error))) throw error;
+      await this.runtime.run("git", ["clone", `https://github.com/${repository}.git`, destination], this.config.homeDir);
+    }
     return { project: this.saveProject(destination, repository.split("/")[1]), reused: false };
   }
 

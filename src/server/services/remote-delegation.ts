@@ -15,6 +15,8 @@ const run = promisify(execFile);
 // 새 채팅의 CLI가 뜰 때까지 기다리므로 넉넉히 둔다. 시간이 지나도 같은 요청 키로 다시 보내 중복 없이 확인한다.
 export const REMOTE_SEND_TIMEOUT_MS = 150_000;
 const STATUS_TIMEOUT_MS = 15_000;
+// 저장소를 받는 시간. 받는 쪽의 제한(120초)보다 조금 길게 둔다.
+const CLONE_TIMEOUT_MS = 130_000;
 const WAIT_POLL_MS = 2_000;
 const SEEN_REMINDER_MS = 10 * 60_000;
 
@@ -146,6 +148,19 @@ export class RemoteDelegationService {
     const body = parseReply(reply.body) as { projects?: Array<Record<string, unknown>>; error?: string };
     if (!Array.isArray(body.projects)) throw replyError(body, { text: phrase("그 컴퓨터의 프로젝트를 읽지 못했습니다.") });
     return { computer: node.name, projects: body.projects.map(({ name, path, updated_at }) => ({ name, path, updated_at })) };
+  }
+
+  // 다른 컴퓨터에 같은 저장소를 프로젝트로 등록한다(#417). 폴더를 알려 주지 않으면 GitHub에서 받는다.
+  async addProject(computer: unknown, project: { name: string; path: string }, folder?: string): Promise<{ computer: string; project: { name: string; path: string } }> {
+    const node = this.findComputer(computer);
+    const repository = (await gitRemote(project.path))?.match(/^github\.com\/(.+)$/)?.[1];
+    if (!folder && !repository) throw new TextError("이 프로젝트는 GitHub 저장소에 연결돼 있지 않아 받아 올 수 없습니다. 그 컴퓨터의 폴더를 알려 주세요.");
+    const reply = folder
+      ? await this.dependencies.federation.request(node.id, "/projects", "POST", { path: folder, name: project.name }, STATUS_TIMEOUT_MS)
+      : await this.dependencies.federation.request(node.id, "/github/projects", "POST", { repository }, CLONE_TIMEOUT_MS);
+    const body = parseReply(reply.body) as { project?: { name: string; path: string } };
+    if (!body.project) throw replyError(body, { text: phrase("그 컴퓨터에 프로젝트를 등록하지 못했습니다.") });
+    return { computer: node.name, project: { name: body.project.name, path: body.project.path } };
   }
 
   // 이름이나 번호로 연결된 컴퓨터를 찾는다.

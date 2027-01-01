@@ -711,8 +711,12 @@ describe("서버 사양 조회", () => {
     };
     const read = reader(files, clock, 100);
     expect(read()).toEqual({ cpuCores: 2, availableMemory: 3 * GB, cpuUsage: null, memoryLimit: 8 * GB, cpuLimited: true });
-    clock.now = 5_000;
-    files["/sys/fs/cgroup/cpu.stat"] = "usage_usec 6000000\n";
+    // 잠깐 튄 값으로 바쁘다고 보지 않게 10초가 지나야 새로 잰다(#417).
+    clock.now = 2_000;
+    files["/sys/fs/cgroup/cpu.stat"] = "usage_usec 5000000\n";
+    expect(read().cpuUsage).toBeNull();
+    clock.now = 10_000;
+    files["/sys/fs/cgroup/cpu.stat"] = "usage_usec 11000000\n";
     expect(read().cpuUsage).toBeCloseTo(0.5);
   });
 

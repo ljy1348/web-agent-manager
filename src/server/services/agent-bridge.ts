@@ -43,15 +43,16 @@ import type { SharedMemoryService } from "./shared-memory";
 import { BACKGROUND_FOLLOW_UP_MS, BACKGROUND_HOLD_MS, listOpenSourceDelegations } from "./history-sync";
 import { assertTaskBranch, ExternalTaskWorkspaces } from "./task-workspaces";
 import type { ChatCallerRegistry } from "./chat-caller";
+import { ChatGrants } from "./chat-grants";
 import type { ChatBrowserService } from "./chat-browser";
 import type { ChatShellService } from "./chat-shells";
 import type { ComputerAccessService, WhenSent } from "./computer-access";
 import { awaitsDeviceTests, type DeviceTestService } from "./device-tests";
-import { canWriteFolder, inheritedRestrictions, withinRestrictions } from "./project-profile-launch";
+import { canWriteFolder, inheritedRestrictions, isReadOnlyChat, withinRestrictions } from "./project-profile-launch";
 import { assertDelegablePrompt } from "../routes/tool-routes";
 import { promptCommandKind } from "../../shared/prompt-input";
 import { TextError } from "../core/text-error";
-import { phrase } from "../../shared/i18n";
+import { phrase, type Message } from "../../shared/i18n";
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 // 같은 프로젝트가 없는 컴퓨터에서 시작한 자식에게 알리는 글(#325).
@@ -104,7 +105,7 @@ interface AgentBridgeDependencies {
   // 연결된 다른 컴퓨터에 작업을 맡기는 서비스(#168). 없으면 이 컴퓨터에서만 맡길 수 있다.
   remote?: RemoteDelegationService;
   // 작업에 맞는 컴퓨터·계정·모델을 고르는 서비스(#169).
-  router?: Pick<WorkRouter, "route" | "describe">;
+  router?: Pick<WorkRouter, "route" | "describe" | "computers">;
   accounts?: Pick<AgentAccountService, "list" | "requireForProvider">;
   // 큰 작업을 나눠 맡길 때 쓰는 작업 폴더와 다른 컴퓨터 연결(#170). 없으면 나눠 맡길 수 없다.
   workspaces?: Pick<GitWorkspaceService, "ensureTaskWorktree" | "removeWorktree" | "workspacePath" | "cleanOldTaskWorktrees" | "cleanFixWorktrees">;
@@ -490,7 +491,8 @@ export class AgentBridge {
       case "discussion.continue": return this.discussions.continueByAgent(params);
       case "discussion.status": return this.discussions.status(params);
       case "discussion.cancel": return this.discussions.cancel(params);
-      case "orchestration.start": return this.requireOrchestrations().start(params);
+      case "orchestration.start": return this.startOrchestration(params);
+      case "projects.add": return this.addRemoteProject(params);
       case "orchestration.update": return this.requireOrchestrations().update(params);
       case "orchestration.status": return this.requireOrchestrations().status(params);
       default: throw new Error(`지원하지 않는 브리지 메서드입니다: ${request.method}`);
@@ -577,6 +579,42 @@ export class AgentBridge {
       provider: route.provider, model: route.model ?? undefined, effort: route.effort ?? undefined,
     }, route) as Record<string, unknown>;
     return { ...sent, route };
+  }
+
+  // 나눠 맡기기를 시작하고, 배정에서 빠진 컴퓨터와 이유를 함께 알려 사용자에게 전하게 한다(#417).
+  private async startOrchestration(params: Record<string, unknown>): Promise<unknown> {
+    const started = await this.requireOrchestrations().start(params) as Record<string, unknown>;
+    const left = await this.orchestrationPlaces(Number((started.orchestration as { sourceChatId: number }).sourceChatId)).then((places) => places.filter((place) => place.problem), () => []);
+    return left.length ? { ...started, excludedComputers: left.map(({ name, problem }) => ({ name, reason: problem })) } : started;
+  }
+
+  // 이 채팅의 일을 나눠 받을 수 있는 다른 컴퓨터와, 받을 수 없는 이유(#417).
+  async orchestrationPlaces(chatId: number): Promise<Array<{ id: string; name: string; problem: Message | null; addable: boolean }>> {
+    const { router } = this.dependencies;
+    if (!router) return [];
+    const { computers, unavailable } = await router.computers(true, await projectHint(this.resolveWorkProject({}, chatId), undefined));
+    return [
+      ...computers.flatMap((item) => item.id ? [{ id: item.id, name: String(item.name), problem: item.problem ?? null, addable: Boolean(item.problem) }] : []),
+      ...unavailable.map(({ id, name, reason }) => ({ id, name, problem: reason as Message, addable: false })),
+    ].sort((left, right) => left.name.localeCompare(right.name));
+  }
+
+  // 채팅의 프로젝트를 다른 컴퓨터에도 등록한다. 화면에서 사용자가 누르거나, 그 컴퓨터의 명령을 허용받은 채팅만 한다.
+  async addProjectAt(chatId: number, computer: unknown, folder: unknown, userId: number | null): Promise<unknown> {
+    const { remote, database } = this.dependencies;
+    if (!remote) throw new TextError("이 서버에서는 다른 컴퓨터에 작업을 맡길 수 없습니다.");
+    const added = await remote.addProject(computer, this.resolveWorkProject({}, chatId), typeof folder === "string" && folder.trim() ? folder.trim() : undefined);
+    writeAudit(database, userId, "computer.project_add", "chat", String(chatId), added);
+    return added;
+  }
+
+  private async addRemoteProject(params: Record<string, unknown>): Promise<unknown> {
+    const { remote, database } = this.dependencies; const chatId = this.resolveSourceChatId(params);
+    if (!chatId || !remote) throw new Error("WAM 채팅에서만 다른 컴퓨터에 프로젝트를 등록할 수 있습니다.");
+    if (isReadOnlyChat(database, chatId)) throw new Error("읽기 전용 채팅은 다른 컴퓨터에 프로젝트를 등록할 수 없습니다.");
+    const { id, name } = remote.findComputer(params.computer);
+    if (new ChatGrants(database).find(chatId, "computer", id) === null) throw new Error(`${name}에서 명령 실행을 허용받은 채팅만 등록할 수 있습니다. 사용자에게 채팅 상세 > 설정 > 오케스트레이션에서 그 컴퓨터의 등록 단추를 눌러 달라고 하세요.`);
+    return this.addProjectAt(chatId, id, params.path, null);
   }
 
   // 작업할 프로젝트를 정한다. 따로 지정하지 않으면 부모 채팅의 프로젝트다.

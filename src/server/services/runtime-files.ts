@@ -129,7 +129,7 @@ export function prepareRuntimeFiles(config: AppConfig): RuntimeFiles {
   // Grok HTTP 훅은 헤더가 없어 토큰·채팅 ID를 URL에 실어야 하므로 command 브리지를 쓴다. 입력에는
   // snake_case hook_event_name·session_id가 함께 오고 턴 ID만 camelCase promptId로 온다(실측).
   const grokEventHook = { hooks: [{ type: "command", command: eventBridge(`http://127.0.0.1:${config.port}/internal/grok/hook-event`), timeout: 10 }] };
-  const grokHooks = { hooks: Object.fromEntries(["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "StopCancelled"].map((event) => [event, [grokEventHook]])) as Record<string, unknown[]> };
+  const grokHooks = { hooks: Object.fromEntries(["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "StopCancelled", "PostCompact"].map((event) => [event, [grokEventHook]])) as Record<string, unknown[]> };
   grokHooks.hooks.PreToolUse = [{ hooks: [{ type: "command", command: guard("grok"), timeout: 600, failClosed: true }] }];
   return {
     claudeSettingsFile,

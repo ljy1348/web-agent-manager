@@ -176,6 +176,7 @@
 | `src/client/features/chat/workspace-instructions.ts`, `tests/workspace-instructions.test.ts` | `missingInstructions` | 프로젝트에 있는데 채팅의 작업공간에 없는 지침 파일 이름을 고른다(#250) |
 | `src/client/features/chat/GoalPanel.tsx`, `tests/e2e/goal-loop.spec.ts` | `GoalPanel`, `goalStatus` | 채팅 상세 정보의 `목표까지 반복` 칸 |
 | `src/server/services/shared-memory.ts`, `src/server/routes/shared-memory-routes.ts`, `tests/shared-memory.test.ts` | `SharedMemoryService`, `sharedMemoryHookOutput`, `containsSecret` | 네 공급자가 함께 따르는 규칙(#165). Claude·Codex는 시작 훅 응답, Grok은 `--rules`, agy는 `--add-dir`로 받음 |
+| `src/server/services/shared-memory.ts` | `ORCHESTRATION_RULE`, `orchestrationRule` | 오케스트레이션을 켠 채팅에 대화를 요약한 뒤에도 넘기는 규칙(#417) |
 | `src/client/features/instructions/SharedMemoryPanel.tsx`, `tests/e2e/shared-memory.spec.ts` | `SharedMemoryPanel` | 지침 화면의 `공용 기억` 칸 |
 | `src/server/services/ntfy.ts` | `NtfyNotifier` | ntfy(topic 기반 푸시) JSON 발행 API로 중복 방지 알림, DB에 저장된 topic·서버 URL을 우선 쓰고 없으면 환경변수로 대체, 이벤트 유형별 제목·이모지 태그·우선순위 매핑 서버 URL은 http(s)만 받고 리다이렉트를 따라가지 않는다. |
 | `src/server/core/setup-code.ts`, `tests/setup-code.test.ts`, `tests/e2e/first-setup.spec.ts` | `SetupCode` | 첫 관리자를 만들 때 서버를 실행한 사람인지 확인하는 일회용 코드(#254) |
@@ -292,6 +293,8 @@
 | `src/server/services/main-route.ts`, `src/server/services/temporary-certificate.ts` | `MainRoutes`, `acceptVisit`, `isVisitSocket`, `createTemporaryCertificate` | 앱에서 메인을 볼 때 직접 통신을 쓰는 길. 컴퓨터 쪽은 앱의 접속을 받아 넘기고, 메인 쪽은 외부 접속으로 받는다(#334) |
 | `src/server/services/remote-delegation.ts` | `RemoteDelegationService`, `resolveMatchingProject`, `listRemoteDelegations` | 연결된 다른 컴퓨터에 작업을 맡기고 질문·결과를 가져온다. 멈추면 그쪽 채팅도 닫고, 끊겨 있으면 이어졌을 때 닫는다. 맡은 쪽에서는 같은 저장소의 프로젝트를 찾고(#168), 없으면 `allowsNoProject`일 때 `프로젝트 없음`의 새 폴더에서 시작한다. `projects`는 다른 컴퓨터의 프로젝트를 보여 준다(#325) 처음 보낸 요청이 닿지 않은 것이 확실할 때만 실패로 보고, 그 뒤에는 확인할 수 없음으로 둔다(#275). |
 | `src/server/services/remote-delegation.ts` | `maybeDelivered` | 맡기는 요청의 오류가 접속 실패인지, 이미 닿았을 수 있는 끊김인지 구분한다 |
+| `src/server/services/remote-delegation.ts`, `src/server/services/agent-bridge.ts` | `addProject`, `orchestrationPlaces`, `addProjectAt` | 일을 나눠 받을 컴퓨터와 빠진 이유를 알리고, 같은 저장소를 다른 컴퓨터에 받아 등록한다(#417) |
+| `src/client/features/chat/ChatSettingsTab.tsx` | `OrchestrationPlaces` | 오케스트레이션 스위치 아래의 컴퓨터 목록과 `저장소 받기`(#417) |
 | `src/server/services/orchestration.ts` | `OrchestrationService`, `parseTasks`, `chatAttention` | 큰 작업을 나눠 순서·동시 실행 수를 지키며 맡기고, 한도·종료·끊김을 구분해 다시 맡기고, 끝난 코드를 한 브랜치에 모아 부모에게 알린다(#170) |
 | `src/server/services/task-workspaces.ts` | `ExternalTaskWorkspaces`, `scanPlace`, `folderName`, `outsideFolder`, `mergeBranch`, `exportBranch`, `importBranch`, `exportHead`, `checkoutBundle`, `hideManagedFiles`, `uncommittedFiles`, `codeAge`, `codePlaces`, `findCode`, `localFiles`, `committedFiles`, `contentIds`, `stillHeld`, `repositoryPath`, `filesCommittedIn`, `filesWithMarks`, `contentMarks`, `unconvertedFiles`, `blobSizes`, `snapshotEntries`, `stashedFiles`, `committedVersions`, `plainIds`, `within`, `rawName` | 나눈 작업의 브랜치 합치기와, GitHub 없이 컴퓨터끼리 커밋만 주고받는 처리(#170). `scanPlace`는 Git이 없는 폴더의 기록을 그 폴더 밖에 만들고 그 자리의 경로를 준다. 그 경로를 받은 취약점 검사만 커밋이 없는 저장소처럼 다룬다(#335). 같은 저장소의 브랜치·작업 폴더 목록과 찾기(#262) `folderName`은 Git 위치와 상관없이 실제 폴더를 가리키는 이름이다. |
 | `src/client/components/OrchestrationCard.tsx` | `OrchestrationCard`, `orchestrationActivity`, `orchestrationTaskActivity` | 서브 에이전트 창의 나눠 맡긴 작업 카드. 진행 상황·멈추기·다시 하기·답하기(#170) |

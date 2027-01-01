@@ -197,6 +197,24 @@ describe("GitHub 프로젝트 서비스", () => {
     expect(fixture.calls).toContainEqual({ command: "gh", args: ["repo", "create", "owner/public-study", "--source", projectPath, "--remote", "origin", "--public"], cwd: projectPath });
   });
 
+  // #417: gh를 설치하지 않은 윈도우에는 저장소를 받을 길이 없었다.
+  it("gh가 없으면 git으로 저장소를 받고, 다른 실패는 그대로 알린다", async () => {
+    const { database, config, projectsDir } = createFixture();
+    const asked: string[] = []; let failure = "spawn gh ENOENT";
+    const service = new GithubProjectService(database, config, { run: async (command, args) => {
+      asked.push([command, ...args].join(" "));
+      if (command === "gh") throw new Error(failure);
+      if (args[0] === "clone") fs.mkdirSync(args[2], { recursive: true });
+      return "";
+    } });
+    const { project } = await service.cloneProject("owner/wam");
+    expect(project.path).toBe(path.join(projectsDir, "owner", "wam"));
+    expect(asked).toContain(`git clone https://github.com/owner/wam.git ${project.path}`);
+    failure = "HTTP 404: Not Found";
+    await expect(service.cloneProject("owner/other")).rejects.toThrow("404");
+    expect(asked.some((line) => line.startsWith("git clone") && line.includes("other"))).toBe(false);
+  });
+
   it("새 프로젝트 폴더명으로 경로 이동과 기존 항목 덮어쓰기를 거부한다", async () => {
     const fixture = createFixture();
     fs.mkdirSync(path.join(fixture.projectsDir, "existing"));

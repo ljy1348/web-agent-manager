@@ -2,6 +2,9 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 
+// CPU 사용률을 새로 재는 가장 짧은 간격. 1초쯤이면 잠깐 튄 값으로 바쁘다고 보고 일을 거절했다(#417).
+const CPU_WINDOW_MS = 10_000;
+
 export interface ServerCapacity {
   // 이 서버가 실제로 쓸 수 있는 CPU 코어 수(컨테이너 할당량 포함, 소수 가능).
   cpuCores: number;
@@ -96,8 +99,7 @@ export function createCapacityReader(runtime: CapacityRuntime = DEFAULT_RUNTIME)
       lastUsage = Math.min(1, runtime.loadAverage() / cpuCores);
     } else {
       const at = runtime.now();
-      // 너무 짧은 간격은 순간값이 튀므로 1초 이상 지났을 때만 새로 계산한다.
-      if (previous && at - previous.at >= 1_000) {
+      if (previous && at - previous.at >= CPU_WINDOW_MS) {
         lastUsage = Math.min(1, Math.max(0, (usage - previous.usage) / ((at - previous.at) * 1_000 * cpuCores)));
         previous = { usage, at };
       }

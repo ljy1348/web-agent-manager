@@ -90,6 +90,41 @@ function ChatGrantList({ chatId }: { chatId: number }): React.ReactElement | nul
   </section>;
 }
 
+interface OrchestrationPlace { id: string; name: string; problem: string | null; addable: boolean }
+
+// 일을 나눠 받을 다른 컴퓨터와 빠진 이유를 보이고, 저장소가 없으면 바로 받아 등록한다(#417).
+function OrchestrationPlaces({ chatId }: { chatId: number }): React.ReactElement | null {
+  const [places, setPlaces] = useState<OrchestrationPlace[] | null>(null);
+  const [adding, setAdding] = useState("");
+  const [error, setError] = useState("");
+  const path = `/chats/${chatId}/orchestration/computers`;
+  const visible = useDetailVisible();
+  const load = (open: () => boolean = () => true): Promise<void> => api(path).then((data) => { if (open()) setPlaces(data.computers ?? []); }, (caught) => {
+    // 다른 컴퓨터의 채팅이면 그쪽이 옛 버전이라 이 목록이 없을 수 있다.
+    if (open() && !(caught instanceof ApiError && caught.status === 404)) setError(t("다른 컴퓨터의 상태를 읽지 못했습니다."));
+  });
+  useEffect(() => {
+    if (!visible) return;
+    let open = true;
+    void load(() => open);
+    return () => { open = false; };
+  }, [path, visible]);
+  async function add(place: OrchestrationPlace): Promise<void> {
+    setAdding(place.id); setError("");
+    try { await api(`${path}/${encodeURIComponent(place.id)}`, { method: "POST" }); await load(); } catch (caught) {
+      setError(caught instanceof Error ? caught.message : t("바꾸지 못했습니다."));
+    } finally { setAdding(""); }
+  }
+  if (!places?.length && !error) return null;
+  return <>
+    {places && places.length > 0 && <ul className="orchestration-places" aria-label={t("일을 나눠 받을 다른 컴퓨터")}>{places.map((place) => <li key={place.id}>
+      <span>{place.name}<small>{place.problem ?? t("일을 나눠 받습니다.")}</small></span>
+      {place.addable && <button type="button" disabled={Boolean(adding)} aria-label={t("{name}에 저장소 받기", { name: place.name })} onClick={() => void add(place)}>{adding === place.id ? t("받는 중…") : t("저장소 받기")}</button>}
+    </li>)}</ul>}
+    {error && <p className="chat-detail-error" role="alert">{error}</p>}
+  </>;
+}
+
 interface ChatSettingsTabProps {
   project: Json;
   chat: Json;
@@ -119,6 +154,7 @@ export function ChatSettingsTab({ project, chat, handoverTargets, onChanged, onO
     {/* 큰 작업을 여러 에이전트에게 나눠 맡긴다(#170). */}
     <ChatSwitch title={t("오케스트레이션")} label={t("큰 작업을 여러 에이전트에게 나눠 맡기기")} enabled={orchestrating} path={`/chats/${chatId}/orchestration`} onChanged={onChanged}
       description={orchestrating ? t("여러 계정의 한도를 함께 씁니다. 꺼도 하던 작업은 끝까지 합니다.") : t("켜면 에이전트가 큰 작업을 나눠 동시에 진행합니다.")}>
+      {orchestrating && <OrchestrationPlaces chatId={chatId} />}
       {orchestrating && onOpenSubagents && <button type="button" className="chat-detail-more" onClick={onOpenSubagents}>{t("진행 상황 보기")}</button>}
     </ChatSwitch>
     {!delegated && <ChatReviewModels chatId={chatId} />}

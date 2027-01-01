@@ -177,7 +177,7 @@ describe("SessionManager 새 세션 ID 예약", () => {
     const launchArgs = vi.fn(() => ["--rules", "규칙 1\n규칙 2"]);
     manager.setSharedMemory({ launchArgs });
     manager.start(chatId, false);
-    expect(launchArgs).toHaveBeenCalledWith("grok", 1);
+    expect(launchArgs).toHaveBeenCalledWith("grok", 1, expect.any(Number));
     expect(started().slice(-2)).toEqual(["--rules", "규칙 1\n규칙 2"]);
     const other = buildManager("grok", true);
     other.manager.setSharedMemory({ launchArgs: () => { throw new Error("디스크 가득 참"); } });

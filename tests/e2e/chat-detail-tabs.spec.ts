@@ -8,7 +8,7 @@ const delegation = (id: number, title: string, extra: Record<string, unknown> = 
 const GOAL = { id: "g1", goal: "주문 버튼을 연달아 눌러도 결제가 한 번만 되게 한다. 모바일 앱과 웹, 관리자 화면에서 만드는 주문을 모두 포함한다.", criteria: "같은 주문 번호로 두 번 요청해도 결제가 하나만 생긴다", judgeProvider: "codex", maxRounds: 5, round: 2, status: "running", phase: "judging", judgeChatId: 95, verdict: "2. 테스트: 부족", detail: "", createdAt: ago(80), endedAt: null };
 const SCAN = { id: "s1", status: "running", phase: "find", round: 1, settings: { code: "main" }, findings: [], overview: "", notes: [], detail: "", createdAt: ago(20), endedAt: null, tasks: [{ name: "확인 1", state: "running", provider: "codex", chatId: 96, attention: "approval" }, { name: "확인 2", state: "running", provider: "claude", chatId: 97 }] };
 
-interface MockState { role: string; missing: boolean; chats: Record<string, unknown>[]; goal: unknown; scan: unknown; asked: string[] }
+interface MockState { role: string; missing: boolean; chats: Record<string, unknown>[]; goal: unknown; scan: unknown; asked: string[]; added?: boolean }
 
 // 뒤에서 도는 일, 긴 제목, 바뀐 파일이 많은 채팅 하나와 조용한 채팅 하나를 흉내 낸다.
 async function mockApi(page: Page): Promise<MockState> {
@@ -43,6 +43,13 @@ async function mockApi(page: Page): Promise<MockState> {
       "limit-handover": { handover: { enabled: false, provider: null, accountId: null, waiting: false, detail: "", next: null } },
       "review-models": { chat: null, defaults: [{ provider: "codex", model: "gpt-6.2-sol", effort: null }], providers: [{ provider: "codex", label: "Codex", models: [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol" }], efforts: [] }] },
     };
+    if (pathname.startsWith("/api/chats/21/orchestration/computers")) {
+      if (route.request().method() === "POST") { state.added = true; return route.fulfill({ status: 201, json: { computer: "맥", project: { name: "shop-web", path: "/x" } } }); }
+      return route.fulfill({ json: { computers: [
+        { id: "mac", name: "거실에 있는 아주 긴 이름의 맥미니", problem: state.added ? null : "이 컴퓨터에 \"shop-web\" 프로젝트가 없습니다. 같은 저장소를 프로젝트로 등록한 뒤 다시 맡기세요.", addable: !state.added },
+        { id: "win", name: "home-desktop", problem: null, addable: false }, { id: "old", name: "사무실 PC", problem: "연결되지 않습니다", addable: false },
+      ] } });
+    }
     const panel = /^\/api\/chats\/\d+\/([\w-]+)$/.exec(pathname)?.[1] ?? "";
     await route.fulfill({ json: responses[pathname] ?? panels[panel] ?? {} });
   });
@@ -185,4 +192,25 @@ test("보일 항목이 없는 탭은 숨긴다", async ({ page }) => {
   state.role = "admin"; state.missing = false; Object.assign(state.chats[0], { origin: "delegation" }); detail = await openChat(page, 1440, 900);
   await tab(detail, "설정").click(); await expect(detail.getByRole("heading", { name: "오케스트레이션" })).toBeVisible();
   for (const name of ["한도에 걸리면", "코드 리뷰"]) await expect(detail.getByRole("heading", { name })).toHaveCount(0);
+});
+
+// #417: 같은 저장소가 없는 컴퓨터가 말없이 빠졌다.
+test("나눠 받지 못하는 컴퓨터와 이유를 보이고 바로 저장소를 받는다", async ({ page }) => {
+  await mockApi(page);
+  const detail = await openChat(page, 390, 844);
+  await detail.getByRole("tab", { name: "설정" }).click();
+  const places = detail.getByRole("list", { name: "일을 나눠 받을 다른 컴퓨터" });
+  await expect(places.getByRole("listitem")).toHaveCount(3);
+  await expect(places).toContainText("연결되지 않습니다");
+  const add = places.getByRole("button", { name: /맥미니에 저장소 받기/ });
+  await expect(places.getByRole("button")).toHaveCount(1);
+  await places.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "artifacts/orch-places-390.png" });
+  expect(await detail.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await add.click();
+  await expect(places.getByRole("button")).toHaveCount(0);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(places).toBeVisible();
+  await places.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "artifacts/orch-places-1440.png" });
 });

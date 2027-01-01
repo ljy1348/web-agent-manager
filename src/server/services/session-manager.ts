@@ -274,7 +274,7 @@ export class SessionManager {
   // 보고 있는 화면이 원하는 줄 수. 터미널이 나중에 붙거나 CLI를 다시 켜도 이 크기로 시작한다(#358).
   private readonly viewRows = new Map<number, number>();
 
-  private sharedMemory?: { launchArgs(provider: Provider, projectId: number): string[] };
+  private sharedMemory?: { launchArgs(provider: Provider, projectId: number, chatId: number): string[] };
   private interruptListener?: (chatId: number) => void;
   private callers?: Pick<ChatCallerRegistry, "environment">;
 
@@ -306,7 +306,7 @@ export class SessionManager {
   setInterruptListener(listener: (chatId: number) => void): void { this.interruptListener = listener; }
 
   setCallers(callers: Pick<ChatCallerRegistry, "environment">): void { this.callers = callers; }
-  setSharedMemory(memory: { launchArgs(provider: Provider, projectId: number): string[] }): void { this.sharedMemory = memory; }
+  setSharedMemory(memory: { launchArgs(provider: Provider, projectId: number, chatId: number): string[] }): void { this.sharedMemory = memory; }
 
   // 권한 요청과 CLI 시작 화면에 관리자 자동 처리 정책을 연결한다.
   setCliPromptAutomation(automation: Pick<CliPromptAutomation, "shouldAutoResolve" | "autoDecision" | "requestUpdate">): void {
@@ -508,7 +508,7 @@ export class SessionManager {
     this.cancelEmptyChatCleanup(chat.id);
     this.setStatus(chat.id, initialStatus, null);
     // 규칙을 넘기지 못해도 채팅은 시작한다.
-    try { launch = { ...launch, args: [...launch.args, ...this.sharedMemory?.launchArgs(chat.provider, chat.project_id) ?? []] }; } catch (error) { terminalLog.warn("shared_memory_failed", { chatId: chat.id, error: String(error) }); }
+    try { launch = { ...launch, args: [...launch.args, ...this.sharedMemory?.launchArgs(chat.provider, chat.project_id, chat.id) ?? []] }; } catch (error) { terminalLog.warn("shared_memory_failed", { chatId: chat.id, error: String(error) }); }
     const spawnTerminal = (mcpEnvironment: Record<string, string>) => {
       if (account.config_dir) this.getAdapter(chat.provider).prepareAccountConfig?.(account.config_dir);
       const accountEnvironment = this.accounts.environment(account);

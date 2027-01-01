@@ -51,6 +51,17 @@ beforeEach(async () => {
 afterEach(async () => { vi.useRealTimers(); await runCleanups(); });
 
 describe("켜고 끄기", () => {
+  it("시작할 때 배정에서 빠진 컴퓨터를 알리고, 대화를 요약한 뒤에는 켰다는 사실을 다시 알린다 (#417)", async () => {
+    pc.database.prepare("UPDATE projects SET active = 0").run();
+    expect(await start([{ key: "a" }])).toMatchObject({ excludedComputers: [{ name: "맥미니", reason: expect.stringContaining("프로젝트가 없습니다") }] });
+    const told = (): number => main.state.nudged.filter((text) => text.includes("켰습니다")).length;
+    await tick(); expect(told()).toBe(0);
+    service.forgetNotice(7); await tick(2);
+    expect(told()).toBe(1);
+    service.setEnabled(7, false, null); service.forgetNotice(7); await tick();
+    expect(told()).toBe(1);
+  });
+
   it("기본은 꺼짐이고, 꺼져 있으면 서버가 나눠 맡기기를 막는다", async () => {
     main.database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, busy) VALUES (8, 1, 'claude', 'chat_8', 'running', '새 채팅', 0)").run();
     await expect(start([{ key: "a" }], { sourceChatId: 8 })).rejects.toThrow("오케스트레이션이 꺼져 있어");

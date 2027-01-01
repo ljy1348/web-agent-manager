@@ -130,6 +130,11 @@ export class OrchestrationService {
     return { enabled };
   }
 
+  // 대화를 요약하면 켰다는 안내가 사라진다. 규칙을 다시 받을 길이 없는 공급자에는 한 번 더 알린다(#417).
+  forgetNotice(chatId: number): void {
+    this.dependencies.database.prepare("UPDATE chats SET orchestration_notified_at = NULL WHERE id = ? AND orchestration_enabled = 1").run(chatId);
+  }
+
   // 부모 에이전트가 세운 계획을 받아 시작한다.
   async start(params: Record<string, unknown>): Promise<unknown> {
     const { database, workspaces } = this.dependencies;
@@ -527,7 +532,7 @@ export class OrchestrationService {
     for (const { id } of rows) {
       if (this.notifying.has(id) || !this.isIdle(id)) continue;
       this.notifying.add(id);
-      const sent = await this.tell(id, "[WAM 오케스트레이션] 사용자가 이 채팅의 오케스트레이션을 켰습니다. 앞으로 나눠서 동시에 할 만한 큰 작업을 받으면 web_agent_manager_start_orchestration으로 여러 에이전트에게 나눠 맡길 수 있습니다. 작은 작업은 직접 하세요. 지금은 할 일이 없으니 \"확인했습니다\"라고만 답하세요.");
+      const sent = await this.tell(id, "[WAM 오케스트레이션] 사용자가 이 채팅의 오케스트레이션을 켰습니다. 앞으로 따로 할 수 있는 부분이 둘 이상인 큰 작업은 web_agent_manager_start_orchestration으로 여러 공급자와 컴퓨터에 나눠 맡기세요. 이때 CLI에 들어 있는 하위 에이전트(Agent, Task 등)를 대신 쓰지 마세요. 작은 작업은 직접 하세요. 지금은 할 일이 없으니 \"확인했습니다\"라고만 답하세요.");
       if (sent) this.dependencies.database.prepare("UPDATE chats SET orchestration_notified_at = ? WHERE id = ?").run(this.timestamp(), id);
       this.notifying.delete(id);
     }

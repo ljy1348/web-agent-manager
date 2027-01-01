@@ -103,6 +103,13 @@ export async function connect(here: Installation, pc: Installation) {
   app.get("/federation/ping", (_request, response) => response.json({ protocol: 1 }));
   app.use(createAgentDelegationRouter(pc.database, pc.bridge()));
   app.get("/projects", (_request, response) => response.json({ projects: pc.database.prepare("SELECT * FROM projects WHERE active = 1").all() }));
+  // 폴더를 등록하거나 저장소를 받는 실제 주소와 같은 모양으로 답한다(#417).
+  app.post("/projects", (request, response) => { pc.database.prepare("INSERT INTO projects(name, path) VALUES (?, ?)").run(request.body.name, request.body.path); response.status(201).json({ project: request.body }); });
+  app.post("/github/projects", (request, response) => {
+    if (request.body.repository.endsWith("/private")) throw new Error("저장소를 찾을 수 없습니다.");
+    const name = String(request.body.repository).split("/")[1]; const directory = repository(path.dirname(pc.directory(1)), `clone-${name}`, `https://github.com/${request.body.repository}.git`);
+    pc.database.prepare("INSERT INTO projects(name, path) VALUES (?, ?)").run(name, directory); response.status(201).json({ project: { name, path: directory }, reused: false });
+  });
   app.get("/chats/:id", (request, response) => { const chat = pc.database.prepare("SELECT * FROM chats WHERE id = ?").get(request.params.id); if (!chat) throw new Error("채팅을 찾을 수 없습니다."); response.json({ chat }); });
   app.post("/chats/:id/stop", (request, response, next) => { void pc.sessions.stop(Number(request.params.id), null).then(() => response.status(204).end(), next); });
   app.use((error: Error, _request: express.Request, response: express.Response, _next: express.NextFunction) => { response.status(400).json({ error: error.message }); });

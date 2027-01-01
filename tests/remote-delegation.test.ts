@@ -319,3 +319,41 @@ describe("작업에 맞는 곳을 골라 맡기기 #169", () => {
     expect(preview.providers.map((item) => item.provider)).toEqual(["codex"]);
   });
 });
+
+// #417: 같은 저장소가 없는 컴퓨터가 말없이 빠져, 켜 둔 오케스트레이션이 메인에서만 돌았다.
+describe("다른 컴퓨터에 프로젝트 등록하기 #417", () => {
+  const allow = (): unknown => main.database.prepare("INSERT INTO chat_grants(chat_id, kind, target) VALUES (7, 'computer', 'node-1')").run();
+  const add = (params: Record<string, unknown> = {}): Promise<unknown> => Promise.resolve().then(() => main.bridge.execute({ method: "projects.add", params: { sourceChatId: 7, computer: "맥미니", ...params } }));
+  const missing = (): void => { pc.database.prepare("UPDATE projects SET active = 0 WHERE name = 'shop-work'").run(); };
+
+  it("빠진 컴퓨터와 이유를 보이고, 저장소를 받아 등록하면 맡길 수 있게 된다", async () => {
+    expect(await main.bridge.orchestrationPlaces(7)).toEqual([{ id: "node-1", name: "맥미니", problem: null, addable: false }]);
+    missing();
+    expect(await main.bridge.orchestrationPlaces(7)).toEqual([{ id: "node-1", name: "맥미니", problem: expect.stringContaining('"shop" 프로젝트가 없습니다'), addable: true }]);
+    expect(await main.bridge.addProjectAt(7, "node-1", undefined, null)).toMatchObject({ computer: "맥미니", project: { name: "shop" } });
+    expect(await main.bridge.orchestrationPlaces(7)).toMatchObject([{ problem: null, addable: false }]);
+    expect((await send()).delegation.status).toBe("sent");
+    link.online = false;
+    expect(await main.bridge.orchestrationPlaces(7)).toMatchObject([{ name: "맥미니", addable: false }]);
+  });
+
+  it("에이전트는 그 컴퓨터의 명령을 허용받은 채팅에서만 등록한다", async () => {
+    missing();
+    await expect(add()).rejects.toThrow("명령 실행을 허용받은 채팅만");
+    allow();
+    await expect(add({ computer: "없는 컴퓨터" })).rejects.toThrow("연결된 컴퓨터가 아닙니다");
+    const folder = pc.directory(2);
+    pc.database.prepare("DELETE FROM projects WHERE id = 2").run();
+    expect(await add({ path: folder })).toEqual({ computer: "맥미니", project: { name: "shop", path: folder } });
+    expect(await main.bridge.orchestrationPlaces(7)).toMatchObject([{ problem: null }]);
+  });
+
+  it("GitHub에 없는 프로젝트이거나 받지 못하면 이유를 알리고 등록하지 않는다", async () => {
+    allow();
+    main.database.prepare("UPDATE chats SET project_id = 2 WHERE id = 7").run();
+    await expect(add()).rejects.toThrow("GitHub 저장소에 연결돼 있지 않아");
+    execFileSync("git", ["-C", main.directory(2), "remote", "add", "origin", "https://github.com/team/private.git"]);
+    await expect(add()).rejects.toThrow("저장소를 찾을 수 없습니다");
+    expect(pc.database.prepare("SELECT COUNT(*) AS count FROM projects").get()).toEqual({ count: 3 });
+  });
+});

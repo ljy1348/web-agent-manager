@@ -852,9 +852,11 @@
 .chat-detail-switch input { flex: none; margin: 0; }
 .chat-detail p.chat-detail-error { margin-top: 6px; color: var(--danger); }
 /* 계속 허용한 것의 목록(#387). 긴 폴더 이름은 줄을 바꾸고, 단추는 줄 전체가 아니라 글자만큼만 쓴다. */
-.chat-detail-grants li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; }
-.chat-detail .chat-detail-grants span { white-space: normal; overflow-wrap: anywhere; }
-.chat-detail .chat-detail-grants li > button { width: auto; flex: none; margin: 0; color: var(--accent); }
+.chat-detail-grants li, .orchestration-places li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; }
+.chat-detail .chat-detail-grants span, .chat-detail .orchestration-places span { white-space: normal; overflow-wrap: anywhere; }
+.chat-detail .chat-detail-grants li > button, .chat-detail .orchestration-places li > button { width: auto; flex: none; margin: 0; color: var(--accent); }
+.chat-detail .orchestration-places li { padding: 5px 0; }
+.orchestration-places small { display: block; margin-top: 2px; color: var(--muted); font-size: 12.5px; font-weight: 400; }
 .orchestration-progress { height: 5px; overflow: hidden; border-radius: 3px; background: #d3d8e2; }
 .orchestration-progress i { display: block; height: 100%; background: var(--accent); }
 .orchestration-tasks { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }

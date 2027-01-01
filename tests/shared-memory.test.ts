@@ -10,7 +10,7 @@ import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import type { ProviderAdapter } from "../src/server/providers/provider";
 import { AgentBridge } from "../src/server/services/agent-bridge";
-import { containsSecret, MAX_MEMORY_BYTES, sharedMemoryHookOutput, SharedMemoryService } from "../src/server/services/shared-memory";
+import { containsSecret, MAX_MEMORY_BYTES, ORCHESTRATION_RULE, sharedMemoryHookOutput, SharedMemoryService } from "../src/server/services/shared-memory";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
@@ -76,20 +76,20 @@ describe("공용 기억 (#165)", () => {
     expect(() => memory.add({ text: long, scope: "all" }, 2, user)).toThrow("가득 찼습니다");
     expect(() => memory.add({ text: `${long}가`, scope: "all" }, 2, user)).toThrow("1,000자까지");
     memory.add({ text: long, scope: "project" }, 2, user);
-    expect(Buffer.byteLength(memory.launchArgs("grok", 1)[1])).toBeLessThan(MAX_MEMORY_BYTES + 1_000);
+    expect(Buffer.byteLength(memory.launchArgs("grok", 1, 1)[1])).toBeLessThan(MAX_MEMORY_BYTES + 1_000);
   });
 
   it("공급자마다 확인한 방법으로 넘기고 agy 규칙 파일은 비면 지운다", () => {
     const { memory, root } = setup();
-    for (const provider of ["claude", "codex", "grok", "antigravity"] as const) expect(memory.launchArgs(provider, 1)).toEqual([]);
+    for (const provider of ["claude", "codex", "grok", "antigravity"] as const) expect(memory.launchArgs(provider, 1, 1)).toEqual([]);
     const saved = memory.add({ text: "규칙", scope: "project" }, 1, user);
-    expect(memory.launchArgs("claude", 1)).toEqual([]);
-    expect(memory.launchArgs("grok", 1)).toEqual(["--rules", memory.render(1)]);
+    expect(memory.launchArgs("claude", 1, 1)).toEqual([]);
+    expect(memory.launchArgs("grok", 1, 1)).toEqual(["--rules", memory.render(1)]);
     const dir = path.join(root, "shared-memory", "1");
-    expect(memory.launchArgs("antigravity", 1)).toEqual(["--add-dir", dir]);
+    expect(memory.launchArgs("antigravity", 1, 1)).toEqual(["--add-dir", dir]);
     expect(fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8")).toContain("- 규칙");
     memory.remove(saved.id, user);
-    expect(memory.launchArgs("antigravity", 1)).toEqual([]);
+    expect(memory.launchArgs("antigravity", 1, 1)).toEqual([]);
     expect(fs.existsSync(path.join(dir, "AGENTS.md"))).toBe(false);
   });
 
@@ -105,6 +105,26 @@ describe("공용 기억 (#165)", () => {
     memory.remove(saved.id, user);
     expect(start("startup")).toEqual({});
     expect(JSON.stringify(start("resume"))).toContain("저장된 규칙이 없습니다");
+  });
+
+  // #417: 켰다는 안내를 한 번만 보내서, 대화를 요약하면 사라져 켜져 있어도 쓰지 않았다.
+  it("오케스트레이션을 켠 채팅에는 대화를 요약한 뒤에도 네 공급자 모두에 쓰는 법을 알린다", () => {
+    const { memory, database, root } = setup();
+    const start = (source: string) => JSON.stringify(sharedMemoryHookOutput(memory, "claude", 1, { hook_event_name: "SessionStart", source }));
+    expect(start("compact")).toBe("{}");
+    database.prepare("UPDATE chats SET orchestration_enabled = 1 WHERE id = 1").run();
+    for (const source of ["startup", "resume", "compact"]) expect(start(source)).toContain("web_agent_manager_start_orchestration");
+    expect(start("compact")).toContain("하위 에이전트(Agent, Task 등)를 대신 쓰지 마세요");
+    expect(memory.sessionContext(2, "compact")).toBe("");
+    expect(memory.launchArgs("grok", 1, 1)).toEqual(["--rules", ORCHESTRATION_RULE]);
+    const dir = path.join(root, "shared-memory", "chat-1");
+    expect(memory.launchArgs("antigravity", 1, 1)).toEqual(["--add-dir", dir]);
+    expect(fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8")).toContain("web_agent_manager_start_orchestration");
+    // 같은 프로젝트의 다른 채팅에는 넘기지 않고, 끄면 지운다.
+    expect(memory.launchArgs("antigravity", 1, 9)).toEqual([]);
+    database.prepare("UPDATE chats SET orchestration_enabled = 0 WHERE id = 1").run();
+    expect(memory.launchArgs("antigravity", 1, 1)).toEqual([]);
+    expect(fs.existsSync(path.join(dir, "AGENTS.md"))).toBe(false);
   });
 
   it("에이전트 도구는 WAM 채팅의 프로젝트에만 저장한다", async () => {

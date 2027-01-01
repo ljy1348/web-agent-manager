@@ -44,7 +44,7 @@ function listProjectDelegations(database: AppDatabase, projectId: number): unkno
 // 프로젝트의 위임 에이전트 목록, 네이티브 서브에이전트·스웜 조회, 새 자식 세션 작업 전달 API를 구성한다.
 export function createAgentDelegationRouter(
   database: AppDatabase,
-  bridge: Pick<AgentBridge, "execute" | "discussions"> & Partial<Pick<AgentBridge, "receiveExternal" | "cancelExternal" | "externalStatus" | "answerExternal" | "capacity" | "dockerAt" | "orchestrations" | "externalWorkspaces">>,
+  bridge: Pick<AgentBridge, "execute" | "discussions"> & Partial<Pick<AgentBridge, "receiveExternal" | "cancelExternal" | "externalStatus" | "answerExternal" | "capacity" | "dockerAt" | "orchestrationPlaces" | "addProjectAt" | "orchestrations" | "externalWorkspaces">>,
   nativeSubagents?: NativeSubagentService,
   history?: Pick<HistorySynchronizer, "backgroundCommands">,
   workRouter?: Pick<WorkRouter, "preview" | "save" | "reviewModels" | "saveReviewModels">,
@@ -236,6 +236,14 @@ export function createAgentDelegationRouter(
       if (typeof request.body?.enabled !== "boolean") throw new TextError("켜거나 끄는 값이 필요합니다.");
       response.json(bridge.orchestrations.setEnabled(Number(request.params.id), request.body.enabled, request.authUser!.id));
     } catch (error) { next(error); }
+  });
+  // 나눠 맡길 수 있는 컴퓨터를 보이고, 저장소가 없는 컴퓨터에 받아 등록한다(#417).
+  router.get("/chats/:id/orchestration/computers", requireAdmin, (request, response, next) => {
+    Promise.resolve(bridge.orchestrationPlaces?.(Number(request.params.id)) ?? []).then((computers) => response.json({ computers })).catch(next);
+  });
+  router.post("/chats/:id/orchestration/computers/:computer", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+    if (!bridge.addProjectAt) { response.status(404).json({ error: phrase("이 서버에서는 다른 컴퓨터에 작업을 맡길 수 없습니다.") }); return; }
+    bridge.addProjectAt(Number(request.params.id), request.params.computer, undefined, request.authUser!.id).then((added) => response.status(201).json(added)).catch(next);
   });
   // 나눠 맡긴 작업을 멈추거나 다시 한다.
   router.post("/orchestrations/:id/act", requireAdmin, (request: AuthenticatedRequest, response, next) => {

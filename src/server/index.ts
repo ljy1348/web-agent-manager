@@ -483,6 +483,7 @@ async function main(): Promise<void> {
       const chatId = hookChat(request);
     if (!chatId) return response.status(401).json({ error: "내부 인증 실패" });
       agentHookEvents.handle(provider, String(chatId), request.body ?? {});
+      if (request.body?.hook_event_name === "PostCompact") agentBridge.orchestrations?.forgetNotice(chatId);
       response.json(sharedMemoryHookOutput(sharedMemory, provider, chatId, request.body ?? {}));
     });
   }

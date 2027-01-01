@@ -211,7 +211,7 @@ describe("MCP 도구 읽기 전용 표시", () => {
     expect(readOnly).toEqual([
       "browser_read", "computer_read", "delegation_status", "discussion_status", "get_context", "list_chats", "list_computers", "list_memories", "list_models", "list_projects", "orchestration_status", "terminal_read", "test_status", "wait_delegation",
     ]);
-    expect(others).toEqual(["answer_question", "ask_parent", "browser_act", "browser_open", "cancel_discussion", "computer_command", "continue_discussion", "delegate", "delegate_and_wait", "move_workspace", "remember", "run_tests", "snapshot_context", "start_discussion", "start_orchestration", "terminal_write", "test_access", "update_orchestration"]);
+    expect(others).toEqual(["add_project", "answer_question", "ask_parent", "browser_act", "browser_open", "cancel_discussion", "computer_command", "continue_discussion", "delegate", "delegate_and_wait", "move_workspace", "remember", "run_tests", "snapshot_context", "start_discussion", "start_orchestration", "terminal_write", "test_access", "update_orchestration"]);
   });
 });
 
