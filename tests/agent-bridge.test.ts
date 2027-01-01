@@ -501,11 +501,13 @@ describe("로컬 에이전트 브리지", () => {
         start: () => undefined,
         sendPrompt: async (_chatId: number, text: string) => {
           const delivered = `긴 메시지 원문을 첨부 파일에서 읽으세요.\n[첨부: .uploads/${text.length}.txt]`;
-          messages.push({ id: "user-1", role: "user", kind: "message", content: delivered, createdAt: new Date().toISOString() });
+          // 답을 마친 뒤 한도 안내가 덧붙는지 3초를 보므로(#400), 이미 그만큼 지난 기록으로 만든다.
+          const ago = (ms: number): string => new Date(Date.now() - ms).toISOString();
+          messages.push({ id: "user-1", role: "user", kind: "message", content: delivered, createdAt: ago(5_000) });
           database.prepare("UPDATE chats SET busy = 1 WHERE id = 2").run();
           setTimeout(() => {
-            messages.push({ id: "assistant-1", role: "assistant", kind: "message", content: "검증 결과: 수정안이 안전합니다.", createdAt: new Date().toISOString() });
-            turnEndedAt = new Date().toISOString();
+            turnEndedAt = ago(4_000);
+            messages.push({ id: "assistant-1", role: "assistant", kind: "message", content: "검증 결과: 수정안이 안전합니다.", createdAt: turnEndedAt });
             database.prepare("UPDATE chats SET busy = 0 WHERE id = 2").run();
           }, 30);
           return delivered;

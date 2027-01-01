@@ -1329,12 +1329,8 @@ export class AgentBridge {
   private settleLimit(delegation: BridgeDelegation, chat: BridgeChat, { end, running }: RequestResult<HistoryMessage>): "none" | "waiting" | "failed" {
     const { database, sessions } = this.dependencies;
     const now = new Date();
-    const wait = database.prepare("SELECT resume_after, created_at FROM rate_limit_waits WHERE chat_id = ?").get(chat.id) as { resume_after: string | null; created_at: string } | undefined;
-    if (end?.state !== "limit") {
-      // 사용자가 직접 이어서 끝냈으면 남은 대기로 "계속"을 또 보내지 않는다. 끝난 뒤에 걸린 대기는 다음 일의 것이라 둔다.
-      if (wait && end && !running && Date.parse(`${wait.created_at.replace(" ", "T")}Z`) <= Date.parse(end.ended_at)) database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ? AND created_at = ?").run(chat.id, wait.created_at);
-      return "none";
-    }
+    const wait = database.prepare("SELECT resume_after FROM rate_limit_waits WHERE chat_id = ?").get(chat.id) as { resume_after: string | null } | undefined;
+    if (end?.state !== "limit") return "none";
     // 여기부터는 한도로 멈춰 있고, 그 뒤에 끝난 턴이 없다. 다시 멈췄으면 새 줄이므로 시각을 새로 읽는다.
     const notice = end.detail ?? ""; const stop = delegation.limit_state ? JSON.parse(delegation.limit_state) as LimitStop : null;
     const known = stop?.at === end.ended_at ? stop : { at: end.ended_at, resetAt: wait?.resume_after ?? parseLimitResetTime(notice, new Date(end.ended_at))?.toISOString() ?? null };

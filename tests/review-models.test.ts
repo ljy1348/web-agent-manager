@@ -161,6 +161,8 @@ describe("코드 리뷰 모델", () => {
       expect(await bridge.settleOpenDelegations()).toBe(0);
       const say = (role: string, kind: string, content: string) => ({ id: content, role, kind, content, createdAt: new Date().toISOString() });
       history = { ...history, limitNotice: null, turnEndedAt: new Date().toISOString(), messages: [...history.messages as unknown[], say("user", "text", "계속"), say("assistant", "turn_end", "끝냈습니다.")] };
+      // 답 뒤에 한도 안내가 덧붙지 않는 것을 확인한 다음에 완료한다.
+      vi.setSystemTime(Date.now() + 4_000);
       expect(await bridge.settleOpenDelegations()).toBe(1);
       expect(await wait(delegation.id)).toMatchObject({ result: { response: "끝냈습니다." } });
     } finally { vi.useRealTimers(); }

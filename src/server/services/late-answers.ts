@@ -27,8 +27,8 @@ export function movedOn(database: AppDatabase, chatId: number, since: string, as
   const stopped = new TextError("그 뒤에 작업을 멈춰서 이어서 하지 않습니다. 필요하면 채팅에 직접 적어 주세요.");
   if (chat.user_wrote_at >= asked
     || database.prepare("SELECT 1 FROM chat_prompt_queue WHERE chat_id = ? AND status IN ('queued', 'sending') AND written_at >= ?").get(chatId, asked)) return spoke;
-  // CLI 화면에서 직접 멈춘 것은 WAM이 적지 않으므로 턴의 끝도 본다.
-  if (database.prepare("SELECT 1 FROM turn_results WHERE chat_id = ? AND ended_at >= ? AND 'stopped' IN (outcome, state)").get(chatId, from.toISOString())) return stopped;
+  // CLI 화면에서 직접 멈춘 것은 WAM이 적지 않으므로 턴의 끝도 본다. agy는 한도에 걸려도 멈춤으로 적으므로, 확인이 끝난 결과만 본다(#400).
+  if (database.prepare("SELECT 1 FROM turn_results WHERE chat_id = ? AND ended_at >= ? AND state = 'stopped'").get(chatId, from.toISOString())) return stopped;
   // 기록은 시각으로 찾는 색인이 없어, 번호를 뒤에서부터 더듬어 그때 뒤의 것만 본다.
   const before = (database.prepare("SELECT id FROM audit_logs WHERE created_at < datetime(?, '-60 seconds') ORDER BY id DESC LIMIT 1").get(askedText) as { id: number } | undefined)?.id ?? 0;
   const act = database.prepare(`SELECT action FROM audit_logs WHERE id > ? AND target_type = 'chat' AND target_id = ?

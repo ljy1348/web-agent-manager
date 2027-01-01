@@ -51,6 +51,15 @@ export class HistoryFileStates {
     return row ? { ...row, unfinished: row.unfinished === 1 } : null;
   }
 
+  // 채팅마다 마지막으로 읽은 자리. 그 뒤에 파일이나 읽는 방법이 바뀌었어도 어디까지 봤는지는 알 수 있다(#400).
+  positions(): Array<{ chatId: number; lastMessageId: string; turnEndedAt: string | null }> {
+    return this.database.prepare(`
+      SELECT s.chat_id AS chatId, s.last_message_id AS lastMessageId, s.turn_ended_at AS turnEndedAt
+      FROM history_file_states s JOIN chats c ON c.id = s.chat_id AND c.provider_session_id = s.session_id AND c.history_file = s.history_file
+      WHERE s.outcome = 'chat' AND s.last_message_id IS NOT NULL ORDER BY s.mtime_ms
+    `).all() as Array<{ chatId: number; lastMessageId: string; turnEndedAt: string | null }>;
+  }
+
   // 방금 읽은 결과를 남긴다. 읽기 전에 잰 크기를 써야 읽는 사이에 늘어난 파일을 다음에 다시 읽는다.
   save(file: string, stat: fs.Stats, state: Partial<HistoryFileState> & Pick<HistoryFileState, "outcome">): void {
     this.database.prepare(`

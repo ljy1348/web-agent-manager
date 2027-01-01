@@ -76,6 +76,15 @@ export interface HistoryMessage {
   turnId?: string | null;
 }
 
+// 다음 질문으로 넘어간 턴의 끝. 마지막 질문의 끝은 세션의 turnEndedAt 등에 있다(#400).
+export interface PastTurnEnd {
+  questionId: string;
+  turnEndedAt: string;
+  limitNotice?: string | null;
+  turnInterrupted?: boolean;
+  turnFailed?: boolean;
+}
+
 export interface HistorySession {
   provider: Provider;
   sessionId: string;
@@ -111,6 +120,8 @@ export interface HistorySession {
   turnInterrupted?: boolean;
   // 마지막 턴이 오류로 끝났지만 이유가 기록에 없는지. 이유가 있으면 메시지로 남는다(#400).
   turnFailed?: boolean;
+  // 끝을 세션에만 남기는 공급자가, 다음 질문이 이어진 턴마다 남긴 끝(#400). 끝을 메시지로 남기는 Claude에는 없다.
+  pastTurnEnds?: PastTurnEnd[];
   // 대화가 아니라 `codex exec` 같은 한 번짜리 명령으로 실행한 기록인지(#201).
   commandRun?: boolean;
   // 턴이 끝나도 뒤에서 계속 도는 서브 에이전트 가운데 종료 기록이 아직 없는 것과, 가장 최근에 하나가 끝난 시각(#108).

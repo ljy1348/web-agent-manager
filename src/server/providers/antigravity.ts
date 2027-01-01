@@ -7,7 +7,7 @@ import Database from "better-sqlite3";
 import { agyForkOrigin, agyTranscriptFile, findAgyFork, agyWorkspaceUri, relocateAgyWorkspace } from "./antigravity-fork";
 import { AGY_QUEUE_FOOTER, agySendNowKey, agyOpenElsewhere, readAgyCliQueue, type CliSendNowKey } from "./cli-queue";
 import type { OpenElsewhere } from "../../shared/cross-session";
-import type { ApprovalHint, ApprovalHintOption, BackgroundTaskState, HistoryMessage, HistorySession, HistorySyncContext, HistorySyncDecision, HistoryTokenEvent, HistoryTokenUsage, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
+import type { ApprovalHint, ApprovalHintOption, BackgroundTaskState, HistoryMessage, HistorySession, HistorySyncContext, HistorySyncDecision, HistoryTokenEvent, HistoryTokenUsage, ModelOptions, PastTurnEnd, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
 import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord } from "../../shared/types";
 import { extractContent, fallbackId } from "./history-utils";
@@ -191,6 +191,11 @@ function hasToolCalls(record: TranscriptRecord): boolean {
   return Array.isArray(record.tool_calls) && record.tool_calls.length > 0;
 }
 
+// 도구 없이 마친 답변인지. 턴의 마지막 단계가 이것이면 그 턴은 끝났다.
+function isFinalAnswer(record: TranscriptRecord): boolean {
+  return record.type === "PLANNER_RESPONSE" && record.status === "DONE" && !hasToolCalls(record);
+}
+
 // 레코드 시각을 ISO로 받는다. 없으면 null.
 function recordTime(record: TranscriptRecord | undefined): string | null {
   if (!record || typeof record.created_at !== "string") return null;
@@ -214,7 +219,7 @@ function turnEnd(records: TranscriptRecord[], summary: AgySummary | undefined): 
   const last = steps.at(-1);
   if (!last) return { turnEndedAt: null, turnInterrupted: false };
   const lastAt = recordTime(last);
-  if (last.type === "PLANNER_RESPONSE" && last.status === "DONE" && !hasToolCalls(last)) return { turnEndedAt: lastAt, turnInterrupted: false };
+  if (isFinalAnswer(last)) return { turnEndedAt: lastAt, turnInterrupted: false };
   const failed = last.type === "ERROR_MESSAGE";
   if (failed && !summary?.status) return { turnEndedAt: lastAt, turnInterrupted: false };
   if (summary && summary.status === "CASCADE_RUN_STATUS_IDLE" && !summary.notFullyIdle && summary.lastModifiedAt && lastAt
@@ -340,9 +345,19 @@ function parseTranscript(file: string): HistorySession | null {
   const messages: HistoryMessage[] = [];
   const tokenEvents: HistoryTokenEvent[] = [];
   let model: string | null = null;
+  // 다음 질문이 이어진 턴은 그 앞의 마지막 단계가 답이면 끝난 것이다(#400). 중간에 멈춘 턴은 기록에 표시가 없어 알 수 없다.
+  const pastTurnEnds: PastTurnEnd[] = []; let question: string | null = null; let step: TranscriptRecord | null = null;
   records.forEach((record, index) => {
     const message = transcriptMessage(record, index);
     if (message) messages.push(message);
+    if (isMeaningfulStep(record)) {
+      if (message?.role === "user") {
+        const endedAt = step && isFinalAnswer(step) ? recordTime(step) : null;
+        if (question && endedAt) pastTurnEnds.push({ questionId: question, turnEndedAt: endedAt });
+        question = message.id;
+      }
+      step = record;
+    }
     if (record.type !== "PLANNER_RESPONSE") return;
     if (typeof record.model === "string" && record.model) model = record.model;
     // 이어받은 답변의 토큰은 원래 대화에서 이미 셌다.
@@ -368,6 +383,7 @@ function parseTranscript(file: string): HistorySession | null {
     messages,
     model,
     ...turnEnd(records, summary),
+    pastTurnEnds,
     // 뒤에서 도는 작업은 원래 대화에 남으므로 이 대화의 기록만 본다.
     ...backgroundWork(own),
     tokenEvents,

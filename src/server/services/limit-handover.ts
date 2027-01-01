@@ -9,7 +9,7 @@ import type { ConversationBranchService } from "./conversation-branch";
 import type { Notifier } from "./notifier";
 import { disabledProviders } from "./provider-preferences";
 import { isRateLimitRecovered } from "./rate-limit-resume";
-import { hasUnsettledTurns } from "./turn-results";
+import { hasUnsettledTurns, settleTurns } from "./turn-results";
 import type { RealtimeHub } from "./realtime";
 import type { SessionManager } from "./session-manager";
 import { listOpenSourceDelegations } from "./history-sync";
@@ -110,6 +110,8 @@ export class LimitHandoverService {
     if (this.closed) return;
     for (const { chat_id: chatId } of this.waitingRows()) {
       try { this.dependencies.syncChat?.(chatId); } catch (error) { console.warn("[web-agent-manager:limit-handover]", "sync-failed", { chatId, error: String(error) }); }
+      // 사용자가 직접 이어서 끝낸 일의 대기는 여기서 지워져, 넘기지 않는다(#400).
+      settleTurns(this.dependencies.database, chatId);
     }
     const rows = this.waitingRows();
     // 켠 직후 로그인 확인이 끝나기 전에는 고르지 않는다. 로그인된 계정을 못 쓴다고 적거나 여유 있는 계정을 건너뛰지 않게 한다(#205).
@@ -149,7 +151,8 @@ export class LimitHandoverService {
     const { database } = this.dependencies;
     const id = row.chat_id;
     const has = (sql: string): boolean => Boolean(database.prepare(sql).get(id));
-    if (row.status !== "running" || row.busy || hasUnsettledTurns(database, id)) return phrase("진행 중인 응답이 끝나면 넘깁니다.");
+    // 보내는 중인 글은 옮길 수 없고, 넘기며 채팅을 멈추면 멈춘 채팅에 남는다.
+    if (row.status !== "running" || row.busy || hasUnsettledTurns(database, id) || has("SELECT 1 FROM chat_prompt_queue WHERE chat_id = ? AND status = 'sending'")) return phrase("진행 중인 응답이 끝나면 넘깁니다.");
     if (row.resume_after && Date.parse(row.resume_after) - this.now() < SOON_MS) return phrase("한도가 곧 풀려 그대로 기다립니다.");
     if (has("SELECT 1 FROM approvals WHERE chat_id = ? AND status = 'pending'")) return phrase("허용 요청에 답하면 넘깁니다.");
     if (has("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running'") || has("SELECT 1 FROM assignment_runs WHERE chat_id = ? AND status = 'running'") || has("SELECT 1 FROM security_scans WHERE chat_id = ? AND status = 'running'")) {

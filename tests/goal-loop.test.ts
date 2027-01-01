@@ -237,7 +237,8 @@ describe("목표까지 반복 - 실제 위임 연결 (#164)", () => {
     database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file) VALUES (1, 1, 'claude', 't1', 'running', '작업', 'chat-1')").run();
     database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file) VALUES (2, 1, 'codex', 't2', 'stopped', '예전', 'chat-2')").run();
     const histories = new Map<string, HistoryMessage[]>(); const sent: Array<{ chatId: number; text: string }> = [];
-    const append = (chatId: number, role: string, kind: string, content: string): void => { const file = `chat-${chatId}`; histories.set(file, [...histories.get(file) ?? [], { id: `${file}-${sent.length}-${kind}`, role, kind, content, createdAt: new Date().toISOString() } as HistoryMessage]); };
+    // 답을 마친 뒤 한도 안내가 덧붙는지 3초를 보므로(#400), 이미 그만큼 지난 기록으로 만든다.
+    const append = (chatId: number, role: string, kind: string, content: string): void => { const file = `chat-${chatId}`; histories.set(file, [...histories.get(file) ?? [], { id: `${file}-${sent.length}-${kind}`, role, kind, content, createdAt: new Date(Date.now() - 10_000).toISOString() } as HistoryMessage]); };
     const busy = (chatId: number, value: number): void => { database.prepare("UPDATE chats SET busy = ? WHERE id = ?").run(value, chatId); };
     const receive = (chatId: number, text: string): void => { sent.push({ chatId, text }); append(chatId, "user", "text", text); busy(chatId, 1); };
     const finish = (chatId: number, content: string): void => { append(chatId, "assistant", "turn_end", content); busy(chatId, 0); };

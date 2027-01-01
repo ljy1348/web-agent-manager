@@ -7,7 +7,7 @@ import { questionHint } from "./screen-question";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
-import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO, QuestionStep } from "./provider";
+import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, PastTurnEnd, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO, QuestionStep } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { currentRolloutFile, isCompressedRollout, readRollout, rolloutSize } from "./codex-rollout-file";
 import { attachTurnTokenUsage, extractContent, fallbackId, fileChangeDiff } from "./history-utils";
@@ -19,6 +19,7 @@ import { isCodexResetCreditsScreenReady, parseCodexResetCreditsScreen } from "./
 import { isCodexUsageKeepalivePrompt } from "../../shared/usage-keepalive";
 import { collectCodexModelOptions, collectCodexUsage } from "./codex-usage-collector";
 import { findExecutable } from "../services/agent-integration";
+import { isUserTurn } from "../services/turn-results";
 import { readShellModeDraft } from "./shell-mode";
 import { readStartupBlocker, type StartupBlocker } from "./startup-screen";
 import { TextError } from "../core/text-error";
@@ -182,6 +183,7 @@ interface CodexHistoryState extends BackgroundTaskState {
   model: string | null;
   turnEndedAt: string | null;
   turnInterrupted?: boolean;
+  pastTurnEnds: PastTurnEnd[];
   currentTurnId: string | null;
   messages: HistoryMessage[];
   tokenEvents: HistoryTokenEvent[];
@@ -251,6 +253,14 @@ function codexLimitNotice(state: CodexHistoryState): string | null {
   return state.turnEndedAt && last?.usageLimit ? last.content : null;
 }
 
+// 다음 질문이 시작되기 전에 앞 질문의 끝을 따로 남긴다. 두 기록을 한꺼번에 읽어도 앞 턴의 결과를 잃지 않는다(#400).
+function keepPastTurnEnd(state: CodexHistoryState): void {
+  if (!state.turnEndedAt) return;
+  let question = state.messages.length - 1;
+  while (question >= 0 && !isUserTurn(state.messages[question])) question -= 1;
+  if (question >= 0) state.pastTurnEnds.push({ questionId: state.messages[question].id, turnEndedAt: state.turnEndedAt, limitNotice: codexLimitNotice(state), turnInterrupted: state.turnInterrupted });
+}
+
 // Codex JSONL 레코드 하나를 누적 세션 상태에 반영한다.
 function applyCodexHistoryRecord(
   state: CodexHistoryState,
@@ -314,6 +324,7 @@ function applyCodexHistoryRecord(
   const message = parseCodexMessage(record, line);
   if (message) {
     if (state.currentTurnId && message.role !== "system") message.turnId = state.currentTurnId;
+    if (message.role === "user") keepPastTurnEnd(state);
     state.messages.push(message);
     // 새 사용자 턴이 시작되면 이전 task_complete는 현재 턴의 종료가 아니다.
     if (message.role === "user") Object.assign(state, { turnEndedAt: null, turnInterrupted: false });
@@ -635,6 +646,7 @@ function parseCodexHistory(file: string, endByteOffset?: number): HistorySession
     createdAt: stat.birthtime.toISOString(),
     model: null,
     turnEndedAt: null,
+    pastTurnEnds: [],
     currentTurnId: null,
     messages: [],
     tokenEvents: [],
@@ -668,6 +680,7 @@ function parseCodexHistory(file: string, endByteOffset?: number): HistorySession
     turnEndedAt: state.turnEndedAt,
     limitNotice: codexLimitNotice(state),
     turnInterrupted: Boolean(state.turnEndedAt && state.turnInterrupted),
+    pastTurnEnds: state.pastTurnEnds,
     currentTurnId: state.currentTurnId,
     lastCumulativeTokens: state.lastCumulativeTokens,
     tokenEvents: state.tokenEvents,
@@ -687,6 +700,7 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     model: previous.model ?? null,
     turnEndedAt: previous.turnEndedAt ?? null,
     turnInterrupted: previous.turnInterrupted,
+    pastTurnEnds: [...(previous.pastTurnEnds ?? [])],
     currentTurnId: previous.currentTurnId ?? [...previous.messages].reverse().find((item) => item.turnId)?.turnId ?? null,
     messages: [...previous.messages],
     tokenEvents: [...(previous.tokenEvents ?? [])],
@@ -712,6 +726,7 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     turnEndedAt: state.turnEndedAt,
     limitNotice: codexLimitNotice(state),
     turnInterrupted: Boolean(state.turnEndedAt && state.turnInterrupted),
+    pastTurnEnds: state.pastTurnEnds,
     currentTurnId: state.currentTurnId,
     lastCumulativeTokens: state.lastCumulativeTokens,
     tokenEvents: state.tokenEvents,

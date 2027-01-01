@@ -488,9 +488,7 @@ export class MessengerService implements Notifier {
       }
       if (!next) break;
       if (running) {
-        // 끝을 세션에만 남기는 공급자는 다음 질문이 이어지면 앞 턴의 끝이 보이지 않는다. 그때는 마지막 질문 뒤의 글이 답이다.
-        const said = finalText(messages.slice(messages.slice(0, until).map(isUserTurn).lastIndexOf(true) + 1, until));
-        if (said) return { text: said.content, stopped: false, endedAt: said.createdAt, later: true, held: false };
+        // 턴이 끝나지 않은 채 다음 글이 들어왔으면 그 앞의 글은 진행 중에 한 말이지 답이 아니다.
         if (this.fromMessenger(chat.id, next)) continue;
       }
       const followed = this.sentAs(chat.id, next).some((prompt) => prompt.thread_ref === item.id && prompt.entry_id !== item.entry_id && prompt.sent_at >= item.sent_at);
@@ -536,7 +534,8 @@ export class MessengerService implements Notifier {
         if (!connection) throw new Error("메신저 연결이 끊겼습니다.");
         const { truncated } = splitText(text, service === "slack" ? 3_500 : 1_900);
         await connection.send(target, text);
-        if (truncated) await connection.send(target, `답이 길어 앞부분만 올렸습니다. 전체 답: ${this.link(chatId)}`);
+        // 답은 이미 올렸으므로, 덧붙이는 안내가 실패해도 답을 다시 올리지 않는다.
+        if (truncated) await connection.send(target, `답이 길어 앞부분만 올렸습니다. 전체 답: ${this.link(chatId)}`).catch((error) => log.warn("answer_note_failed", { service, chatId, error: String(error) }));
       } catch (error) {
         const restore = this.dependencies.database.prepare("UPDATE messenger_prompts SET state = 'waiting' WHERE entry_id = ?");
         for (const item of items) restore.run(item.entry_id);

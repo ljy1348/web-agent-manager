@@ -5,7 +5,7 @@ import type { ProviderAdapter } from "../providers/provider";
 import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { SessionManager } from "./session-manager";
-import { hasUnsettledTurns, lastLimitNotice, type TurnMessage } from "./turn-results";
+import { hasUnsettledTurns, lastLimitNotice, limitWaitOver, type TurnMessage } from "./turn-results";
 import { parseUsageResetMoment } from "./usage-reset-notifier";
 
 // 지정 순간이 timeZone에서 어떻게 보이는지를 기준으로, 그 순간과 UTC 사이의 오차(ms)를 구한다.
@@ -295,9 +295,9 @@ export class RateLimitResumeService {
       taken = this.database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ? AND created_at = ? AND provider = ? AND resume_after IS ?")
         .run(chatId, createdAt, provider, resumeAfter).changes > 0;
       if (!taken) return false;
-      // 입력 순서를 기다리는 동안 취소되거나 새 턴의 확인이 시작됐을 수 있다.
+      // 입력 순서를 기다리는 동안 취소되거나, 사용자가 이어서 끝냈거나, 새 턴의 확인이 시작됐을 수 있다.
       sent = await this.sessions.sendPromptIfRunning(chatId, RESUME_PROMPT, null, () => {
-        if (isResumeCancelled(this.database, chatId)) return false;
+        if (isResumeCancelled(this.database, chatId) || limitWaitOver(this.database, chatId, createdAt)) return false;
         retry = hasUnsettledTurns(this.database, chatId);
         return !retry;
       });

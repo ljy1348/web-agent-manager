@@ -574,6 +574,7 @@ async function main(): Promise<void> {
   }, {
     autoRecoverDrains: false, cliQueue: (chatId) => sessions.cliQueue(chatId),
     sendIfAllowed: (chatId, text, allowed) => sessions.sendPromptIfRunning(chatId, text, null, allowed),
+    syncChat: (chatId) => history.syncChat(chatId),
   });
   // 늦은 답을 채팅에 보내 이어서 하게 한다(#432, #449).
   const lateAnswers = new LateAnswerService(database, chatPromptQueue);

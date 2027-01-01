@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { phrase } from "../../shared/i18n";
-import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO, QuestionStep } from "./provider";
+import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, PastTurnEnd, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO, QuestionStep } from "./provider";
 import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { extractContent, fallbackId } from "./history-utils";
@@ -77,43 +77,52 @@ function readSessionSummary(directory: string): Record<string, unknown> | null {
   }
 }
 
-// events.jsonl의 turn_started·turn_ended 횟수와 마지막 시각을 읽는다. Grok은 chat_history.jsonl에 stop_reason 같은
+interface GrokTurnEnd { at: string; interrupted: boolean; failed: boolean }
+
+// events.jsonl에서 턴의 끝을 모두, 시작은 마지막 것의 시각만 읽는다. Grok은 chat_history.jsonl에 stop_reason 같은
 // 턴 종료 표시를 남기지 않아, "응답이 실제로 끝났는지"를 알 수 있는 곳은 이 이벤트뿐이다.
-function readGrokTurnEvents(directory: string): { lastEndedAt: string | null; endedCount: number; lastStartedAt: string | null; interrupted: boolean; failed: boolean } {
+function readGrokTurnEvents(directory: string): { ends: GrokTurnEnd[]; lastStartedAt: string | null } {
   let raw: string;
   try {
     raw = fs.readFileSync(path.join(directory, EVENTS_FILE), "utf8");
   } catch {
-    return { lastEndedAt: null, endedCount: 0, lastStartedAt: null, interrupted: false, failed: false };
+    return { ends: [], lastStartedAt: null };
   }
-  let lastEndedAt: string | null = null;
+  const ends: GrokTurnEnd[] = [];
   let lastStartedAt: string | null = null;
-  let endedCount = 0;
-  let interrupted = false;
-  let failed = false;
   for (const line of raw.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed || !trimmed.includes("turn_")) continue;
     try {
       const record = JSON.parse(trimmed) as Record<string, unknown>;
       if (typeof record.ts !== "string") continue;
-      if (record.type === "turn_ended") { lastEndedAt = record.ts; endedCount += 1; interrupted = record.outcome === "cancelled" || record.outcome === "interrupted"; failed = record.outcome === "error"; }
+      if (record.type === "turn_ended") ends.push({ at: record.ts, interrupted: record.outcome === "cancelled" || record.outcome === "interrupted", failed: record.outcome === "error" });
       else if (record.type === "turn_started") lastStartedAt = record.ts;
     } catch {
       continue;
     }
   }
-  return { lastEndedAt, endedCount, lastStartedAt, interrupted, failed };
+  return { ends, lastStartedAt };
 }
 
 // 지금 턴이 끝났으면 마지막 종료 시각을, 진행 중이면 null을 돌려준다. turn_started가 있으면 마지막 시작이 마지막 종료보다
 // 뒤인지로 판정한다 — 대화 압축(compaction)으로 chat_history의 사람 발화가 요약에 흡수돼 줄어들면, 발화 수와 종료 수를
 // 비교하는 방식은 진행 중인 턴을 끝난 것으로 오판했다(실사용: 위임 중간 문장을 완료로 가져가고 Grok을 종료). 옛 기록처럼
 // turn_started가 없으면 사람 발화 수보다 종료가 적을 때 진행 중으로 보는 기존 방식을 쓴다.
-function currentGrokTurn(directory: string, userCount: number): { turnEndedAt: string | null; turnInterrupted: boolean; turnFailed: boolean } {
-  const { lastEndedAt, endedCount, lastStartedAt, interrupted, failed } = readGrokTurnEvents(directory);
-  const running = !lastEndedAt || (lastStartedAt ? Date.parse(lastStartedAt) > Date.parse(lastEndedAt) : userCount > endedCount);
-  return { turnEndedAt: running ? null : lastEndedAt, turnInterrupted: !running && interrupted, turnFailed: !running && failed };
+function currentGrokTurn({ ends, lastStartedAt }: ReturnType<typeof readGrokTurnEvents>, userCount: number): { turnEndedAt: string | null; turnInterrupted: boolean; turnFailed: boolean } {
+  const last = ends.at(-1);
+  const running = !last || (lastStartedAt ? Date.parse(lastStartedAt) > Date.parse(last.at) : userCount > ends.length);
+  return { turnEndedAt: running ? null : last.at, turnInterrupted: !running && last.interrupted, turnFailed: !running && last.failed };
+}
+
+// 다음 질문이 이어진 턴의 끝을 질문한 시각으로 찾는다(#400). 시각을 모르는 옛 기록에서는 짝지을 수 없어 비워 둔다.
+function pastGrokTurnEnds(ends: GrokTurnEnd[], messages: HistoryMessage[]): PastTurnEnd[] {
+  const questions = messages.filter((message) => message.role === "user");
+  return questions.slice(0, -1).flatMap((question, index) => {
+    const from = Date.parse(question.createdAt); const until = Date.parse(questions[index + 1].createdAt);
+    const end = ends.filter(({ at }) => Date.parse(at) >= from && Date.parse(at) < until).at(-1);
+    return end ? [{ questionId: question.id, turnEndedAt: end.at, turnInterrupted: end.interrupted, turnFailed: end.failed }] : [];
+  });
 }
 
 // Grok 숫자 필드가 유한한 0 이상일 때만 채팅 공통 usage로 가져온다.
@@ -350,7 +359,9 @@ function parseGrokHistory(directory: string): HistorySession | null {
   for (const item of turnUsages) if (item.event) upsertTokenEvent(tokenEvents, item.event);
   const createdAt = typeof summary?.created_at === "string" ? summary.created_at : new Date().toISOString();
   const updatedAt = typeof summary?.updated_at === "string" ? summary.updated_at : createdAt;
-  attachGrokTimes(messages, readGrokPromptTimes(updates), createdAt);
+  const promptTimes = readGrokPromptTimes(updates);
+  attachGrokTimes(messages, promptTimes, createdAt);
+  const turnEvents = readGrokTurnEvents(directory);
   const firstUser = messages.find((message) => message.role === "user");
   const generatedTitle = typeof summary?.generated_title === "string" ? summary.generated_title.trim() : "";
   const sessionSummary = typeof summary?.session_summary === "string" ? summary.session_summary.trim() : "";
@@ -364,7 +375,8 @@ function parseGrokHistory(directory: string): HistorySession | null {
     updatedAt,
     messages,
     model: typeof summary?.current_model_id === "string" ? summary.current_model_id : null,
-    ...currentGrokTurn(directory, messages.filter((message) => message.role === "user").length),
+    ...currentGrokTurn(turnEvents, messages.filter((message) => message.role === "user").length),
+    pastTurnEnds: promptTimes.length ? pastGrokTurnEnds(turnEvents.ends, messages) : [],
     ...readGrokBackgroundWork(updates),
     tokenEvents,
     displayTitle: generatedTitle || sessionSummary || null,

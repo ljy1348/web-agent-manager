@@ -34,7 +34,8 @@ afterEach(() => {
 // 완료 알림을 유발하는 Claude 세션 JSONL을 쓴다. 위임 created_at과 턴 시각을 비교하므로 현재 시각을 쓴다.
 function writeClaudeSession(historyRoot: string, sessionId: string, cwd: string, ended: boolean, request = "요청"): string {
   const file = path.join(historyRoot, `${sessionId}.jsonl`);
-  const started = new Date(Date.now() - 2_000).toISOString();
+  // 답을 마친 뒤 한도 안내가 덧붙는지 3초를 보므로(#400), 이미 그만큼 지난 기록으로 만든다.
+  const started = new Date(Date.now() - 7_000).toISOString();
   const lines: unknown[] = [
     { type: "user", sessionId, cwd, message: { content: request }, timestamp: started },
   ];
@@ -44,7 +45,7 @@ function writeClaudeSession(historyRoot: string, sessionId: string, cwd: string,
       sessionId,
       cwd,
       message: { content: [{ type: "text", text: "완료" }], stop_reason: "end_turn" },
-      timestamp: new Date().toISOString(),
+      timestamp: new Date(Date.now() - 5_000).toISOString(),
     });
   }
   fs.writeFileSync(file, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
@@ -389,7 +390,7 @@ describe("히스토리 동기화 완료 알림 게이트", () => {
       sessionId,
       cwd,
       message: { content: "이어서" },
-      timestamp: new Date().toISOString(),
+      timestamp: new Date(Date.now() - 4_500).toISOString(),
     })}\n`);
     sync.syncAll(true);
     expect(sent).toHaveLength(0);
@@ -399,7 +400,7 @@ describe("히스토리 동기화 완료 알림 게이트", () => {
       sessionId,
       cwd,
       message: { content: [{ type: "text", text: "두번째 완료" }], stop_reason: "end_turn" },
-      timestamp: new Date().toISOString(),
+      timestamp: new Date(Date.now() - 4_000).toISOString(),
     })}\n`);
     sync.syncAll(true);
     expect(sent).toHaveLength(0);

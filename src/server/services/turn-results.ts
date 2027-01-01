@@ -1,4 +1,5 @@
 import type { AppDatabase } from "../core/database";
+import type { PastTurnEnd } from "../providers/provider";
 import { supportsFeature } from "../../shared/providers";
 
 // 끝난 턴이 무엇으로 끝났는지는 turn_results 표에만 적고, 알림, 메신저, 위임, 목표 반복, 과제, 취약점 고치기가 모두 그 줄만 읽는다(#400).
@@ -6,7 +7,7 @@ import { supportsFeature } from "../../shared/providers";
 
 type Outcome = "answer" | "error" | "stopped" | "limit";
 export interface TurnMessage { id: string; role: string; kind: string; content: string; createdAt: string; usageLimit?: boolean }
-export interface TurnSession<T extends TurnMessage = TurnMessage> { messages: T[]; limitNotice?: string | null; turnEndedAt?: string | null; turnInterrupted?: boolean; turnFailed?: boolean }
+export interface TurnSession<T extends TurnMessage = TurnMessage> { messages: T[]; limitNotice?: string | null; turnEndedAt?: string | null; turnInterrupted?: boolean; turnFailed?: boolean; pastTurnEnds?: PastTurnEnd[] }
 export interface TurnResult {
   chat_id: number;
   ended_at: string;
@@ -29,6 +30,8 @@ export interface TurnResult {
 
 // 화면에만 한도를 알리는 공급자(Grok·agy)는 턴이 끝난 뒤에야 한도를 찾으므로, 이만큼은 무엇으로 끝났는지 정하지 않는다.
 export const LIMIT_SCREEN_DELAY_MS = 5_000;
+// Claude는 답을 마친 뒤에, Codex는 오류를 남긴 뒤에 한도 안내를 덧붙이기도 한다. 턴이 끝난 지 이만큼은 그 결과를 정하지 않는다.
+const LIMIT_RECORD_DELAY_MS = 3_000;
 // 한도가 보인 뒤 이만큼 지나서 답을 마쳤으면 CLI가 이어서 한 것이다.
 const LIMIT_SCREEN_SLACK_MS = 60_000;
 // 확정한 줄을 남겨 두는 기간
@@ -80,7 +83,7 @@ export function endedByLimit(session: { limitNotice?: string | null; turnEndedAt
   return told ? { notice: told.content, at: told.createdAt } : null;
 }
 
-// 질문 하나 뒤의 기록이 무엇으로 끝났는지 읽는다. 아직 하는 중이면 null이다. session은 대화의 마지막 질문일 때만 넘긴다.
+// 질문 하나 뒤의 기록이 무엇으로 끝났는지 읽는다. 아직 하는 중이면 null이다. session은 그 질문의 끝을 적은 세션의 표시다.
 // Claude는 메시지로, 나머지 공급자는 세션의 표시로 끝을 남긴다. index는 끝을 알린 메시지의 자리다.
 export function recordedEnd(part: TurnMessage[], session: Omit<TurnSession, "messages"> | null): { at: string; index: number; outcome: Outcome; detail: string | null } | null {
   const place = (at: string | null | undefined): number => part.map((message) => message.createdAt === at).lastIndexOf(true);
@@ -91,7 +94,7 @@ export function recordedEnd(part: TurnMessage[], session: Omit<TurnSession, "mes
   // 끝난 뒤에 다시 답하고 있으면 아직 하는 중이다.
   const marked = mark >= 0 && !rest.slice(mark + 1).some((message) => message.role === "assistant") ? rest[mark] : null;
   if (!marked && stop >= 0 && !rest.some((message) => message.role === "assistant")) return { at: part[stop].createdAt, index: stop, outcome: "stopped", detail: null };
-  // 다음 질문으로 넘어간 턴은 세션의 표시가 없으므로, 오류를 남기고 멈췄으면 그 오류가 끝이다.
+  // 다음 질문으로 넘어간 턴의 표시를 찾지 못했어도, 오류를 남기고 멈췄으면 그 오류가 끝이다.
   const at = marked?.createdAt ?? (session ? session.turnEndedAt : turnError(rest) && part.at(-1)?.createdAt);
   if (!at) return null;
   const index = marked ? stop + 1 + mark : part.length - 1;
@@ -160,6 +163,12 @@ function saveEnd(database: AppDatabase, chat: { id: number; provider: string }, 
     if (occupied?.question_id === questionId && occupied.asked_at === askedAt) same = occupied;
     else if (occupied && !messages.slice(question + 1, until).some((message) => iso(message.createdAt) === at)) return;
   }
+  if (!same) {
+    // 확인하는 사이 안내나 오류가 덧붙었으면 같은 끝이다. 그 뒤에 다시 답했으면 새로 끝난 것이다.
+    const open = database.prepare("SELECT * FROM turn_results WHERE chat_id = ? AND question_id IS ? AND state = 'checking' AND (asked_at IS ? OR ?) ORDER BY ended_at DESC LIMIT 1").get(chat.id, questionId, askedAt, Number(stableMessage)) as TurnResult | undefined;
+    const place = open ? messages.map((message) => message.id).lastIndexOf(open.last_message_id ?? "") : -1;
+    if (place >= Math.max(question, 0) && !messages.slice(place + 1, until).some((message) => message.role === "assistant" && message.kind !== "turn_error")) same = open;
+  }
   const next = iso(messages[until]?.createdAt);
   // 확정한 결과는 바꾸지 않고, 다음 질문이 이어졌는지만 지금 기록대로 알려 준다.
   if (same && (same.state !== "checking" || (same.outcome === end.outcome && same.detail === end.detail && same.last_message_id === lastId && same.next_asked_at === next))) return { ...same, next_asked_at: next };
@@ -172,36 +181,27 @@ function saveEnd(database: AppDatabase, chat: { id: number; provider: string }, 
 }
 
 // 동기화와 요청 조회가 같은 질문 범위에서 종료 표시를 한 번만 읽는다.
-function syncTurns(database: AppDatabase, chat: { id: number; provider: string }, session: TurnSession, from: number, until = session.messages.length): TurnRange[] {
-  const { messages } = session;
+// seenEnd는 지난번에 읽은 세션의 끝이다. 주면 from 바로 앞 질문도 보고, 그사이 적힌 끝을 찾는다.
+function syncTurns(database: AppDatabase, chat: { id: number; provider: string }, session: TurnSession, from: number, until = session.messages.length, seenEnd?: string | null): TurnRange[] {
+  const { messages } = session; const past = new Map((session.pastTurnEnds ?? []).map((end) => [end.questionId, end]));
   refreshBoundaries(database, chat.id, messages);
-  const ranges = turnRanges(messages, from, until);
+  const ranges = turnRanges(messages, seenEnd === undefined ? from : from - 1, until);
   for (const range of ranges) {
-    const last = range.until === messages.length;
+    const last = range.until === messages.length; const asked = messages[range.question];
+    const passed = last ? undefined : past.get(asked?.id ?? "");
     const part = messages.slice(range.question + 1, range.until);
-    const end = recordedEnd(part, last ? session : null);
-    if (!end || (!last && range.question + 1 + end.index < from)) continue;
-    // 새 질문보다 이른 종료 표시는 앞선 질문의 것이다. 시각 없는 기록을 다시 읽은 경우는 마지막 글과 종료 표시로 구별한다.
-    if (last && range.question >= 0 && Date.parse(end.at) < Date.parse(messages[range.question].createdAt)
-      && !part.some((message) => message.createdAt === end.at)) {
-      let earlier = range.question - 1;
-      while (earlier >= 0 && !(isUserTurn(messages[earlier]) && Date.parse(messages[earlier].createdAt) <= Date.parse(end.at))) earlier--;
-      if (earlier >= 0) {
-        let next = earlier + 1; while (next < range.question && !isUserTurn(messages[next])) next++;
-        const previous = recordedEnd(messages.slice(earlier + 1, next), session);
-        range.question = earlier; range.until = next;
-        if (previous) range.recorded = saveEnd(database, chat, messages, range, previous);
-        continue;
-      }
-    }
+    const end = recordedEnd(part, last ? session : passed ?? null);
+    if (!end || (!last && (passed ? passed.turnEndedAt === seenEnd : range.question + 1 + end.index < from))) continue;
+    // 새 질문보다 이른 세션의 표시는 앞 질문의 것이다. 그 끝은 앞 질문의 자리에서 읽는다.
+    if (last && asked && Date.parse(end.at) < Date.parse(asked.createdAt) && !part.some((message) => message.createdAt === end.at)) continue;
     range.recorded = saveEnd(database, chat, messages, range, end);
   }
   return ranges;
 }
 
 // 새 기록에서 이번에 본 턴의 끝만 알림 대상으로 돌려준다.
-export function recordTurnEnds(database: AppDatabase, chat: { id: number; provider: string }, session: TurnSession, from = 0): TurnResult[] {
-  return syncTurns(database, chat, session, from).flatMap(({ recorded }) => recorded ? [recorded] : []);
+export function recordTurnEnds(database: AppDatabase, chat: { id: number; provider: string }, session: TurnSession, from = 0, seenEnd?: string | null): TurnResult[] {
+  return syncTurns(database, chat, session, from, undefined, seenEnd).flatMap(({ recorded }) => recorded ? [recorded] : []);
 }
 
 // 화면에서 한도를 봤다고 적는다. 어느 턴의 것인지는 그 턴을 확정하거나 읽을 때 시각으로 가린다.
@@ -215,12 +215,25 @@ function limitSeen(database: AppDatabase, chatId: number, askedAt: string | null
   return database.prepare("SELECT * FROM turn_results WHERE chat_id = ? AND outcome IS NULL AND seen_at >= ? AND seen_at < ? ORDER BY ended_at DESC LIMIT 1").get(chatId, askedAt ?? "", until ?? "9") as TurnResult | undefined;
 }
 
-// 확인 중인 턴을 무엇으로 끝났는지 한 번만 확정한다. 한도를 기록에 남기는 공급자는 기록대로 바로 정하고, 화면에만 알리는 공급자는 기다렸다가 화면에서 본 한도와 맞춰 본다.
+// 한도 대기를 건 뒤에 그 일이 이미 끝났는지 본다. 다시 한도에 걸렸으면 아니다. createdAt은 DB에 적힌 모양(UTC, 초 단위)이다.
+export function limitWaitOver(database: AppDatabase, chatId: number, createdAt: string): boolean {
+  return Boolean(database.prepare(`SELECT 1 FROM turn_results r WHERE chat_id = ? AND state IN ('answer', 'error', 'stopped') AND ended_at >= strftime('%Y-%m-%dT%H:%M:%fZ', ?, '+1 second')
+    AND NOT EXISTS (SELECT 1 FROM turn_results l WHERE l.chat_id = r.chat_id AND l.state = 'limit' AND l.ended_at > r.ended_at) LIMIT 1`).get(chatId, createdAt));
+}
+
+// 뒤에 온 기록이 이 결과를 바꿀 수 있어 아직 기다리는지 본다. 다음 질문이 이어졌으면 더 붙을 기록이 없다.
+function awaitsRecord(row: TurnResult & { provider: string }): boolean {
+  if (row.next_asked_at || row.outcome !== (row.provider === "claude" ? "answer" : "error")) return false;
+  return Date.now() - Math.min(Date.parse(row.seen_at), Date.parse(row.ended_at)) < LIMIT_RECORD_DELAY_MS;
+}
+
+// 확인 중인 턴을 무엇으로 끝났는지 한 번만 확정한다. 한도를 기록에 남기는 공급자는 기록대로 정하고, 화면에만 알리는 공급자는 기다렸다가 화면에서 본 한도와 맞춰 본다.
+// 이미 끝난 일의 한도 대기도 여기서만 지운다. 재개, 넘기기, 대기열, 화면이 모두 대기 목록을 그대로 믿을 수 있다.
 export function settleTurns(database: AppDatabase, chatId?: number): void {
   const rows = database.prepare(`SELECT r.*, c.provider FROM turn_results r JOIN chats c ON c.id = r.chat_id WHERE r.state = 'checking'${chatId === undefined ? "" : " AND r.chat_id = ?"}`).all(...chatId === undefined ? [] : [chatId]) as Array<TurnResult & { provider: string }>;
   for (const row of rows) {
     const recorded = supportsFeature("limitRecord", row.provider);
-    if (!recorded && Date.now() - Date.parse(row.seen_at) < LIMIT_SCREEN_DELAY_MS) continue;
+    if (recorded ? awaitsRecord(row) : Date.now() - Date.parse(row.seen_at) < LIMIT_SCREEN_DELAY_MS) continue;
     const seen = recorded ? undefined : limitSeen(database, row.chat_id, row.asked_at, row.next_asked_at);
     const limited = seen && !(row.outcome === "answer" && Date.parse(row.ended_at) > Date.parse(seen.seen_at) + LIMIT_SCREEN_SLACK_MS);
     database.transaction(() => {
@@ -229,6 +242,8 @@ export function settleTurns(database: AppDatabase, chatId?: number): void {
       database.prepare("DELETE FROM turn_results WHERE chat_id = ? AND outcome IS NULL AND seen_at >= ? AND seen_at < ?").run(row.chat_id, row.asked_at ?? "", row.next_asked_at ?? "9");
     })();
   }
+  const waits = database.prepare(`SELECT chat_id, created_at FROM rate_limit_waits${chatId === undefined ? "" : " WHERE chat_id = ?"}`).all(...chatId === undefined ? [] : [chatId]) as Array<{ chat_id: number; created_at: string }>;
+  for (const wait of waits) if (limitWaitOver(database, wait.chat_id, wait.created_at)) database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ? AND created_at = ?").run(wait.chat_id, wait.created_at);
 }
 
 // 한 채팅의 후속 처리나 서버 전체의 재시작 전에 확인 중인 턴이 남았는지 본다.

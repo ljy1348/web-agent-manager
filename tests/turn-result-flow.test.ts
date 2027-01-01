@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
@@ -16,6 +18,7 @@ import { HistorySynchronizer } from "../src/server/services/history-sync";
 import { RateLimitResumeService } from "../src/server/services/rate-limit-resume";
 import { SessionManager } from "../src/server/services/session-manager";
 import { requestResult } from "../src/server/services/turn-results";
+import { movedOn } from "../src/server/services/late-answers";
 import { MessengerService } from "../src/server/services/messenger";
 import { ChatPromptQueueService } from "../src/server/services/chat-prompt-queue";
 import { LimitHandoverService } from "../src/server/services/limit-handover";
@@ -253,8 +256,120 @@ describe("Codex가 기록한 한도", () => {
     if (kind !== "error") add("event_msg", { type: "task_complete", error: kind === "both" ? { message: error.message } : error });
     add("response_item", { type: "message", role: "user", content: "둘째 일" }); read(); t.poll();
     expect(t.sent).toEqual([]); expect(t.results()).toEqual(["limit"]);
-    add("event_msg", { type: "error", ...error, message: "Workspace spend cap" }); read(); t.poll();
+    add("event_msg", { type: "error", ...error, message: "Workspace spend cap" }); read(); t.poll(3_000);
     expect(t.sent).toEqual(["task_failed"]); expect(t.results()).toEqual(["limit", "error"]);
+  });
+});
+
+// 공급자가 실제로 남기는 파일을 쓰고 제 파서로 읽는다. 한 턴을 마친 바로 뒤에 다음 질문을 적을 수 있다.
+function recordFiles(provider: string, folder: string) {
+  const now = (): string => new Date().toISOString(); let step = 0;
+  const add = (file: string, ...rows: object[]): void => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.appendFileSync(file, rows.map((row) => `${JSON.stringify(row)}\n`).join("")); };
+  const claude = path.join(folder, "s1.jsonl"); const codex = path.join(folder, "rollout.jsonl"); const grok = (name: string): string => path.join(folder, "grok", "s1", name);
+  const agy = path.join(folder, "agy", "brain", "s1", ".system_generated", "logs", "transcript.jsonl");
+  const uuid = (): string => `r${step++}`;
+  if (provider === "codex") add(codex, { type: "session_meta", payload: { id: "s1", cwd: folder } });
+  if (provider === "grok") add(grok("summary.json"), { info: { id: "s1", cwd: folder }, created_at: now() });
+  if (provider === "antigravity") {
+    fs.mkdirSync(path.join(folder, "agy"), { recursive: true }); const summaries = new Database(path.join(folder, "agy", "conversation_summaries.db"));
+    summaries.exec("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, workspace_uris TEXT, status TEXT, not_fully_idle INTEGER, parent_conversation_id TEXT, last_modified_time TEXT)");
+    summaries.prepare("INSERT INTO conversation_summaries VALUES ('s1', '', ?, 'CASCADE_RUN_STATUS_RUNNING', 1, '', '2026-12-31 00:00:00+00:00')").run(JSON.stringify([pathToFileURL(folder).href])); summaries.close();
+  }
+  return {
+    file: ({ claude, codex, grok: grok("chat_history.jsonl"), antigravity: agy } as Record<string, string>)[provider],
+    ask: (content: string): void => {
+      if (provider === "claude") add(claude, { type: "user", uuid: uuid(), sessionId: "s1", cwd: folder, timestamp: now(), message: { role: "user", content } });
+      if (provider === "codex") add(codex, { type: "response_item", timestamp: now(), payload: { type: "message", role: "user", content } });
+      if (provider === "grok") {
+        const promptIndex = step++;
+        add(grok("chat_history.jsonl"), { type: "user", content: [{ type: "text", text: `<user_query>\n${content}\n</user_query>` }], prompt_index: promptIndex });
+        add(grok("updates.jsonl"), { timestamp: Date.now() / 1_000, params: { update: { sessionUpdate: "user_message_chunk", _meta: { promptIndex } }, _meta: { agentTimestampMs: Date.now() } } });
+        add(grok("events.jsonl"), { type: "turn_started", ts: now() });
+      }
+      if (provider === "antigravity") add(agy, { step_index: step++, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: now(), content: `<USER_REQUEST>\n${content}\n</USER_REQUEST>` });
+    },
+    answer: (content: string): void => {
+      if (provider === "claude") add(claude, { type: "assistant", uuid: uuid(), sessionId: "s1", cwd: folder, timestamp: now(), message: { id: uuid(), role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: content }] } });
+      if (provider === "codex") add(codex, { type: "response_item", timestamp: now(), payload: { type: "message", role: "assistant", content } }, { type: "event_msg", timestamp: now(), payload: { type: "task_complete" } });
+      if (provider === "grok") { add(grok("chat_history.jsonl"), { type: "assistant", content }); add(grok("events.jsonl"), { type: "turn_ended", ts: now(), outcome: "completed" }); }
+      if (provider === "antigravity") add(agy, { step_index: step++, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: now(), content });
+    },
+  };
+}
+
+describe("끝과 다음 질문을 한 번에 읽을 때", () => {
+  it.each(PROVIDERS)("%s의 실제 기록에서 앞 턴의 끝과 다음 질문을 한꺼번에 읽어도 앞 턴의 완료를 한 번 알린다", (provider, adapter) => {
+    const t = setup(provider, adapter()); const records = recordFiles(provider, t.dataDir);
+    const read = (): void => { const { historyFile: _file, cwd: _cwd, sessionId: _id, ...session } = t.adapter.parseHistoryFile(records.file)!; t.read(true, session); };
+    // 다른 값은 시험의 세션에서 온다.
+    t.ask("첫 일"); records.ask("첫 일"); read(); vi.advanceTimersByTime(10_000);
+    records.answer("첫 답"); vi.advanceTimersByTime(1_000); records.ask("둘째 일"); read(); t.poll(6_000); read(); t.poll(6_000);
+    expect(t.results()).toEqual(["answer"]); expect(t.sent).toEqual(["task_completed"]);
+    records.answer("둘째 답"); read(); t.poll(6_000);
+    expect(t.results()).toEqual(["answer", "answer"]); expect(t.sent).toEqual(["task_completed", "task_completed"]);
+  });
+
+  it("Claude가 답을 마친 바로 뒤에 한도 안내를 남기면 한 턴의 한도로 적고 완료로 알리지 않는다", () => {
+    const t = setup("claude", new ClaudeAdapter("", {}));
+    t.ask("첫 일"); t.read(); vi.advanceTimersByTime(1_000); t.end("정리한 답"); t.read(); t.poll(1_000);
+    t.say("system", "informational", "Usage limit reached · set to continue automatically at 5:10pm"); t.read(); t.poll(6_000);
+    expect(t.results()).toEqual(["limit"]); expect(t.sent).toEqual([]);
+  });
+});
+
+describe("한도가 풀리기를 기다리는 채팅", () => {
+  // 한도에 걸린 것을 확인하고, 대기를 그 시각에 건 것으로 둔다.
+  const limited = (t: ReturnType<typeof setup>): void => {
+    t.ask("첫 일"); t.read(); vi.advanceTimersByTime(1_000); t.end("진행 중", "limit"); t.read(); t.see("limit");
+    t.database.exec("UPDATE rate_limit_waits SET created_at = '2026-12-31 00:00:02'"); t.poll(6_000); expect(t.results()).toEqual(["limit"]);
+  };
+
+  it.each(PROVIDERS)("%s에서 사용자가 이어서 끝냈으면 대기를 지워 계속을 보내지 않는다", async (provider, adapter) => {
+    const t = setup(provider, adapter()); limited(t); const send = vi.fn(async () => true);
+    const service = new RateLimitResumeService(t.database, { sendPromptIfRunning: send } as never, { notify: async () => undefined }, { broadcast: () => undefined } as never, [t.adapter]) as unknown as { tick(): Promise<void> };
+    t.ask("직접 계속"); t.read(); vi.advanceTimersByTime(1_000); t.end("완료한 답"); t.read(); t.poll(6_000);
+    t.database.exec("UPDATE rate_limit_waits SET resume_after = '2026-12-30T00:00:00.000Z'"); await service.tick();
+    expect(send).not.toHaveBeenCalled(); expect(t.database.prepare("SELECT 1 FROM rate_limit_waits").get()).toBeUndefined();
+  });
+
+  it.each(PROVIDERS)("%s에 계속을 넣기 직전에 사용자가 이어서 끝냈으면 보내지도, 다시 기다리지도 않는다", async (provider, adapter) => {
+    const t = setup(provider, adapter()); const sent: string[] = [];
+    const timer = recovery(t, async (_id, text, _user, allowed) => {
+      vi.advanceTimersByTime(5_000); t.ask("직접 계속"); vi.advanceTimersByTime(1_000); t.end("끝"); t.read(); t.poll(6_000);
+      if (!allowed?.()) return false;
+      sent.push(text); return true;
+    });
+    await timer.tick(); expect(sent).toEqual([]); expect(t.database.prepare("SELECT 1 FROM rate_limit_waits").get()).toBeUndefined();
+  });
+
+  it.each(PROVIDERS)("%s가 한도에 걸린 동안 대기열의 글을 보내지 않고, 이어서 한 턴이 끝나면 보낸다", async (provider, adapter) => {
+    const t = setup(provider, adapter()); const dispatch = vi.fn(async () => ({}));
+    const queue = new ChatPromptQueueService(t.database, { broadcast: vi.fn() }, dispatch, { subscribeIdle: false }); cleanups.push(() => queue.close());
+    const drain = async (): Promise<void> => { t.database.exec("UPDATE chats SET busy = 0"); await queue.drainNext(1); };
+    t.ask("첫 일"); t.read(); vi.advanceTimersByTime(1_000); t.end("진행 중", "limit"); t.read();
+    queue.enqueue(1, "둘째 일", null);
+    // Grok과 agy는 한도를 화면에서 찾을 때까지 무엇으로 끝났는지 모른다.
+    if (SCREEN_ONLY.some(([name]) => name === provider)) { await drain(); expect(dispatch).not.toHaveBeenCalled(); }
+    t.see("limit"); t.database.exec("UPDATE rate_limit_waits SET created_at = '2026-12-31 00:00:02'"); t.poll(6_000); await drain(); expect(dispatch).not.toHaveBeenCalled();
+    t.ask("계속"); t.read(); vi.advanceTimersByTime(1_000); t.end("이어서 마침"); t.read(); t.poll(6_000); await drain();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["limit", "stopped"] as const)("agy의 턴이 끝난 까닭(%s)을 확인하기 전에는 늦은 답을 버리지 않고, 사용자가 멈춘 것일 때만 버린다", (how) => {
+    const t = setup("antigravity", new AntigravityAdapter()); const since = "2026-12-31 00:00:02";
+    t.ask("첫 일"); t.read(); vi.advanceTimersByTime(3_000); t.end("진행 중", how); t.read();
+    expect(movedOn(t.database, 1, since)).toBeNull();
+    if (how === "limit") t.see("limit");
+    t.poll(6_000); expect(t.results()).toEqual([how]);
+    expect(movedOn(t.database, 1, since) === null).toBe(how === "limit");
+  });
+
+  it("다른 채팅이 이어받을 때 늦은 답은 옮기지 않고 거두며, 사용자가 쓴 글은 옮긴다", () => {
+    const t = setup("claude", new ClaudeAdapter("", {})); const { database } = t;
+    database.exec("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (2, 1, 'claude', 't2', 'running', '이어서')");
+    const queue = new ChatPromptQueueService(database, { broadcast: vi.fn() }, async () => ({}), { subscribeIdle: false }); cleanups.push(() => queue.close());
+    queue.enqueueIdempotent(1, "승인한 일을 이어서 하세요", null, "late-answer:tool:1"); queue.enqueue(1, "사용자의 글", null); queue.moveQueued(1, 2);
+    expect(database.prepare("SELECT chat_id, text, status FROM chat_prompt_queue ORDER BY rowid").all()).toEqual([{ chat_id: 1, text: "승인한 일을 이어서 하세요", status: "cancelled" }, { chat_id: 2, text: "사용자의 글", status: "queued" }]);
   });
 });
 
@@ -302,7 +417,7 @@ describe("위임과 재개를 결정하는 시점", () => {
     t.poll(6_000); t.database.exec("DELETE FROM rate_limit_waits");
     const bridge = bridgeFor(t); const send = vi.fn(async () => true); const timer = recovery(t, send, bridge);
     await bridge.settleChat(1); t.ask("직접 계속"); vi.advanceTimersByTime(1_000); t.end("완료한 답"); t.read();
-    await timer.tick(); t.poll(5_000); await timer.tick();
+    await timer.tick(); t.poll(5_000); await timer.tick(); await bridge.settleChat(1);
     expect(send).not.toHaveBeenCalled(); expect(t.database.prepare("SELECT 1 FROM rate_limit_waits").get()).toBeUndefined();
     expect(t.database.prepare("SELECT 1 FROM delegations WHERE completed_at IS NOT NULL").get()).toBeDefined();
   });

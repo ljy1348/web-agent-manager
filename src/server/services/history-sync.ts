@@ -215,6 +215,8 @@ export class HistorySynchronizer {
   // 채팅별로 마지막에 본 기록의 폴더. 폴더가 바뀐 순간을 알아내는 데 쓴다(#267).
   private readonly sessionFolders = new Map<number, string>();
   private readonly lastSeenTurnEnd = new Map<number, string>();
+  // 켤 때 지난번에 읽은 자리를 이어받았고 아직 다시 읽지 않은 채팅
+  private readonly resumedChats = new Set<number>();
   // 채팅별로 뒤에서 도는 작업과 마지막 종료 시각(#108·#108).
   private readonly backgroundByChat = new Map<number, { adapter: ProviderAdapter; file: string; tasks: HistoryBackgroundTask[]; endedAt: string | null; commands: HistoryBackgroundCommand[]; sessionId: string }>();
   // 본문 파일별로 마지막에 확인한 "토큰이 붙은 메시지 수"와 턴의 끝. 사이드카 갱신이 화면에 보일 변화인지 가린다.
@@ -300,6 +302,12 @@ export class HistorySynchronizer {
     `).all() as Array<{ id: number; historyFile: string | null; createdAt: string }>;
     const chatIds = new Set(attention.map((chat) => chat.id));
     const files = new Set(attention.map((chat) => chat.historyFile));
+    // 꺼져 있는 사이 끝난 턴을 알리도록, 열려 있던 채팅은 지난번에 읽은 자리부터 본다(#400).
+    for (const { chatId, lastMessageId, turnEndedAt } of this.fileStates.positions()) {
+      if (!chatIds.has(chatId)) continue;
+      this.lastSeenMessageId.set(chatId, lastMessageId); this.resumedChats.add(chatId);
+      if (turnEndedAt) this.lastSeenTurnEnd.set(chatId, turnEndedAt); else this.lastSeenTurnEnd.delete(chatId);
+    }
     // 아직 기록이 연결되지 않은 채팅이 있으면 그 뒤에 쓴 기록에서 바로 찾는다.
     const unboundSince = Math.min(...attention.filter((chat) => !chat.historyFile)
       .map((chat) => Date.parse(chat.createdAt.includes("T") ? chat.createdAt : `${chat.createdAt.replace(" ", "T")}Z`)));
@@ -907,12 +915,14 @@ export class HistorySynchronizer {
     const previousIndex = previousLastMessageId !== undefined ? session.messages.findIndex((message) => message.id === previousLastMessageId) : -1;
     const newMessages = previousIndex >= 0 ? session.messages.slice(previousIndex + 1) : last ? [last] : [];
     if (last) this.lastSeenMessageId.set(chatId, last.id);
+    const resumed = this.resumedChats.delete(chatId) && previousIndex >= 0;
     // 사용량 한도 등으로 assistant 메시지 없이 턴이 끝날 수도 있어, 새 메시지 유무와 별개로
     // 턴 종료 자체도 감지해야 "응답 생성 중" 표시가 영영 안 풀리는 문제를 막을 수 있다.
     // isTurnEnd는 "지금 턴이 끝나 있는가"(수준)다. 같은 종료 시각을 사이드카가 한 번 더 persist해도
     // 도구 결과로 busy를 다시 올리지 않는다. 같은 시각에 끝난 새 턴도 있으므로 알릴지는 결과 줄마다 정한다.
     const currentTurnComplete = !!session.turnEndedAt;
-    const isTurnEndEdge = currentTurnComplete && this.lastSeenTurnEnd.get(chatId) !== session.turnEndedAt;
+    const seenEnd = this.lastSeenTurnEnd.get(chatId) ?? null;
+    const isTurnEndEdge = currentTurnComplete && seenEnd !== session.turnEndedAt;
     if (session.turnEndedAt) this.lastSeenTurnEnd.set(chatId, session.turnEndedAt);
     const limitNotice = adapter.id === "claude" ? newMessages.length ? pendingLimitNotice(newMessages, new Date()) : null
       : isTurnEndEdge && session.limitNotice && isLimitStillPending(session.limitNotice, session.turnEndedAt!, new Date()) ? session.limitNotice : null;
@@ -936,7 +946,8 @@ export class HistorySynchronizer {
       else this.openTurns.delete(chatId);
     } else {
       if (decision.markBusy) setChatBusy(this.database, this.realtime, chatId, true);
-      if (decision.clearBusy) setChatBusy(this.database, this.realtime, chatId, false);
+      // 켤 때는 여러 턴을 한꺼번에 읽으므로, 앞 턴이 끝났다고 지금 하는 일까지 쉬는 것으로 보지 않는다.
+      if (decision.clearBusy && (settled || !resumed)) setChatBusy(this.database, this.realtime, chatId, false);
     }
     // Claude가 턴을 끝냈다면 훅 요청에도 더 이상 응답을 기다리지 않으므로 유실된 HTTP 대기를 정리한다.
     if (adapter.id === "claude" && decision.notifyCompletion) {
@@ -944,12 +955,12 @@ export class HistorySynchronizer {
     }
     this.backgroundByChat.set(chatId, { adapter, file: session.historyFile, tasks: session.backgroundTasks ?? [], endedAt: session.backgroundEndedAt ?? null, commands: session.backgroundCommands ?? [], sessionId: session.sessionId });
     // 새로 읽은 기록에서 끝난 턴을 모두 적고, 방금 끝난 것마다 알릴지 정한다(#400). 그사이 다음 턴이 시작됐어도 앞 턴의 끝을 잃지 않는다.
-    const ends = recordTurnEnds(this.database, { id: chatId, provider: adapter.id }, session, previousIndex >= 0 ? previousIndex + 1 : Math.max(0, session.messages.length - 1));
+    const ends = recordTurnEnds(this.database, { id: chatId, provider: adapter.id }, session, previousIndex >= 0 ? previousIndex + 1 : Math.max(0, session.messages.length - 1), previousIndex >= 0 ? seenEnd : undefined);
     const latest = ends.find((end) => end.next_asked_at === null);
     // 세션에 남은 끝이 이미 본 것이면 지난 턴의 것이다. 같은 시각에 끝난 새 턴은 새로 읽은 글이 있다.
-    const freshEnd = !session.turnEndedAt || isTurnEndEdge;
-    const turnEdge = decision.notifyCompletion && latest?.notice === null && (freshEnd || newMessages.length > 0);
-    for (const end of ends) if (end === latest ? turnEdge : freshEnd) this.decideNotice(chatId, session, end, notifyCompletion, chatState?.origin ?? "user");
+    const turnEdge = decision.notifyCompletion && latest?.notice === null && (!session.turnEndedAt || isTurnEndEdge || newMessages.length > 0);
+    // 다음 질문이 이어진 턴은 지난번에 읽은 뒤에 끝난 것만 들어 있다. 켤 때는 지난번에 읽은 자리를 찾은 채팅만 알린다.
+    for (const end of ends) if (end !== latest || turnEdge) this.decideNotice(chatId, session, end, notifyCompletion || resumed, chatState?.origin ?? "user");
     // WAM이 켜지 않은 대화의 답변이 방금 끝났으면 '앱 완료'로 보여준다(#197). WAM이 막 끈 채팅은 뺀다.
     if (turnEdge && latest?.outcome === "answer" && notifyCompletion && chatState?.status === "stopped" && last
       && Date.now() > (this.lastManagedAt.get(chatId) ?? 0) + EXTERNAL_STOP_GRACE_MS) {

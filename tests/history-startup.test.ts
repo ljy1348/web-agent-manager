@@ -81,7 +81,21 @@ describe("서버를 켤 때 기록 읽기 (#198)", () => {
     const second = boot(); expect(await second.settled()).toEqual([]);
     append("chat", [{ type: "ai-title", aiTitle: "새 제목" }], Date.now() - 5_000); second.sync.syncAll(true);
     expect(notified).toEqual([]);
-    append("chat", [user("또 질문"), answer("새 답")], Date.now()); second.sync.syncAll(true);
+    append("chat", [user("또 질문"), answer("새 답")], Date.now() - 4_000); second.sync.syncAll(true);
+    expect(notified).toHaveLength(1);
+  });
+
+  it("꺼져 있는 사이 끝난 턴은 켠 뒤에 한 번 알리고, 끄기 전에 끝난 턴은 다시 알리지 않는다 (#400)", async () => {
+    const { database, append, boot, notified } = setup();
+    for (const id of ["working", "done"]) append(id, [user(`${id} 질문`), answer(`${id} 답`)]);
+    append("working", [user("오래 걸리는 일"), answer("보는 중", "tool_use")], OLD + 10_000);
+    const first = boot(); await first.settled(); first.sync.stop(); expect(notified).toEqual([]);
+    database.prepare("UPDATE chats SET status = 'running'").run();
+    // 서버가 꺼진 사이 일이 끝나고, 사용자가 CLI에서 바로 다음 일까지 시켰다.
+    append("working", [answer("다 했습니다")], OLD + 60_000); append("working", [user("다음 일"), answer("시작합니다", "tool_use")], OLD + 70_000);
+    const second = boot(); await second.settled(); second.sync.syncAll(true); second.sync.syncAll(true); second.sync.stop();
+    expect(notified).toHaveLength(1);
+    const third = boot(); await third.settled(); third.sync.syncAll(true);
     expect(notified).toHaveLength(1);
   });
 
