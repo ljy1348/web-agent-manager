@@ -320,6 +320,8 @@ public final class PhoneControlService extends AccessibilityService {
             waitForUser();
             long asked = SystemClock.elapsedRealtime();
             JSONObject seen = aims ? screen.read(displaySize()) : null;
+            // 다른 컴퓨터가 시킨 일이면 서버의 답과 상관없이 WAM이 보이는 화면을 누르거나 쓰지 않는다.
+            if (seen != null && seen.optBoolean("wam") && !"swipe".equals(action) && by != null && !by.isNull("computer")) throw new ReplyException("refused", "다른 컴퓨터의 채팅은 휴대폰의 WAM 화면을 누르거나 WAM에 글을 쓸 수 없습니다. 사용자에게 직접 해 달라고 알리세요.");
             JSONObject verdict = link.check(request.optString("id"), seen);
             check();
             if (verdict == null) throw new ReplyException("failed", "서버에 확인받지 못해 누르지 않았습니다. 휴대폰의 인터넷이 느리거나 끊겼을 수 있습니다. 잠시 뒤 다시 하세요.");
