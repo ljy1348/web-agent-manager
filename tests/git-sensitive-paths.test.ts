@@ -9,7 +9,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import type { AppConfig } from "../src/server/core/config";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
-import { createGitRouter, run, withoutHiddenDiffs, withoutUrlSecrets } from "../src/server/routes/git-routes";
+import { withoutUrlSecrets } from "../src/server/core/git-command";
+import { createGitRouter, run, withoutHiddenDiffs } from "../src/server/routes/git-routes";
 import { CAN_LINK, linkFolder, NO_FILE_LINK } from "./support/can-link";
 
 const cleanup: Array<() => void> = [];
@@ -232,7 +233,8 @@ describe("Git blob/diff는 파일 API와 같은 민감 경로 정책을 따른�
   it("Git 명령이 실패했을 때의 문구에도 원격 주소의 토큰을 남기지 않는다", async () => {
     const failure = await run(process.execPath, ["-e", "console.error(\"fatal: could not read Password for 'https://ghp_leakedtoken@example.test'\"); process.exit(1)"], os.tmpdir()).catch((error: Error & { stderr: string }) => error) as Error & { stderr: string };
     expect(failure.message).toContain("could not read Password for 'https://example.test'");
-    expect(`${failure.message}${failure.stderr}`).not.toContain("ghp_leakedtoken");
+    // 서버 기록에는 stack이 남는다(#431).
+    expect(`${failure.message}${failure.stderr}${failure.stack}`).not.toContain("ghp_leakedtoken");
   });
 
   it("관리자는 내부망에서 커밋의 모든 파일을 본다", async () => {

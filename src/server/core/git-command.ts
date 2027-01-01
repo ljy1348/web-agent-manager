@@ -142,16 +142,33 @@ export async function hasPlainWorktreeRecords(cwd: string): Promise<boolean> {
   return !kind || kind.isDirectory() && fs.readdirSync(records, { withFileTypes: true }).every((entry) => !entry.isSymbolicLink());
 }
 
+// 원격 주소에 적힌 계정·토큰을 뺀다. 조회 화면은 일반 회원도 본다.
+export function withoutUrlSecrets(text: string): string {
+  return text.replace(/(\w:\/\/)[^/\s]*@/g, "$1").replace(/(\w:\/\/[^\s?#]*)[?#]\S*/g, "$1");
+}
+
+// 실패한 명령의 오류에서 원격 주소의 계정·토큰을 뺀다. 화면에는 message와 출력이, 서버 기록에는 stack까지 나간다(#431).
+export function withoutFailureSecrets(error: unknown, keys = ["message", "stack", "cmd", "stderr", "stdout"]): unknown {
+  const failure = error as Record<string, unknown>;
+  if (error instanceof Error) for (const key of keys) if (typeof failure[key] === "string") failure[key] = withoutUrlSecrets(failure[key]);
+  return error;
+}
+
 // WAM의 모든 Git 실행이 거치는 함수
 export async function runGitCommand(cwd: string, args: string[], options: GitOptions = {}): Promise<{ stdout: string; stderr: string }> {
-  const call = await gitInvocation(cwd, args, options);
-  const running = execute("git", call.args, { cwd, env: call.env, timeout: options.timeout ?? 30_000, maxBuffer: options.maxBuffer ?? 5 * 1024 * 1024, encoding: options.encoding ?? "utf8" });
-  if (options.input !== undefined) {
-    // 다 읽기 전에 Git이 끝나면 쓰기 오류가 난다. 실패한 이유는 Git의 종료 결과로 알린다.
-    running.child.stdin?.on("error", () => undefined);
-    running.child.stdin?.end(options.input);
+  try {
+    const call = await gitInvocation(cwd, args, options);
+    const running = execute("git", call.args, { cwd, env: call.env, timeout: options.timeout ?? 30_000, maxBuffer: options.maxBuffer ?? 5 * 1024 * 1024, encoding: options.encoding ?? "utf8" });
+    if (options.input !== undefined) {
+      // 다 읽기 전에 Git이 끝나면 쓰기 오류가 난다. 실패한 이유는 Git의 종료 결과로 알린다.
+      running.child.stdin?.on("error", () => undefined);
+      running.child.stdin?.end(options.input);
+    }
+    return await running;
+  } catch (error) {
+    // `diff --no-index`는 차이가 있으면 실패로 끝나고 출력이 곧 파일 내용이라 고치지 않는다.
+    throw withoutFailureSecrets(error, args[commandIndex(args)] === "diff" ? ["message", "stack", "cmd", "stderr"] : undefined);
   }
-  return running;
 }
 
 // 폴더나 그 위에 .git이 있는지 본다. Git의 안내 글은 서버 언어에 따라 달라져 글로만 판단하지 않는다.

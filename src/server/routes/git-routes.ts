@@ -6,7 +6,7 @@ import { Router, type Request } from "express";
 import type { AppDatabase } from "../core/database";
 import { isLimitedViewer, requireAdmin, requireRegularAccount, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
-import { ghEnvironment, runGitCommand, unlessOutsideRepository } from "../core/git-command";
+import { ghEnvironment, runGitCommand, unlessOutsideRepository, withoutFailureSecrets, withoutUrlSecrets } from "../core/git-command";
 import { writeAudit } from "../core/audit";
 import { assertNonSensitiveRelativePath, getProjectPath, resolveNonSensitiveProjectPath, resolveProjectPath } from "./helpers";
 import { assertGitBranch, type GitWorkspaceInfo, type GitWorkspaceService } from "../services/git-workspaces";
@@ -38,16 +38,10 @@ type GhObject = Record<string, unknown>;
 
 // 지정 작업 디렉터리에서 인자 배열 기반 명령을 실행한다.
 export async function run(command: string, args: string[], cwd: string): Promise<string> {
+  if (command === "git") return (await runGitCommand(cwd, args)).stdout.trim();
   try {
-    const { stdout } = command === "git" ? await runGitCommand(cwd, args) : await runFile(command, args, { cwd, timeout: 30_000, maxBuffer: 5 * 1024 * 1024, env: command === "gh" ? await ghEnvironment(cwd, args) : process.env });
-    return stdout.trim();
-  } catch (error) {
-    // 실패 문구에도 원격 주소의 계정·토큰이 들어올 수 있다.
-    const failure = error as Error & { stderr?: string };
-    failure.message = withoutUrlSecrets(failure.message);
-    if (typeof failure.stderr === "string") failure.stderr = withoutUrlSecrets(failure.stderr);
-    throw failure;
-  }
+    return (await runFile(command, args, { cwd, timeout: 30_000, maxBuffer: 5 * 1024 * 1024, env: command === "gh" ? await ghEnvironment(cwd, args) : process.env })).stdout.trim();
+  } catch (error) { throw withoutFailureSecrets(error); }
 }
 
 // 파일 이름의 대괄호·별표를 Git이 패턴으로 해석해 고르지 않은 파일까지 처리하지 않게 한다(#176).
@@ -76,11 +70,6 @@ function queryFiles(value: unknown): string[] {
 function gitFileAccess(request: Request): { allowHidden: boolean } {
   const { trustedNetwork, authUser } = request as AuthenticatedRequest;
   return { allowHidden: trustedNetwork === true && authUser?.role === "admin" };
-}
-
-// 원격 주소에 적힌 계정·토큰을 뺀다. 조회 화면은 일반 회원도 본다.
-export function withoutUrlSecrets(text: string): string {
-  return text.replace(/(\w:\/\/)[^/\s]*@/g, "$1").replace(/(\w:\/\/[^\s?#]*)[?#]\S*/g, "$1");
 }
 
 // Git status가 나열한 개별 경로가 파일 API 민감 경로 정책을 통과하는지 확인한다.
