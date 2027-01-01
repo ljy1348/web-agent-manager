@@ -355,7 +355,7 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
   }, 20_000);
 
   // AI가 답을 받지 못하고 돌아간 것처럼 기다리지 않고 끝낸다.
-  const leave = async (run: object): Promise<string> => { vi.spyOn((service as any).approvals, "wait").mockResolvedValueOnce(undefined); expect(await service.agentWrite(1, run)).toMatchObject({ status: "waiting_for_user", message: expect.stringContaining("새 메시지") }); return service.state(1).approval!.id; };
+  const leave = async (run: Record<string, unknown>): Promise<string> => { vi.spyOn((service as any).approvals, "wait").mockResolvedValueOnce(undefined); expect(await service.agentWrite(1, run)).toMatchObject({ status: "waiting_for_user", message: expect.stringContaining("새 메시지") }); return service.state(1).approval!.id; };
 
   it("AI가 돌아간 뒤 허용하면 한 번만 넣고 채팅에 알리며, 넣을 수 없으면 까닭을 알려 다시 묻게 한다 (#449)", async () => {
     database.exec("UPDATE chats SET status = 'running' WHERE id = 1"); const kit = lateAnswerKit(database); (service as any).approvals.connect(kit.late);
