@@ -1527,6 +1527,18 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
         <button type="button" aria-pressed={!terminalMode} aria-label={t("채팅 모드")} disabled={viewModeSaving} onClick={() => void selectViewMode("chat")}>{t("채팅")}</button>
         <button type="button" aria-pressed={terminalMode} disabled={viewModeSaving || structuredChat} title={structuredChat ? t("app-server 후보 채팅은 PTY 터미널을 만들지 않습니다.") : undefined} aria-label={t("터미널 모드")} onClick={() => void selectViewMode("terminal")}>{t("터미널")}</button>
       </nav>;
+  // 입력창의 글과 빠른 문구를 같은 길로 보낸다. 보내지 못한 글은 입력창에 돌려준다.
+  function sendText(outgoing: string): void {
+    setSendError("");
+    // 이미 작업 중일 때 보낸 후속 입력은 TUI 큐로 들어간다. 중지 시 입력창에 복구할 대상은
+    // 현재 실행을 시작한 원래 질문이어야 하므로 후속 입력으로 덮어쓰지 않는다.
+    if (!busy) setLastSentByChatId((current) => ({ ...current, [selectedChat.id]: outgoing }));
+    void send(outgoing).then((result: Json) => {
+      if (result?.command?.state === "delivery_unknown") {
+        setSendError(t("메시지 입력은 시도했지만 제출 여부를 확인하지 못했습니다. 자동 재전송하지 않았습니다. 터미널 또는 기록을 확인해주세요."));
+      }
+    }).catch((error: any) => { setSendError(error?.message || t("메시지 전송에 실패했습니다.")); setDraft((current) => prependDraft(outgoing, current)); });
+  }
   // 가끔 쓰는 동작은 ⋯ 메뉴에 모은다. 종료·삭제는 아래쪽에 따로 둔다.
   const chatActions = selectedChat && <>
         {terminalMode && selectedChat && <button type="button" aria-label={t("현재 터미널 스냅샷 저장")} title={terminalSnapshotFilename ? t("서버 저장 및 다운로드 완료: {file}", { file: terminalSnapshotFilename }) : t("현재 터미널 화면과 상태 판정을 서버에 저장하고 JSON으로 내려받습니다")} disabled={terminalSnapshotSaving} onClick={() => void saveTerminalSnapshot()}>{terminalSnapshotSaving ? t("저장 중…") : terminalSnapshotFilename ? t("저장됨 ✓") : t("스냅샷")}</button>}
@@ -1718,15 +1730,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
           // 아직 올리는 중이면 파일이 빠진 채 나가지 않게 기다린다.
           if (!outgoing || chatUploads.length) return;
           setDraft("");
-          setSendError("");
-          // 이미 작업 중일 때 보낸 후속 입력은 TUI 큐로 들어간다. 중지 시 입력창에 복구할 대상은
-          // 현재 실행을 시작한 원래 질문이어야 하므로 후속 입력으로 덮어쓰지 않는다.
-          if (!busy) setLastSentByChatId((current) => ({ ...current, [selectedChat.id]: outgoing }));
-          void send(outgoing).then((result: Json) => {
-            if (result?.command?.state === "delivery_unknown") {
-              setSendError(t("메시지 입력은 시도했지만 제출 여부를 확인하지 못했습니다. 자동 재전송하지 않았습니다. 터미널 또는 기록을 확인해주세요."));
-            }
-          }).catch((error: any) => { setSendError(error?.message || t("메시지 전송에 실패했습니다.")); setDraft((current) => prependDraft(outgoing, current)); });
+          sendText(outgoing);
         }}>
           {attachmentStatus && <span className="attachment-status">{attachmentStatus}</span>}
           {sendError && <span className="attachment-status send-error">{sendError}</span>}
@@ -1785,7 +1789,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
               <button type="button" className="attach-button" aria-label={t("파일 첨부")} onClick={() => fileInput.current?.click()}><Paperclip size={20} aria-hidden="true" /></button>
               <QuickPromptMenu draft={text}
                 onInsert={(value) => { setText((current) => current.trim() ? `${current.trimEnd()}\n${value}` : value); textarea.current?.focus(); }}
-                onSend={(value) => { setSendError(""); void send(value).catch((error: any) => setSendError(error?.message || t("메시지 전송에 실패했습니다."))); }} />
+                onSend={sendText} />
               <button className="primary send-button" aria-label={t("전송")} title={t("전송")} disabled={(!draft.trim() && !promptSuggestion) || chatUploads.length > 0}><ArrowUp size={20} aria-hidden="true" /></button>
             </div>
           </div>
