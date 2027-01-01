@@ -14,6 +14,7 @@ import { confirmPrompt, findPrompt, fixPrompt, mapPrompt, parseCode, parseDeclin
 import type { SessionManager } from "./session-manager";
 import { codeAge, codePlaces, changeBase, committedFiles, contentIds, EMPTY_BLOBS, blobSizes, committedVersions, contentMarks, marksWith, ANY_CHANGE, exportSnapshot, filesCommittedIn, filesWithMarks, findCode, headCommit, localFiles, newestKnownCommit, outsideFolder, plainIds, repositoryPath, snapshotChanges, snapshotEntries, stashedFiles, stillHeld, unconvertedFiles, folderName, type HeldFile, within, scanPlace, SnapshotChangedError } from "./task-workspaces";
 import type { DockerState } from "../../shared/work-routing";
+import { assertNoLoop } from "./chat-loops";
 import { ComputerUnreachableError, OUTDATED_COMPUTER, placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type TurnOutcome, type VerificationRequest, type VerificationRun } from "./verification-tasks";
 import { TextError, errorValue, savedText, storedDetail } from "../core/text-error";
 
@@ -427,7 +428,7 @@ export class SecurityScanService {
     const chosen = findings.filter((item) => ids.includes(item.id) && item.status !== "false" && item.retest !== "fixed");
     if (!chosen.length) throw new TextError("고칠 항목을 골라주세요.");
     if ((database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId) as { status: string }).status !== "running") throw new TextError("터미널을 시작한 뒤 다시 눌러주세요.");
-    if (database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running' UNION ALL SELECT 1 FROM assignment_runs WHERE chat_id = ? AND status = 'running'").get(chatId, chatId)) throw new TextError("이 채팅에서 진행 중인 과제나 목표 반복이 끝난 뒤 고칠 수 있습니다.", {}, 409);
+    assertNoLoop(database, chatId);
     for (const item of chosen) Object.assign(item, { ...FRESH, retest: "fixing" });
     database.prepare("UPDATE security_scans SET status = 'running', run_id = ?, phase = 'fix', repeat = ?, round = 1, tasks_json = '[]', findings_json = ?, prompt = '', prompt_at = NULL, idle_since = NULL, detail = '', detail_text = NULL, ended_at = NULL WHERE id = ? AND status <> 'running'").run(crypto.randomUUID(), repeat ? 1 : 0, JSON.stringify(findings), row.id);
     writeAudit(database, user.id, "chat.security_scan.fix", "chat", chatId, { scanId: row.id, count: chosen.length, repeat });

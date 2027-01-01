@@ -12,6 +12,7 @@ import type { SessionManager } from "./session-manager";
 import { withBundleFile } from "./code-bundles";
 import { exportHead, headCommit, hideManagedFiles, repositoryPrefix, uncommittedFiles } from "./task-workspaces";
 import type { DockerState } from "../../shared/work-routing";
+import { assertNoLoop } from "./chat-loops";
 import { placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type TurnOutcome, type VerificationRequest } from "./verification-tasks";
 import { TextError, errorValue, savedText, storedDetail } from "../core/text-error";
 import { joinTexts, phrase, plainText, type LocalizedText, type Message } from "../../shared/i18n";
@@ -99,7 +100,7 @@ export class AssignmentService {
     const places = [...new Set(Array.isArray(input.places) ? input.places.map(String) : [""])];
     const known = places.some(Boolean) ? (await this.dependencies.computers()).map((item) => item.id) : [];
     if (!places.length || places.some((place) => place && !known.includes(place))) throw new TextError("확인할 컴퓨터를 골라주세요.");
-    if (this.running(chatId) || database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running'").get(chatId)) throw new TextError("이 채팅에서 이미 과제나 목표 반복을 진행하고 있습니다.", {}, 409);
+    assertNoLoop(database, chatId);
     const settings: AssignmentSettings = { type: type.id, typeLabel: type.label, checks, deliverables, aiPolicy, judgeProvider: judge, places, reviewPlan: input.reviewPlan === true, docker: input.docker === undefined ? type.docker : input.docker === true };
     if (input.saveDefaults === true) {
       database.prepare("INSERT INTO assignment_presets(type, settings_json) VALUES (?, ?) ON CONFLICT(type) DO UPDATE SET settings_json = excluded.settings_json, updated_at = CURRENT_TIMESTAMP").run(type.id, JSON.stringify({ checks, deliverables, docker: settings.docker }));
@@ -123,7 +124,7 @@ export class AssignmentService {
     } else {
       const chat = database.prepare("SELECT status FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(chatId) as { status: string } | undefined;
       if (chat?.status !== "running") throw new TextError("터미널을 시작한 뒤 다시 눌러주세요.");
-      if (database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running'").get(chatId)) throw new TextError("이 채팅에서 목표 반복을 진행하고 있습니다.", {}, 409);
+      assertNoLoop(database, chatId);
       const times = input.addMinutes ? parseTimes({ minutes: input.addMinutes }, this.now()) : null;
       if (!times && Date.parse(latest.deadline_at) <= this.now()) throw new TextError("마감 시각이 지났습니다. 시간을 늘려 이어서 해주세요.");
       const verifying = latest.phase === "verify";

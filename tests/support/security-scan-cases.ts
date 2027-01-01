@@ -1192,7 +1192,7 @@ export function securityScanCases(part: number): void {
       await expect(service.start(9, {}, user)).rejects.toThrow("채팅을 찾을 수 없습니다");
       await start({ depth: "quick" }); await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
       database.prepare("INSERT INTO goal_runs(id, chat_id, goal, criteria, judge_provider, max_rounds, status, created_at) VALUES ('g', 1, '목표', '[]', 'codex', 3, 'running', '2026-12-25')").run();
-      expect(() => service.fix(1, { ids: [1] }, user)).toThrow("끝난 뒤");
+      expect(() => service.fix(1, { ids: [1] }, user)).toThrow("목표 반복");
     });
 
     it("Git이 없는 폴더도 그 폴더에 아무것도 만들지 않고 검사하고, 고친 뒤 다시 확인한다", async () => {

@@ -5,7 +5,7 @@ import { writeAudit } from "../core/audit";
 import type { AppDatabase } from "../core/database";
 import { createLogger } from "../core/logger";
 import { PROVIDER_LABELS } from "../core/provider-labels";
-import type { HistoryMessage, ProviderAdapter } from "../providers/provider";
+import type { HistoryMessage, HistorySession, ProviderAdapter } from "../providers/provider";
 import type { AgentAccountService } from "./agent-accounts";
 import { approvalNotificationDetail, isExecutionPermission, PromptChangedError, type ApprovalService } from "./approval";
 import { messageText } from "./chat-continuation";
@@ -17,7 +17,9 @@ import { listOpenSourceDelegations } from "./history-sync";
 import { splitText, type IncomingAction, type IncomingMessage, type MessengerConnection, type MessengerHandlers, type MessengerName, type MessengerState, type MessengerTarget, type SecretReader } from "./messenger-connection";
 import type { NotificationPresentation, Notifier } from "./notifier";
 import { assertProviderEnabled } from "./provider-preferences";
+import { endedByLimit } from "./rate-limit-resume";
 import type { SessionManager } from "./session-manager";
+import { INTERRUPTED_BY_USER, interruptedAt, turnFailure } from "./verification-tasks";
 import { TextError } from "../core/text-error";
 import { phrase } from "../../shared/i18n";
 
@@ -122,7 +124,7 @@ function isPrompt(message: HistoryMessage, prompt: string): boolean {
   return message.role === "user" && (compact(message.content).endsWith(compact(prompt)) || (promptCharacterCount(prompt) > LONG_PROMPT_CHARACTER_THRESHOLD && message.content.includes("긴 메시지 원문을 다음 첨부 파일에 저장했습니다.")));
 }
 
-function isUserTurn(message: HistoryMessage): boolean { return message.role === "user" && !INJECTED_KINDS.has(message.kind); }
+function isUserTurn(message: HistoryMessage): boolean { return message.role === "user" && !INJECTED_KINDS.has(message.kind) && !INTERRUPTED_BY_USER.test(message.content); }
 
 // 요청이 기록에 들어간 자리. 같은 글을 나중에 WAM에서 또 보냈을 수 있어, 요청한 뒤의 것 가운데 보낸 시각에 가장 가까운 것을 고른다.
 function promptIndex(messages: HistoryMessage[], prompt: string, askedAt: string, sentAt: string): number {
@@ -405,7 +407,7 @@ export class MessengerService implements Notifier {
     return texts.some(({ text }) => isPrompt(message, text));
   }
 
-  private messages(chat: ChatRow): { messages: HistoryMessage[]; turnEndedAt?: string | null } | null {
+  private messages(chat: ChatRow): HistorySession | null {
     const adapter = this.adapterById.get(chat.provider);
     return adapter && chat.history_file ? this.dependencies.history.get(adapter, chat.history_file) : null;
   }
@@ -442,7 +444,7 @@ export class MessengerService implements Notifier {
     for (const id of entryIds) update.run(id);
   }
 
-  // 요청에 대한 마지막 답변. 요청이 기록에 없으면 앞선 턴의 답일 수 있으므로 null이다.
+  // 요청에 대한 마지막 답변. 오류로 끝났거나 사용자가 멈췄으면 진행 글 대신 그렇게 알린다(#400). 한도로 멈췄으면 이어서 하므로 아직 답이 아니다. 요청이 기록에 없으면 앞선 턴의 답일 수 있으므로 null이다.
   // 다른 사람이 이어서 시킨 일의 답을 올리지 않게 다음 사용자 글 앞까지만 본다. 메신저 요청이 이어진 것이면 한 번에 답했을 수 있어 그 뒤도 본다.
   private answer(chat: ChatRow, prompt: string, askedAt: string, sentAt: string): { text: string; endedAt: string | null } | null {
     const session = this.messages(chat);
@@ -452,16 +454,23 @@ export class MessengerService implements Notifier {
     if (start < 0) return null;
     const foreign = this.nextForeign(chat.id, messages, start);
     const next = messages.findIndex((message, index) => index > start && isUserTurn(message));
-    const last = (end: number): HistoryMessage | undefined => messages.slice(start + 1, end).reverse().find((message) => message.role === "assistant" && message.kind !== "progress_update" && messageText(message));
-    const reply = last(next < 0 ? foreign : next) ?? last(foreign);
-    return reply ? { text: String(reply.content), endedAt: foreign < messages.length ? reply.createdAt : session.turnEndedAt ?? null } : null;
+    const last = (end: number): { text: string; endedAt: string | null } | null => {
+      const after = messages.slice(start + 1, end); const now = end === messages.length ? session : null;
+      if (endedByLimit(now ?? {}, after)) return null;
+      const stopped = interruptedAt(after, now); if (stopped) return { text: "WAM에서 작업을 멈췄습니다.", endedAt: stopped };
+      const ended = [...after].reverse().find((message) => message.kind === "turn_end" || message.kind === "turn_error")?.createdAt ?? now?.turnEndedAt ?? null;
+      const error = turnFailure(after, now); if (error) return { text: `오류로 끝났습니다. ${error}`, endedAt: ended ?? after.at(-1)?.createdAt ?? null };
+      const reply = [...after].reverse().find((message) => message.role === "assistant" && message.kind !== "progress_update" && messageText(message));
+      return reply ? { text: String(reply.content), endedAt: now ? ended : reply.createdAt } : null;
+    };
+    return last(next < 0 ? foreign : next) ?? last(foreign);
   }
 
   // 작업 완료와 권한 요청은 다른 알림과 같은 길로 온다. 메신저에서 시작한 일만 그 스레드로 돌려준다.
   async notify(eventId: string, eventType: string, _text: string, presentation?: NotificationPresentation): Promise<void> {
     const chatId = presentation?.push?.chatId;
     if (!chatId) return;
-    if (eventType === "task_completed") await this.deliverAnswer(chatId);
+    if (eventType === "task_completed" || eventType === "task_failed") await this.deliverAnswer(chatId);
     else if (eventType === "approval_requested") await this.requestApproval(chatId, eventId.replace(/^approval:/, ""));
   }
 

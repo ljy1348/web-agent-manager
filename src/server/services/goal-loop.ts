@@ -6,7 +6,8 @@ import { createLogger } from "../core/logger";
 import type { Notifier } from "./notifier";
 import { isChatIdle } from "./orchestration";
 import type { SessionManager } from "./session-manager";
-import type { TurnOutcome } from "./verification-tasks";
+import { assertNoLoop } from "./chat-loops";
+import { closeDelegated, delegatedOutcome, type DelegationState, type TurnOutcome } from "./verification-tasks";
 import { TextError, errorValue, savedText, storedDetail } from "../core/text-error";
 import { phrase, plainText, type LocalizedText, type Message } from "../../shared/i18n";
 
@@ -97,8 +98,7 @@ export class GoalLoopService {
     if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_ROUNDS) throw new TextError("최대 횟수는 1~{max}번으로 정해주세요.", { max: MAX_ROUNDS });
     const judge: unknown = input.judgeProvider || this.dependencies.defaultJudge(chat.provider);
     this.dependencies.validateProvider(judge);
-    if (this.running(chatId)) throw new TextError("이미 목표를 진행하고 있습니다.", {}, 409);
-    if (database.prepare("SELECT 1 FROM assignment_runs WHERE chat_id = ? AND status = 'running'").get(chatId)) throw new TextError("과제를 진행하는 중에는 목표 반복을 함께 쓸 수 없습니다.", {}, 409);
+    assertNoLoop(database, chatId);
     const id = crypto.randomUUID();
     database.prepare("INSERT INTO goal_runs(id, chat_id, goal, criteria, judge_provider, max_rounds, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(id, chatId, goal, criteria, judge, maxRounds, user.id, this.timestamp());
     writeAudit(database, user.id, "chat.goal.start", "chat", chatId, { goalId: id, maxRounds, judgeProvider: judge });
@@ -112,7 +112,7 @@ export class GoalLoopService {
     if (row) {
       this.update(row.id, { status: "stopped", ...storedDetail(detail), ended_at: this.timestamp() });
       writeAudit(this.dependencies.database, user?.id ?? null, "chat.goal.stop", "chat", chatId, { goalId: row.id, round: row.round });
-      if (row.phase === "judging" && row.judge_chat_id) await this.dependencies.sessions.stop?.(row.judge_chat_id, null).catch((error: unknown) => log.warn("judge_stop_failed", { goalId: row.id, error: String(error) }));
+      if (row.phase === "judging") await closeDelegated(this.dependencies.database, this.dependencies.sessions, row.judge_chat_id).catch((error: unknown) => log.warn("judge_stop_failed", { goalId: row.id, error: String(error) }));
     }
     return this.latest(chatId);
   }
@@ -156,10 +156,10 @@ export class GoalLoopService {
       const sent = await this.dependencies.sendDelegation({ sourceChatId: row.chat_id, prompt: row.prompt, idempotencyKey: key,
         ...(row.judge_chat_id ? { targetChatId: row.judge_chat_id } : { createNew: true, provider: row.judge_provider, projectId: this.projectId(row.chat_id) }) }, () => { const now = this.find(row.id); return now?.status === "running" && now.phase === "judging" && now.round === row.round; }) as { delegation: { id: string; target_chat_id: number } };
       // 맡기는 사이 사용자가 멈췄으면 막 연 평가 채팅을 닫는다.
-      if (!this.update(row.id, { delegation_id: sent.delegation.id, judge_chat_id: sent.delegation.target_chat_id })) await this.dependencies.sessions.stop?.(sent.delegation.target_chat_id, null);
+      if (!this.update(row.id, { delegation_id: sent.delegation.id, judge_chat_id: sent.delegation.target_chat_id })) await closeDelegated(this.dependencies.database, this.dependencies.sessions, sent.delegation.target_chat_id);
       return;
     }
-    const { delegation, result } = this.dependencies.getDelegation(row.delegation_id) as { delegation: { status: string; error: string | null; attention?: string | null }; result: { response?: string } | null };
+    const { delegation, result } = this.dependencies.getDelegation(row.delegation_id) as { delegation: { status: string; error: string | null; attention?: string | null }; result: DelegationState["result"] };
     if (delegation.status === "failed") return this.finish(row.id, "failed", delegation.error ? phrase("평가하지 못했습니다. {error}", { error: { text: delegation.error } }) : phrase("평가하지 못했습니다."));
     if (delegation.status !== "completed") {
       // 평가 채팅이 꺼지거나 답 없이 쉬고 있으면 끝없이 기다리지 않는다. 권한 요청은 사용자가 답할 때까지 기다린다.
@@ -169,7 +169,13 @@ export class GoalLoopService {
       else if (this.now() - Date.parse(row.idle_since) > STALL_MS) this.finish(row.id, "failed", phrase("평가하던 채팅이 답을 끝내지 않고 멈췄습니다."));
       return;
     }
-    const response = result?.response ?? "";
+    const { answer: response, error } = delegatedOutcome(result);
+    // 잠깐의 오류일 수 있어 같은 것을 한 번 더 묻고, 또 오류면 그 이유를 알린다(#400).
+    if (error !== undefined) {
+      if (row.judge_failures + 1 >= MAX_JUDGE_FAILURES) return this.finish(row.id, "failed", phrase("평가하지 못했습니다. {error}", { error: { text: error.slice(0, 300) } }));
+      this.update(row.id, { judge_failures: row.judge_failures + 1, delegation_id: null });
+      return;
+    }
     const verdict = parseVerdict(response);
     if (!verdict) {
       if (row.judge_failures + 1 >= MAX_JUDGE_FAILURES) return this.finish(row.id, "failed", phrase("평가 결과에서 판정을 읽지 못했습니다."));

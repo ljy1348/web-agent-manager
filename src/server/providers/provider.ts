@@ -107,6 +107,8 @@ export interface HistorySession {
   limitNotice?: string | null;
   // 마지막 턴이 답을 마치지 못하고 사용자가 멈춰 끝났는지. 앞서 쓴 진행 글은 답이 아니다.
   turnInterrupted?: boolean;
+  // 마지막 턴이 오류로 끝났지만 이유가 기록에 없는지. 이유가 있으면 메시지로 남는다(#400).
+  turnFailed?: boolean;
   // 대화가 아니라 `codex exec` 같은 한 번짜리 명령으로 실행한 기록인지(#201).
   commandRun?: boolean;
   // 턴이 끝나도 뒤에서 계속 도는 서브 에이전트 가운데 종료 기록이 아직 없는 것과, 가장 최근에 하나가 끝난 시각(#108).

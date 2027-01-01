@@ -79,7 +79,8 @@ export function installation(projects: Array<{ name: string; remote?: string }>)
   const workspaces = new GitWorkspaceService(database, { dataDir });
   const directory = (projectId: number): string => (database.prepare("SELECT path FROM projects WHERE id = ?").get(projectId) as { path: string }).path;
   // 답을 미뤄 둔 자식이 나중에 턴을 마치게 한다.
-  const finish = (chatId: number, answer: string): void => { for (const kind of ["text", "turn_end"]) log(chatId).push({ id: `a${log(chatId).length}`, role: "assistant", kind, content: kind === "text" ? answer : "", createdAt: at() }); };
+  // error를 주면 진행 글만 쓰고 오류로 끝난다.
+  const finish = (chatId: number, answer: string, error?: string): void => { if (error) for (const [kind, content] of [["text", answer], ["turn_error", error]]) log(chatId).push({ id: `a${log(chatId).length}`, role: "assistant", kind, content, createdAt: at() }); else for (const kind of ["text", "turn_end"]) log(chatId).push({ id: `a${log(chatId).length}`, role: "assistant", kind, content: kind === "text" ? answer : "", createdAt: at() }); };
   // 주고받다 남은 코드 묶음
   let bundleFolders = 0;
   const bundles = (): string[] => fs.readdirSync(dataDir).filter((name) => name.startsWith("bundles-")).flatMap((name) => fs.readdirSync(path.join(dataDir, name)));

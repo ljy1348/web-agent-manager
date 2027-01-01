@@ -12,6 +12,7 @@ interface NtfySettingsRow {
 // 공유하는 사람이 읽는 문장 그대로 쓰고, 여기서는 푸시 알림 UI에 필요한 메타데이터만 더한다.
 function presentationFor(eventType: string): { title: string; tags: string[]; priority: number } {
   if (eventType === "task_completed") return { title: "작업 완료", tags: ["white_check_mark"], priority: 3 };
+  if (eventType === "task_failed") return { title: "작업 오류", tags: ["warning"], priority: 4 };
   if (eventType === "approval_requested") return { title: "권한 요청", tags: ["warning"], priority: 4 };
   if (eventType === "goal_done") return { title: "목표 달성", tags: ["dart"], priority: 3 };
   if (eventType === "goal_stopped") return { title: "목표 반복 멈춤", tags: ["hand"], priority: 4 };

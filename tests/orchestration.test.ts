@@ -149,6 +149,17 @@ describe("나눠 맡기고 모으기", () => {
     expect(pc.state.received.filter((item) => item.text.includes("충돌합니다"))).toHaveLength(1);
   });
 
+  it("오류로 끝난 작업은 합치지 않고 다시 맡기며, 거듭 실패하면 뒤 작업을 시작하지 않는다 (#400)", async () => {
+    main.state.reply = () => null;
+    await start([{ key: "a", computer: "local" }, { key: "b", computer: "local", dependsOn: ["a"] }]); await tick();
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const { a } = await status(); expect(a).toMatchObject({ status: "running", attempt });
+      commit(main, a.chatId, `half-${attempt}.txt`, "하다 만 것"); main.finish(a.chatId, "먼저 보겠습니다", "API Error: 500"); await tick();
+      expect((await status()).a.status).not.toBe("completed"); later(10 * 60_000); await tick();
+    }
+    const { a, b } = await status(); expect(a).toMatchObject({ status: "failed", error: expect.stringContaining("API Error: 500") }); expect(b.attempt).toBe(0);
+  });
+
   it("40MB가 넘는 결과도 다른 컴퓨터에서 가져온다 (#397)", async () => {
     main.usage.remaining = 3; const size = 45 * 1024 * 1024;
     pc.state.reply = (chatId) => { const cwd = folder(pc, chatId); fs.writeFileSync(path.join(cwd, "big.bin"), crypto.randomBytes(size)); git(cwd, "add", "."); git(cwd, "commit", "-q", "-m", "큰 파일"); return "끝"; };

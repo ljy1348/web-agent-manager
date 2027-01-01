@@ -294,6 +294,23 @@ describe("Slack에서 일 시키기", () => {
     expect(fake.sent().slice(1).map((item) => item.body.text)).toEqual(["메신저 답"]);
   });
 
+  it("오류로 끝나면 진행 글 대신 이유를, 사용자가 멈추면 멈췄다고 올리고, 한도에 걸리면 이어서 답할 때까지 기다린다 (#400)", async () => {
+    for (const [end, expected] of [
+      [{ messages: [{ role: "assistant", kind: "turn_error", content: "API Error: 500" }] }, ["오류로 끝났습니다. API Error: 500"]],
+      [{ messages: [{ role: "system", kind: "error", content: "invalid model" }], turnEndedAt: "now" }, ["오류로 끝났습니다. invalid model"]],
+      [{ messages: [{ role: "user", kind: "text", content: "[Request interrupted by user]" }] }, ["WAM에서 작업을 멈췄습니다."]],
+      [{ messages: [], turnEndedAt: "now", turnInterrupted: true }, ["WAM에서 작업을 멈췄습니다."]],
+      [{ messages: [{ role: "system", kind: "error", content: "한도" }], turnEndedAt: "now", limitNotice: "한도" }, []],
+    ] as Array<[{ messages: object[]; turnEndedAt?: string }, string[]]>) {
+      const { fake, prompts, service, histories } = await setup("slack");
+      fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME1", user: "UALLOW1", text: "고쳐줘", ts: slackTs() }); await until(() => fake.sent().length === 1);
+      const { chatId } = prompts[0]; const createdAt = new Date().toISOString();
+      histories.set(`h${chatId}`, { ...end, turnEndedAt: end.turnEndedAt ? createdAt : null, messages: [{ role: "user", kind: "message", content: "고쳐줘" }, { role: "assistant", kind: "message", content: "먼저 보겠습니다" }, ...end.messages].map((message, index) => ({ id: String(index), createdAt, ...message })) });
+      await service.notify("completed:1", "task_failed", "", { push: { title: "", body: "", chatId } });
+      expect(fake.sent().slice(1).map((item) => item.body.text)).toEqual(expected);
+    }
+  });
+
   it("Grok의 옛 대화에 같은 글이 있어도 이번 답만 올린다 (#359)", async () => {
     const { fake, prompts, database, service, histories } = await setup("slack");
     fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME1", user: "UALLOW1", text: "계속해줘", ts: slackTs() }); await until(() => fake.sent().length === 1);

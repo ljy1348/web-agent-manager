@@ -558,6 +558,17 @@ describe("에이전트 토론", () => {
     expect(() => other.bridge.discussions.continueByUser(cancelled.discussion.id, { message: "계속" }, null)).toThrow("이어갈 수 없는");
   });
 
+  it("오류로 끝난 참가자의 진행 글이나 오류를 의견으로 쓰지 않고 이유와 함께 뺀다 (#400)", async () => {
+    const harness = createHarness(({ chatId }) => chatId === 2 ? null : "의견\n남은 쟁점: 0");
+    await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: [...two, { provider: "grok" }] }); await settle(harness, 3);
+    const createdAt = new Date().toISOString();
+    harness.append(2, { role: "assistant", content: "먼저 보겠습니다", createdAt }); harness.append(2, { role: "assistant", kind: "turn_error", content: "API Error: 500", createdAt });
+    harness.database.prepare("UPDATE chats SET busy = 0 WHERE id = 2").run(); await settle(harness);
+    const status = await harness.call("discussion.status", { sourceChatId: PARENT });
+    expect(status.discussion.status).toBe("completed"); expect(status.participants[0].droppedReason).toContain("API Error: 500"); expect(harness.stopped).toEqual([2]);
+    expect(harness.database.prepare("SELECT COUNT(*) AS count FROM discussion_turns WHERE content LIKE '%먼저 보겠습니다%' OR content LIKE '%API Error%'").get()).toEqual({ count: 0 });
+  });
+
   it("답하지 않는 참가자는 제한 시간 뒤 제외한다", async () => {
     const harness = createHarness(({ chatId }) => chatId === 2 ? null : "의견\n남은 쟁점: 0");
     await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: [...two, { provider: "grok" }] });

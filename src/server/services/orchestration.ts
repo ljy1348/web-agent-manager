@@ -16,6 +16,7 @@ import { branchCommit, changeSummary, exportBranch, headCommit, importBranch, me
 import { parseWorkRequest, type WorkRouter, type WorkRouteResult } from "./work-router";
 import { TextError, replyError, errorValue, savedText } from "../core/text-error";
 import { phrase, plainText, type Message } from "../../shared/i18n";
+import { closeDelegated, delegatedOutcome, endedWithError, type DelegationState } from "./verification-tasks";
 
 const MAX_TASKS = 20;
 // 터미널이 죽거나 한도가 끝났을 때 자동으로 다시 맡기는 횟수까지 합한 최대 시도.
@@ -49,7 +50,7 @@ interface Place { computerId: string | null; provider: Provider; accountId: numb
 interface DelegationView {
   delegation: { id: string; status: string; error?: string | null; target_chat_id: number | null; offline_since?: string | null; attention?: string | null };
   note?: string;
-  result: { response?: string } | null; question?: { id: string; question: string };
+  result: DelegationState["result"]; question?: { id: string; question: string };
 }
 
 const STOP_WAIT_MS = 30_000;
@@ -391,8 +392,10 @@ export class OrchestrationService {
     if (delegation.target_chat_id && delegation.target_chat_id !== task.chat_id) this.updateTask(task, { chat_id: delegation.target_chat_id });
     if (delegation.status === "failed") return this.recover(row, this.task(row.id, task.key)!, delegation.error ?? phrase("작업이 실패했습니다."), false);
     if (delegation.status === "completed") {
-      const response = view.result?.response ?? "";
-      if (task.turn === 0 || !task.result) this.updateTask(task, { result: response });
+      // 오류로 끝난 작업은 하다 만 것이라 합치지 않고, 멈춘 작업처럼 다시 맡기거나 실패로 둔다(#400).
+      const { answer, error } = delegatedOutcome(view.result);
+      if (error !== undefined) return this.recover(row, this.task(row.id, task.key)!, endedWithError(error), false);
+      if (task.turn === 0 || !task.result) this.updateTask(task, { result: answer });
       return this.integrate(row, this.task(row.id, task.key)!);
     }
     // 연결이 끊긴 컴퓨터에서는 작업이 계속되고 있을 수 있어 다른 곳에 다시 맡기지 않는다.
@@ -606,8 +609,7 @@ export class OrchestrationService {
       }
       if (!task.chat_id) return;
       if (task.node_id) { await this.dependencies.federation.request(task.node_id, `/chats/${task.chat_id}/stop`, "POST", {}, STOP_WAIT_MS); return; }
-      const chat = this.dependencies.database.prepare("SELECT origin, status FROM chats WHERE id = ?").get(task.chat_id) as { origin: string; status: string } | undefined;
-      if (chat?.origin === "delegation" && !["stopped", "stopping"].includes(chat.status)) await this.dependencies.sessions.stop?.(task.chat_id, null);
+      await closeDelegated(this.dependencies.database, this.dependencies.sessions, task.chat_id);
     } catch (error) { console.warn("[web-agent-manager:orchestration]", "stop-failed", { chatId: task.chat_id, error: messageOf(error) }); }
   }
 

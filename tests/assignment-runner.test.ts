@@ -282,9 +282,13 @@ describe("과제 모드 (#211)", () => {
     await expect(service.start(1, { ...input, checks: [] }, user)).rejects.toThrow("확인 항목");
     await expect(service.start(1, { ...input, type: "x" }, user)).rejects.toThrow("종류");
     database.prepare("INSERT INTO goal_runs(id, chat_id, goal, criteria, judge_provider, max_rounds, created_at) VALUES ('g', 1, 'a', 'b', 'codex', 1, 'x')").run();
-    await expect(service.start(1, input, user)).rejects.toThrow("이미 과제나 목표");
+    await expect(service.start(1, input, user)).rejects.toThrow("목표 반복을(를)");
     database.prepare("DELETE FROM goal_runs").run();
-    await begin(); await expect(service.start(1, input, user)).rejects.toThrow("이미 과제나 목표");
+    // 취약점을 고치는 채팅에도 함께 보내지 않는다(#403).
+    database.prepare("INSERT INTO security_scans(id, chat_id, settings_json, phase, created_at) VALUES ('s', 1, '{}', 'fix', 'x')").run();
+    await expect(service.start(1, input, user)).rejects.toThrow("취약점 고치기을(를)");
+    database.prepare("DELETE FROM security_scans").run();
+    await begin(); await expect(service.start(1, input, user)).rejects.toThrow("과제을(를)");
   });
 
   it("고친 확인 항목을 종류별 기본값으로 저장해 다음에 채워 준다", async () => {

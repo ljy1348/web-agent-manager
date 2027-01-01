@@ -1,13 +1,14 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { phrase } from "../../shared/i18n";
+import { phrase, plainText } from "../../shared/i18n";
 import type { AppDatabase } from "../core/database";
 import type { ServerCapacity } from "../core/server-capacity";
 import { writeAudit } from "../core/audit";
 import type { SessionManager } from "./session-manager";
 import { writeChatAttachment } from "./chat-prompt";
 import { TextError } from "../core/text-error";
+import { closeDelegated, delegatedOutcome, endedWithError, type DelegationState } from "./verification-tasks";
 
 const MAX_TOPIC_LENGTH = 50_000;
 const MIN_PARTICIPANTS = 2;
@@ -556,7 +557,7 @@ export class DiscussionService {
   private async collectTurns(id: string, round: number): Promise<void> {
     for (const turn of this.turns(id).filter((item) => item.round === round && item.status === "pending" && item.delegation_id)) {
       let delegation: { status: string; error: string | null };
-      let result: { response?: string } | null;
+      let result: DelegationState["result"];
       try {
         ({ delegation, result } = this.dependencies.getDelegation(turn.delegation_id!) as { delegation: typeof delegation; result: typeof result });
       } catch (error) {
@@ -564,9 +565,12 @@ export class DiscussionService {
         await this.dropParticipant(id, round, turn.seat, error instanceof Error ? error.message : String(error));
         continue;
       }
-      if (delegation.status === "completed" && result?.response) {
+      const { answer, error: failure } = delegatedOutcome(result);
+      if (delegation.status === "completed" && failure !== undefined) {
+        await this.dropParticipant(id, round, turn.seat, plainText(endedWithError(failure)));
+      } else if (delegation.status === "completed" && answer) {
         this.dependencies.database.prepare("UPDATE discussion_turns SET status = 'done', content = ?, open_issues = ? WHERE discussion_id = ? AND round = ? AND seat = ?")
-          .run(result.response, parseOpenIssues(result.response), id, round, turn.seat);
+          .run(answer, parseOpenIssues(answer), id, round, turn.seat);
       } else if (delegation.status === "failed") {
         await this.dropParticipant(id, round, turn.seat, delegation.error ?? "답변을 받지 못했습니다.");
       } else if (this.now() - Date.parse(turn.started_at) > TURN_TIMEOUT_MS) {
@@ -585,11 +589,8 @@ export class DiscussionService {
 
   // 토론이 만든 채팅만 닫는다. 사용자가 직접 쓰기 시작한 채팅(origin이 user로 바뀜)은 건드리지 않는다.
   private async stopParticipant(chatId: number | null): Promise<void> {
-    if (!chatId) return;
-    const chat = this.dependencies.database.prepare("SELECT origin, status FROM chats WHERE id = ?").get(chatId) as { origin: string; status: string } | undefined;
-    if (!chat || chat.origin !== "delegation" || ["stopped", "stopping"].includes(chat.status)) return;
     try {
-      await this.dependencies.sessions.stop?.(chatId, null);
+      await closeDelegated(this.dependencies.database, this.dependencies.sessions, chatId);
     } catch (error) {
       console.warn("[web-agent-manager:discussion]", "participant-stop-failed", { chatId, error: error instanceof Error ? error.message : String(error) });
     }

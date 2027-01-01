@@ -170,9 +170,9 @@ describe("GrokAdapter 기록 파싱", () => {
   });
 
   it("사용자가 멈춘 턴을 끝까지 답한 턴과 구분한다 (#339)", () => {
-    for (const [outcome, interrupted] of [["cancelled", true], ["interrupted", true], ["completed", false]] as const) {
+    for (const [outcome, interrupted] of [["cancelled", true], ["interrupted", true], ["completed", false], ["error", false]] as const) {
       const { chatHistory } = writeSession(SAMPLE_RECORDS, { events: [{ ts: "2026-08-18T03:54:00.000Z", type: "turn_started" }, { ts: "2026-08-18T03:54:20.000Z", type: "turn_ended", outcome }] });
-      expect(new GrokAdapter().parseHistoryFile(chatHistory)).toMatchObject({ turnEndedAt: "2026-08-18T03:54:20.000Z", turnInterrupted: interrupted });
+      expect(new GrokAdapter().parseHistoryFile(chatHistory)).toMatchObject({ turnEndedAt: "2026-08-18T03:54:20.000Z", turnInterrupted: interrupted, turnFailed: outcome === "error" });
     }
   });
 

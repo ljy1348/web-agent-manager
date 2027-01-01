@@ -31,6 +31,7 @@ export function fcmMessagePayload(fid: string, title: string, body: string, data
 export function fcmTitle(eventType: string): string {
   if (eventType === "wam_update_available") return "앱 업데이트";
   if (eventType === "task_completed") return "작업 완료";
+  if (eventType === "task_failed") return "작업 오류";
   if (eventType === "approval_requested") return "권한 요청";
   if (eventType === "rate_limit_hit") return "사용량 한도 도달";
   if (eventType === "limit_handover") return "다른 곳에서 이어가는 중";

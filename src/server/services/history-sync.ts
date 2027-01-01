@@ -25,7 +25,8 @@ import { canonicalPath, isInsideRoot, stripWindowsVerbatimPrefix } from "../core
 import { PROVIDER_LABELS } from "../core/provider-labels";
 import { normalizePrompt, promptsMatch } from "../core/prompt-match";
 import { restMs } from "../core/startup-progress";
-import { INTERRUPTED_BY_USER } from "./verification-tasks";
+import { runningLoop, RUNNING_LOOPS } from "./chat-loops";
+import { INTERRUPTED_BY_USER, interruptedAt, turnFailure } from "./verification-tasks";
 
 // 세션 저장소 아래의 JSONL 파일을 재귀적으로 찾는다. Task 도구로 뜬 서브에이전트 기록
 // (`<세션ID>/subagents/agent-*.jsonl`)은 내부 레코드에 자기 고유 ID 없이 부모 세션의 sessionId를
@@ -114,6 +115,8 @@ interface HeldCompletion {
   delegationIds: string[];
   // 앱 푸시 본문에 보여줄 마지막 응답 앞부분.
   excerpt: string;
+  // 답을 마치지 못하고 오류로 끝난 턴인지(#400). excerpt에 그 이유가 들어 있다.
+  failed: boolean;
   // 뒤에서 도는 작업 때문에 미룬 알림인지. 한도를 넘겨 보낼 때 아직 도는 작업이 있다고 알린다.
   background: boolean;
 }
@@ -144,11 +147,16 @@ export function completionExcerpt(messages: HistorySession["messages"]): string 
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
     if (message.role !== "assistant" || NON_REPLY_KINDS.has(message.kind)) continue;
-    const text = message.content.replace(/\s+/g, " ").trim();
-    if (!text) continue;
-    return text.length > PUSH_EXCERPT_LENGTH ? `${text.slice(0, PUSH_EXCERPT_LENGTH).trimEnd()}…` : text;
+    const text = shorten(message.content);
+    if (text) return text;
   }
   return "";
+}
+
+// 푸시 본문에 넣을 한 줄로 줄인다.
+function shorten(content: string): string {
+  const text = content.replace(/\s+/g, " ").trim();
+  return text.length > PUSH_EXCERPT_LENGTH ? `${text.slice(0, PUSH_EXCERPT_LENGTH).trimEnd()}…` : text;
 }
 
 // 발견 세션의 작업 경로가 허용된 루트 내부인지 확인한다.
@@ -296,8 +304,7 @@ export class HistorySynchronizer {
         OR id IN (SELECT chat_id FROM prompt_commands WHERE state IN ('dispatching', 'delivered', 'queued', 'delivery_unknown'))
         OR id IN (SELECT target_chat_id FROM delegations WHERE completed_at IS NULL AND status <> 'failed')
         OR id IN (SELECT source_chat_id FROM delegations WHERE completed_at IS NULL AND status <> 'failed')
-        OR id IN (SELECT chat_id FROM rate_limit_waits) OR id IN (SELECT chat_id FROM goal_runs WHERE status = 'running')
-        OR id IN (SELECT chat_id FROM assignment_runs WHERE status = 'running')
+        OR id IN (SELECT chat_id FROM rate_limit_waits) OR id IN (SELECT chat_id FROM (${RUNNING_LOOPS}))
     `).all() as Array<{ id: number; historyFile: string | null; createdAt: string }>;
     const chatIds = new Set(attention.map((chat) => chat.id));
     const files = new Set(attention.map((chat) => chat.historyFile));
@@ -930,19 +937,20 @@ export class HistorySynchronizer {
       this.approvals.closeCompletedClaudeApprovals(chatId, "Claude 응답이 완료되어 자동으로 정리되었습니다.");
     }
     this.backgroundByChat.set(chatId, { adapter, file: session.historyFile, tasks: session.backgroundTasks ?? [], endedAt: session.backgroundEndedAt ?? null, commands: session.backgroundCommands ?? [], sessionId: session.sessionId });
-    const completionEdge = decision.notifyCompletion && (!session.turnEndedAt || isTurnEndEdge);
-    // WAM이 켜지 않은 대화의 답변이 방금 끝났으면 '앱 완료'로 보여준다(#197). WAM이 막 끈 채팅과 사용자가 멈춘 답변은 뺀다.
-    if (completionEdge && notifyCompletion && chatState?.status === "stopped" && last && !INTERRUPTED_BY_USER.test(last.content)
+    // 공급자마다 끝을 다르게 남기므로 무엇으로 끝났는지는 여기서 함께 정한다(#400). 사용자가 멈춘 턴은 끝난 일이 아니고, 한도로 멈춘 턴은 한도 알림이 따로 간다.
+    const turnEdge = decision.notifyCompletion && (!session.turnEndedAt || isTurnEndEdge);
+    const completionEdge = turnEdge && !limitNotice && !session.limitNotice && !interruptedAt(session.messages, session);
+    const failure = completionEdge ? turnFailure(session.messages, session) : null;
+    // WAM이 켜지 않은 대화의 답변이 방금 끝났으면 '앱 완료'로 보여준다(#197). WAM이 막 끈 채팅은 뺀다.
+    if (completionEdge && !failure && notifyCompletion && chatState?.status === "stopped" && last
       && Date.now() > (this.lastManagedAt.get(chatId) ?? 0) + EXTERNAL_STOP_GRACE_MS) {
       const doneAt = new Date().toISOString();
       this.database.prepare("UPDATE chats SET external_busy = 0, external_done_at = ? WHERE id = ?").run(doneAt, chatId);
       this.realtime.broadcast("chat_external_busy", { chatId, busy: false, doneAt });
     }
-    if (completionEdge) {
-      this.considerCompletionNotification(chatId, session, last, notifyCompletion, chatState?.origin ?? "user");
-      // 시작 스캔의 과거 턴과 종료된 외부 채팅은 훅 대조 대상이 아니므로 실시간 주기의 실행 중 채팅만 센다.
-      if (notifyCompletion && chatState && chatState.status !== "stopped") this.hookObserver?.recordPollingTurnEnd(adapter.id, chatId);
-    }
+    if (completionEdge) this.considerCompletionNotification(chatId, session, last, notifyCompletion, chatState?.origin ?? "user", failure);
+    // 시작 스캔의 과거 턴과 종료된 외부 채팅은 훅 대조 대상이 아니므로 실시간 주기의 실행 중 채팅만 센다.
+    if (turnEdge && notifyCompletion && chatState && chatState.status !== "stopped") this.hookObserver?.recordPollingTurnEnd(adapter.id, chatId);
     return { chatId, unfinished };
   }
 
@@ -988,10 +996,11 @@ export class HistorySynchronizer {
     last: HistorySession["messages"][number] | undefined,
     notifyCompletion: boolean,
     origin: string,
+    failure: string | null,
   ): void {
     if (origin === "delegation") return;
-    // 목표를 반복하거나 과제를 진행하는 동안에는 단계마다 알리지 않고 답이 필요하거나 끝났을 때 알린다(#164, #211).
-    if (this.database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running' UNION ALL SELECT 1 FROM assignment_runs WHERE chat_id = ? AND status = 'running'").get(chatId, chatId)) return;
+    // 목표 반복, 과제, 취약점 고치기를 하는 동안에는 단계마다 알리지 않고 답이 필요하거나 끝났을 때 알린다(#164, #211, #403).
+    if (runningLoop(this.database, chatId)) return;
     const completionKey = session.turnEndedAt ?? last?.id ?? session.updatedAt;
     const held: HeldCompletion = {
       chatId,
@@ -1000,7 +1009,8 @@ export class HistorySynchronizer {
       title: session.title,
       cwd: session.cwd,
       delegationIds: [],
-      excerpt: completionExcerpt(session.messages),
+      excerpt: failure ? shorten(failure) : completionExcerpt(session.messages),
+      failed: failure !== null,
       background: this.activeBackgroundTasks(chatId).length > 0,
     };
     const open = listOpenSourceDelegations(this.database, chatId);
@@ -1053,7 +1063,7 @@ export class HistorySynchronizer {
   // 푸시·ntfy와 브라우저용 task_completed 이벤트를 함께 보낸다.
   private emitCompletion(held: HeldCompletion, summary?: { total: number; failed: number }): void {
     const lines = [
-      "AI 작업이 완료되었습니다.",
+      held.failed ? `AI 작업이 오류로 끝났습니다. ${held.excerpt}` : "AI 작업이 완료되었습니다.",
       `공급자: ${held.provider}`,
       `프로젝트: ${path.basename(held.cwd)}`,
     ];
@@ -1069,12 +1079,12 @@ export class HistorySynchronizer {
     const failed = summary && summary.failed > 0 ? ` · 위임 ${summary.failed}건 실패` : "";
     const push = {
       title: `#${held.chatId} · ${chatTitle || "제목 없음"}`,
-      body: `${provider}${failed} · ${held.excerpt || "작업이 완료되었습니다."}`,
+      body: `${provider}${failed} · ${held.failed ? "오류로 끝남: " : ""}${held.excerpt || "작업이 완료되었습니다."}`,
       chatId: held.chatId,
     };
-    void this.notifications.notify(held.eventId, "task_completed", lines.join("\n"), { push });
+    void this.notifications.notify(held.eventId, held.failed ? "task_failed" : "task_completed", lines.join("\n"), { push });
     // chat_busy:false는 도구 호출 사이 턴 종료 등 완료가 아닌 경우에도 뜨므로, 브라우저 알림은 실제
     // 완료(decision.notifyCompletion)에만 반응하도록 별도 이벤트로 분리해 보낸다.
-    this.realtime.broadcast("task_completed", { chatId: held.chatId, provider: held.provider, title: held.title });
+    this.realtime.broadcast(held.failed ? "task_failed" : "task_completed", { chatId: held.chatId, provider: held.provider, title: held.title });
   }
 }

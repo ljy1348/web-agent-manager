@@ -478,7 +478,7 @@ describe("Claude 세션 기록 파싱", () => {
     expect(adapter.detectApproval([...banner, "● 이어서 작업했습니다.", ...idle].join("\n"))).toBeNull();
   });
 
-  it("한도 오류로 끝난 턴은 완료로 알리지 않고 작업중 표시만 끈다(#172)", () => {
+  it("한도 오류로 끝난 턴도 끝난 것으로 보고, 알릴지는 기록을 맞추는 쪽이 정한다(#172, #400)", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wam-claude-limit-"));
     const file = path.join(dir, "11111111-1111-4111-8111-111111111111.jsonl");
     const base = { sessionId: "11111111-1111-4111-8111-111111111111", cwd: "/tmp/p" };
@@ -493,7 +493,7 @@ describe("Claude 세션 기록 파싱", () => {
     const session = adapter.parseHistoryFile(file)!;
     const last = session.messages.at(-1)!;
     expect(last).toMatchObject({ role: "assistant", kind: "turn_error" });
-    expect(adapter.evaluateHistorySync({ session, last, newMessages: session.messages, isTurnEnd: false })).toMatchObject({ clearBusy: true, notifyCompletion: false });
+    expect(adapter.evaluateHistorySync({ session, last, newMessages: session.messages, isTurnEnd: false })).toMatchObject({ clearBusy: true, notifyCompletion: true });
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

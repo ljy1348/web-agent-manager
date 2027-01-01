@@ -8,7 +8,11 @@ import { AgentAccountService } from "../src/server/services/agent-accounts";
 import { completionExcerpt, HistorySynchronizer, isOpenSourceDelegation } from "../src/server/services/history-sync";
 import { HistoryCache } from "../src/server/services/history-cache";
 import { ApprovalService } from "../src/server/services/approval";
+import { AntigravityAdapter } from "../src/server/providers/antigravity";
 import { ClaudeAdapter } from "../src/server/providers/claude";
+import { CodexAdapter } from "../src/server/providers/codex";
+import { GrokAdapter } from "../src/server/providers/grok";
+import type { HistorySession, ProviderAdapter } from "../src/server/providers/provider";
 import type { RealtimeHub } from "../src/server/services/realtime";
 import type { NotificationPresentation, Notifier } from "../src/server/services/notifier";
 
@@ -243,6 +247,37 @@ describe("히스토리 동기화 완료 알림 게이트", () => {
     expect(completedEvents(events)).toEqual([
       { type: "task_completed", payload: { chatId, provider: "claude", title: expect.any(String) } },
     ]);
+    database.close();
+  });
+
+  it("네 공급자 모두 정상으로 끝나면 완료, 오류로 끝나면 이유를 알리고, 멈췄거나 한도에 걸렸으면 완료로 알리지 않는다 (#400)", () => {
+    const at = "2026-12-31T00:00:00.000Z"; const said = (role: string, kind: string, content: string, index: number) => ({ id: `${index}-${content}`, role, kind, content, createdAt: at });
+    const claude = (kind: string, content: string) => ({ messages: [said("user", "text", "요청", 0), said("assistant", "text", "진행 글", 1), said(kind === "text" ? "user" : "assistant", kind, content, 2)] });
+    const other = (extra: Partial<HistorySession>, error = "") => ({ turnEndedAt: at, messages: [said("user", "text", "요청", 0), said("assistant", "text", "진행 글", 1), ...(error ? [said("system", "error", error, 2)] : [])], ...extra });
+    const cases: Array<[string, ProviderAdapter, Record<"done" | "failed" | "stopped" | "limited", object>]> = [
+      ["claude", new ClaudeAdapter("", {}), { done: claude("turn_end", "끝"), failed: claude("turn_error", "API Error: 500"), stopped: claude("text", "[Request interrupted by user]"), limited: { ...claude("turn_error", "You've hit your limit"), limitNotice: "You've hit your limit" } }],
+      ...([["codex", new CodexAdapter()], ["grok", new GrokAdapter()], ["antigravity", new AntigravityAdapter()]] as Array<[string, ProviderAdapter]>).map(([name, adapter]) => [name, adapter, {
+        done: other({}), failed: name === "grok" ? other({ turnFailed: true }) : other({}, "API Error: 500"), stopped: other({ turnInterrupted: true }), limited: other({ limitNotice: "한도" }, "한도"),
+      }] as [string, ProviderAdapter, Record<"done" | "failed" | "stopped" | "limited", object>]),
+    ];
+    for (const [provider, adapter, ends] of cases) for (const [name, session] of Object.entries(ends)) {
+      const cwd = makeDir("wam-notify-cwd-"); const { database, sync, projectId, sent, events } = buildSynchronizer(cwd); const sessionId = `${provider}-${name}`;
+      database.prepare("UPDATE chats SET provider = ? WHERE id = ?").run(provider, insertChat(database, { projectId, sessionId, historyFile: path.join(cwd, "h") }));
+      const { id } = database.prepare("SELECT id FROM agent_accounts WHERE provider = ? ORDER BY id LIMIT 1").get(provider) as { id: number };
+      (sync as unknown as { persist(...args: unknown[]): void }).persist(adapter, { provider, sessionId, cwd, title: "제목", historyFile: path.join(cwd, "h"), createdAt: at, updatedAt: at, ...session }, true, id);
+      const expected = name === "done" ? ["task_completed"] : name === "failed" ? ["task_failed"] : [];
+      expect(sent.map((item) => item.eventType), `${provider} ${name}`).toEqual(expected);
+      expect(events.filter(({ type }) => type.startsWith("task_")).map(({ type }) => type), `${provider} ${name}`).toEqual(expected);
+      if (name === "failed") expect(sent[0].presentation?.push?.body, provider).toContain(provider === "grok" ? "오류로 끝남: CLI가" : "오류로 끝남: API Error: 500");
+      database.close();
+    }
+  });
+
+  it("취약점을 고치는 동안에는 회차마다 완료를 알리지 않는다 (#403)", () => {
+    const cwd = makeDir("wam-notify-cwd-"); const { database, sync, historyRoot, projectId, sent } = buildSynchronizer(cwd);
+    const chatId = insertChat(database, { projectId, sessionId: "fixing", historyFile: writeClaudeSession(historyRoot, "fixing", cwd, true) });
+    database.prepare("INSERT INTO security_scans(id, chat_id, settings_json, phase, created_at) VALUES ('s', ?, '{}', 'fix', 'x')").run(chatId);
+    sync.syncAll(true); expect(sent).toEqual([]);
     database.close();
   });
 

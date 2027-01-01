@@ -34,7 +34,7 @@ import { buildAssignmentTranscript } from "./assignment-transcript";
 import { writeChatAttachment } from "./chat-prompt";
 import { GoalLoopService } from "./goal-loop";
 import { SecurityScanService } from "./security-scan";
-import { ComputerUnreachableError, isUnreachable, OUTDATED_COMPUTER, turnError, interruptedAt, sinceInterrupt, turnOutcome, placeOptions, type TurnOutcome, type VerificationRequest } from "./verification-tasks";
+import { ComputerUnreachableError, isUnreachable, OUTDATED_COMPUTER, turnFailure, interruptedAt, sinceInterrupt, turnOutcome, placeOptions, type TurnOutcome, type VerificationRequest } from "./verification-tasks";
 import type { DockerState } from "../../shared/work-routing";
 import { cleanDockerLeftovers, localDockerState } from "./docker";
 import { createProjectlessWorkspace } from "./projectless";
@@ -945,7 +945,7 @@ export class AgentBridge {
     if (index < 0) return null;
     const after = messages.slice(index + 1);
     // 메시지의 시각과 견주지 않는다. Grok의 답에는 앞선 질문의 시각이 들어 있고, 시각을 읽지 못하면 기록을 읽은 때가 들어간다.
-    return turnOutcome(sinceInterrupt(after).rest, Boolean(session?.turnEndedAt && Date.parse(session.turnEndedAt) >= Date.parse(since)), Boolean(session?.limitNotice || interruptedAt(after, session)));
+    return turnOutcome(sinceInterrupt(after).rest, Boolean(session?.turnEndedAt && Date.parse(session.turnEndedAt) >= Date.parse(since)), Boolean(session?.limitNotice || interruptedAt(after, session)), session);
   }
 
   // 맡긴 작업, 다른 컴퓨터의 시험, 뒤에서 도는 서브 에이전트가 남아 있으면 아직 끝난 것이 아니다.
@@ -1253,7 +1253,7 @@ export class AgentBridge {
     const interrupted = interruptedAt(resumed, session);
     const response = interrupted ? undefined : [...fresh].reverse().find((message) => message.role === "assistant" && message.kind !== "turn_error" && message.content.trim());
     // 공급자가 요청을 막는 등 오류로 끝났으면 앞의 진행 설명을 답으로 여기지 않게 이유를 함께 돌려준다(#257, #339).
-    const failure = turnError(fresh);
+    const failure = turnFailure(fresh, session);
     const turnEnd = promptIndex >= 0 ? this.delegationTurnEndedAt(session, delegation.baseline_turn_end, fresh, stop) : null;
     // 멈춘 턴이면 앞선 턴의 끝이 아니라 멈춘 때가 끝이다. 세션에 끝을 남기는 공급자는 이번 위임의 끝인지 확인된 때만 쓴다.
     const endedAt = promptIndex >= 0 && interrupted && (turnEnd || !session?.turnEndedAt) ? interrupted : turnEnd;

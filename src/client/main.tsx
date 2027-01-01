@@ -1050,6 +1050,7 @@ function App(): React.ReactElement {
         // task_completed는 실제 응답 완료에만 뜨는 별도 이벤트라(도구 호출 중간 턴 등은 제외) 그대로
         // 알림 트리거로 쓴다. rate_limit_reset은 계정 단위라 어느 채팅인지 특정하지 않는다.
         if (message.type === "task_completed") showNotification(t("작업이 완료됐습니다"), message.payload?.title || t("채팅을 확인해보세요."));
+        if (message.type === "task_failed") showNotification(t("작업이 오류로 끝났습니다"), message.payload?.title || t("채팅을 확인해보세요."));
         if (message.type === "rate_limit_reset") showNotification(t("사용량 한도가 초기화됐습니다"), t("대기 중이던 작업을 이어갑니다."));
         if (message.type === "usage_session_reset") showNotification(
           message.payload?.title || t("{name} 사용량 초기화", { name: message.payload?.windowLabel || t("세션") }),

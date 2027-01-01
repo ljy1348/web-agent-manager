@@ -1053,7 +1053,8 @@ export class CodexAdapter implements ProviderAdapter {
   evaluateHistorySync(context: HistorySyncContext): HistorySyncDecision {
     const markBusy = context.newMessages.some((message) => message.role === "user" && message.kind !== "tool_result")
       || context.newMessages.some((message) => message.role === "assistant" && message.kind === "tool_call");
-    const notifyCompletion = context.isTurnEnd && context.last?.role === "assistant" && context.last.kind !== "tool_call";
+    const { last } = context;
+    const notifyCompletion = context.isTurnEnd && (last?.role === "assistant" ? last.kind !== "tool_call" : last?.role === "system" && last.kind === "error");
     return { markBusy, clearBusy: context.isTurnEnd, notifyCompletion };
   }
 
