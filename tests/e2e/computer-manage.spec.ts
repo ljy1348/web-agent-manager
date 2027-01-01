@@ -155,3 +155,36 @@ test("설정 화면에서도 어느 컴퓨터의 설정인지 고른다 (#299)",
   await page.locator(".settings-menu").getByRole("button", { name: /브라우저 알림/ }).click();
   await expect(page.getByLabel("설정할 컴퓨터")).toHaveCount(0);
 });
+
+for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) {
+  test(`관리 화면의 채팅 상태와 검색 결과는 다른 화면과 같게 보이고 고른 글로 간다 (${device})`, async ({ page }) => {
+    await open(page, width, height);
+    const around: string[] = [];
+    const chats = Array.from({ length: 14 }, (_, index) => ({ id: 9 + index, project_id: 1, provider: ["claude", "codex", "grok", "antigravity"][index % 4], status: "running", busy: index === 1 ? 1 : 0, title: `${index + 1}번째 맥에서 결제 화면의 부가세 계산이 맞지 않는 문제를 찾아 고치기`, project_name: "부가세 신고 도우미와 결제 연동 서비스" }));
+    const messages = [{ id: "m7", role: "assistant", kind: "text", content: "멱등 키로 막았습니다.", createdAt: "2026-12-01T05:00:00.000Z" }];
+    await page.route(/\/nodes\/mac\/api\/(?:chats(?:\/search|\/9|\/9\/messages)?|approvals)(?:\?|$)/, async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.has("around")) around.push(url.searchParams.get("around")!);
+      if (url.pathname.endsWith("/approvals")) return route.fulfill({ json: { approvals: [{ id: "a", chat_id: 9, status: "pending", request_type: "permission", request_payload: "{}" }] } });
+      if (url.pathname.endsWith("/search")) return route.fulfill({ json: { terms: ["결제"], truncated: false, indexing: false, results: [{ chatId: 9, title: "결제 고치기", provider: "antigravity", projectId: 1, projectName: "shop-web", updatedAt: "2026-12-20 01:00:00", titleMatch: false, count: 1, hits: [{ messageId: "m7", role: "assistant", createdAt: "2026-12-01T05:00:00.000Z", snippet: "결제는 멱등 키로 막았습니다." }] }] } });
+      if (url.pathname.endsWith("/messages")) return route.fulfill({ json: { messages, hasMore: false, hasNewer: false } });
+      return route.fulfill({ json: url.pathname.endsWith("/9") ? { chat: chats[0] } : { chats } });
+    });
+    await page.locator(".federation-computer-card", { hasText: "작업용 맥" }).getByRole("button", { name: "관리", exact: true }).click();
+    const view = page.getByRole("region", { name: "작업용 맥 관리" });
+    await view.getByRole("tab", { name: "터미널" }).click();
+    for (const line of ["Claude · 부가세 신고 도우미와 결제 연동 서비스 · 권한 요청", "Codex · 부가세 신고 도우미와 결제 연동 서비스 · 작업중", "Antigravity · 부가세 신고 도우미와 결제 연동 서비스 · 대기중"]) await expect(view.getByText(line, { exact: true }).first()).toBeVisible();
+    expect(await noOverflow(page)).toBe(true);
+    await page.screenshot({ path: `artifacts/smallfix-manage-terminals-${device}.png` });
+
+    await view.getByRole("tab", { name: "데이터" }).click();
+    await view.getByRole("button", { name: "대화 내용에서 찾기" }).click();
+    const dialog = page.getByRole("dialog", { name: "대화 검색" });
+    await dialog.getByRole("textbox").or(dialog.getByRole("searchbox")).first().fill("결제");
+    await expect(dialog.getByText("Antigravity", { exact: true })).toBeVisible();
+    await page.screenshot({ path: `artifacts/smallfix-manage-search-${device}.png` });
+    await dialog.getByRole("button", { name: /멱등 키로 막았습니다/ }).click();
+    await expect(page.locator(".message-focused")).toContainText("멱등 키로 막았습니다.");
+    expect(around).toContain("m7");
+  });
+}

@@ -38,7 +38,8 @@ export function ConnectedComputersView({
 }: {
   nodes: ConnectedComputer[];
   onOpenWorkspace: (nodeId: string | null, options?: ComputerWorkspaceLaunch) => void;
-  onOpenChat: (nodeId: string | null, chatId: number) => void;
+  // messageId는 검색에서 고른 글이다. 그 자리로 이동한다.
+  onOpenChat: (nodeId: string | null, chatId: number, messageId?: string | null) => void;
   focus: string | null;
   onFocused: () => void;
   onAccess?: (computers: Array<{ id: string; access: ConnectionAccess }>) => void;
@@ -123,7 +124,7 @@ export function ConnectedComputersView({
 
   const managedNode = managed && nodes.find((node) => node.id === managed.id && canManage(node));
   if (managed && (managed.id === null || managedNode)) return <ComputerManageView key={managed.id ?? ""} nodeId={managed.id} name={managedNode?.name ?? MAIN_COMPUTER} onBack={() => closeManaged()}
-    onOpenChat={(chatId) => closeManaged(() => onOpenChat(managed.id, chatId))} onOpenWorkspace={(options) => closeManaged(() => onOpenWorkspace(managed.id, options))} />;
+    onOpenChat={(chatId, messageId) => closeManaged(() => onOpenChat(managed.id, chatId, messageId))} onOpenWorkspace={(options) => closeManaged(() => onOpenWorkspace(managed.id, options))} />;
 
   return <section className="content-grid federation-page">
     <div className="federation-head">

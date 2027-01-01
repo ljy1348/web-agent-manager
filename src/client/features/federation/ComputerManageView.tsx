@@ -1,13 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Search } from "lucide-react";
+import { PROVIDER_LABELS } from "../../../shared/providers";
 import { memoryUsedPercent, parseSystemSummary, type SystemSummary } from "../../../shared/computer-status";
 import { ChatSearchDialog } from "../../components/ChatSearchDialog";
 import { ComputerScopeProvider, useComputerApi } from "../../computer-scope";
+import { chatActivity } from "../../lib/approvals";
 import { bytes } from "../../lib/format";
 import { formatNumber, t } from "../../lib/i18n";
+import { stopChatTerminal } from "../../lib/stop-chat";
 import type { Json, Tab } from "../../types";
 import { CliVersions } from "../overview/CliVersions";
-import { stopChatTerminal } from "../../lib/stop-chat";
 import { ProcessTable } from "../overview/ProcessTable";
 import { TokenUsageSection } from "../overview/TokenUsageSection";
 import { UsageList } from "../overview/UsageList";
@@ -28,9 +30,13 @@ interface ComputerManageViewProps {
   nodeId: string | null;
   name: string;
   onBack(): void;
-  onOpenChat(chatId: number): void;
+  // messageId는 검색에서 고른 글이다. 그 자리로 이동한다.
+  onOpenChat(chatId: number, messageId?: string | null): void;
   onOpenWorkspace(options: { tab?: Tab; projectId?: number | null }): void;
 }
+
+// 공급자의 표시 이름
+const providerLabel = (provider: string): string => PROVIDER_LABELS[provider] ?? provider;
 
 // CPU·메모리·디스크, CLI 버전, 실행 중인 프로세스
 function StatusSection(): React.ReactElement {
@@ -80,6 +86,8 @@ function TerminalScreen({ chatId }: { chatId: number }): React.ReactElement {
 function TerminalSection({ onOpenChat }: { onOpenChat(chatId: number): void }): React.ReactElement {
   const api = useComputerApi();
   const { data, error, reload } = useComputerData<{ chats: Json[] }>("/chats?scope=active", STATUS_REFRESH_MS);
+  // 채팅의 상태는 다른 화면과 같은 함수로 정한다. 권한을 기다리는지도 보아야 한다.
+  const approvals = useComputerData<{ approvals?: Json[] }>("/approvals", STATUS_REFRESH_MS);
   const [opened, setOpened] = useState<number | null>(null);
   const chats = (data?.chats ?? []).filter((chat) => ["starting", "running", "resuming", "stopping"].includes(chat.status));
 
@@ -90,7 +98,7 @@ function TerminalSection({ onOpenChat }: { onOpenChat(chatId: number): void }): 
     {data && !chats.length && <p className="muted">{t("열려 있는 터미널이 없습니다.")}</p>}
     <ul className="computer-manage-list">{chats.map((chat) => <li key={chat.id}>
       <div className="computer-manage-row">
-        <span><b>{chat.title}</b><small>{[chat.provider, chat.project_name, chat.busy ? t("작업 중") : t("대기 중")].filter(Boolean).join(" · ")}</small></span>
+        <span><b>{chat.title}</b><small>{[providerLabel(chat.provider), chat.project_name, chatActivity(chat, approvals.data?.approvals ?? []).label].filter(Boolean).join(" · ")}</small></span>
         <div>
           <button type="button" aria-expanded={opened === chat.id} onClick={() => setOpened(opened === chat.id ? null : chat.id)}>{opened === chat.id ? t("화면 접기") : t("화면 보기")}</button>
           <button type="button" onClick={() => onOpenChat(Number(chat.id))}>{t("채팅 열기")}</button>
@@ -163,7 +171,7 @@ function DataSection({ onOpenChat, onOpenWorkspace }: Pick<ComputerManageViewPro
   const [searching, setSearching] = useState(false);
   return <>
     <div className="computer-manage-links"><button type="button" onClick={() => setSearching(true)}><Search size={16} aria-hidden="true" />{t("대화 내용에서 찾기")}</button></div>
-    {searching && <ChatSearchDialog project={null} providerLabel={(provider) => provider} onClose={() => setSearching(false)} onOpen={(chatId) => onOpenChat(chatId)} />}
+    {searching && <ChatSearchDialog project={null} providerLabel={providerLabel} onClose={() => setSearching(false)} onOpen={(chatId, messageId) => onOpenChat(chatId, messageId)} />}
     {summary.error && <p className="error-text" role="alert">{summary.error}</p>}
     {summary.data && <dl className="dash-facts computer-manage-facts">
       <div><dt>{t("프로젝트||목록")}</dt><dd>{t("{count}개", { count: summary.data.counts.projects })}</dd></div>
