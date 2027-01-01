@@ -27,8 +27,8 @@ export interface PhoneTarget { ref?: string; name?: string; x?: number; y?: numb
 export type PhoneCommand =
   // hide는 사진에서 칠해 가릴 자리다.
   | { type: "read"; screenshot: boolean; hide?: Array<PhoneElement["box"]> }
-  // label은 감사 기록에 남길 누른 것의 이름이다. 비밀번호 숫자처럼 남기면 안 되는 것은 가려서 준다.
-  | { type: "act"; action: PhoneAction; label?: string; at?: PhoneTarget; to?: PhoneTarget; text?: string; submit?: boolean; direction?: "up" | "down" | "left" | "right" };
+  // label은 감사 기록에 남길 누른 것의 이름이다. 비밀번호 숫자처럼 남기면 안 되는 것은 가려서 준다. pays는 AI가 돈이 나간다고 밝힌 것이고, 메인이 다른 컴퓨터의 조작을 더 엄하게 볼 때만 쓴다.
+  | { type: "act"; action: PhoneAction; label?: string; pays?: boolean; at?: PhoneTarget; to?: PhoneTarget; text?: string; submit?: boolean; direction?: "up" | "down" | "left" | "right" };
 export const PHONE_ACTIONS = ["tap", "long_press", "drag", "swipe", "type", "back", "home", "recents"] as const;
 export type PhoneAction = typeof PHONE_ACTIONS[number];
 

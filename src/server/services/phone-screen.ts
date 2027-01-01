@@ -42,6 +42,9 @@ function kindOf(elements: PhoneElement[], element: PhoneElement): "card" | "secr
 // 사진에서 칠해 가릴 자리. 길어서 나뉜 목록은 이름이 앞쪽에 있을 수 있어 이어서 본다.
 export const hiddenBoxes = (screen: PhoneScreen): Array<PhoneElement["box"]> => [...screen.elements, ...screen.behind ?? []].filter((item, _index, all) => kindOf(all, item) !== "").map((item) => item.box);
 
+// 사진을 줘도 되는지. 가릴 칸을 모두 찾았고, 찍은 화면의 가릴 칸이 모두 칠하게 한 자리(hide)에 있어야 한다.
+export const isCovered = (screen: PhoneScreen, hide: Array<PhoneElement["box"]>): boolean => !screen.unseen && hiddenBoxes(screen).every((box) => hide.some((item) => String(item) === String(box)));
+
 // `2 ABC`처럼 숫자 하나를 넣는 단추
 const DIGIT = /^(\d)(?:\s*[A-Z+]{1,5})?$/i;
 
@@ -56,6 +59,15 @@ function padKind({ elements }: PhoneScreen): "card" | "secret" | "" {
 
 // 비밀번호나 카드 칸의 이름에 값이 섞여 있으면 가린다. `앞 6자리`는 둔다.
 const withoutValue = (name: string): string => name.replace(/\d+(?!\d|\s*자리)(?:[\s/.-]*\d+)*/g, "[숫자]");
+
+// 다른 컴퓨터에 넘길 화면. WAM이 보이는 화면은 내용을 빼고, 비밀번호와 카드 칸은 값을 가린다.
+export function withheld(screen: PhoneScreen): PhoneScreen {
+  const { elements, behind, ...rest } = screen;
+  if (screen.wam) return { app: screen.app, package: screen.package, width: screen.width, height: screen.height, wam: true, elements: [{ role: "text", name: "WAM 화면은 연결된 컴퓨터에 보여 주지 않습니다. 다른 앱으로 가려면 back, home, recents를 쓰세요.", box: [0, 0, screen.width, screen.height], depth: 0 }] };
+  const all = [...elements, ...behind ?? []];
+  const [shown, back] = [elements, behind ?? []].map((items) => items.map((item) => kindOf(all, item) === "" ? item : { ...item, name: withoutValue(item.name), ...(item.hint ? { hint: withoutValue(item.hint) } : {}), ...(item.value ? { value: "[가림]" } : {}) }));
+  return { ...rest, elements: shown, ...(behind ? { behind: back } : {}) };
+}
 
 // 주소창에 보이는 사이트. 브라우저가 아니거나 굴려서 숨었으면 비어 있다.
 export function siteShown({ elements }: Pick<PhoneScreen, "elements">): string {
@@ -217,6 +229,25 @@ export function isSecret(command: ActCommand, screen: PhoneScreen | null): boole
   if (!screen) return false;
   const field = fieldOf(command, screen);
   return Boolean(field && kindOf(screen.elements, field) === "secret") || touched(command, screen).some((item) => DIGIT.test(item.name)) && padKind(screen) === "secret";
+}
+
+// 무엇을 누르거나 어느 칸에 쓰는지 화면에서 알 수 있는지. 그 번호가 없거나, 자리가 화면 밖이거나, 눌릴 단추에 이름이 없으면 모르는 것이다.
+export function isKnownAim(command: ActCommand, screen: PhoneScreen): boolean {
+  const { at, to } = command;
+  if (!at || command.action === "drag" && !to) return false;
+  const exists = ({ ref, x = -1, y = -1 }: PhoneTarget): boolean => ref ? screen.elements.some((item) => item.ref === ref) : x >= 0 && y >= 0 && x < screen.width && y < screen.height;
+  if (!exists(at) || to && !exists(to)) return false;
+  if (command.action === "type") return Boolean(fieldOf(command, screen));
+  if (command.action === "swipe") return true;
+  // 여럿이면 눌릴 단추에 이름이 없어 그 자리에 겹친 것을 모두 받은 것이다.
+  const found = under(screen, at); return found.some((item) => item.name || isField(item)) && (found.length === 1 || !found.some((item) => item.ref));
+}
+
+// 휴대폰이 보낸 화면이 규칙으로 볼 수 있는 모양인지
+export function isScreen(value: unknown): value is PhoneScreen {
+  const screen = value as PhoneScreen | null | undefined; const isBox = (box: unknown): boolean => Array.isArray(box) && box.length === 4 && box.every(Number.isFinite);
+  const isElements = (items: unknown): boolean => Array.isArray(items) && items.every((item: PhoneElement | null) => item !== null && typeof item === "object" && typeof item.name === "string" && typeof item.role === "string" && isBox(item.box));
+  return Boolean(screen) && typeof screen === "object" && typeof screen!.package === "string" && Number.isFinite(screen!.width) && Number.isFinite(screen!.height) && isElements(screen!.elements) && (screen!.behind === undefined || isElements(screen!.behind));
 }
 
 // 감사 기록에 남길 누른 것의 이름. 비밀번호 숫자와 인증번호는 남기지 않는다.

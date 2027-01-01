@@ -1,20 +1,77 @@
 import crypto from "node:crypto";
 import { canManage } from "../../shared/computer-status";
-import type { PhoneCaller, PhoneCheck, PhoneCommand, PhoneInfo, PhoneReply, PhoneScreen, PhoneStopListener, PhoneVerdict } from "../../shared/phones";
+import { PHONE_ACTIONS, type PhoneCaller, type PhoneCheck, type PhoneCommand, type PhoneElement, type PhoneInfo, type PhoneReply, type PhoneScreen, type PhoneStopListener, type PhoneTarget, type PhoneVerdict } from "../../shared/phones";
 import type { FederationService } from "./federation";
 import { Mailbox } from "./phone-mailbox";
 import type { PhoneHub } from "./phone-hub";
+import { isCovered, isKnownAim, isOwnScreen, isScreen, isSecret, labelOf, pressOf, withheld, type ActCommand } from "./phone-screen";
 
 const POLL_MS = 25_000;
 const GRACE_MS = 10_000;
 // 메인이 휴대폰을 깨우고 답을 받을 때까지. 메인의 제한보다 길게 둔다.
 const ANSWER_MS = 75_000;
 const CHECK_MS = 15_000;
-// 휴대폰은 5초 안에 답이 없으면 누르지 않는다.
-const VERDICT_MS = 5_000;
+// 휴대폰은 5초 안에 답이 없으면 누르지 않는다. 메인이 그 전에 까닭을 줄 수 있게 조금 짧게 기다린다.
+const VERDICT_MS = 4_000;
 const RETRY_MS = 30_000;
 // 이 기능이 없는 옛 버전이면 드물게만 다시 본다.
 const OLD_RETRY_MS = 10 * 60_000;
+
+// 메인이 다른 컴퓨터의 조작을 하지 않은 까닭. 그 컴퓨터의 AI가 읽는다.
+const REFUSED = {
+  unknown: "메인 WAM이 모르는 조작이라 하지 않았습니다. 이 컴퓨터와 메인의 WAM을 같은 버전으로 업데이트해야 할 수 있습니다.",
+  unread: "메인 WAM이 휴대폰의 지금 화면을 확인하지 못해 하지 않았습니다. 화면을 다시 읽고 시도하세요.",
+  aim: "무엇을 누르는지 메인 WAM이 화면에서 알 수 없어 하지 않았습니다. 이름이 있는 단추나 칸을 번호(ref)로 고르고, 없으면 사용자에게 휴대폰에서 직접 눌러 달라고 알리세요.",
+  own: "다른 컴퓨터의 채팅은 휴대폰의 WAM 화면을 누르거나 WAM에 글을 쓸 수 없습니다. 사용자에게 직접 해 달라고 알리세요. 다른 앱으로 가려면 back, home, recents를 쓰세요.",
+  secret: "비밀번호와 인증번호는 사용자가 휴대폰에서 직접 입력해야 합니다. 사용자에게 입력해 달라고 알리세요.",
+  payment: "다른 컴퓨터의 채팅은 휴대폰에서 결제할 수 없습니다. 다른 방법으로 우회하지 말고, 사용자에게 휴대폰에서 직접 눌러 달라고 알리세요.",
+  card: "다른 컴퓨터의 채팅은 휴대폰에 카드 정보를 넣을 수 없습니다. 사용자에게 휴대폰에서 직접 입력해 달라고 알리세요.",
+  silent: "이 컴퓨터의 WAM이 해도 되는지 제때 답하지 않아 하지 않았습니다. 계속되면 이 컴퓨터의 WAM을 메인과 같은 버전으로 업데이트해야 합니다.",
+};
+const NO_PICTURE = "가릴 칸을 모두 가렸는지 메인 WAM이 확인하지 못해 사진을 주지 않습니다. 화면을 다시 읽거나 글로 읽으세요.";
+
+// 다른 컴퓨터가 보낸 겨눈 곳에서 번호나 좌표만 남긴다.
+function targetFrom(value: unknown): PhoneTarget | undefined {
+  const { ref, x, y } = (value ?? {}) as Record<string, unknown>;
+  if (typeof ref === "string" && ref) return { ref };
+  return Number.isFinite(x) && Number.isFinite(y) ? { x: x as number, y: y as number } : undefined;
+}
+
+// 다른 컴퓨터가 보낸 일에서 아는 것만 골라 새로 만든다. 모르는 일이거나 빠진 것이 있으면 null이다.
+function commandFrom(value: unknown): PhoneCommand | null {
+  const sent = (value ?? {}) as Record<string, unknown>;
+  if (sent.type === "read") {
+    const hide = Array.isArray(sent.hide) ? sent.hide.filter((box) => Array.isArray(box) && box.length === 4 && box.every(Number.isFinite)) as Array<PhoneElement["box"]> : [];
+    return sent.screenshot === true ? { type: "read", screenshot: true, hide } : { type: "read", screenshot: false };
+  }
+  const action = PHONE_ACTIONS.find((item) => item === sent.action); if (sent.type !== "act" || !action) return null;
+  const command: ActCommand = { type: "act", action }; if (["back", "home", "recents"].includes(action)) return command;
+  command.at = targetFrom(sent.at); if (!command.at) return null;
+  if (action === "drag") { command.to = targetFrom(sent.to); if (!command.to) return null; }
+  if (action === "swipe") { command.direction = (["up", "down", "left", "right"] as const).find((item) => item === sent.direction); if (!command.direction) return null; }
+  if (action === "type") { if (typeof sent.text !== "string") return null; command.text = sent.text; command.submit = sent.submit === true; }
+  return command;
+}
+
+// 다른 컴퓨터가 시킨 조작을 지금 화면에서 해도 되는지 이 서버의 채팅과 같은 규칙으로 본다. 안 되면 까닭을 준다.
+// 결제와 카드는 묻지 않고 거절한다. 그 컴퓨터가 띄운 카드로는 사용자가 바로 이 조작을 허용했는지 메인이 알 수 없다.
+function refusalOf(command: ActCommand, screen: unknown, pays: boolean): string | null {
+  // 나가는 단추는 화면을 보지 않는다.
+  if (!command.at) return null;
+  if (!isScreen(screen)) return REFUSED.unread;
+  if (isOwnScreen(command, screen)) return REFUSED.own;
+  if (!isKnownAim(command, screen)) return REFUSED.aim;
+  if (isSecret(command, screen)) return REFUSED.secret;
+  const press = pressOf(command, screen, pays); return press && REFUSED[press.kind];
+}
+
+// 휴대폰의 답에서 다른 컴퓨터에 보일 수 있는 것만 남긴다.
+function replyFor(command: PhoneCommand, { screen, image, ...reply }: PhoneReply): PhoneReply {
+  if (!isScreen(screen)) return reply;
+  const shown = { ...reply, screen: withheld(screen) };
+  if (!image || screen.wam) return shown;
+  return command.type === "read" && command.screenshot && isCovered(screen, command.hide ?? []) ? { ...shown, image } : { ...shown, message: NO_PICTURE };
+}
 
 type RelayRequest = { phone: string; by: PhoneCaller } & ({ command: PhoneCommand } | { release: true });
 type RelayAnswer = { reply: PhoneReply } | { error: string };
@@ -116,13 +173,35 @@ export class PhoneRelay {
     // 어느 컴퓨터에서 왔는지는 그쪽이 적은 것이 아니라 물으러 간 곳으로 정한다.
     const by: PhoneCaller = { chatId: Number(request.by?.chatId) || 0, title: String(request.by?.title ?? "").slice(0, 80), userId: this.owner(node.id), ...(request.by?.user ? { user: String(request.by.user).slice(0, 80) } : {}), computer: { id: node.id, name: node.name } };
     if ("release" in request) return this.hub.release(String(request.phone), by);
-    const answer = await this.hub.send(String(request.phone), request.command, by, undefined, (screen) => this.ask(node.id, request.id, screen)).then((reply): RelayAnswer => ({ reply }), (error: Error): RelayAnswer => ({ error: error.message }));
+    const answer = await this.perform(node.id, request, by).then((reply): RelayAnswer => ({ reply }), (error: Error): RelayAnswer => ({ error: error.message }));
     await this.federation.request(node.id, "/phones/relay/answer", "POST", { main: this.id, id: request.id, answer }, 20_000);
   }
 
-  // 시킨 컴퓨터에 해도 되는지 묻는다. 답이 없으면 하지 못하게 한다.
-  private async ask(nodeId: string, id: string, screen: PhoneScreen | undefined): Promise<PhoneVerdict> {
-    const reply = await this.federation.request(nodeId, "/phones/relay/check", "POST", { main: this.id, id, screen }, VERDICT_MS);
-    return reply.status === 200 ? (JSON.parse(Buffer.from(reply.body).toString("utf8")) as { verdict: PhoneVerdict }).verdict : { go: false };
+  // 다른 컴퓨터가 시킨 일을 휴대폰에 시킨다. 누르기 바로 앞에 휴대폰이 보낸 화면으로 메인이 먼저 판단하고, 그 컴퓨터의 답은 더 막는 데만 쓴다.
+  private async perform(nodeId: string, request: { id: string; phone: string; command: PhoneCommand }, by: PhoneCaller): Promise<PhoneReply> {
+    const command = commandFrom(request.command); if (!command) throw new Error(REFUSED.unknown);
+    const pays = request.command.type === "act" && request.command.pays === true; let refused: string | null = null;
+    const reply = await this.hub.send(String(request.phone), command, by, undefined, async (screen) => {
+      if (command.type !== "act") return { go: false };
+      refused = refusalOf(command, screen, pays); if (refused) return { go: false };
+      const seen = command.at ? screen : undefined;
+      const verdict = await this.ask(nodeId, request.id, seen && withheld(seen));
+      // clock은 그 컴퓨터가 결제로 보고 허용받았다는 뜻이다.
+      refused = !verdict ? REFUSED.silent : verdict.clock === undefined ? null : REFUSED.payment;
+      if (refused || !verdict?.go) return { go: false };
+      // 감사 기록에는 그 컴퓨터가 적은 이름이 아니라 화면에 있는 이름을 남긴다.
+      command.label = labelOf(command, seen ?? null);
+      return { go: true };
+    });
+    return replyFor(command, refused && reply.status === "changed" ? { ...reply, status: "refused", message: refused, acted: false } : reply);
+  }
+
+  // 시킨 컴퓨터에 해도 되는지 묻는다. 제때 알아볼 수 있는 답이 없으면 null이다.
+  private async ask(nodeId: string, id: string, screen: PhoneScreen | undefined): Promise<PhoneVerdict | null> {
+    try {
+      const reply = await this.federation.request(nodeId, "/phones/relay/check", "POST", { main: this.id, id, screen }, VERDICT_MS);
+      const verdict = reply.status === 200 ? (JSON.parse(Buffer.from(reply.body).toString("utf8")) as { verdict?: PhoneVerdict } | null)?.verdict : undefined;
+      return typeof verdict?.go === "boolean" ? verdict : null;
+    } catch { return null; }
   }
 }

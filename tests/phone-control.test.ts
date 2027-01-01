@@ -130,6 +130,28 @@ class FakePhone {
   acts(): string[] { return this.pressed.map((request) => `${request.action} ${request.at?.name ?? `${request.at?.x},${request.at?.y}`}`); }
 }
 
+type RelayedAnswer = { reply?: PhoneReply; error?: string };
+// 메인에 일을 시키는 다른 컴퓨터. 해도 되는지 물으면 늘 정한 답(verdict)을 한다.
+function otherComputer(main: Computer, verdict: () => { status?: number; body: unknown } = () => ({ body: { verdict: { go: true } } })) {
+  const queue: unknown[] = []; const waiting = new Map<string, (answer: RelayedAnswer) => void>(); const asked: PhoneScreen[] = [];
+  const reply = (body: unknown, status = 200) => ({ status, contentType: "application/json", body: Buffer.from(JSON.stringify(body)) });
+  const request = async (_node: string, route: string, _method: string, body: { id: string; screen: PhoneScreen; answer: RelayedAnswer }) => {
+    if (route.endsWith("/next")) { for (let turn = 0; turn < 20 && !queue.length; turn += 1) await new Promise((resolve) => setTimeout(resolve, 10)); return reply({ request: queue.shift() ?? null }); }
+    if (route.endsWith("/check")) { asked.push(body.screen); const answer = verdict(); return reply(answer.body, answer.status); }
+    if (route.endsWith("/answer")) waiting.get(body.id)?.(body.answer);
+    return reply({ ok: true });
+  };
+  const node = { id: "pc", name: "윈도우", access: "full", status: "online", created_by: 1 };
+  const relay = new PhoneRelay({ list: () => [node], get: () => node, request } as unknown as ConstructorParameters<typeof PhoneRelay>[0], main.hub);
+  relay.start(); cleanups.push(() => relay.stop());
+  // 적은 그대로 메인에 시키고 답을 받는다.
+  const order = (command: unknown): Promise<RelayedAnswer> => new Promise((resolve) => { const id = `r${waiting.size}`; waiting.set(id, resolve); queue.push({ id, phone: "갤럭시", by: { chatId: 1, title: "장보기" }, command }); });
+  return { order, asked };
+}
+// 켜 둔 휴대폰 한 대가 있는 메인
+async function mainWithPhone() { const main = await computer(); const phone = FakePhone.add(main); await phone.enable(); phone.start(); return { main, phone }; }
+const tap = (ref: string, extra: object = {}): object => ({ type: "act", action: "tap", at: { ref }, ...extra });
+
 // 결제 카드가 뜨기를 기다린다.
 const card = async (computer: Computer, chatId = 1) => { await vi.waitFor(() => expect(computer.phones.state(chatId).approval).not.toBeNull()); return computer.phones.state(chatId).approval!; };
 
@@ -608,10 +630,15 @@ describe("채팅의 AI가 휴대폰을 조작하기 (#372)", () => {
     const relay = new PhoneRelay(federation, main.hub); cleanups.push(() => relay.stop()); const phone = FakePhone.add(main);
     relay.start(); await new Promise((resolve) => setTimeout(resolve, 100)); expect(pc.phones.list(1)).toEqual([]); relay.stop();
     await phone.enable(); phone.start(); relay.start(); await vi.waitFor(() => expect(pc.phones.list(1)).toHaveLength(1), 5_000);
-    phone.elements = [button(1, "결제하기")]; expect(await pc.phones.agentRead(1, { screenshot: true })).toMatchObject({ status: "ok", phone: "갤럭시", image: { data: "AAAA" } });
-    // 승인은 그 채팅이 있는 컴퓨터의 화면에서 받는다.
-    const paying = pc.phones.agentAct(1, { action: "tap", ref: "e1" }); pc.phones.approve(1, (await card(pc)).id, true, 1); expect((await paying).status).toBe("ok"); expect(main.phones.state(1).approval).toBeNull();
-    expect(phone.done.at(-1)).toMatchObject({ by: { chatId: 1, title: "장보기", computer: "윈도우" } }); expect(main.audits("phone.act")).toEqual([{ user_id: null, details: { phone: "갤럭시", chatId: 1, chat: "장보기", computer: "윈도우", user: "boss", action: "tap", target: "결제하기" } }]);
+    phone.elements = [button(1, "결제하기"), button(2, "장바구니")]; expect(await pc.phones.agentRead(1, { screenshot: true })).toMatchObject({ status: "ok", phone: "갤럭시", image: { data: "AAAA" } });
+    // 결제는 그 컴퓨터가 모두 자동 허용했어도 메인이 하지 않고, 카드도 띄우지 않는다. AI가 결제라고 밝힌 것도 같다.
+    for (const auto of [false, true]) {
+      pc.phones.setAuto(1, auto, 1);
+      for (const params of [{ ref: "e1" }, { ref: "e2", pays: true }]) expect(await pc.phones.agentAct(1, { action: "tap", ...params })).toMatchObject({ status: "refused", message: expect.stringContaining("휴대폰에서 직접") as string });
+    }
+    expect(phone.pressed).toEqual([]); expect(pc.phones.state(1).approval).toBeNull(); expect(main.phones.state(1).approval).toBeNull();
+    pc.phones.setAuto(1, false, 1); expect((await pc.phones.agentAct(1, { action: "tap", ref: "e2" })).status).toBe("ok");
+    expect(phone.done.at(-1)).toMatchObject({ by: { chatId: 1, title: "장보기", computer: "윈도우" } }); expect(main.audits("phone.act")).toEqual([{ user_id: null, details: { phone: "갤럭시", chatId: 1, chat: "장보기", computer: "윈도우", user: "boss", action: "tap", target: "장바구니" } }]);
     // 이 컴퓨터의 도구 호출이 끊긴 것은 메인이 모르지만, 휴대폰이 묻는 것에 이 컴퓨터가 안 된다고 답한다.
     const gone = new AbortController(); const pressed = phone.pressed.length; phone.beforeCheck = () => gone.abort(); await expect(pc.phones.agentAct(1, { action: "home" }, gone.signal)).rejects.toThrow(); await new Promise((resolve) => setTimeout(resolve, 300)); expect(phone.pressed).toHaveLength(pressed); phone.beforeCheck = () => undefined;
     // 휴대폰에서 멈춘 것은 그 컴퓨터의 채팅에 전한다.
@@ -622,6 +649,59 @@ describe("채팅의 AI가 휴대폰을 조작하기 (#372)", () => {
     const session = createWebSession(pc.database, pc.config, 1)!;
     expect((await fetch(`${pc.url}/api/phones/relay/next`, { method: "POST", headers: { "content-type": "application/json", cookie: `web_agent_manager_session=${session.token}`, "x-csrf-token": session.csrfToken }, body: "{}" })).status).toBe(403);
   }, 20_000);
+
+  it("다른 컴퓨터의 결제와 카드 입력은 그 컴퓨터가 된다고 해도 메인이 거절하고, 메인의 채팅은 허용받아 누른다", async () => {
+    const { main, phone } = await mainWithPhone(); const pc = otherComputer(main);
+    phone.elements = [button(1, "28,000원 결제"), { role: "text", name: "카드번호", box: box(2), depth: 1 }, button(3, "", { role: "edit" }), button(4, "확인")];
+    const pays = { status: "refused", acted: false, message: expect.stringContaining("결제할 수 없습니다") as string };
+    for (const command of [tap("e1"), tap("e4", { pays: true }), { type: "act", action: "tap", at: { x: 500, y: 150 } }, { type: "act", action: "long_press", at: { ref: "e1" } }, { type: "act", action: "swipe", direction: "right", at: { ref: "e1" } }, { type: "act", action: "drag", at: { ref: "e4" }, to: { ref: "e1" } }]) expect((await pc.order(command)).reply).toMatchObject(pays);
+    expect((await pc.order({ type: "act", action: "type", at: { ref: "e3" }, text: "4111" })).reply).toMatchObject({ status: "refused", message: expect.stringContaining("카드 정보") as string });
+    expect(phone.pressed).toEqual([]); expect(pc.asked).toEqual([]); expect(main.audits("phone.act")).toEqual([]);
+    expect((await pc.order(tap("e4"))).reply?.status).toBe("ok"); expect(phone.pressed).toHaveLength(1);
+    main.hub.release("갤럭시", { chatId: 1, title: "", userId: 1, computer: { id: "pc", name: "윈도우" } });
+    await main.phones.agentRead(1, {}); const paying = main.phones.agentAct(1, { action: "tap", ref: "e1" }); main.phones.approve(1, (await card(main)).id, true, 1); expect((await paying).status).toBe("ok"); expect(phone.pressed).toHaveLength(2);
+  });
+
+  it("그 컴퓨터가 결제로 허용받았다고 답한 조작도 메인이 거절한다", async () => {
+    const { main, phone } = await mainWithPhone(); const pc = otherComputer(main, () => ({ body: { verdict: { go: true, clock: "x" } } }));
+    expect((await pc.order(tap("e2"))).reply).toMatchObject({ status: "refused", message: expect.stringContaining("결제할 수 없습니다") as string }); expect(phone.pressed).toEqual([]);
+  });
+
+  it("다른 컴퓨터는 WAM 화면을 누르거나 쓰지 못하고 내용도 받지 못하지만, 굴리고 나갈 수는 있다", async () => {
+    const { main, phone } = await mainWithPhone(); const pc = otherComputer(main); phone.extra = { wam: true }; phone.elements = [button(1, "채팅 입력", { role: "edit" }), button(2, "허용")];
+    for (const command of [tap("e2"), { type: "act", action: "tap", at: { x: 500, y: 250 } }, { type: "act", action: "type", at: { ref: "e1" }, text: "안녕", submit: true }, { type: "act", action: "drag", at: { ref: "e1" }, to: { ref: "e2" } }]) expect((await pc.order(command)).reply).toMatchObject({ status: "refused", message: expect.stringContaining("WAM 화면") as string });
+    expect(phone.pressed).toEqual([]);
+    for (const command of [{ type: "read", screenshot: false }, { type: "read", screenshot: true, hide: [] }]) { const { reply } = await pc.order(command); expect(reply).toMatchObject({ status: "ok", screen: { wam: true } }); expect(reply?.image).toBeUndefined(); expect(JSON.stringify(reply)).not.toMatch(/채팅 입력|허용/); }
+    expect((await pc.order({ type: "act", action: "swipe", direction: "up", at: { x: 500, y: 1000 } })).reply?.status).toBe("ok"); expect((await pc.order({ type: "act", action: "home" })).reply?.status).toBe("ok"); expect(JSON.stringify(pc.asked)).not.toMatch(/채팅 입력|허용/);
+  });
+
+  it("다른 컴퓨터는 비밀번호와 인증번호를 넣지 못하고, 가릴 칸의 값과 그 칸이 보이는 사진을 받지 못한다", async () => {
+    const { main, phone } = await mainWithPhone(); const pc = otherComputer(main);
+    phone.elements = [button(1, "", { role: "edit", hint: "비밀번호", secret: true, value: "hunter2" }), button(2, "", { role: "edit", hint: "인증번호", value: "493817" }), button(3, "메모", { role: "edit", value: "우유" })];
+    for (const at of [{ ref: "e1" }, { ref: "e2" }, { x: 500, y: 150 }]) expect((await pc.order({ type: "act", action: "type", at, text: "1234" })).reply).toMatchObject({ status: "refused", message: expect.stringContaining("비밀번호와 인증번호") as string });
+    const read = await pc.order({ type: "read", screenshot: false }); expect(JSON.stringify(read)).not.toMatch(/hunter2|493817/); expect(JSON.stringify(read)).toContain("우유");
+    const open = await pc.order({ type: "read", screenshot: true, hide: [box(1)] }); expect(open.reply?.image).toBeUndefined(); expect(open.reply?.message).toContain("사진을 주지 않습니다");
+    expect((await pc.order({ type: "read", screenshot: true, hide: [box(1), box(2)] })).reply?.image).toBeDefined();
+    expect((await pc.order({ type: "act", action: "type", at: { ref: "e3" }, text: "빵" })).reply?.status).toBe("ok"); expect(JSON.stringify(pc.asked)).not.toMatch(/hunter2|493817/); expect(phone.pressed).toHaveLength(1);
+    phone.elements = [{ role: "text", name: "결제 비밀번호", box: box(0), depth: 1 }, ...Array.from({ length: 10 }, (_, index) => button(index + 1, String(index)))];
+    expect((await pc.order(tap("e5"))).reply?.status).toBe("refused"); expect(phone.pressed).toHaveLength(1);
+  });
+
+  it("메인은 다른 컴퓨터가 적은 종류와 이름을 믿지 않고, 모르는 일이나 모르는 자리는 하지 않는다", async () => {
+    const { main, phone } = await mainWithPhone(); const pc = otherComputer(main); phone.elements = [button(1, "결제하기"), button(2, "장바구니"), button(3, "")];
+    expect((await pc.order({ type: "act", action: "tap", at: { ref: "e1", name: "검색", x: 500, y: 250 }, label: "검색" })).reply?.status).toBe("refused");
+    for (const command of [undefined, { type: "release" }, { type: "tap", at: { ref: "e2" } }, { type: "act", action: "install" }, { type: "act", action: "tap" }, { type: "act", action: "tap", at: { x: "1", y: 2 } }, { type: "act", action: "type", at: { ref: "e2" } }, { type: "act", action: "drag", at: { ref: "e2" } }]) expect((await pc.order(command)).error).toContain("모르는 조작");
+    for (const command of [tap("e9"), tap("e3"), { type: "act", action: "tap", at: { x: 500, y: 1900 } }, { type: "act", action: "tap", at: { x: 5_000, y: 250 } }, { type: "act", action: "type", at: { ref: "e2" }, text: "a" }]) expect((await pc.order(command)).reply).toMatchObject({ status: "refused", message: expect.stringContaining("알 수 없어") as string });
+    phone.elements = [button(2, "장바구니"), { ref: "e4", role: "button", box: box(4), depth: 1 } as PhoneElement]; expect((await pc.order(tap("e2"))).reply).toMatchObject({ status: "refused", message: expect.stringContaining("확인하지 못해") as string });
+    expect(phone.pressed).toEqual([]); phone.elements = [button(2, "장바구니")]; expect((await pc.order(tap("e2", { label: "검색" }))).reply?.status).toBe("ok"); expect(main.audits("phone.act").map((row) => row.details.target)).toEqual(["장바구니"]);
+  });
+
+  it("그 컴퓨터가 안 된다고 하거나, 제때 답하지 않거나, 알아볼 수 없게 답하면 누르지 않고 까닭을 알린다", async () => {
+    const { main, phone } = await mainWithPhone(); let verdict = (): { status?: number; body: unknown } => ({ body: { verdict: { go: false } } }); const pc = otherComputer(main, () => verdict());
+    expect((await pc.order(tap("e2"))).reply?.status).toBe("changed");
+    for (const answer of [() => { throw new Error("timeout"); }, () => ({ status: 404, body: {} }), () => ({ body: {} }), () => ({ body: null }), () => ({ body: { verdict: { go: "yes" } } })]) { verdict = answer; expect((await pc.order(tap("e2"))).reply).toMatchObject({ status: "refused", message: expect.stringContaining("제때 답하지 않아") as string }); }
+    expect(phone.pressed).toEqual([]);
+  });
 
   it("허용한 뒤나 기다리는 사이에 겨눈 것이 바뀌었으면 누르지 않는다", async () => {
     const main = await computer(); const phone = FakePhone.add(main); await phone.enable(); phone.start(); phone.elements = [button(1, "결제하기"), button(2, "다음")]; await main.phones.agentRead(1, {});

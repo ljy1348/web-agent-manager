@@ -5,7 +5,7 @@ import type { AppDatabase } from "../core/database";
 import { TextError } from "../core/text-error";
 import { readCliPromptSettings } from "./cli-prompt-automation";
 import { PHONE_IDLE_MS, type PhoneHub } from "./phone-hub";
-import { CLOCK, commandOf, hiddenBoxes, isOwnScreen, isSecret, labelOf, pressOf, sameAim, samePress, siteShown, snapshot, typesFirst, type ActCommand, type Press } from "./phone-screen";
+import { CLOCK, commandOf, hiddenBoxes, isCovered, isOwnScreen, isSecret, labelOf, pressOf, sameAim, samePress, siteShown, snapshot, typesFirst, type ActCommand, type Press } from "./phone-screen";
 import { isReadOnlyChat } from "./project-profile-launch";
 import { ToolApprovals, waitingText, type Ticket } from "./tool-approvals";
 
@@ -28,10 +28,6 @@ export interface ChatPhoneDependencies { database: AppDatabase; sources: PhoneSo
 const BROWSER = /chrome|browser|firefox|fennec|opera|emmx|brave|whale|duckduckgo|vivaldi/i;
 // 다른 페이지로 넘어갈 수 있는 조작인지. 굴리거나 글만 넣은 것으로는 넘어가지 않는다.
 const leaves = (command: PhoneCommand): boolean => command.type === "act" && command.action !== "swipe" && !(command.action === "type" && !command.submit);
-
-type Box = [number, number, number, number];
-// all에 some이 모두 들어 있는지
-const holds = (all: Box[], some: Box[]): boolean => some.every((box) => all.some((item) => String(item) === String(box)));
 
 // 채팅의 AI가 휴대폰을 읽고 조작한다(#372). 결제와 카드 입력만 사용자에게 묻고, 멈추면 다시 시킬 때까지 하지 않는다.
 export class ChatPhoneService {
@@ -81,7 +77,7 @@ export class ChatPhoneService {
     for (let turn = 0; turn < 3; turn += 1) {
       const hide = hiddenBoxes(seen); const reply = await this.send(link, { type: "read", screenshot: true, hide }, stop);
       if (reply.status !== "ok" || !reply.screen || !reply.image) return reply;
-      if (!reply.screen.unseen && holds(hide, hiddenBoxes(reply.screen))) return reply;
+      if (isCovered(reply.screen, hide)) return reply;
       seen = reply.screen;
     }
     return { status: "ok", screen: seen, message: "화면이 계속 움직여 가릴 칸을 정하지 못해 사진을 주지 않습니다. 멈춘 뒤 다시 읽으세요." };
@@ -104,7 +100,7 @@ export class ChatPhoneService {
         const press = pressOf(command, same, pays);
         // 처음에는 휴대폰에 바로 묻는다. 카드는 AI가 읽은 지난 화면이 아니라 누르기 바로 앞에 읽은 화면으로 만든다.
         if (turn && press && !this.isAllowed(link, press)) { const waiting = await this.ask(link, press, stop); if (waiting) return waiting; }
-        const { reply, again } = await this.press(link, { ...command, label: labelOf(command, link.screen) }, seen, press, pays, stop);
+        const { reply, again } = await this.press(link, { ...command, label: labelOf(command, link.screen), ...(pays ? { pays } : {}) }, seen, press, pays, stop);
         if (!again) return this.answer(link, split && reply.status === "ok" ? { ...reply, message: "글만 넣고 확인은 누르지 않았습니다. 결제하는 화면이라 넣은 뒤의 금액을 사용자가 봐야 합니다. 화면을 확인하고 결제 단추를 누르거나, 같은 글로 submit을 다시 시키세요." } : reply);
       }
       throw new Error("화면이 계속 바뀌어 하지 않았습니다. 다시 읽고 확인하세요.");
