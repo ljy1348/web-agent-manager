@@ -73,6 +73,25 @@ describe("CLI 인증 상태 캐시", () => {
     expect(calls.sort()).toEqual(["agy", "claude", "codex", "gh", "grok"]);
   });
 
+  // 다른 컴퓨터의 로그인을 가져온 뒤다. 전에는 계정 번호가 없는 GitHub만 다시 확인했다.
+  it.each(["claude", "codex", "grok", "antigravity", "github"] as const)("%s의 기본 계정을 다시 확인해 화면에 알린다", async (provider) => {
+    let signedIn = false;
+    const events: Array<{ type: string; payload: any }> = [];
+    const manager = new CliAuthManager(config(), realtime(events), accounts(), {
+      findExecutable: (command) => `/usr/local/bin/${command}`,
+      commandSucceeds: async () => signedIn,
+      commandOutput: async () => signedIn ? 'You are logged in with grok.com. {"loggedIn": true, "status": "SUCCESS"}' : "You are not authenticated.",
+      spawn: () => { throw new Error("호출되면 안 됩니다."); },
+    });
+    const status = async () => (await manager.status()).providers.find((item) => item.provider === provider)!;
+    expect((await status()).authenticated).toBe(false);
+    signedIn = true;
+    events.length = 0;
+    await manager.refreshDefault(provider);
+    expect((await status()).authenticated).toBe(true);
+    expect(events).toEqual([{ type: "cli_auth_changed", payload: expect.objectContaining({ provider }) }]);
+  });
+
   // grok은 로그인하지 않아도 상태 명령이 정상 종료하고 본문에만 미인증 문구를 찍는다. 종료 코드만
   // 보면 항상 "로그인됨"으로 잘못 표시되므로 출력으로 판정해야 한다.
   it("grok은 종료 코드가 아니라 상태 명령 출력으로 로그인 여부를 판정한다", async () => {
