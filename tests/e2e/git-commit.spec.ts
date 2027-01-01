@@ -28,6 +28,8 @@ test("커밋이 취소되면 이유를 알리고 메시지를 남기며, 색인�
     await route.fulfill({ json: pathname in responses ? responses[pathname] : {} });
   });
 
+  // 변경 파일을 펼치는 단추는 좁은 화면에만 있다.
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await page.getByRole("button", { name: "GitHub", exact: true }).click();
   await page.getByRole("button", { name: /변경 파일 · 커밋/ }).click();
