@@ -107,6 +107,42 @@ for (const [device, width, height] of DEVICES) {
   });
 }
 
+test("지침을 저장하고 바로 화면을 떠나도 실패와 그 사이 바뀐 것을 알린다 (#398)", async ({ page }) => {
+  const answers: Array<{ status: number; json: unknown }> = [];
+  const saved: string[] = [];
+  let release: () => void = () => undefined;
+  await open(page, "/?tab=instructions", 1440, 900, {
+    "/instructions": async (route) => {
+      if (route.request().method() !== "PUT") return { exists: true, content: "처음 글", modifiedAt: "2027-01-01T00:00:00.000Z" };
+      saved.push(route.request().postDataJSON().content);
+      if (saved.length < 4) await new Promise<void>((resolve) => { release = resolve; });
+      await route.fulfill(answers.shift() ?? { status: 200, json: { saved: true, modifiedAt: "2027-01-01T00:00:09.000Z" } });
+      return undefined;
+    },
+  });
+  const messages: string[] = [];
+  page.on("dialog", (dialog) => { messages.push(dialog.message()); void dialog.accept(); });
+  // 저장하는 동안에는 다른 파일을 고르지 못한다.
+  const leaveWhileSaving = async (content: string): Promise<void> => {
+    await page.locator("textarea.code-editor").fill(content);
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect(page.getByLabel("지침", { exact: true })).toBeDisabled();
+    await expect(page.getByLabel("범위", { exact: true })).toBeDisabled();
+    await page.getByRole("button", { name: "도구", exact: true }).first().click();
+    await expect(page.locator("textarea.code-editor")).toHaveCount(0);
+    release();
+  };
+  answers.push({ status: 500, json: { error: "디스크가 가득 찼습니다." } });
+  await leaveWhileSaving("첫 글");
+  await expect.poll(() => messages).toEqual(["AGENTS.md: 저장하지 못했습니다.\n디스크가 가득 찼습니다."]);
+  await page.goBack();
+  await expect(page.locator("textarea.code-editor")).toHaveValue("처음 글");
+  answers.push({ status: 409, json: { error: "편집하는 사이 파일이 바뀌었습니다." } });
+  await leaveWhileSaving("둘째 글");
+  await expect.poll(() => messages.at(-1)).toContain("내 편집으로 덮어쓸까요?\nAGENTS.md");
+  await expect.poll(() => { release(); return saved; }).toEqual(["첫 글", "둘째 글", "둘째 글"]);
+});
+
 test("시각을 알려 주지 않는 이전 버전 컴퓨터의 지침도 전처럼 저장한다 (#398)", async ({ page }) => {
   let saved: Record<string, unknown> | null = null;
   await open(page, "/?tab=instructions", 1440, 900, {

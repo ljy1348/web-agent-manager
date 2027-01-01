@@ -461,7 +461,7 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
       const saved = await saveUnlessChanged<Json, string | undefined>({
         name: preview.path,
         base: editBase,
-        active: stillEditing,
+        draftKept: () => !stillEditing(),
         // 덮어쓸지 묻는 사이 더 쓴 글까지 함께 저장한다. 묻지 않기로 하면 쓰던 글은 남아 있어 다시 열 때 바뀌었다고 알린다(#308).
         put: (modifiedAt) => {
           if (stillEditing()) content = editingNow.current?.draft ?? content;

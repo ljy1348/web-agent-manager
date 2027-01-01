@@ -58,7 +58,8 @@ export function InstructionsView({ project, chat, canManage = false }: { project
       const saved = await saveUnlessChanged<Json, string | null | undefined>({
         name,
         base: shown.base,
-        active,
+        // 이 화면은 쓰던 글을 남기지 않으므로, 떠난 뒤에도 묻고 실패를 알린다.
+        draftKept: () => false,
         put: (modifiedAt) => {
           if (active()) content = now.current!.shown!.content;
           return call("/instructions", { method: "PUT", body: JSON.stringify({ scope, name, projectId: project?.id, chatId: chat?.id, content, modifiedAt }) });
@@ -69,7 +70,8 @@ export function InstructionsView({ project, chat, canManage = false }: { project
       setOpened((current) => current?.id === id ? { ...current, base: saved.modifiedAt } : current);
       setStatus(now.current?.shown?.content === content ? t("저장했습니다.") : t("저장했습니다. 그 뒤에 쓴 글은 아직 저장하지 않았습니다."));
     } catch (error) {
-      if (active()) setStatus(failure(error, t("저장하지 못했습니다.")));
+      const message = failure(error, t("저장하지 못했습니다."));
+      if (active()) setStatus(message); else window.alert(`${name}: ${t("저장하지 못했습니다.")}\n${message}`);
     } finally {
       setSaving(false);
     }
@@ -88,7 +90,7 @@ export function InstructionsView({ project, chat, canManage = false }: { project
     }
   }
   return <><SharedMemoryPanel key={project?.id ?? 0} project={project?.projectless ? null : project} canManage={canManage} /><section className="panel editor-panel"><div className="section-head"><div><h2>{t("지침")}</h2><p>{t("AI가 작업 전에 읽는 지침 파일을 고칩니다. 프로젝트의 AGENTS.md는 Codex, agy, Grok이 함께 읽습니다. 끈 공급자의 파일은 숨깁니다.")}</p></div><div className="action-row"><button type="button" onClick={() => void unifyInstructions()} disabled={!selectable || saving}>{t("AGENTS.md 공통화")}</button><button type="button" className="primary" onClick={() => void save()} disabled={!shown || saving}>{saving ? t("저장 중...") : t("저장")}</button></div></div>
-    <div className="editor-toolbar"><select aria-label={t("범위")} value={scope} onChange={(event) => { setStatus(""); setScope(event.target.value); setName(catalog[event.target.value]?.[0] ?? "AGENTS.md"); }}><option value="project">{t("프로젝트")}</option><option value="global">{t("전역")}</option></select><select aria-label={t("지침")} value={name} onChange={(event) => { setStatus(""); setName(event.target.value); }}>{(catalog[scope] || []).map((item: string) => <option key={item}>{item}</option>)}</select>{status && <span className="inline-status" role="status">{status}</span>}</div>
+    <div className="editor-toolbar"><select aria-label={t("범위")} value={scope} disabled={saving} onChange={(event) => { setStatus(""); setScope(event.target.value); setName(catalog[event.target.value]?.[0] ?? "AGENTS.md"); }}><option value="project">{t("프로젝트")}</option><option value="global">{t("전역")}</option></select><select aria-label={t("지침")} value={name} disabled={saving} onChange={(event) => { setStatus(""); setName(event.target.value); }}>{(catalog[scope] || []).map((item: string) => <option key={item}>{item}</option>)}</select>{status && <span className="inline-status" role="status">{status}</span>}</div>
     {loadError && <div className="error" role="alert">{loadError} <button type="button" onClick={() => setReload((count) => count + 1)}>{t("다시 시도")}</button></div>}
     <textarea className="code-editor" aria-label={t("{name} 내용 편집", { name })} value={shown?.content ?? ""} disabled={!shown} placeholder={selectable && !shown && !loadError ? t("불러오는 중...") : undefined} onChange={(event) => { const content = event.target.value; setOpened((current) => current && { ...current, content }); }} spellCheck={false} />
   </section></>;
