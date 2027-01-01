@@ -1067,7 +1067,7 @@ function App(): React.ReactElement {
           setChats((items: Json[]) => items.map(patch));
           setChat((currentChat: Json | null) => currentChat ? patch(currentChat) : currentChat);
         }
-        if (["chat_busy", "chat_status", "chat_deleted", "chat_external_busy", "chat_title", "chat_workspace"].includes(message.type)) refreshActiveChats();
+        if (["chat_busy", "chat_status", "chat_deleted", "chat_delete_failed", "chat_external_busy", "chat_title", "chat_workspace"].includes(message.type)) refreshActiveChats();
         // task_completed는 실제 응답 완료에만 뜨는 별도 이벤트라(도구 호출 중간 턴 등은 제외) 그대로
         // 알림 트리거로 쓴다. rate_limit_reset은 계정 단위라 어느 채팅인지 특정하지 않는다.
         if (message.type === "task_completed") showNotification(t("작업이 완료됐습니다"), message.payload?.title || t("채팅을 확인해보세요."));
@@ -1609,7 +1609,7 @@ function App(): React.ReactElement {
     setAllProjectActiveChats((items: Json[]) => items.filter((item) => !gone.has(item.id)));
     if (chat && gone.has(chat.id)) clearMessages();
     // 답이 늦었으면 그 사이 삭제에 실패해 되돌아온 채팅이 있을 수 있어 실제 목록으로 맞춘다(#308).
-    if (uncertain) void refetchChats().catch(() => undefined);
+    if (uncertain) { void refetchChats().catch(() => undefined); refreshActiveChats(); }
     return deleted;
   }
   // 되돌린 채팅을 AI가 앞 대화까지 기억하며 이어 갈 수 있는지와, 권한 설정을 알 수 없는 백업인지 돌려준다.

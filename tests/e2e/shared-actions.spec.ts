@@ -177,7 +177,7 @@ test("실시간 연결이 다시 이어지면 놓친 목록과 승인과 사용�
 test("쉬던 채팅이 오류로 꺼지거나 지워지면 답변 필요 목록을 다시 받는다", async ({ page }) => {
   const { requests, sockets } = await open(page, "/?chat=1", 1440, 900);
   await expect(page.getByText("준비됐습니다.")).toBeVisible();
-  for (const [type, payload] of [["chat_status", { chatId: 5, status: "error", error: "CLI가 꺼졌습니다." }], ["chat_deleted", { chatId: 6, reason: "delete_requested" }]] as const) {
+  for (const [type, payload] of [["chat_status", { chatId: 5, status: "error", error: "CLI가 꺼졌습니다." }], ["chat_deleted", { chatId: 6, reason: "delete_requested" }], ["chat_delete_failed", { chatId: 6, title: "채팅 6", message: "커밋하지 않은 변경" }]] as const) {
     await page.waitForTimeout(3_500);
     requests.length = 0;
     sockets.at(-1)!.send(JSON.stringify({ type, payload }));
