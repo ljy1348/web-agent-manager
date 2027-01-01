@@ -60,7 +60,7 @@
 .list-title { min-height: 0; flex-wrap: nowrap; margin: 0 0 6px; padding: 0; border: 0; }
 .new-chat-menu { flex: 1; min-width: 0; }
 .new-chat-menu .action-menu-trigger { display: flex; width: 100%; min-height: 40px; align-items: center; justify-content: space-between; padding: 0 12px; border: 1px solid var(--border); background: #fff; font-size: 15px; font-weight: 700; }
-.list-title .chat-select-toggle { min-height: 40px; flex: none; padding: 0 10px; border: 0; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; }
+.list-title .chat-select-toggle { min-height: 40px; flex: none; padding: 0 6px; border: 0; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; }
 .active-chats-group { gap: 0; margin: 0; padding: 0 0 6px; border: 0; border-bottom: 1px solid var(--side-line); border-radius: 0; background: transparent; }
 .active-chats-head, .chat-group-head { min-height: 32px; gap: 6px; padding: 8px 8px 4px; border: 0; background: transparent; color: var(--muted); font-family: inherit; font-size: 13px; font-weight: 500; line-height: 1.4; }
 .active-chats-head b, .chat-group-head b { flex: none; max-width: 80%; color: inherit; font-weight: 500; }
