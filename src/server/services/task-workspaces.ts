@@ -686,12 +686,17 @@ function rawChanges(output: string): RawChange[] {
   });
 }
 
+// 검사할 코드(source, 없으면 지금 폴더)가 이 커밋이거나 이 커밋에서 이어진 것인지 본다.
+export async function comesAfter(cwd: string, commit: string, source: string | null = null): Promise<boolean> {
+  return git(cwd, ["merge-base", "--is-ancestor", assertCommit(commit), source ?? "HEAD"]).then(() => true, () => false);
+}
+
 // 바뀐 곳만 볼 때 견줄 커밋을 찾는다. 지난 검사 때 커밋이 먼저고, 없으면 기본 브랜치와 갈라진 곳이다. 바뀐 것이 없으면 null이다.
 export async function changeBase(cwd: string, previous: string | null, source: string | null = null): Promise<string | null> {
   const head = await headCommit(cwd, source ?? "HEAD");
   if (!head) return null;
   const dirty = !source && (await uncommittedFiles(cwd)).length > 0;
-  if (previous && await git(cwd, ["merge-base", "--is-ancestor", assertCommit(previous), head]).then(() => true, () => false)) return previous !== head || dirty ? previous : null;
+  if (previous && await comesAfter(cwd, previous, head)) return previous !== head || dirty ? previous : null;
   for (const branch of ["origin/HEAD", "origin/main", "origin/master", "main", "master"]) {
     const base: string | null = await git(cwd, ["merge-base", branch, head]).catch(() => null);
     if (base && base !== head) return base;

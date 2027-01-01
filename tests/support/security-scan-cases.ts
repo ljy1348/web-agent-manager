@@ -811,7 +811,7 @@ export function securityScanCases(part: number): void {
       expect(parseDeclined(json({ declined: "할 수 없습니다.", findings: [] }))).toBe("할 수 없습니다.");
       for (const value of [{ findings: [] }, { declined: "일부만", findings: [finding("하나")] }, { declined: "", findings: [] }]) expect(parseDeclined(json(value))).toBeNull();
       for (const answer of ["", "찾지 못했습니다.", "```json\n{깨짐\n```", json([1])]) expect(parseFindings(answer)).toBeNull();
-      expect(parseMap(MAP, 1)?.areas).toHaveLength(1);
+      expect(parseMap(MAP, 1)).toMatchObject({ areas: [{ name: "권한" }], dropped: ["주입"] }); expect(parseMap(MAP, 2)?.dropped).toEqual([]);
       expect(parseMap(json({ areas: [] }), 3)).toBeNull();
       expect(parseJudgements(json({ results: [{ id: 1, verdict: "confirmed" }, { id: 2, verdict: "아마" }] }), ["confirmed"])).toMatchObject([{ id: 1, severity: null }]);
     });
@@ -1219,6 +1219,33 @@ export function securityScanCases(part: number): void {
       expect(latest().settings).toMatchObject({ scope: "recent", base: missed ? whole : partial });
       const copy = temporary(); await checkoutBundleFile(copy, "check", requests[6].bundle);
       expect(git(copy, "diff", "--name-only", "HEAD~1", "HEAD").split("\n")).toEqual(missed ? ["src/b.ts", "src/c.ts"] : ["src/c.ts"]);
+    });
+
+    it("정한 수보다 많이 나눈 분야는 보지 못한 곳으로 알리고, 그 검사를 다음 '최근 변경' 검사의 기준으로 쓰지 않는다 (#433)", async () => {
+      const { database, requests, start, reply, latest } = setup(16); await start();
+      await reply(1, json({ overview: "주문 서버", areas: [..."가나다라"].map((name) => ({ name, focus: `${name} 폴더` })).concat([{ name: "마", focus: "" }]) }));
+      for (let index = 1; index < requests.length; index += 1) await reply(index + 1, json({ covered: "맡은 곳", findings: [] }));
+      expect(requests).toHaveLength(4); expect(latest().status).toBe("done"); expect(latest().notes.filter((note) => note.startsWith("일부만"))).toEqual(["일부만 검사했습니다. 보지 못한 곳: 라, 마"]);
+      expect(JSON.parse(database.prepare("SELECT settings_json FROM security_scans").pluck().get() as string).complete).toBeUndefined();
+    });
+
+    it("빠진 곳 없이 본 검사에 이어지지 않는 '최근 변경' 검사는, 다 마쳤어도 다음 검사의 기준이 되지 않는다 (#433)", async () => {
+      const { work, world, database, requests, start, reply, latest } = setup(16); const head = (): string => git(work, "rev-parse", "HEAD");
+      // 전체 검사에서 둘째 분야를 보지 못했다.
+      const first = head(); await start(); await reply(1, MAP); await reply(2, json({ findings: [] })); world.states.set([...world.states.keys()][2], { status: "failed" }); await world.service.advanceAll(); await world.service.advanceAll(); expect(latest()).toMatchObject({ status: "done" });
+      git(work, "checkout", "-qb", "feat"); commit(work, "src/b.ts", "새 코드"); world.now += 60_000; await start({ scope: "recent", depth: "quick" }); expect(latest().settings).toMatchObject({ base: first }); await reply(requests.length, json({ findings: [] })); expect(latest().status).toBe("done");
+      commit(work, "src/c.ts", "더 새 코드"); world.now += 60_000; await start({ scope: "recent", depth: "quick" }); expect(latest().settings).toMatchObject({ base: first }); await reply(requests.length, json({ findings: [] }));
+      // 이전 버전이 이어 본 검사 없이 기준으로 적어 둔 것도 쓰지 않는다.
+      database.exec("UPDATE security_scans SET settings_json = json_set(settings_json, '$.complete', json('true')) WHERE json_extract(settings_json, '$.scope') = 'recent'");
+      commit(work, "src/d.ts", "또 새 코드"); world.now += 60_000; await start({ scope: "recent", depth: "quick" }); expect(latest().settings).toMatchObject({ base: first });
+    });
+
+    it("다른 브랜치를 더 나중에 검사했어도, 이 코드에 이어지는 마지막 검사 뒤의 변경을 모두 본다 (#433)", async () => {
+      const { work, world, requests, start, reply, latest } = setup(16); const head = (): string => git(work, "rev-parse", "HEAD"); const scan = async (input: Record<string, unknown> = {}): Promise<void> => { world.now += 60_000; await start({ depth: "quick", ...input }); await reply(requests.length, json({ findings: [] })); expect(latest().status).toBe("done"); };
+      const first = head(); await scan(); git(work, "checkout", "-qb", "feat"); commit(work, "src/f.ts", "다른 브랜치"); await scan(); git(work, "checkout", "-q", "main"); commit(work, "src/b.ts", "새 코드"); const second = head();
+      await scan({ scope: "recent" }); expect(latest().settings).toMatchObject({ scope: "recent", base: first });
+      // 빠짐없이 본 검사에 이어서 본 것은 다음 기준이 된다.
+      commit(work, "src/c.ts", "더 새 코드"); await scan({ scope: "recent" }); expect(latest().settings).toMatchObject({ base: second });
     });
 
     it("잘못된 설정, 진행 중인 과제가 있을 때의 고치기를 거절한다", async () => {

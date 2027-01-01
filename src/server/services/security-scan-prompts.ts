@@ -36,10 +36,12 @@ export function parseDeclined(answer: string): string | null {
 }
 const objects = (value: unknown): Array<Record<string, unknown>> => (Array.isArray(value) ? value : []).filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object");
 
-export function parseMap(answer: string, limit: number): { overview: string; areas: Area[] } | null {
+// 나눈 분야를 읽는다. dropped는 한도를 넘었거나 볼 것을 적지 않아 맡기지 못하는 분야의 이름이다.
+export function parseMap(answer: string, limit: number): { overview: string; areas: Area[]; dropped: string[] } | null {
   const value = lastJson(answer);
-  const areas = objects(value?.areas).map((item) => ({ name: text(item.name, 100), focus: text(item.focus, 2_000) })).filter((item) => item.name && item.focus).slice(0, limit);
-  return areas.length ? { overview: text(value?.overview, 6_000), areas } : null;
+  const all = objects(value?.areas).map((item) => ({ name: text(item.name, 100), focus: text(item.focus, 2_000) })).filter((item) => item.name || item.focus);
+  const areas = all.filter((item) => item.name && item.focus).slice(0, limit);
+  return areas.length ? { overview: text(value?.overview, 6_000), areas, dropped: all.filter((item) => !areas.includes(item)).map((item) => item.name || item.focus.slice(0, 100)) } : null;
 }
 
 export function parseFindings(answer: string): { covered: string; findings: Draft[] } | null {

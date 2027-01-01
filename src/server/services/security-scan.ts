@@ -12,7 +12,7 @@ import type { Notifier } from "./notifier";
 import { isChatIdle } from "./orchestration";
 import { confirmPrompt, findPrompt, fixPrompt, mapPrompt, parseCode, parseDeclined, parseFindings, parseJudgements, parseMap, retestPrompt, RETRY_PROMPT, SEVERITIES, type Area, type Finding } from "./security-scan-prompts";
 import type { SessionManager } from "./session-manager";
-import { codeAge, codePlaces, changeBase, committedFiles, contentIds, EMPTY_BLOBS, blobSizes, committedVersions, contentMarks, marksWith, ANY_CHANGE, exportSnapshot, filesCommittedIn, filesWithMarks, findCode, headCommit, localFiles, newestKnownCommit, outsideFolder, plainIds, repositoryPath, snapshotChanges, snapshotEntries, stashedFiles, stillHeld, unconvertedFiles, folderName, type HeldFile, within, scanPlace, SnapshotChangedError } from "./task-workspaces";
+import { codeAge, codePlaces, changeBase, comesAfter, committedFiles, contentIds, EMPTY_BLOBS, blobSizes, committedVersions, contentMarks, marksWith, ANY_CHANGE, exportSnapshot, filesCommittedIn, filesWithMarks, findCode, headCommit, localFiles, newestKnownCommit, outsideFolder, plainIds, repositoryPath, snapshotChanges, snapshotEntries, stashedFiles, stillHeld, unconvertedFiles, folderName, type HeldFile, within, scanPlace, SnapshotChangedError } from "./task-workspaces";
 import type { DockerState } from "../../shared/work-routing";
 import { assertNoLoop } from "./chat-loops";
 import { ComputerUnreachableError, OUTDATED_COMPUTER, placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type TurnOutcome, type VerificationRequest, type VerificationRun } from "./verification-tasks";
@@ -45,8 +45,12 @@ export const SCAN_DEPTHS = [{ id: "quick", label: phrase("빠르게"), areas: 1 
 type Phase = "map" | "find" | "confirm" | "fix" | "retest";
 export type ScanStatus = "running" | "done" | "stopped" | "failed";
 interface Settings { depth: typeof SCAN_DEPTHS[number]["id"]; scope: "all" | "recent"; base: string | null; place: string; placeName: string; finders: Provider[]; judge: Provider | null; cores: number | null;
-  // 정한 곳을 모두 누군가 끝까지 봤는지(#433). 다음 '최근 변경' 검사는 이런 검사 뒤에 바뀐 것만 본다.
+  // 검사한 커밋까지의 코드를 모두 누군가 봤는지(#433). 다음 '최근 변경' 검사는 이런 검사 뒤에 바뀐 것만 본다.
   complete?: boolean;
+  // '최근 변경' 검사가 이어서 본, 빠진 곳 없는 앞 검사. 이것이 없으면 그 앞의 코드는 본 적이 없다.
+  baseline?: string;
+  // 정리한 분야 가운데 한도를 넘어 아무에게도 맡기지 못한 곳
+  dropped?: string[];
   // 검사하거나 다시 확인할 브랜치나 작업 폴더. 없으면 이 채팅의 폴더다(#262).
   code?: string | null;
   // 검사를 시작할 때 이 코드가 있던 폴더와 같은 저장소의 작업 폴더들. 이 폴더들을 품은 바깥 폴더가 나중에 저장소가 되면 그 코드는 사용자가 고른 것이 아니다.
@@ -358,11 +362,15 @@ export class SecurityScanService {
     const finders = [...new Set(wanted)].map((item) => { this.dependencies.validateProvider(item); return item; });
     const judge: unknown = input.judge || null; if (judge) this.dependencies.validateProvider(judge);
     const source = await this.source(chat.workspace, typeof input.code === "string" ? input.code : null);
-    let base: string | null = null;
+    let base: string | null = null; let baseline: string | undefined;
     if (input.scope === "recent") {
       // 같은 프로젝트를 빠진 곳 없이 검사한 적이 있으면 그 뒤에 바뀐 것만 본다. 빠진 곳이 있었는지 모르는 예전 검사는 기준으로 쓰지 않는다(#433).
-      const previous = database.prepare("SELECT s.head_commit AS head FROM security_scans s JOIN chats c ON c.id = s.chat_id WHERE c.project_id = ? AND s.status = 'done' AND json_extract(s.settings_json, '$.complete') = 1 AND s.head_commit IS NOT NULL ORDER BY s.created_at DESC LIMIT 1").get(chat.project_id) as { head: string } | undefined;
-      base = await changeBase(source.cwd, previous?.head ?? null, source.ref);
+      // 다른 브랜치에서 한 검사는 이 코드에 이어지지 않으므로, 이 코드의 앞 커밋을 본 것 가운데 마지막 검사를 찾는다.
+      const scans = database.prepare(`SELECT s.id, s.head_commit AS head FROM security_scans s JOIN chats c ON c.id = s.chat_id WHERE c.project_id = ? AND s.status = 'done' AND s.head_commit IS NOT NULL
+        AND json_extract(s.settings_json, '$.complete') = 1 AND (json_extract(s.settings_json, '$.scope') = 'all' OR json_extract(s.settings_json, '$.baseline') IS NOT NULL) ORDER BY s.created_at DESC`).all(chat.project_id) as Array<{ id: string; head: string }>;
+      let previous: string | null = null;
+      for (const scan of scans) if (await comesAfter(source.cwd, scan.head, source.ref)) { baseline = scan.id; previous = scan.head; break; }
+      base = await changeBase(source.cwd, previous, source.ref);
       if (!base) throw new TextError("바뀐 코드를 찾지 못했습니다. 전체를 검사해주세요.");
     }
     // 보낼 수 있는 폴더인지 먼저 확인해, 채팅을 열기 전에 이유를 알린다.
@@ -372,7 +380,7 @@ export class SecurityScanService {
     const hidden = source.ref || Array.isArray(input.files) ? [] : await snapshotChanges(source.cwd);
     if (this.running(chatId)) throw new TextError("이미 검사하고 있습니다.", {}, 409);
     await this.remember(source, { held: found.held, unseen: found.unseen, ...choice }, files);
-    const settings: Settings = { code: source.code, within: await this.places(source.cwd), seen: source.ref ? {} : { [await folderName(source.cwd)]: files }, depth: depth.id, scope: base ? "recent" : "all", base, place, placeName: computer.name, finders, judge: judge as Provider | null, cores: place ? await this.dependencies.computerCores?.(place).catch(() => null) ?? null : null };
+    const settings: Settings = { code: source.code, within: await this.places(source.cwd), seen: source.ref ? {} : { [await folderName(source.cwd)]: files }, depth: depth.id, scope: base ? "recent" : "all", base, baseline, place, placeName: computer.name, finders, judge: judge as Provider | null, cores: place ? await this.dependencies.computerCores?.(place).catch(() => null) ?? null : null };
     const quick = depth.areas === 1; const id = crypto.randomUUID(); const run: Run = { id, run_id: crypto.randomUUID() };
     const tasks = quick ? finders.map((finder) => this.task(place, "전체", finder)) : [this.task(place, phrase("위험한 곳 정리"), finders[0])];
     const head = await headCommit(source.cwd, source.ref ?? "HEAD");
@@ -651,9 +659,9 @@ export class SecurityScanService {
     if (row.phase === "map") {
       const map = parseMap(response, this.areaLimit(row));
       if (!map) return false;
-      this.update(row, { overview: map.overview });
+      const settings = this.settings(this.find(row.id)!); const { finders, declined = [] } = settings;
+      this.update(row, { overview: map.overview, settings_json: JSON.stringify({ ...settings, dropped: map.dropped }) });
       task.area = null;
-      const { finders, declined = [] } = this.settings(this.find(row.id)!);
       tasks.push(...map.areas.flatMap((area) => finders.map((finder) => ({ ...this.task(task.place, areaLabel(area, map.areas), finder), area, ...(declined.includes(finder) ? SKIPPED : {}) }))));
       return true;
     }
@@ -697,8 +705,10 @@ export class SecurityScanService {
       if (errors.length === tasks.length) return this.finish(row, "failed", errors[0].error);
       // 한 공급자가 실패했어도 다른 공급자가 같은 곳을 끝까지 봤으면 빠진 곳이 아니다.
       const seen = new Set(tasks.filter((task) => task.state === "done").map(areaKey)); const missed = [...new Map(tasks.filter((task) => !seen.has(areaKey(task))).map((task) => [areaKey(task), task.name])).values()];
+      const settings = this.settings(this.find(row.id)!); missed.push(...settings.dropped ?? []);
       if (missed.length) this.note(row, phrase("일부만 검사했습니다. 보지 못한 곳: {areas}", { areas: missed.join(", ") }));
-      else this.update(row, { settings_json: JSON.stringify({ ...this.settings(this.find(row.id)!), complete: true }) });
+      // 이어서 본 앞 검사가 없는 '최근 변경' 검사는 그 앞의 코드를 보지 않았으므로 다음 검사의 기준이 되지 못한다.
+      else if (settings.scope === "all" || settings.baseline) this.update(row, { settings_json: JSON.stringify({ ...settings, complete: true }) });
       if (!findings.length) return this.finish(row, "done", joinTexts([phrase("취약점을 찾지 못했습니다."), ...(errors.length ? [phrase("검사 {count}개는 끝내지 못했습니다.", { count: errors.length })] : []), phrase("안전하다는 보장은 아닙니다."), ...this.declinedNote(row.id)]));
       // 맡은 분야를 하나도 해내지 못한 공급자에게는 확인도 맡기지 않는다.
       this.exclude(row, this.settings(row).finders.filter((finder) => tasks.every((task) => task.provider !== finder || task.state === "failed")));
