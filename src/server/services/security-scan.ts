@@ -139,6 +139,10 @@ const EMPTY_MEMORY: Memory = { earlier: {}, held: [], commits: [], unseen: [], c
 const STASH = "refs/stash";
 // 파일 이름을 열 개까지만 적는다.
 const someFiles = (files: string[]): Message => files.length > 10 ? phrase("{files} 등", { files: files.slice(0, 10).join(", ") }) : files.join(", ");
+// 분야를 가르는 값. 모델이 지은 이름은 겹칠 수 있어, 찾는 쪽에 맡긴 내용(이름과 볼 것)을 통째로 견준다.
+const areaKey = ({ area }: Task): string => JSON.stringify(area);
+// 화면과 기록에 보일 분야 이름. 이름이 같은 분야가 있으면 볼 것을 붙여 어느 쪽인지 알게 한다.
+const areaLabel = ({ name, focus }: Area, areas: Area[]): string => areas.filter((item) => item.name === name).length > 1 ? `${name} (${focus.replace(/\s+/g, " ").slice(0, 80)})` : name;
 const batches = <Item>(items: Item[]): Item[][] => Array.from({ length: Math.ceil(items.length / BATCH) }, (_, index) => items.slice(index * BATCH, (index + 1) * BATCH));
 
 // 내 프로젝트의 사본에서 취약점을 찾고, 다른 에이전트가 확인하고, 고른 것을 고친 뒤 다시 확인한다(#213).
@@ -650,7 +654,7 @@ export class SecurityScanService {
       this.update(row, { overview: map.overview });
       task.area = null;
       const { finders, declined = [] } = this.settings(this.find(row.id)!);
-      tasks.push(...map.areas.flatMap((area) => finders.map((finder) => ({ ...this.task(task.place, area.name, finder), area, ...(declined.includes(finder) ? SKIPPED : {}) }))));
+      tasks.push(...map.areas.flatMap((area) => finders.map((finder) => ({ ...this.task(task.place, areaLabel(area, map.areas), finder), area, ...(declined.includes(finder) ? SKIPPED : {}) }))));
       return true;
     }
     if (row.phase === "find") {
@@ -692,7 +696,7 @@ export class SecurityScanService {
     if (row.phase === "find") {
       if (errors.length === tasks.length) return this.finish(row, "failed", errors[0].error);
       // 한 공급자가 실패했어도 다른 공급자가 같은 곳을 끝까지 봤으면 빠진 곳이 아니다.
-      const seen = new Set(tasks.filter((task) => task.state === "done").map((task) => task.area?.name)); const missed = [...new Set(tasks.map((task) => task.area?.name))].filter((name) => !seen.has(name));
+      const seen = new Set(tasks.filter((task) => task.state === "done").map(areaKey)); const missed = [...new Map(tasks.filter((task) => !seen.has(areaKey(task))).map((task) => [areaKey(task), task.name])).values()];
       if (missed.length) this.note(row, phrase("일부만 검사했습니다. 보지 못한 곳: {areas}", { areas: missed.join(", ") }));
       else this.update(row, { settings_json: JSON.stringify({ ...this.settings(this.find(row.id)!), complete: true }) });
       if (!findings.length) return this.finish(row, "done", joinTexts([phrase("취약점을 찾지 못했습니다."), ...(errors.length ? [phrase("검사 {count}개는 끝내지 못했습니다.", { count: errors.length })] : []), phrase("안전하다는 보장은 아닙니다."), ...this.declinedNote(row.id)]));

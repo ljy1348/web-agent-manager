@@ -1186,12 +1186,29 @@ export function securityScanCases(part: number): void {
       expect(git(copy, "diff", "--name-only", "HEAD~1", "HEAD")).toBe("src/b.ts");
     });
 
-    it("일부를 보지 못한 검사는 다음 '최근 변경' 검사의 기준으로 쓰지 않고 빠진 곳을 알린다 (#433)", async () => {
-      const { database, start, reply, requests, work } = setup(); const head = git(work, "rev-parse", "HEAD");
-      await start({ depth: "quick" }); await reply(1, json({ findings: [] })); const settings = (): { complete?: boolean } => JSON.parse(database.prepare("SELECT settings_json FROM security_scans ORDER BY created_at LIMIT 1").pluck().get() as string); expect(settings().complete).toBe(true);
-      // 빠진 곳이 있었거나 있었는지 모르는 검사는 기준이 아니므로, 기본 브랜치와 갈라진 곳부터 다시 본다.
-      database.prepare("UPDATE security_scans SET settings_json = json_remove(settings_json, '$.complete')").run(); commit(work, "src/b.ts", "새 코드"); commit(work, "src/c.ts", "더 새 코드");
-      await start({ scope: "recent", depth: "quick" }).catch((error: Error) => expect(error.message).toContain("바뀐 코드를 찾지 못했습니다")); expect(requests.length === 1 || !requests[1].prompt.includes(head)).toBe(true);
+    // 이름이 같아도 볼 것이 다르면 다른 분야다. 하나를 아무도 보지 못했는데 모두 본 검사로 적던 일이 있었다.
+    it.each([
+      ["한 분야를 모든 모델이 못 봄", ["권한", "주입"], ["codex", "claude"], "주입"],
+      ["이름이 같은 두 분야 가운데 하나를 모든 모델이 못 봄", ["권한", "권한"], ["codex", "claude"], "권한 (관리 화면의 역할 확인)"],
+      ["한 모델이 못 본 곳을 다른 모델이 봄", ["권한", "권한"], ["codex"], null],
+    ] as Array<[string, string[], Provider[], string | null]>)("보지 못한 곳이 있는 검사는 알리고, 다음 '최근 변경' 검사의 기준으로 쓰지 않는다: %s (#433)", async (_name, names, failing, missed) => {
+      const { work, world, service, requests, start, reply, latest } = setup(16); const head = (): string => git(work, "rev-parse", "HEAD");
+      await start({ depth: "quick" }); await reply(1, json({ findings: [] })); const whole = head(); world.now += 60_000;
+      // 둘째 분야는 failing의 모델이 모두 실패한다.
+      commit(work, "src/b.ts", "새 코드"); const partial = head(); await start({ finders: ["codex", "claude"] });
+      await reply(2, json({ overview: "주문 서버", areas: [{ name: names[0], focus: "주문 조회의 주인 확인" }, { name: names[1], focus: "관리 화면의 역할 확인" }] }));
+      for (let index = 2; index < requests.length; index += 1) {
+        const { provider, prompt } = requests[index];
+        if (!prompt.includes("관리 화면의 역할 확인") || !failing.includes(provider)) { await reply(index + 1, json({ covered: "맡은 곳", findings: [] })); continue; }
+        world.states.set([...world.states.keys()][index], { status: "failed" }); await service.advanceAll(); await service.advanceAll();
+      }
+      expect(requests).toHaveLength(6); expect(latest()).toMatchObject({ status: "done", detail: expect.stringContaining(`검사 ${failing.length}개는 끝내지 못했습니다.`) });
+      expect(latest().notes.filter((note) => note.startsWith("일부만"))).toEqual(missed ? [`일부만 검사했습니다. 보지 못한 곳: ${missed}`] : []);
+      // 빠진 곳이 있으면 그 앞에 빠짐없이 본 검사부터 다시 본다.
+      world.now += 60_000; commit(work, "src/c.ts", "더 새 코드"); await start({ scope: "recent", depth: "quick" });
+      expect(latest().settings).toMatchObject({ scope: "recent", base: missed ? whole : partial });
+      const copy = temporary(); await checkoutBundleFile(copy, "check", requests[6].bundle);
+      expect(git(copy, "diff", "--name-only", "HEAD~1", "HEAD").split("\n")).toEqual(missed ? ["src/b.ts", "src/c.ts"] : ["src/c.ts"]);
     });
 
     it("잘못된 설정, 진행 중인 과제가 있을 때의 고치기를 거절한다", async () => {
