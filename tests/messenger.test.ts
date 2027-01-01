@@ -407,7 +407,9 @@ describe("Slack에서 일 시키기", () => {
     let notes = 0; vi.spyOn(connection, "send").mockImplementation(async (...args: unknown[]) => { if (String(args[1]).includes("앞부분만 올렸습니다")) { notes += 1; throw new Error("끊김"); } return original(...args); });
     // 나눠 올릴 수 있는 길이를 넘겨야 안내가 붙는다.
     const answer = "긴 답 ".repeat(6_000); const { parts, truncated } = splitText(answer, 3_500); expect(truncated).toBe(true);
-    await complete(prompts[0].chatId, answer); await settled(() => service.tick());
+    await complete(prompts[0].chatId, answer);
+    // 답을 올리지 못한 것으로 되돌려 두었으면 다음 완료 알림에서 다시 올린다.
+    await settled(() => service.notify("completed:2", "task_completed", "", { push: { title: "", body: "", chatId: prompts[0].chatId } }));
     expect(notes).toBe(1); expect(fake.sent().filter((item) => String(item.body.text).includes("긴 답 긴 답"))).toHaveLength(parts.length);
   });
 

@@ -64,8 +64,10 @@ describe("계정 슬롯", () => {
     // 두 번 열어도 같다.
     openDatabase(config).close(); const database = openDatabase(config); cleanup.push(() => database.close());
     expect(chatConversations(database, { provider: "codex", sessionId: "kept" })).toMatchObject([{ chat_id: 2, account_id: 90, active: 0, history_file: "/tmp/kept.jsonl" }]);
+    // 한 계정에서 나눈 대화를 더 적을 수 있다.
+    database.exec("INSERT INTO chat_account_sessions(chat_id, account_id, provider, provider_session_id, history_file) VALUES (2, 90, 'codex', 'more', '/tmp/more.jsonl')"); expect(chatConversations(database, { chatId: 2 })).toHaveLength(3);
     // 다른 채팅이 그 대화를 이으면 앞 채팅에서는 빠진다.
-    database.exec("UPDATE chats SET provider_session_id = 'kept' WHERE id = 1"); expect(chatConversations(database, { provider: "codex", sessionId: "kept" })).toMatchObject([{ chat_id: 1, active: 1 }]); expect(chatConversations(database, { chatId: 2 })).toHaveLength(1);
+    database.exec("UPDATE chats SET provider_session_id = 'kept' WHERE id = 1"); expect(chatConversations(database, { provider: "codex", sessionId: "kept" })).toMatchObject([{ chat_id: 1, active: 1 }]); expect(chatConversations(database, { chatId: 2 })).toHaveLength(2);
   });
 
   it("기본 계정은 환경변수를 주입하지 않아 기존 CLI 인증을 그대로 쓴다", () => {
