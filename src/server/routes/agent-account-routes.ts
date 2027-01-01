@@ -97,8 +97,8 @@ export function createAgentAccountRouter(
     try {
       const chatId = Number(request.params.id);
       const accountId = request.body?.accountId != null ? Number(request.body.accountId) : null;
-      sessions.assignAccount(chatId, accountId, request.authUser!);
-      response.json({ chat: database.prepare("SELECT * FROM chats WHERE id = ?").get(chatId) });
+      const conversation = sessions.assignAccount(chatId, accountId, request.authUser!);
+      response.json({ conversation, chat: database.prepare("SELECT * FROM chats WHERE id = ?").get(chatId) });
     } catch (error) {
       next(error);
     }

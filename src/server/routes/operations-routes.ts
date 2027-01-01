@@ -234,8 +234,9 @@ export function createOperationsRouter(
       if (!["accept", "acceptForSession", "decline", "cancel"].includes(decision)) throw new TextError("유효하지 않은 승인 결정입니다.");
       // AskUserQuestion처럼 실제 답변이 필요한 도구 호출은 사용자가 고른 답을 여기 실어 보낸다.
       const answer = typeof request.body?.answer === "string" && request.body.answer.trim() ? request.body.answer.trim().slice(0, 4000) : undefined;
+      // 비밀번호를 묻는 질문일 수도 있어 답의 내용은 어디에도 적지 않는다.
       approvals.decide(approvalId, decision as "accept" | "acceptForSession" | "decline" | "cancel", request.authUser!, answer);
-      writeAudit(database, request.authUser!.id, "approval.decide", "approval", approvalId, { decision, answer });
+      writeAudit(database, request.authUser!.id, "approval.decide", "approval", approvalId, { decision, ...(answer ? { answerLength: answer.length } : {}) });
       response.status(204).end();
     } catch (error) {
       next(error);

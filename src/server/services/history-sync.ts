@@ -726,6 +726,8 @@ export class HistorySynchronizer {
           "SELECT 1 FROM retained_deleted_sessions WHERE provider = ? AND provider_session_id = ?",
         ).get(session.provider, session.sessionId);
         if (retainedDeleted) return null;
+        // 계정을 바꾼 채팅이 되돌아올 때 이을 대화다. 다른 채팅으로 등록하면 이을 수 없다(#435).
+        if (this.database.prepare("SELECT 1 FROM chat_account_sessions WHERE provider = ? AND provider_session_id = ?").get(session.provider, session.sessionId)) return null;
       }
       // worktree 채팅은 프로젝트 경로가 아니라 worktree 경로로 찾아야 아래 경로 매칭에서 놓치지 않는다.
       if (!chat && worktreeOwner) {

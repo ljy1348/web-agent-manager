@@ -820,8 +820,9 @@ export class SessionManager {
 
   // 채팅이 쓸 인증 계정을 바꾼다. 환경변수는 tmux 세션 생성 시점에만 적용되므로 실행 중에는 바꿀 수 없고,
   // 이미 다른 계정에서 만들어진 공급자 세션은 그 계정 폴더에만 기록이 있어 재개도 불가능하다.
-  // 그래서 계정을 옮기면 세션 연결을 끊고 다음 시작은 새 대화로 진행한다.
-  assignAccount(chatId: number, accountId: number | null, user: AuthUser): void {
+  // 그래서 계정을 옮기면 쓰던 대화를 계정별로 적어 두고 새 대화로 시작하며, 되돌아오면 적어 둔 대화를 잇는다(#435).
+  // 적어 둔 대화의 기록 파일이 없어졌으면 lost가 참이고 새 대화로 시작한다.
+  assignAccount(chatId: number, accountId: number | null, user: AuthUser): { resumed: boolean; lost: boolean } {
     const chat = this.getChat(chatId);
     if (this.structuredTransport?.owns(chatId)) {
       throw new TextError("Codex app-server 후보 채팅은 인증 계정을 바꿀 수 없습니다.");
@@ -830,13 +831,22 @@ export class SessionManager {
       throw new TextError("실행 중인 채팅은 계정을 바꿀 수 없습니다. 먼저 채팅을 종료해주세요.");
     }
     const account = this.accounts.requireForProvider(chat.provider, accountId);
-    if (account.id === chat.account_id) return;
-    // 옛 계정의 세션 ID를 그대로 두면 다음 시작에서 그 계정에 없는 세션을 재개하려다 실패한다.
-    // 기록 파일 자체는 지우지 않으므로 계정을 되돌리면 이전 대화를 다시 이어갈 수 있다.
-    this.database.prepare("UPDATE chats SET account_id = ?, provider_session_id = NULL, history_file = NULL WHERE id = ?")
-      .run(account.id, chatId);
+    if (account.id === chat.account_id) return { resumed: false, lost: false };
+    const result = this.database.transaction(() => {
+      const from = this.accounts.resolveForChat(chat.provider, chat.account_id)?.id;
+      if (from && from !== account.id && chat.provider_session_id && chat.history_file) {
+        this.database.prepare("INSERT OR REPLACE INTO chat_account_sessions(chat_id, account_id, provider, provider_session_id, history_file) VALUES (?, ?, ?, ?, ?)").run(chatId, from, chat.provider, chat.provider_session_id, chat.history_file);
+      }
+      const kept = this.database.prepare("SELECT provider_session_id AS id, history_file AS file FROM chat_account_sessions WHERE chat_id = ? AND account_id = ?").get(chatId, account.id) as { id: string; file: string } | undefined;
+      this.database.prepare("DELETE FROM chat_account_sessions WHERE chat_id = ? AND account_id = ?").run(chatId, account.id);
+      const usable = kept && fs.existsSync(kept.file) && !this.database.prepare("SELECT 1 FROM chats WHERE provider = ? AND provider_session_id = ? AND id <> ?").get(chat.provider, kept.id, chatId) ? kept : null;
+      // 옛 계정의 세션 ID를 그대로 두면 다음 시작에서 그 계정에 없는 세션을 재개하려다 실패한다.
+      this.database.prepare("UPDATE chats SET account_id = ?, provider_session_id = ?, history_file = ? WHERE id = ?").run(account.id, usable?.id ?? null, usable?.file ?? null, chatId);
+      return { resumed: Boolean(usable), lost: Boolean(kept) && !usable };
+    })();
     this.realtime.broadcast("chat_account", { chatId, accountId: account.id });
-    writeAudit(this.database, user.id, "chat.assign_account", "chat", chatId, { accountId: account.id, label: account.label });
+    writeAudit(this.database, user.id, "chat.assign_account", "chat", chatId, { accountId: account.id, label: account.label, ...result });
+    return result;
   }
 
   // /model 화면이 실제로 열린 뒤에만 다음 번호 키를 보내도록 대기한다.

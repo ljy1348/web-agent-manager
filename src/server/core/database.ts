@@ -2543,6 +2543,7 @@ export function openDatabase(config: AppConfig): AppDatabase {
   migrateAgentAccounts(database);
   migrateUsageResetSchedules(database);
   migrateClaudeModelLabels(database);
+  forgetApprovalAnswers(database);
   database.prepare("DELETE FROM web_sessions WHERE expires_at <= datetime('now')").run();
   deleteExpiredTemporaryUsers(database);
   database.prepare("DELETE FROM one_time_login_codes WHERE created_at <= datetime('now', '-30 days')").run();
@@ -2550,6 +2551,12 @@ export function openDatabase(config: AppConfig): AppDatabase {
   database.prepare("DELETE FROM mobile_trust_challenges WHERE expires_at <= datetime('now')").run();
   database.prepare("DELETE FROM mobile_trust_login_challenges WHERE expires_at <= datetime('now')").run();
   return database;
+}
+
+// 승인 기록에 남아 있던 사용자의 답을 글자 수만 남기고 지운다. 비밀번호를 적은 답도 그대로 들어 있었다.
+function forgetApprovalAnswers(database: AppDatabase): void {
+  database.prepare(`UPDATE audit_logs SET details = json_set(json_remove(details, '$.answer'), '$.answerLength', length(json_extract(details, '$.answer')))
+    WHERE action = 'approval.decide' AND json_valid(details) AND json_type(details, '$.answer') = 'text'`).run();
 }
 
 // 예전 표시 형식으로 저장된 Claude 모델 이름("Opus 5 5")을 새 형식("Opus 5.5")으로 한 번 정규화한다(#202).
@@ -2822,6 +2829,17 @@ function migrateAgentAccounts(database: AppDatabase): void {
     CREATE TABLE IF NOT EXISTS chat_prompt_queue_pauses (
       chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
       paused_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  // 채팅의 계정을 바꾸기 전에 쓰던 대화. 그 계정으로 되돌리면 이어 간다(#435).
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS chat_account_sessions (
+      chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      account_id INTEGER NOT NULL REFERENCES agent_accounts(id) ON DELETE CASCADE,
+      provider TEXT NOT NULL,
+      provider_session_id TEXT NOT NULL,
+      history_file TEXT NOT NULL,
+      PRIMARY KEY (chat_id, account_id)
     );
   `);
   // 삭제된 Codex 원본 채팅이 살아있는 분기(history_base)의 기반 롤아웃으로 남아 있어야 할 때,

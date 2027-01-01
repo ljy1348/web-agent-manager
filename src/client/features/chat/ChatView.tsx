@@ -605,7 +605,8 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
     if (!selectedChat) return;
     if (!window.confirm(t("계정을 바꾸면 이 채팅의 지난 대화는 이어서 재개할 수 없고, 다음 시작부터 새 대화로 진행됩니다.\n(대화 기록 자체는 지워지지 않아 계정을 되돌리면 다시 이어갈 수 있습니다.)\n\n계속할까요?"))) return;
     try {
-      await api(`/chats/${selectedChat.id}/account`, { method: "PUT", body: JSON.stringify({ accountId }) });
+      const { conversation } = await api(`/chats/${selectedChat.id}/account`, { method: "PUT", body: JSON.stringify({ accountId }) });
+      if (conversation?.lost) window.alert(t("그 계정에서 하던 대화의 기록 파일이 없어져 새 대화로 시작합니다."));
       await refreshChats();
     } catch (error: any) {
       window.alert(error?.message || t("계정을 바꾸지 못했습니다."));

@@ -232,6 +232,21 @@ describe("SessionManager 새 세션 ID 예약", () => {
   });
 
   // 추가 계정은 자기 설정 폴더를 읽어, 첫 실행 처리를 하지 않으면 채팅이 테마 선택 화면에서 시작한다(#125).
+  it("계정을 바꿨다가 되돌리면 그 계정에서 하던 대화를 잇고, 기록이 없어졌으면 알린다 (#435)", () => {
+    for (const provider of ["claude", "codex", "grok", "antigravity"] as const) {
+      const { database, manager, chatId, createLaunch, setStoredHistory } = buildManager(provider, provider !== "codex"); const user = { id: null, username: "admin", role: "admin" } as never;
+      const first = (database.prepare("SELECT id FROM agent_accounts WHERE provider = ? ORDER BY id LIMIT 1").get(provider) as { id: number }).id;
+      const second = Number(database.prepare("INSERT INTO agent_accounts(provider, label, slug, config_dir) VALUES (?, '회사', 'work', ?)").run(provider, `/accounts/${provider}`).lastInsertRowid);
+      // 계정을 고른 적 없는 채팅은 기본 계정으로 본다.
+      Object.assign((manager as any).accounts, { requireForProvider: (_provider: string, id: number | null) => ({ id: id ?? first, label: "계정" }), resolveForChat: (_provider: string, id: number | null) => ({ id: id ?? first, config_dir: null }) });
+      const file = setStoredHistory("처음-대화"); const session = (): unknown => database.prepare("SELECT account_id, provider_session_id, history_file FROM chats WHERE id = ?").get(chatId);
+      expect(manager.assignAccount(chatId, second, user)).toEqual({ resumed: false, lost: false }); expect(session()).toEqual({ account_id: second, provider_session_id: null, history_file: null });
+      const other = setStoredHistory("둘째-대화"); expect(manager.assignAccount(chatId, first, user)).toEqual({ resumed: true, lost: false }); expect(session()).toEqual({ account_id: first, provider_session_id: "처음-대화", history_file: file });
+      manager.start(chatId, true); expect(createLaunch.mock.calls.at(-1)?.[1]).toBe("처음-대화"); manager.close(); (manager as any).terminals.clear();
+      fs.rmSync(other); expect(manager.assignAccount(chatId, second, user)).toEqual({ resumed: false, lost: true }); expect(session()).toEqual({ account_id: second, provider_session_id: null, history_file: null });
+    }
+  });
+
   it("추가 계정 채팅은 그 계정 폴더의 첫 실행을 처리하고 폴더 신뢰는 넘기지 않는다", () => {
     const { manager, chatId } = buildManager("claude", true);
     const prepareAccountConfig = vi.fn();
