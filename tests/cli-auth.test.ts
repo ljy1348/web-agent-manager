@@ -201,6 +201,33 @@ describe("CLI 인증 상태 캐시", () => {
     manager.close();
   });
 
+  it("먼저 시작한 확인이 늦게 끝나도 나중에 시작한 확인의 결과를 덮지 않는다", async () => {
+    const answers: Array<(output: string) => void> = [];
+    const events: Array<{ type: string; payload: unknown }> = [];
+    const runtime: CliAuthRuntime = {
+      findExecutable: (command) => `/usr/local/bin/${command}`,
+      commandSucceeds: async () => true,
+      commandOutput: async (command) => path.basename(command) === "claude" ? new Promise((resolve) => { answers.push(resolve); }) : "",
+      spawn: () => terminal(() => undefined),
+    };
+    const manager = new CliAuthManager(config(), realtime(events), accounts(), runtime);
+    const ready = manager.initialize();
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    answers[0]('{"loggedIn": false}');
+    await ready;
+    const first = manager.refreshDefault("claude");
+    const second = manager.refreshDefault("claude");
+    await vi.waitFor(() => expect(answers).toHaveLength(3));
+    answers[2]('{"loggedIn": true}');
+    await second;
+    answers[1]('{"loggedIn": false}');
+    await first;
+    expect(manager.isAuthenticatedCached("claude", 1)).toBe(true);
+    // 결과를 버려도 화면에는 다시 읽으라고 알린다.
+    expect(events.filter((event) => event.type === "cli_auth_changed")).toHaveLength(2);
+    manager.close();
+  });
+
   // 로그인이 성공해도 CLI가 스스로 종료하지 않는 경우가 있다(실측: 기기 코드 인증 완료 뒤 codex TUI가
   // 같은 화면에 계속 떠 있음). onExit만 기다리면 인증 상태가 영원히 안 바뀌어 보이므로, PTY가 살아있는
   // 동안에도 주기적으로 다시 확인해야 한다.

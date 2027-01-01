@@ -122,6 +122,9 @@ export class CliAuthManager {
   private checked = false;
   private recheckTimer: ReturnType<typeof setInterval> | null = null;
   private rechecking = false;
+  // 확인을 시작한 순서와, 대상마다 결과를 저장한 확인의 순서
+  private checkOrder = 0;
+  private readonly savedOrder = new Map<string, number>();
 
   constructor(
     private readonly config: AppConfig,
@@ -157,11 +160,9 @@ export class CliAuthManager {
       this.initialization = Promise.all(this.targets().map(async (target) => {
         const key = authSessionKey(target.provider, target.accountId);
         const startedAt = performance.now();
-        const status = await this.inspectTarget(target);
+        await this.check(target);
         const ms = Math.round(performance.now() - startedAt);
         if (ms >= SLOW_CHECK_MS) log.warn("로그인 상태 확인이 오래 걸렸습니다", { provider: target.provider, accountId: target.accountId, ms });
-        // 확인하는 사이에 로그인을 마쳤으면 그 결과가 더 새것이다.
-        if (!this.statuses.has(key)) this.statuses.set(key, status);
         this.onAuthenticated?.(target.provider, target.accountId);
       })).then(() => { this.checked = true; this.startPeriodicRecheck(); });
     }
@@ -185,7 +186,6 @@ export class CliAuthManager {
         const key = authSessionKey(target.provider, target.accountId);
         if (this.sessions.get(key)?.running) return;
         await this.recheck(target, {
-          discard: () => !!this.sessions.get(key)?.running,
           notify: (status, previous) => previous?.authenticated !== status.authenticated || previous.installed !== status.installed,
         });
       }));
@@ -208,8 +208,7 @@ export class CliAuthManager {
       const key = authSessionKey(target.provider, target.accountId);
       let cached = this.statuses.get(key);
       if (!cached) {
-        cached = await this.inspectTarget(target);
-        this.statuses.set(key, cached);
+        cached = (await this.check(target)).status;
       }
       const session = this.sessions.get(key);
       return {
@@ -258,15 +257,25 @@ export class CliAuthManager {
     return {};
   }
 
-  // 한 대상을 다시 검사해 저장하고 화면과 사용량 조회에 알린다. 상태를 다시 확인하는 길은 모두 이 함수를 쓴다.
-  // discard면 검사하는 사이 더 새로운 확인이 시작된 것이라 결과를 버리고, notify가 거짓이면 저장만 한다.
-  private async recheck(target: AuthTarget, { exitCode = null, discard, notify }: { exitCode?: number | null; discard?: () => boolean; notify?: (status: CheckedStatus, previous?: CheckedStatus) => boolean } = {}): Promise<void> {
+  // 한 대상을 검사해 저장한다. 늦게 끝난 앞선 확인이 나중에 시작한 확인의 결과를 덮지 않으며, 그때는 saved가 거짓이다.
+  private async check(target: AuthTarget): Promise<{ status: CheckedStatus; previous?: CheckedStatus; saved: boolean }> {
     const key = authSessionKey(target.provider, target.accountId);
-    const previous = this.statuses.get(key);
+    const order = ++this.checkOrder;
     const status = await this.inspectTarget(target);
-    if (discard?.()) return;
-    this.statuses.set(key, status);
-    if (notify && !notify(status, previous)) return;
+    const previous = this.statuses.get(key);
+    const saved = order > (this.savedOrder.get(key) ?? 0);
+    if (saved) {
+      this.savedOrder.set(key, order);
+      this.statuses.set(key, status);
+    }
+    return { status: saved ? status : previous ?? status, previous, saved };
+  }
+
+  // 한 대상을 다시 검사해 저장하고 화면과 사용량 조회에 알린다. 상태를 다시 확인하는 길은 모두 이 함수를 쓴다.
+  // notify가 거짓이면 저장만 한다. notify가 없으면 로그인 종료처럼 꼭 알려야 하는 것이라 늘 알린다.
+  private async recheck(target: AuthTarget, { exitCode = null, notify }: { exitCode?: number | null; notify?: (status: CheckedStatus, previous?: CheckedStatus) => boolean } = {}): Promise<void> {
+    const { status, previous, saved } = await this.check(target);
+    if (notify && (!saved || !notify(status, previous))) return;
     this.realtime.broadcast("cli_auth_changed", { provider: target.provider, accountId: target.accountId, exitCode });
     if (status.authenticated) this.onAuthenticated?.(target.provider, target.accountId);
   }
@@ -307,6 +316,8 @@ export class CliAuthManager {
     });
     const session: AuthTerminalSession = { pty: child, output: "", running: true, exitCode: null };
     this.sessions.set(key, session);
+    // 로그인을 시작하기 전에 하던 확인은 끝나도 저장하지 않는다.
+    this.savedOrder.set(key, this.checkOrder);
     child.onData((data) => {
       session.output = `${session.output}${data}`.slice(-200_000);
       this.realtime.authTerminal(key, data);
