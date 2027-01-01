@@ -1321,6 +1321,8 @@ function App(): React.ReactElement {
     focusTargetRef.current = messageId && !alreadyOpen ? { chatId, messageId } : null;
     if (messageId && userRef.current?.chat_view_mode === "terminal") void changeChatViewMode("chat").catch(() => undefined);
     await openChatOnComputer(nodeId, chatId);
+    // 검색에서 백업을 되돌렸으면 백업 목록의 표시도 바꾼다.
+    if (sessionBackups.some((backup: Json) => !backup.chatExists)) void loadSessionBackups(projectRef.current?.id).catch(() => undefined);
     if (messageId && alreadyOpen) await focusMessage(chatId, messageId).catch((error: any) => window.alert(error?.message || t("찾은 글을 열지 못했습니다.")));
   }
   // 과거 구간을 보다가 아래로 내려가면 이어지는 구간을 받아 붙인다.

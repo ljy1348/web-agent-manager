@@ -902,6 +902,7 @@
 .chat-search-results .chat-search-hit { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 8px; font-size: 14px; line-height: 1.55; }
 .chat-search-hit b { overflow: hidden; color: var(--muted); font-size: 13px; font-weight: 500; line-height: 1.7; text-overflow: ellipsis; white-space: nowrap; }
 .chat-search-hit span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere; }
+.chat-search-restoring, .chat-search-results .error { margin: 4px 8px; font-size: 13px; }
 .chat-search-results small { display: block; padding: 2px 8px 4px 72px; color: var(--muted); font-size: 13px; }
 .chat-search-results mark { border-radius: 3px; background: #ffe58a; color: inherit; }
 .message-focused { border-radius: 10px; background: #fff6d6; }

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import type { AppConfig } from "../src/server/core/config";
 import type { Provider } from "../src/shared/types";
@@ -12,6 +12,8 @@ import { CodexAdapter } from "../src/server/providers/codex";
 import { ClaudeAdapter } from "../src/server/providers/claude";
 import { GrokAdapter } from "../src/server/providers/grok";
 import { AntigravityAdapter } from "../src/server/providers/antigravity";
+import { ChatSearchService } from "../src/server/services/chat-search";
+import { openSearchDatabase, updateSearchIndex } from "../src/server/services/chat-search-index";
 import { HistoryCache } from "../src/server/services/history-cache";
 import { SessionBackupService } from "../src/server/services/session-backups";
 import { TokenUsageLedger } from "../src/server/services/token-usage-ledger";
@@ -92,6 +94,15 @@ function writeCodexHistory(historyRoot: string, cwd: string): string {
     { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: 100, cached_input_tokens: 25, output_tokens: 20, reasoning_output_tokens: 5, total_tokens: 120 } } }, timestamp: "2026-07-07T00:00:03.000Z" },
   ];
   fs.writeFileSync(file, lines.map((line) => JSON.stringify(line)).join("\n"));
+  return file;
+}
+
+// agy의 대화 파일을 만든다. 새 컴퓨터의 대화 목록(conversation_summaries.db)에는 없으므로 작업 폴더는 이 파일에서 읽는다.
+function openAgyConversation(target: string, cwd: string): Database.Database {
+  const file = new Database(target); file.pragma("journal_mode = WAL");
+  file.exec("CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps (text TEXT); INSERT INTO steps VALUES ('처음'); CREATE TABLE trajectory_metadata_blob (id TEXT, data BLOB)");
+  const uri = Buffer.from(pathToFileURL(cwd).href); const size = [...(uri.length < 128 ? [uri.length] : [(uri.length & 0x7f) | 0x80, uri.length >> 7])];
+  file.prepare("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)").run(Buffer.concat([Buffer.from([0x0a, 0x7f, 0x0a, ...size]), uri, Buffer.from([0x1a, 0])]));
   return file;
 }
 
@@ -257,11 +268,7 @@ describe("세션 백업/삭제/복원", () => {
     for (const id of [source, fork]) {
       fs.mkdirSync(path.dirname(transcript(id)), { recursive: true });
       fs.writeFileSync(transcript(id), JSON.stringify({ step_index: id === fork ? 2 : 0, source: "USER_EXPLICIT", type: "USER_INPUT", content: "외울 낱말 고래", created_at: "2026-12-26T00:00:00Z" }));
-      const file = new Database(conversation(id)); file.pragma("journal_mode = WAL");
-      file.exec("CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps (text TEXT); INSERT INTO steps VALUES ('처음'); CREATE TABLE trajectory_metadata_blob (id TEXT, data BLOB)");
-      // 새 컴퓨터의 대화 목록(conversation_summaries.db)에는 없으므로 작업 폴더는 대화 파일에서 읽는다.
-      const uri = Buffer.from(pathToFileURL(projectPath).href); const size = [...(uri.length < 128 ? [uri.length] : [(uri.length & 0x7f) | 0x80, uri.length >> 7])];
-      file.prepare("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)").run(Buffer.concat([Buffer.from([0x0a, 0x7f, 0x0a, ...size]), uri, Buffer.from([0x1a, 0])]));
+      const file = openAgyConversation(conversation(id), projectPath);
       if (id === fork) file.prepare("INSERT INTO parent_references VALUES (0, ?)").run(Buffer.concat([Buffer.from([0x10, 1, 0x32, source.length]), Buffer.from(source)]));
       file.close();
     }
@@ -281,6 +288,58 @@ describe("세션 백업/삭제/복원", () => {
     fs.rmSync(path.join(dataDir, "session-backups", backup.id, "companions"), { recursive: true });
     for (const file of [conversation(fork), path.dirname(transcript(fork))]) fs.rmSync(file, { recursive: true });
     expect(service.restoreBackup(backup.id, 1).resumable).toBe(false);
+  });
+
+  // 네 공급자의 실제 기록 모양으로, 지운 대화를 백업에서 찾고 되돌린 뒤 같은 글로 갈 수 있는지 본다(#405).
+  it.each(["claude", "codex", "grok", "antigravity"] as const)("지운 %s 대화를 백업에서 찾고, 되돌리면 채팅으로 나온다 (#405)", (provider) => {
+    const { database, projectPath, historyRoot, service, projectId, dataDir, adapter } = prepareService(provider);
+    const id = "0c000000-0000-4000-8000-000000000001"; let file = ""; let session = id;
+    if (provider === "claude") { file = writeClaudeHistory(historyRoot, projectPath); session = "claude-session-1"; }
+    if (provider === "codex") { file = writeCodexHistory(historyRoot, projectPath); session = "codex-session-1"; }
+    if (provider === "grok") {
+      file = path.join(historyRoot, encodeURIComponent(projectPath), id, "chat_history.jsonl"); fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(path.join(path.dirname(file), "summary.json"), JSON.stringify({ info: { id, cwd: projectPath } }));
+      fs.writeFileSync(file, [{ type: "user", content: "<user_query>그록 백업 테스트</user_query>" }, { type: "assistant", content: "복원 가능합니다." }].map((line) => JSON.stringify(line)).join("\n"));
+    }
+    if (provider === "antigravity") {
+      const conversations = path.join(path.dirname(historyRoot), "conversations"); fs.mkdirSync(conversations); openAgyConversation(path.join(conversations, `${id}.db`), projectPath).close();
+      file = path.join(historyRoot, id, ".system_generated", "logs", "transcript.jsonl"); fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, [{ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", content: "백업 테스트" }, { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "복원 가능합니다." }].map((line) => JSON.stringify({ created_at: "2026-12-26T00:00:00Z", ...line })).join("\n"));
+    }
+    const root = path.join(dataDir, "session-backups"); const index = openSearchDatabase(path.join(dataDir, "chat-search.sqlite")); const search = new ChatSearchService(database, dataDir, projectPath);
+    vi.spyOn(search, "refresh").mockImplementation(() => undefined); cleanup.push(() => { search.close(); index.close(); });
+    const update = (): unknown => updateSearchIndex(database, index, [adapter], () => 1e9, root); const find = (backups = true) => search.search("복원 가능", { backups }).results;
+    const chatId = insertChat(database, projectId, provider, file, session);
+    // 같은 초에 같은 내용을 백업하면 하나로 합쳐지므로 내용을 바꾼다.
+    const old = service.backupChat(chatId, 1); fs.appendFileSync(file, "\n"); const latest = service.backupChat(chatId, 1);
+    for (const [backup, at] of [[old, "2026-12-01T00:00:00.000Z"], [latest, "2026-12-02T00:00:00.000Z"]] as const) {
+      const metadata = path.join(root, backup.id, "metadata.json"); fs.writeFileSync(metadata, JSON.stringify({ ...JSON.parse(fs.readFileSync(metadata, "utf8")), backedUpAt: at }));
+    }
+    // 원본이 있으면 채팅으로만 나온다.
+    expect(update()).toEqual({ chats: 1, failed: 0, skipped: 0 }); expect(find()).toEqual([expect.objectContaining({ chatId })]); expect(find()[0]!.backup).toBeUndefined();
+    const { messageId } = find()[0]!.hits[0]!;
+    service.deleteChat(chatId, 1); fs.rmSync(file, { force: true });
+    expect(update()).toEqual({ chats: 1, failed: 0, skipped: 0 }); expect(update()).toEqual({ chats: 0, failed: 0, skipped: 0 });
+    expect(find()).toEqual([expect.objectContaining({ backup: { id: latest.id, backedUpAt: "2026-12-02T00:00:00.000Z" }, projectId, provider, hits: [expect.objectContaining({ messageId })] })]);
+    // 되돌려 열 줄 모르는 옛 화면과 손님에게는 주지 않는다.
+    expect(find(false)).toEqual([]);
+    expect(search.search("복원 가능", { backups: true, projectId: projectId + 1 }).results).toEqual([]);
+    const restored = service.restoreBackup(latest.id, 1).chat as { id: number };
+    expect(find().filter((item) => item.backup)).toEqual([]); update();
+    expect(find()).toEqual([expect.objectContaining({ chatId: restored.id, hits: [expect.objectContaining({ messageId })] })]);
+    // 백업을 지우면 색인을 고치기 전에도 나오지 않는다.
+    service.deleteChat(restored.id, 1); fs.rmSync(file, { force: true }); update(); expect(find()).toHaveLength(1);
+    service.deleteBackup(old.id, 1); service.deleteBackup(latest.id, 1); expect(find()).toEqual([]);
+  });
+
+  it("채팅은 남았는데 원본 기록만 없으면 빈 채팅 대신 백업을 보여준다 (#405)", () => {
+    const { database, projectPath, historyRoot, service, projectId, dataDir, adapter } = prepareService("claude");
+    const file = writeClaudeHistory(historyRoot, projectPath); const root = path.join(dataDir, "session-backups");
+    const index = openSearchDatabase(path.join(dataDir, "chat-search.sqlite")); const search = new ChatSearchService(database, dataDir, projectPath);
+    vi.spyOn(search, "refresh").mockImplementation(() => undefined); cleanup.push(() => { search.close(); index.close(); });
+    const backup = service.backupChat(insertChat(database, projectId, "claude", file, "claude-session-1"), 1); updateSearchIndex(database, index, [adapter], () => 1e9, root);
+    fs.rmSync(file); updateSearchIndex(database, index, [adapter], () => 1e9, root);
+    expect(search.search("복원 가능", { backups: true }).results.map((item) => item.backup?.id)).toEqual([backup.id]);
   });
 
   it("백업 사본만 지우고 원본 채팅은 건드리지 않는다", () => {

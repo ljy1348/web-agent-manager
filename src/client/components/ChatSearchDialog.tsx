@@ -4,10 +4,11 @@ import { X } from "lucide-react";
 import { ApiError, apiOn } from "../api";
 import { useComputerApi } from "../computer-scope";
 import { useDialogHistory } from "../lib/dialog-history";
+import { confirmRestore, restoreWarning } from "../lib/backup-restore";
 import { formatDate, t } from "../lib/i18n";
 
 interface SearchHit { messageId: string; role: "user" | "assistant"; createdAt: string; snippet: string }
-interface SearchResult { chatId: number; title: string; provider: string; projectId: number; projectName: string; updatedAt: string; titleMatch: boolean; count: number; hits: SearchHit[] }
+interface SearchResult { chatId: number; title: string; provider: string; projectId: number; projectName: string; updatedAt: string; titleMatch: boolean; count: number; hits: SearchHit[]; backup?: { id: string; backedUpAt: string } }
 interface SearchResponse { terms: string[]; results: SearchResult[]; truncated: boolean; indexing: boolean; indexedAt: string | null }
 
 // 찾아볼 컴퓨터. projectId는 지금 프로젝트와 같은 프로젝트가 그 컴퓨터에 있을 때만 있다.
@@ -76,6 +77,8 @@ export function ChatSearchDialog({ project, places, providerLabel, onClose, onOp
   const [projectOnly, setProjectOnly] = useState(false);
   // 앞서 찾은 말의 결과는 새 결과가 하나라도 올 때까지 보여준다.
   const [found, setFound] = useState<{ search: string; answers: Record<string, PlaceAnswer> }>({ search: "", answers: {} });
+  // 백업을 되돌리는 중이거나 되돌리지 못한 이유.
+  const [restore, setRestore] = useState<{ id: string; error?: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const dismiss = useDialogHistory(true, onClose, "chat-search");
   const text = query.trim();
@@ -97,7 +100,7 @@ export function ChatSearchDialog({ project, places, providerLabel, onClose, onOp
     let active = true;
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const run = async (place: SearchPlace): Promise<void> => {
-      const path = `/chats/search?q=${encodeURIComponent(text)}${projectOnly && place.projectId ? `&projectId=${place.projectId}` : ""}`;
+      const path = `/chats/search?backups=1&q=${encodeURIComponent(text)}${projectOnly && place.projectId ? `&projectId=${place.projectId}` : ""}`;
       const answer = await (places ? apiOn(place.nodeId, path) : api(path)).then((data: SearchResponse): PlaceAnswer => ({ data }), (caught: unknown): PlaceAnswer => ({ error: searchError(caught, place) }));
       if (!active) return;
       setFound((current) => ({ search, answers: { ...(current.search === search ? current.answers : {}), [placeKey(place)]: answer } }));
@@ -107,6 +110,23 @@ export function ChatSearchDialog({ project, places, providerLabel, onClose, onOp
     return () => { active = false; for (const timer of timers.values()) clearTimeout(timer); };
   }, [search]);
 
+  // 찾은 글이 있는 채팅을 연다. 백업만 남은 대화는 그 컴퓨터에 되돌린 뒤 연다(#405).
+  async function openResult(result: PlacedResult, messageId: string | null): Promise<void> {
+    const { nodeId } = result.place;
+    if (!result.backup) return dismiss(() => onOpen(result.chatId, messageId, nodeId));
+    if ((restore && !restore.error) || !confirmRestore()) return;
+    const { id } = result.backup;
+    setRestore({ id });
+    try {
+      const path = `/session-backups/${id}/restore`; const init = { method: "POST" };
+      const data = await (places ? apiOn(nodeId, path, init) : api(path, init));
+      const warning = restoreWarning(data);
+      if (warning) window.alert(warning);
+      dismiss(() => onOpen(data.chat.id, messageId, nodeId));
+    } catch (caught) {
+      setRestore({ id, error: caught instanceof Error ? caught.message : t("복원에 실패했습니다.") });
+    }
+  }
   const answers = Object.values(found.answers);
   const terms = answers.find((answer) => answer.data)?.data?.terms ?? [];
   const results = mergeResults(everywhere, found.answers);
@@ -130,13 +150,14 @@ export function ChatSearchDialog({ project, places, providerLabel, onClose, onOp
       <p className="chat-search-status" role="status">{status}</p>
       <div className="chat-search-results">
         {results.map((result) => <article key={`${placeKey(result.place)}:${result.chatId}`}>
-          <button type="button" className="chat-search-chat" onClick={() => dismiss(() => onOpen(result.chatId, null, result.place.nodeId))}>
+          <button type="button" className="chat-search-chat" onClick={() => void openResult(result, null)}>
             <strong><Marked text={result.title} terms={terms} /></strong>
-            <span>{everywhere.length > 1 && <em>{result.place.computer}</em>}{result.projectName} · {providerLabel(result.provider)} · {shortDate(result.hits[0]?.createdAt || result.updatedAt)}</span>
+            <span>{everywhere.length > 1 && <em>{result.place.computer}</em>}{result.backup && <em>{t("백업")}</em>}{result.projectName} · {providerLabel(result.provider)} · {shortDate(result.hits[0]?.createdAt || result.updatedAt)}</span>
           </button>
-          {result.hits.map((hit) => <button type="button" className="chat-search-hit" key={hit.messageId} onClick={() => dismiss(() => onOpen(result.chatId, hit.messageId, result.place.nodeId))}>
+          {result.hits.map((hit) => <button type="button" className="chat-search-hit" key={hit.messageId} onClick={() => void openResult(result, hit.messageId)}>
             <b>{hit.role === "user" ? t("나") : providerLabel(result.provider)}</b><span><Marked text={hit.snippet} terms={terms} /></span>
           </button>)}
+          {result.backup && restore?.id === result.backup.id && <p className={restore.error ? "error" : "chat-search-restoring"} role="status">{restore.error ?? t("복원 중…")}</p>}
           {result.count > result.hits.length && <small>{t("이 채팅에 {count}곳 더 있음", { count: result.count - result.hits.length })}</small>}
         </article>)}
       </div>

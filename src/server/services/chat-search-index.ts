@@ -1,11 +1,13 @@
 import { hostAvailableMemory } from "../core/server-capacity";
 import fs from "node:fs";
+import path from "node:path";
 import Database from "better-sqlite3";
 import type { Provider } from "../../shared/types";
 import { currentRolloutFile } from "../providers/codex-rollout-file";
-import type { HistoryMessage, ProviderAdapter } from "../providers/provider";
+import type { HistoryMessage, HistorySession, ProviderAdapter } from "../providers/provider";
 import { EXCLUDED_KINDS, messageText } from "./chat-continuation";
 import { searchGrams } from "./chat-search-text";
+import { backupOnlySessions, readBackupHistory, sessionKey } from "./session-backup-list";
 
 // 저장 방식이 바뀌면 올린다. 색인은 언제든 대화 기록에서 다시 만들 수 있어 옛것은 버린다.
 // 2: Grok 글에 색인한 때가 아니라 보낸 때를 적는다(#359).
@@ -31,6 +33,7 @@ export function openSearchDatabase(file: string, waitMs = 10_000): SearchDatabas
       database.exec(`
         CREATE TABLE IF NOT EXISTS chats (chat_id INTEGER PRIMARY KEY, file TEXT NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL, count INTEGER NOT NULL, last_id TEXT);
         CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, message_id TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT NOT NULL, text TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS backups (key INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE);
         CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id, id);
         CREATE VIRTUAL TABLE IF NOT EXISTS grams USING fts5(body, content='', contentless_delete=1, tokenize='ascii');
       `);
@@ -87,28 +90,45 @@ export function indexChat(database: SearchDatabase, chatId: number, file: string
   return rows.length - start;
 }
 
+interface SearchSource { key: number; file: () => string; read: (file: string) => HistorySession | null | undefined }
+
 // 바뀐 대화만 다시 읽어 색인하고, 없어진 채팅은 뺀다. 읽지 못한 기록은 건너뛰고 다음에 다시 시도한다.
 // 메모리가 모자라 서버까지 멈추지 않게, 남은 메모리로 읽기 어려운 큰 기록은 이번에는 넘긴다.
-export function updateSearchIndex(main: Database.Database, index: SearchDatabase, adapters: ProviderAdapter[], availableMemory: () => number = hostAvailableMemory): { chats: number; failed: number; skipped: number } {
+export function updateSearchIndex(main: Database.Database, index: SearchDatabase, adapters: ProviderAdapter[], availableMemory: () => number = hostAvailableMemory, backupRoot = ""): { chats: number; failed: number; skipped: number } {
   const byId = new Map(adapters.map((adapter) => [adapter.id, adapter]));
-  const chats = main.prepare("SELECT id, provider, history_file FROM chats WHERE origin = 'user' AND delete_requested_at IS NULL AND history_file IS NOT NULL ORDER BY updated_at DESC")
-    .all() as Array<{ id: number; provider: Provider; history_file: string }>;
-  const wanted = new Set(chats.map((chat) => chat.id));
+  const backups = backupRoot ? backupOnlySessions(main, backupRoot) : new Map<string, never>();
+  const chats = (main.prepare("SELECT id, provider, provider_session_id, history_file FROM chats WHERE origin = 'user' AND delete_requested_at IS NULL AND history_file IS NOT NULL ORDER BY updated_at DESC")
+    .all() as Array<{ id: number; provider: Provider; provider_session_id: string | null; history_file: string }>).filter((chat) => !backups.has(sessionKey(chat.provider, chat.provider_session_id ?? "")));
+  // 백업은 채팅 번호와 겹치지 않게 음수 번호로 색인한다(#405).
+  const keep = new Set([...backups.values()].map((backup) => backup.id));
+  for (const { id } of index.prepare("SELECT id FROM backups").all() as Array<{ id: string }>) if (!keep.has(id)) index.prepare("DELETE FROM backups WHERE id = ?").run(id);
+  const backupKey = (id: string): number => {
+    index.prepare("INSERT OR IGNORE INTO backups(id) VALUES (?)").run(id);
+    return -(index.prepare("SELECT key FROM backups WHERE id = ?").get(id) as { key: number }).key;
+  };
+  const sources: SearchSource[] = [
+    ...chats.map((chat): SearchSource => ({ key: chat.id, file: () => currentRolloutFile(chat.history_file), read: (file) => byId.get(chat.provider)?.parseHistoryFile(file) })),
+    ...[...backups.values()].map((backup): SearchSource => ({ key: backupKey(backup.id), file: () => path.join(backupRoot, backup.id, "session.jsonl"), read: () => {
+      const adapter = byId.get(backup.provider);
+      return adapter && readBackupHistory(backupRoot, backup, adapter);
+    } })),
+  ];
+  const wanted = new Set(sources.map((source) => source.key));
   for (const { chat_id: chatId } of index.prepare("SELECT chat_id FROM chats").all() as Array<{ chat_id: number }>) if (!wanted.has(chatId)) removeChatFromIndex(index, chatId);
   const seen = index.prepare("SELECT file, size, mtime FROM chats WHERE chat_id = ?");
   let updated = 0; let failed = 0; let skipped = 0;
-  for (const chat of chats) {
+  for (const source of sources) {
     try {
-      const file = currentRolloutFile(chat.history_file);
+      const file = source.file();
       const stat = fs.statSync(file);
-      const previous = seen.get(chat.id) as { file: string; size: number; mtime: number } | undefined;
+      const previous = seen.get(source.key) as { file: string; size: number; mtime: number } | undefined;
       if (previous && previous.file === file && previous.size === stat.size && previous.mtime === stat.mtimeMs) continue;
       // 앞에서 읽은 큰 기록이 메모리에 쌓이지 않게 비우고 시작한다.
       if (stat.size > LARGE_FILE) globalThis.gc?.();
       if (stat.size * MEMORY_PER_BYTE > availableMemory()) { skipped += 1; continue; }
-      const session = byId.get(chat.provider)?.parseHistoryFile(file);
+      const session = source.read(file);
       // 대화가 없는 기록도 적어 두어 바뀌기 전에는 다시 읽지 않는다.
-      indexChat(index, chat.id, file, stat, session?.messages ?? []);
+      indexChat(index, source.key, file, stat, session?.messages ?? []);
       if (!session) continue;
       updated += 1;
     } catch {

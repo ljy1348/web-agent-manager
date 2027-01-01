@@ -10,6 +10,7 @@ import type { ProviderAdapter, HistorySession } from "../providers/provider";
 import { collectCodexRolloutDependencyPaths, materializeCodexRolloutContent } from "../providers/codex";
 import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout } from "../providers/codex-rollout-file";
 import type { HistoryCache } from "./history-cache";
+import { readBackupMetadata, sessionExists } from "./session-backup-list";
 import { backupCompanions, canResumeSession, restoreCompanions, sessionCompanions } from "./session-companions";
 import { tokenUsageSnapshotForChat, type TokenUsageLedger, type TokenUsageSnapshot } from "./token-usage-ledger";
 import type { AgentAccountService } from "./agent-accounts";
@@ -20,7 +21,7 @@ import { TextError } from "../core/text-error";
 
 const log = createLogger("session-backups");
 
-interface ChatBackupMetadata {
+export interface ChatBackupMetadata {
   version: 1;
   id: string;
   provider: Provider;
@@ -449,12 +450,7 @@ export class SessionBackupService {
   }
 
   private readMetadata(id: string): ChatBackupMetadata | null {
-    try {
-      const metadata = JSON.parse(fs.readFileSync(path.join(this.backupDir(id), "metadata.json"), "utf8")) as ChatBackupMetadata;
-      return metadata.version === 1 && metadata.id === id ? metadata : null;
-    } catch {
-      return null;
-    }
+    return /^[a-z0-9_-]+$/i.test(id) ? readBackupMetadata(this.root, id) : null;
   }
 
   private requireMetadata(id: string): ChatBackupMetadata {
@@ -463,11 +459,7 @@ export class SessionBackupService {
     return metadata;
   }
 
-  // 채팅과 원본 기록이 모두 있는지 확인한다. 원본만 지워진 채팅은 백업에서 복원할 수 있어야 한다(#112).
-  private chatExists(provider: Provider, sessionId: string): boolean {
-    const row = this.database.prepare("SELECT history_file FROM chats WHERE provider = ? AND provider_session_id = ?").get(provider, sessionId) as { history_file: string | null } | undefined;
-    return !!row && (!row.history_file || fs.existsSync(row.history_file));
-  }
+  private chatExists(provider: Provider, sessionId: string): boolean { return sessionExists(this.database, provider, sessionId); }
 
   // 남아 있는 모든 백업 JSONL을 읽어 과거 삭제 채팅의 토큰 이벤트를 원장에 역수집한다.
   // 이미 합친 백업은 파일·읽는 방법·계정 이름 등이 그대로면 다시 읽지 않고, 읽은 뒤에는 다른 요청에 차례를 넘긴다(#205).

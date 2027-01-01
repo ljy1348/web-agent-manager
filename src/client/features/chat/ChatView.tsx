@@ -6,6 +6,7 @@ import { CHAT_SUBAGENT_BADGE_POLL_MS, mergeWorkingSubagentCounts, SubagentManage
 import { ActionMenu } from "../../components/ActionMenu";
 import { MoreChats } from "../../components/MoreChats";
 import { ChatSearchDialog } from "../../components/ChatSearchDialog";
+import { confirmRestore, restoreWarning } from "../../lib/backup-restore";
 import { ContinueChatDialog } from "../../components/ContinueChatDialog";
 import { GitBranchControl } from "../../components/GitBranchControl";
 import { isNotRepository } from "../../lib/git-repository";
@@ -853,11 +854,10 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
   }
   // 백업된 JSONL을 원래 공급자 기록 저장소에 되돌리고 채팅을 복원한다.
   async function handleRestore(backupId: string): Promise<void> {
-    if (!window.confirm(t("이 백업을 복원할까요? 같은 원본 파일이 있으면 별도 복원 파일을 만듭니다."))) return;
+    if (!confirmRestore()) return;
     setSessionActionStatus(t("복원 중…"));
     try {
-      const { resumable, permissionsUnknown } = await restoreBackup(backupId);
-      setSessionActionStatus([resumable ? t("복원했습니다.") : t("대화 글만 복원했습니다. 예전 백업이라 AI가 앞 대화를 기억하지 못하니 ⋯ 메뉴의 이어하기로 새 채팅에 넘기세요."), permissionsUnknown && t("예전 백업이라 권한 설정은 들어 있지 않습니다. 읽기 전용으로 쓰던 채팅이면 이어 쓰지 말고 새로 만드세요.")].filter(Boolean).join(" "));
+      setSessionActionStatus(restoreWarning(await restoreBackup(backupId)) || t("복원했습니다."));
       setMenuOpen(false);
     } catch (error: any) {
       setSessionActionStatus(error?.message || t("복원에 실패했습니다."));
